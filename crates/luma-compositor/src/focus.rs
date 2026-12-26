@@ -7,7 +7,7 @@ use smithay::{
         Seat, SeatHandler,
     },
     reexports::wayland_server::{protocol::wl_surface::WlSurface, Resource},
-    utils::{IsAlive, Serial},
+    utils::{IsAlive, Logical, Point, Serial},
     wayland::seat::WaylandFocus,
     xwayland::X11Surface,
 };
@@ -656,14 +656,11 @@ impl Luma {
 
     /// Stop presenting a native role without destroying its compositor identity.
     pub fn unmap_window(&mut self, window: &Window) {
-        if let Some(location) = self
+        let location = self
             .space
             .element_location(window)
-            .or_else(|| self.minimized_windows.get(window).copied())
-        {
-            self.window_store.unmap(window, location);
-        }
-        self.withdraw_window(window);
+            .or_else(|| self.minimized_windows.get(window).copied());
+        self.withdraw_window(window, location);
         if let Some(top) = window.toplevel() {
             use smithay::wayland::{
                 compositor::with_states,
@@ -686,7 +683,7 @@ impl Luma {
     pub fn remove_window(&mut self, window: &Window) {
         self.window_placements.forget(window);
         self.window_owners.remove(window);
-        self.withdraw_window(window);
+        self.withdraw_window(window, None);
         if let Some(id) = self.forget_window_identity(window) {
             self.workspaces.forget(id);
         }
@@ -694,11 +691,11 @@ impl Luma {
     }
 
     /// Remove focus, stacking and interactive operations for unmap or destruction.
-    fn withdraw_window(&mut self, window: &Window) {
+    fn withdraw_window(&mut self, window: &Window, unmapped: Option<Point<i32, Logical>>) {
+        self.window_store.withdraw_position(window, unmapped);
         self.x11_title_clicks.forget(window);
         self.cancel_startup_fit(window);
         self.window_placements.cancel_secondary_restore(window);
-        self.floating_position_offsets.remove(window);
         let shell_return = self
             .dock_return_on_withdrawal(window)
             .or_else(|| self.shell_popup_return(|shell| shell == window));

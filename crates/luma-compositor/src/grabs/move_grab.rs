@@ -457,7 +457,7 @@ impl PointerGrab<Luma> for MoveSurfaceGrab {
                 let deferred_fits = std::mem::take(self.deferred_output_fits.get_mut());
                 data.loop_handle.insert_idle(move |state| {
                     if save_move {
-                        state.floating_position_offsets.remove(&window);
+                        state.window_store.set_floating_offset(&window, None);
                     }
                     // A Wayland client may have fitted itself to an earlier or
                     // current work area while the compositor deferred its own fit.

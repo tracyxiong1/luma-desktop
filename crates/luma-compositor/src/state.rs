@@ -116,8 +116,6 @@ pub struct Luma {
     pub(crate) startup_fits: HashMap<Window, crate::startup_fit::StartupFit>,
     pub window_layouts: HashMap<Window, crate::window_layout::WindowLayout>,
     pub(crate) resize_outputs: HashMap<Window, Output>,
-    // Preserve the requested work-area offset while output geometry clamps it.
-    pub(crate) floating_position_offsets: HashMap<Window, Point<i32, Logical>>,
     pub tile_preview: Option<crate::tiling::TilePreview>,
     pub(crate) tile_margins: bool,
     pub(crate) tile_by_dragging: bool,
@@ -329,7 +327,6 @@ impl Luma {
             minimized_windows: IndexMap::new(),
             window_layouts: HashMap::new(),
             resize_outputs: HashMap::new(),
-            floating_position_offsets: HashMap::new(),
             tile_preview: None,
             tile_margins: false,
             tile_by_dragging: true,

@@ -211,7 +211,7 @@ impl Luma {
         } else if mapped {
             if commit {
                 if geometry.work_area != self.window_work_area(window) {
-                    self.floating_position_offsets.remove(window);
+                    self.window_store.set_floating_offset(window, None);
                     self.reflow_floating_window(window);
                 }
                 self.save_moved_window_placement(window);

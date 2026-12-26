@@ -378,8 +378,7 @@ impl Luma {
             return;
         };
         if let Some(offset) = target.clamped_offset {
-            self.floating_position_offsets
-                .insert(window.clone(), offset);
+            self.window_store.set_floating_offset(window, Some(offset));
         }
         self.window_layouts
             .get_mut(window)

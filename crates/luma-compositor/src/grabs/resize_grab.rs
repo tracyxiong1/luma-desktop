@@ -232,8 +232,7 @@ impl Luma {
     ) {
         rect.size = preference.size.unwrap_or(rect.size);
         if let Some(offset) = preference.offset {
-            self.floating_position_offsets
-                .insert(window.clone(), offset);
+            self.window_store.set_floating_offset(window, Some(offset));
         }
         self.finish_x11_resize(
             window,
@@ -290,7 +289,7 @@ impl ResizeSurfaceGrab {
         });
         let preference = ResizePreference {
             size,
-            offset: data.floating_position_offsets.remove(&window),
+            offset: data.window_store.take_floating_offset(&window),
         };
         data.window_placements.cancel_secondary_restore(&window);
         let suspended_fit = data.cancel_output_fit(&window);
@@ -928,12 +927,8 @@ pub fn handle_commit(data: &mut Luma, surface: &WlSurface, painted: bool) -> Opt
         } else if let Some(area) = data.window_work_area(&window) {
             // The offset from the output change described the old buffer.
             // Use the geometry from the just-completed drag as the preference.
-            if let Some(offset) = preference.offset {
-                data.floating_position_offsets
-                    .insert(window.clone(), offset);
-            } else {
-                data.floating_position_offsets.remove(&window);
-            }
+            data.window_store
+                .set_floating_offset(&window, preference.offset);
             let preferred_size = preference.size.unwrap_or(size);
             anchored = data.restore_floating_position(
                 &window,

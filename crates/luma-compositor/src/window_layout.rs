@@ -480,9 +480,8 @@ impl Luma {
         source: Point<i32, Logical>,
     ) -> FloatingPosition {
         let offset = self
-            .floating_position_offsets
-            .get(window)
-            .copied()
+            .window_store
+            .floating_offset(window)
             .unwrap_or(rect.loc - source);
         let requested = area.loc + offset;
         rect.loc = requested;
@@ -490,15 +489,6 @@ impl Luma {
         FloatingPosition {
             rect,
             clamped_offset: (rect.loc != requested).then_some(offset),
-        }
-    }
-
-    fn remember_floating_position(&mut self, window: &Window, offset: Option<Point<i32, Logical>>) {
-        if let Some(offset) = offset {
-            self.floating_position_offsets
-                .insert(window.clone(), offset);
-        } else {
-            self.floating_position_offsets.remove(window);
         }
     }
 
@@ -518,7 +508,8 @@ impl Luma {
         // A small buffer can fit the old position before the preferred size
         // arrives. Keep the offset until that larger rectangle also fits.
         if target.clamped_offset.is_some() || !temporarily_fitted {
-            self.remember_floating_position(window, target.clamped_offset);
+            self.window_store
+                .set_floating_offset(window, target.clamped_offset);
         }
         target.rect.loc
     }
@@ -597,14 +588,14 @@ impl Luma {
         location: Point<i32, Logical>,
     ) {
         if self
-            .floating_position_offsets
-            .get(window)
+            .window_store
+            .floating_offset(window)
             .is_some_and(|offset| {
                 self.window_work_area(window)
-                    .is_some_and(|area| area.loc + *offset == location)
+                    .is_some_and(|area| area.loc + offset == location)
             })
         {
-            self.floating_position_offsets.remove(window);
+            self.window_store.set_floating_offset(window, None);
         }
     }
 
@@ -620,7 +611,8 @@ impl Luma {
             self.window_placements.cancel_secondary_restore(window);
             if let Some(target) = target {
                 layout.floating = Some(target.rect);
-                self.remember_floating_position(window, target.clamped_offset);
+                self.window_store
+                    .set_floating_offset(window, target.clamped_offset);
             }
             layout.output = Some(output);
         }
@@ -763,7 +755,7 @@ impl Luma {
         layout.center_on_commit = true;
         layout.save_on_commit = true;
         self.cancel_window_interactions(window);
-        self.remember_floating_position(window, None);
+        self.window_store.set_floating_offset(window, None);
         self.window_layouts.insert(window.clone(), layout);
         self.configure_window_layout(window);
         true
@@ -991,8 +983,7 @@ impl Luma {
         let x11_needs_move = if let Some(surface) = x11 {
             let fitted = self.fit_floating_position(window, new_rect, area, area.loc);
             if let Some(offset) = fitted.clamped_offset {
-                self.floating_position_offsets
-                    .insert(window.clone(), offset);
+                self.window_store.set_floating_offset(window, Some(offset));
             }
             new_rect = fitted.rect;
             surface.geometry().loc != new_rect.loc
@@ -1193,7 +1184,7 @@ impl Luma {
             return;
         }
         if keep_floating {
-            self.floating_position_offsets.remove(window);
+            self.window_store.set_floating_offset(window, None);
             drag.released = true;
             layout.tile = None;
             layout.maximized = (false, false);

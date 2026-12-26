@@ -24,6 +24,9 @@ struct Record<W> {
     // children of each row in a snapshot must not rescan every window.
     children: Vec<W>,
     retained: Option<(Retained, Origin)>,
+    // The requested work-area offset while output geometry clamps the window.
+    // It survives minimization but belongs only to the current mapping.
+    floating_offset: Option<Origin>,
 }
 
 pub(crate) struct WindowStore<W = Window> {
@@ -59,6 +62,7 @@ impl<W: Eq + Hash> WindowStore<W> {
             Record {
                 parent: None,
                 children: Vec::new(),
+                floating_offset: None,
                 retained: unmapped.map(|p| (Retained::Unmapped, p)),
             },
         );
@@ -156,9 +160,26 @@ impl<W: Eq + Hash> WindowStore<W> {
         Some(position)
     }
 
-    pub(crate) fn unmap(&mut self, window: &W, origin: Origin) {
+    pub(crate) fn floating_offset(&self, window: &W) -> Option<Origin> {
+        self.records.get(window)?.floating_offset
+    }
+
+    pub(crate) fn set_floating_offset(&mut self, window: &W, offset: Option<Origin>) {
         if let Some(record) = self.records.get_mut(window) {
-            record.retained = Some((Retained::Unmapped, origin));
+            record.floating_offset = offset;
+        }
+    }
+
+    pub(crate) fn take_floating_offset(&mut self, window: &W) -> Option<Origin> {
+        self.records.get_mut(window)?.floating_offset.take()
+    }
+
+    pub(crate) fn withdraw_position(&mut self, window: &W, unmapped: Option<Origin>) {
+        if let Some(record) = self.records.get_mut(window) {
+            record.floating_offset = None;
+            if let Some(origin) = unmapped {
+                record.retained = Some((Retained::Unmapped, origin));
+            }
         }
     }
 
@@ -228,11 +249,48 @@ mod tests {
         store.register(1, Some(start));
         assert_eq!(store.take_unmapped(&1), Some(start));
         let saved = (180, 120).into();
-        store.unmap(&1, saved);
+        store.withdraw_position(&1, Some(saved));
         // Withdrawal always cancels a possible X11 restore.
         assert_eq!(store.take_restoring(&1), None);
         assert_eq!(store.take_unmapped(&1), Some(saved));
         assert_eq!(store.take_unmapped(&1), None);
+    }
+
+    #[test]
+    fn withdrawal_keeps_only_the_native_origin_even_without_a_new_location() {
+        let mut store = WindowStore::default();
+        let start = (80, 70).into();
+        let offset = Some((-80, 900).into());
+        store.register(1, Some(start));
+        store.set_floating_offset(&1, offset);
+        store.withdraw_position(&1, None);
+        assert_eq!(store.take_unmapped(&1), Some(start));
+        assert_eq!(store.floating_offset(&1), None);
+        store.set_floating_offset(&1, offset);
+        let saved = (25, 40).into();
+        store.withdraw_position(&1, Some(saved));
+        assert_eq!(store.take_unmapped(&1), Some(saved));
+        assert_eq!(store.floating_offset(&1), None);
+    }
+
+    #[test]
+    fn resize_can_take_and_restore_an_offset_until_the_role_is_destroyed() {
+        let mut store = WindowStore::default();
+        store.register(1, None);
+        let offset = Some((480, 200).into());
+        store.set_floating_offset(&1, offset);
+        store.begin_restore(&1, (200, 90).into());
+        assert_eq!(store.take_restoring(&1), Some((200, 90).into()));
+        let saved = store.take_floating_offset(&1);
+        assert_eq!(saved, offset);
+        assert_eq!(store.take_floating_offset(&1), None);
+        store.set_floating_offset(&1, saved);
+        assert_eq!(store.floating_offset(&1), offset);
+        store.remove(&1);
+        store.set_floating_offset(&1, offset);
+        assert_eq!(store.floating_offset(&1), None);
+        store.register(1, None);
+        assert_eq!(store.floating_offset(&1), None);
     }
 
     #[test]
@@ -290,7 +348,7 @@ mod tests {
         assert!(store.set_parent(&3, Some(2)));
         assert!(store.set_parent(&4, Some(2)));
         store.begin_restore(&3, (12, 34).into());
-        store.unmap(&2, (56, 78).into());
+        store.withdraw_position(&2, Some((56, 78).into()));
         let ancestor = store.take_parent(&2);
         let mut children = store.children(&2).copied().collect::<Vec<_>>();
         children.sort_unstable();

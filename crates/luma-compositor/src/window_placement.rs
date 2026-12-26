@@ -985,8 +985,8 @@ impl Luma {
         let [x, y] = placement
             .secondary_offset
             .expect("deferred placement on the secondary");
-        self.floating_position_offsets
-            .insert(window.clone(), (x, y).into());
+        self.window_store
+            .set_floating_offset(window, Some((x, y).into()));
         self.begin_display_transfer(window, layout, destination);
     }
 
@@ -1307,7 +1307,7 @@ impl Luma {
 
     pub(crate) fn save_moved_window_placement(&mut self, window: &Window) {
         self.window_placements.cancel_secondary_restore(window);
-        self.floating_position_offsets.remove(window);
+        self.window_store.set_floating_offset(window, None);
         if let Some(layout) = self
             .window_layouts
             .get_mut(window)
@@ -1433,9 +1433,9 @@ impl Luma {
             return;
         };
         let origin = self
-            .floating_position_offsets
-            .get(window)
-            .and_then(|offset| self.window_work_area(window).map(|area| area.loc + *offset))
+            .window_store
+            .floating_offset(window)
+            .and_then(|offset| self.window_work_area(window).map(|area| area.loc + offset))
             .unwrap_or(rect.loc);
         let secondary_offset = self
             .window_output(window)
