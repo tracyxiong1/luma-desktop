@@ -661,6 +661,45 @@ def exercise_workspace_focus(desk, client, result, record, *, delayed=False, she
         assert {xid: window(xid)['id'] for xid in group} == group_ids
         record('choosing the original desktop during the stall prevents a late restore from stealing focus')
 
+        desk.send('key', 'Super_L+Left')
+        wait(lambda: desk.state()['workspaces']['active'] == '1', 'return to the minimized group desktop')
+        activate(saved)
+        minimize_group()
+        observe()
+        destroyed = {}
+        result['destroyed_restore'] = destroyed
+        # Queue destruction while XWayland is stopped. Core still sees
+        # the original roles and accepts only a deferred restore. XFlush
+        # sends the requests without waiting for the stopped server.
+        client.x.XFlush.argtypes = [C.c_void_p]
+        with pause_xwayland(desk.session['xwayland_pid']):
+            for xid in reversed(group):
+                client.x.XDestroyWindow(client.display, xid)
+            client.x.XFlush(client.display)
+            reply = activate_window_menu(desk.control, desk.run, group_ids[target], desk.send,
+                                         wait_for_focus=False)
+            assert reply['window_action']['action_state'] == 'deferred', reply
+            destroyed['pending'] = wait(pending, 'the original X11 group waits for a fresh buffer', 3)
+
+        def retired():
+            rows = desk.state()['windows']
+            return all(row['id'] not in group_ids.values() and row.get('x11_id') not in group for row in rows)
+
+        wait(retired, 'the destroyed group leaves the snapshot while restoring')
+        destroyed['events'] = observe()
+        # An X11 MapNotify alone does not establish a fresh Wayland buffer.
+        assert not any(kind == 'focus' and xid in group for kind, xid in destroyed['events'])
+        replacement = create('Restored X11 root')
+        row = window(replacement)
+        assert row['id'] not in group_ids.values() and not row['restoring'] and row['parent'] is None
+        destroyed['replacement_id'] = row['id']
+        activate(saved)
+        observe()
+        desk.send('key', 'e')
+        assert wait(observe, 'fresh input after an interrupted X11 restore') == [('key', saved)]
+        assert retired()
+        record('destroying a restoring X11 group retires its pending activation and all original IDs')
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
