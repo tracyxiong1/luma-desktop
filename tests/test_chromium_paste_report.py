@@ -5,10 +5,25 @@ import unittest
 
 SCRIPTS = Path(__file__).resolve().parents[1]/'scripts'
 sys.path.insert(0, str(SCRIPTS))
-report_paste_error = runpy.run_path(str(SCRIPTS/'verify-chromium-paste-menu.py'))['report_paste_error']
+PASTE = runpy.run_path(str(SCRIPTS/'verify-chromium-paste-menu.py'))
+report_paste_error = PASTE['report_paste_error']
 
 
 class PasteReportTests(unittest.TestCase):
+    def test_withdrawal_checks_the_whole_menu_and_the_exact_source(self):
+        check = PASTE['withdrawn_menu_result']
+        other = [dict(source_generation=1)]
+        closed = 'xdg_popup#8.popup_done()\nxdg_popup#8.destroy()'
+        self.assertTrue(check(True, closed, other, 2)['passed'])
+        self.assertFalse(check(False, closed, other, 2)['passed'])
+        for separator in ('#', '@'):
+            result = check(True, f'wl_data_offer{separator}6.receive(\n'+closed, other, 2)
+            self.assertFalse(result['passed'])
+            self.assertEqual(result['requests_since_menu_open'], 1)
+        result = check(True, closed, [*other, dict(source_generation=2, bytes=0)], 2)
+        self.assertFalse(result['passed'])
+        self.assertEqual(result['source_sends'], 1)
+
     def test_all_observed_failures_are_reported_together(self):
         result = dict(require_sensitive_menu_preservation=True, sensitive_menu_live_empty=True,
                       transfer=dict(editor_text_preserved=False),

@@ -31,6 +31,14 @@ REQUEST = re.compile(r'wl_data_offer[@#]\d+\.receive\(')
 KEYBOARD_LEAVE = re.compile(r'wl_keyboard[@#]\d+\.leave\(')
 
 
+def withdrawn_menu_result(preserved, menu_trace, transfers, publication):
+    # The menu can already be gone by the time we measure a possible stale click.
+    requests = len(REQUEST.findall(menu_trace))
+    sends = sum(row['source_generation'] == publication for row in transfers)
+    return dict(passed=preserved and requests == sends == 0, editor_text_preserved=preserved,
+                requests_since_menu_open=requests, source_sends=sends)
+
+
 def report_paste_error(result, error):
     """Report observed failures even when the first assertion or a later probe aborts."""
     result['error'] = str(error)
@@ -272,12 +280,14 @@ def exercise(desk, source, result, exposed_control, late_copy, retirement_contro
             time.sleep(.35)
             close_menu(menu)
         restored, length = observe_preserved_selection()
+        transfers = source.command('sync')['send']['transfers']
         boundaries['withdrawn_before_action'] = dict(
-            passed=restored, editor_text_length=length, menu_dismissed_by_withdrawal=dismissed,
+            **withdrawn_menu_result(restored, events(menu[0]), transfers, publication),
+            editor_text_length=length, menu_dismissed_by_withdrawal=dismissed,
             popup_done=dismissed_by_compositor,
             requests=len(REQUEST.findall(events(command_offset))), paste_events=document_paste_events(command_offset))
-        if restored:
-            record('the open native menu preserves the editor after the source is withdrawn before Paste')
+        if boundaries['withdrawn_before_action']['passed']:
+            record('withdrawing the source before Paste preserves the editor without a read or source send')
 
         empty = run / 'empty-after-focus-change.txt'
         empty.touch()
@@ -525,7 +535,7 @@ def exercise(desk, source, result, exposed_control, late_copy, retirement_contro
             assert source_exit_preserved, 'the native Paste command changed selected text after the source exited'
             if sensitive_menu_boundaries:
                 failures = [name for name, case in result['menu_boundaries'].items() if not case['passed']]
-                assert not failures, f'the native Paste command changed selected text at {", ".join(failures)}'
+                assert not failures, f'the native Paste command failed boundary checks at {", ".join(failures)}'
 
     chrome = wait(lambda: window('Luma Chromium'), 'original Chromium editor maps')
     probe = wait(lambda: window('Luma Selection Probe'), 'Wayland source maps')
