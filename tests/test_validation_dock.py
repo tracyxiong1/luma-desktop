@@ -109,6 +109,44 @@ class DockWindowMenuTests(unittest.TestCase):
         self.assertEqual((target['x'], target['y']), (240, 520))
         self.assertTrue(all(command[0] == 'mousemove' for command in moves))
 
+    def test_hover_timeout_preserves_the_last_gate_without_clicking_or_retrying(self):
+        dock = dict(id=8, shell_panel='dock', mapped=True, visible=True, buffer=dict(width=640))
+        popup = dict(x=100, y=200, width=300, height=260)
+
+        class Control:
+            def state(self):
+                return dict(state=dict(windows=[dock, dict(id=5)], outputs=[dict(scale=1)]))
+
+            def request(self, command):
+                return dict(shell_popup_geometry=popup, pointer_window=8, pointer_buttons_pressed=0)
+
+        def timeout(check, description):
+            self.assertIsNone(check())
+            self.assertIsNone(check())
+            raise AssertionError('Timed out: ' + description)
+
+        for stage in ('menu', 'button', 'geometry', 'hover'):
+            with self.subTest(stage=stage), tempfile.TemporaryDirectory() as directory:
+                run = Path(directory)
+                button = dict(window='5', name='private title', operation='application_overview',
+                              focused=True, in_view=stage != 'button', hovered=False,
+                              geometry=dict(enabled=True, width=30),
+                              popup_geometry=dict(x=295 if stage == 'geometry' else 5, y=10, width=30, height=20))
+                menu = dict(opening='private identity', native_focused=stage != 'menu', state_controls=[button])
+                moves = []
+                with patch('validation_dock.wait', side_effect=timeout) as checked:
+                    with self.assertRaisesRegex(AssertionError, 'the original state button receives pointer hover'):
+                        hover_window_control(Control(), lambda: menu, menu['opening'], 5,
+                                             lambda *args: moves.append(args), button['operation'], run=run)
+                    checked.assert_called_once()
+                evidence = (run/'dock-hover-failure.json').read_text()
+                self.assertNotIn('private', evidence)
+                details = json.loads(evidence)
+                self.assertEqual(details['stage'], stage)
+                self.assertTrue(details['same_opening'] and details['target_present'])
+                self.assertEqual(details['aim_count'], int(stage == 'hover'))
+                self.assertEqual(moves, [('mousemove', 119, 220), ('mousemove', 120, 220)] if stage == 'hover' else [])
+
 
 if __name__ == '__main__':
     unittest.main()

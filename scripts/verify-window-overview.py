@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import signal
+import subprocess
 import time
 
 from application_model import install_fixture_entry
@@ -373,8 +374,29 @@ def exercise(desk, backend, record):
     activate_window_menu(desk.control, run, second, desk.send, operation='minimize')
     wait(lambda: window(second)['minimized'], 'the same second window is minimized before the pointer case')
     activate_window_menu(desk.control, run, first, desk.send)
-    reply = activate_window_menu(desk.control, run, second, desk.send,
-                                 operation='application_overview', pointer=True)
+    try:
+        reply = activate_window_menu(desk.control, run, second, desk.send,
+                                     operation='application_overview', pointer=True)
+    except AssertionError as error:
+        if not desk.remote:
+            try:
+                def position(*args):
+                    data = subprocess.check_output(['xdotool', *args], env=desk.env, text=True, timeout=2)
+                    fields = dict(line.split('=', 1) for line in data.splitlines() if '=' in line)
+                    return int(fields['X']), int(fields['Y'])
+
+                pointer = position('getmouselocation', '--shell')
+                origin = position('getwindowgeometry', '--shell', str(desk.session['host_window']))
+                local = pointer[0] - origin[0], pointer[1] - origin[1]
+                error.add_note(f'X11 pointer {pointer}, host origin {origin}, local pointer {local}')
+            except Exception as probe_error:
+                error.add_note(f'Unable to read X11 pointer: {type(probe_error).__name__}')
+        try:
+            capture(desk.session['display'], desk.session['xauthority'], run/'dock-overview-failure.png',
+                    desk.session['host_window'])
+        except Exception as probe_error:
+            error.add_note(f'Unable to capture Dock: {type(probe_error).__name__}')
+        raise
     assert reply['window_action']['action_state'] == 'applied'
     model = wait(overview, 'a real Dock menu click opens the minimized window’s application overview')
     assert model['scope'] == 'application' and {row['window'] for row in model['slots']} == {first, second}
