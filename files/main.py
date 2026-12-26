@@ -346,6 +346,14 @@ class Browser(QAbstractListModel):
             self.renderScaleChanged.emit()
         return super().eventFilter(watched, event)
 
+    @Slot(QObject)
+    def releaseFileDragGrab(self, item):
+        from PySide6.QtQuick import QQuickItem
+        if (isinstance(item, QQuickItem) and shiboken6.isValid(item)
+                and self.window is not None and item.window() == self.window
+                and self.window.mouseGrabberItem() == item):
+            item.ungrabMouse()
+
     @property
     def current(self):
         return self._tabs[self._active]

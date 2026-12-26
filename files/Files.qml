@@ -5401,13 +5401,21 @@ ApplicationWindow {
                     Drag.source: fileDragSource
                     Drag.dragType: Drag.Automatic
                     Drag.supportedActions: Qt.CopyAction
+                    property Item dragPointer: null
                     Drag.onDragFinished: {
+                        const pointer = dragPointer
+                        dragPointer = null
                         Drag.active = false
                         fileTasks.endFileDrag()
+                        // A delayed platform drag can finish without delivering
+                        // a mouse release to the original row.
+                        if (pointer && pointer.pressed && pointer.dragAttempted)
+                            browser.releaseFileDragGrab(pointer)
                     }
-                    function startFileDrag(moving) {
+                    function startFileDrag(moving, pointer) {
                         const payload = fileTasks.beginFileDrag(fileDragSource, moving)
                         if (!payload["text/uri-list"]) return
+                        dragPointer = pointer
                         Drag.mimeData = payload
                         Drag.active = true
                     }
@@ -5665,6 +5673,7 @@ ApplicationWindow {
                             property bool doubleActivation: false
                             property bool preserveSelection: false
                             property bool dragAttempted: false
+                            onPressedChanged: if (listing.dragPointer === rowPointer) listing.dragPointer = null
                             property string sourceKey: ""
                             property bool awaitingRefresh: false
                             property bool pendingMove: false
@@ -5676,7 +5685,7 @@ ApplicationWindow {
                                 awaitingRefresh = false
                                 if (pressed && root.active && sourceKey && sourceKey === browser.dragSourceKey(index)
                                         && (!pendingMove || fileTasks.moveModifierHeld()))
-                                    listing.startFileDrag(pendingMove)
+                                    listing.startFileDrag(pendingMove, rowPointer)
                             }
                             property point pressPoint
                             property int pressGeneration
@@ -5720,7 +5729,7 @@ ApplicationWindow {
                                     return
                                 }
                                 if (!row.entrySelected) browser.pick(index, Qt.NoModifier)
-                                listing.startFileDrag(moving)
+                                listing.startFileDrag(moving, rowPointer)
                             }
                             onClicked: mouse => { listing.forceActiveFocus(); }
                             onDoubleClicked: mouse => { doubleActivation = true; mouse.accepted = false; }
