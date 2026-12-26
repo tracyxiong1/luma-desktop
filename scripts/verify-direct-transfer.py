@@ -15,6 +15,7 @@ from playwright.sync_api import expect, sync_playwright
 
 from browser_fixture import BrowserFixture
 from control_client import ControlClient
+from measurement_window import browser_window_pid
 from remote_measurement import ViewerMeasurement, check_capture, link_mode
 from selection_fixture import SelectionFixture, build_client
 from validation import wait
@@ -163,7 +164,12 @@ def exercise(driver, args, root, report):
                                     firefox_executable=firefox)) as browser, \
                 closing(ViewerMeasurement(browser.page)) as viewer:
             assert browser.browser.browser_type.name == report['browser']
-            binary = firefox or Path('/proc', str(browser.children[-1].pid), 'exe')
+            pid = browser_window_pid(browser)
+            binary = Path('/proc', str(pid), 'exe')
+            if firefox:
+                assert binary.resolve(strict=True) in (firefox, firefox.with_name('firefox-bin'))
+            else:
+                assert pid == browser.children[-1].pid
             report.update(version=browser.browser.version, browser_sha256=digest(binary))
             desk = CLIPBOARD['Viewer'](browser.page, run, session, control)
             desk.page.goto(link)

@@ -22,6 +22,7 @@ from playwright.sync_api import Error as PlaywrightError, sync_playwright
 
 from browser_fixture import BrowserFixture
 from control_client import ControlClient
+from measurement_window import browser_window_pid
 from remote_measurement import ViewerMeasurement, check_capture, launch_flags, link_mode
 from stock_ime_runtime import default_runtime as default_ime_runtime
 from validation import path_identity, verification_root, wait
@@ -207,14 +208,19 @@ def main():
             if firefox:
                 result['firefox_viewport_sha256'] = hashlib.sha256(Path(remote['__file__']).read_bytes()).hexdigest()
                 executable = args.firefox_executable
+                if args.direct_desktop:
+                    pid = browser_window_pid(browser)
+                    running = Path('/proc', str(pid), 'exe')
+                    assert running.resolve(strict=True) in (executable, executable.with_name('firefox-bin'))
+                    executable = running
                 cdp = None
                 viewport = remote['FirefoxViewport'](browser)
                 viewport(1440, 1040, 1)
                 native = remote['Viewer'](run, session, control, page, native_browser_zoom=True)
             else:
-                executable = Path('/proc', str(browser.children[-1].pid), 'exe').resolve(strict=True)
+                executable = Path('/proc', str(browser.children[-1].pid), 'exe')
                 if args.chromium_executable:
-                    assert executable == args.chromium_executable.resolve(strict=True)
+                    assert executable.resolve(strict=True) == args.chromium_executable.resolve(strict=True)
                 cdp = page.context.new_cdp_session(page)
                 native = None
 

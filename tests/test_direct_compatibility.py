@@ -62,6 +62,26 @@ class CompatibilityTests(unittest.TestCase):
                 dst[field] = False
                 check(raw)
 
+    def test_ime_checks_every_reconnected_viewer_and_lease(self):
+        raw = dict(self.raw, mode='hd', reconnect_preedit=True, browser_engine='firefox', browser='157',
+                   browser_executable_sha256='browser', viewer=self.viewer, cycles=[])
+        for index in range(32):
+            dpr = 1 if index % 2 else 2
+            step = dict(method='reload' if index % 4 in (1, 2) else 'disconnect', lease_generation=index+2,
+                        viewer=dict(self.viewer, dpr=dpr))
+            raw['cycles'].append(dict(cycle=index, dpr=dpr, passed=True, preedit_reconnect=step))
+
+        def observe():
+            return suite['observation']('firefox-ime', raw, self.bundle, 'driver', 'browser')
+
+        self.assertEqual(observe()['viewer_records'], 33)
+        last = raw['cycles'][-1]['preedit_reconnect']
+        for obj, change in [(last, dict(lease_generation=32)), (last, dict(method='reload')),
+                            (last['viewer'], dict(dpr=2)), (last['viewer'], dict(bandwidth_mode='manual'))]:
+            with self.subTest(change=change), patch.dict(obj, change):
+                with self.assertRaises((AssertionError, ValueError)):
+                    observe()
+
     def test_recovery_and_blur_must_match_the_running_browser(self):
         initial = dict(core_sha256='core', host_backend='headless', capture=self.raw['capture'],
                        viewer=self.viewer)

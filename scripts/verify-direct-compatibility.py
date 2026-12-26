@@ -85,9 +85,18 @@ def observation(key, raw, bundle, driver_sha, browser_sha):
         viewers = [step['viewer'] for step in case['checks'].values() if 'viewer' in step]
     elif task == 'ime':
         assert raw['mode'] == 'hd' and raw['reconnect_preedit'] is True
-        assert len(raw['cycles']) == 32 and all(c['passed'] is True and c['preedit_reconnect'] for c in raw['cycles'])
+        assert len(raw['cycles']) == 32
         kind, version, binary = raw['browser_engine'], raw['browser'], raw['browser_executable_sha256']
         viewers = [raw['viewer']]
+        generation = 0
+        for index, cycle in enumerate(raw['cycles']):
+            assert cycle['passed'] is True and cycle['cycle'] == index
+            step = cycle['preedit_reconnect']
+            assert step['method'] == ('reload' if index % 4 in (1, 2) else 'disconnect')
+            assert type(step['lease_generation']) is int and step['lease_generation'] > generation
+            generation = step['lease_generation']
+            assert step['viewer']['dpr'] == cycle['dpr'] == (1 if index % 2 else 2)
+            viewers.append(step['viewer'])
     elif task in ('audio', 'microphone'):
         data = raw['direct_desktop']
         info = data['browser']
