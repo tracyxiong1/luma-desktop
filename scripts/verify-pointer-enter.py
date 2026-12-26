@@ -1,24 +1,25 @@
 #!/usr/bin/env python3
 """Exercise an actual Wayland re-entry and a move to the previous coordinates."""
 import argparse
+from contextlib import ExitStack
 import json
 import os
 from pathlib import Path
 import re
-import signal
+import runpy
 import subprocess
 import time
 import traceback
 
 from capture import capture
 from control_client import ControlClient
-from qt_runtime import digest, runtime_libraries
-from validation import wait
+from qt_runtime import PLUGIN_PATH, digest, runtime_libraries
+from validation import DesktopTarget, owned_process, source_digests, verification_root, wait
 from validation_dock import activate_window_menu
 from validation_remote import RemoteInput
 
 ROOT = Path(__file__).resolve().parents[1]
-WIRE_MOTION = re.compile(r'wl_pointer@\d+\.motion\(\d+, ([\d.]+), ([\d.]+)\)')
+WIRE_MOTION = re.compile(r'wl_pointer[@#]\d+\.motion\(\d+, ([\d.]+), ([\d.]+)\)')
 
 
 def near(actual, expected):
@@ -29,57 +30,91 @@ def read(path):
     return json.loads(path.read_text()) if path.is_file() else {}
 
 
-def assert_mapped(pid, expected):
+def probe_runtime(qt, libraries, mode):
+    """Only the ordinary test client may switch to the wheel. Keep Shell on Luma."""
+    assert qt['mode'] == 'luma' and mode in ('luma', 'upstream')
+    prefix = Path(qt['receipt_library']).parent.parent
+    manifest = prefix/'build.json'
+    assert digest(manifest) == qt['build_manifest_sha256']
+    inputs = read(manifest)['inputs']
+    project = {'libQt6Gui.so': (qt['gui_library'], qt['gui_library_sha256']),
+               'libQt6WaylandClient.so': (qt['receipt_library'], qt['library_sha256']),
+               'libxdg-shell.so': (qt['xdg_shell_plugin'], qt['xdg_shell_plugin_sha256'])}
+    for path, expected in project.values():
+        assert digest(path) == expected, path
+    paths, hashes = {}, {}
+    for stem, relative in (('libQt6Gui.so', 'lib/libQt6Gui.so.6'),
+                           ('libQt6WaylandClient.so', 'lib/libQt6WaylandClient.so.6'),
+                           ('libxdg-shell.so', PLUGIN_PATH), ('libqwayland.so', 'plugins/platforms/libqwayland.so'),
+                           ('libQt6Quick.so', 'lib/libQt6Quick.so.6')):
+        if mode == 'luma' and stem in project:
+            paths[stem], hashes[stem] = project[stem]
+        else:
+            paths[stem] = str((libraries.parent/relative).resolve(strict=True))
+            hashes[stem] = inputs['wheel/' + relative]
+            assert digest(paths[stem]) == hashes[stem], stem
+    env = {'LD_LIBRARY_PATH': str(libraries)}
+    if mode == 'luma':
+        env.update(LD_LIBRARY_PATH=os.pathsep.join((str(prefix/'lib'), str(libraries))),
+                   LUMA_QT_GUI_LIBRARY=qt['gui_library'], LUMA_QT_GUI_LIBRARY_SHA256=qt['gui_library_sha256'],
+                   LUMA_QT_XDG_SHELL_PLUGIN=qt['xdg_shell_plugin'],
+                   LUMA_QT_XDG_SHELL_PLUGIN_SHA256=qt['xdg_shell_plugin_sha256'])
+    return env, paths, hashes
+
+
+def assert_mapped(maps, expected):
     mappings = set()
-    for line in Path('/proc', str(pid), 'maps').read_text().splitlines():
+    for line in maps.splitlines():
         parts = line.split(None, 5)
         if len(parts) == 6 and parts[5].startswith('/'):
-            mappings.add(parts[5])
+            path = re.sub(r'\\([0-7]{3})', lambda match: chr(int(match[1], 8)), parts[5])
+            mappings.add((path, tuple(int(item, 16) for item in parts[3].split(':')), int(parts[4])))
     for name, path in expected.items():
-        matching = {p for p in mappings if Path(p).name.startswith(name)}
-        assert matching == {path}, (name, matching)
+        matching = {item for item in mappings if Path(item[0]).name.startswith(name)}
+        info = Path(path).stat()
+        assert matching == {(path, (os.major(info.st_dev), os.minor(info.st_dev)), info.st_ino)}, (name, matching)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--session', type=Path, help='Use a live private Luma session instead of starting one')
+    target_group = parser.add_mutually_exclusive_group()
+    target_group.add_argument('--session', type=Path, help='Use a live private Luma session instead of starting one')
+    target_group.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
+    parser.add_argument('--probe-qt', choices=('luma', 'upstream'), default='luma',
+                        help='select Gui, WaylandClient and xdg-shell for the unprivileged pointer probe alone')
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--output', type=Path)
     args = parser.parse_args()
-    run = (args.output or ROOT / '.local/verification' /
+    run = (args.output or verification_root(ROOT) /
            f"pointer-enter-{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}").resolve()
     run.mkdir(parents=True, mode=0o700)
-    sources = [Path(__file__).resolve(), ROOT / 'tests/clients/pointer_enter.py',
-               ROOT / 'tests/clients/pointer_enter.qml', ROOT / 'tests/clients/qt_bootstrap.py',
-               ROOT / 'scripts/validation_dock.py']
+    target = DesktopTarget(runpy.run_path(str(ROOT/'scripts/verify-session-profile.py')), args.installed_bundle)
+    home = run/'home'
+    home.mkdir(mode=0o700)
     result = dict(scope='stock Qt Quick, actual native Wayland and QWindow events', checks=[], commands=[],
-                  source_sha256={str(p.relative_to(ROOT)): digest(p) for p in sources})
-    launch = session = fixture = remote = control = None
+                  probe_qt=args.probe_qt, remote_input=args.remote_input,
+                  source_sha256=source_digests(ROOT, target.root,
+                      drivers=['scripts/verify-pointer-enter.py', 'scripts/validation_dock.py', 'scripts/validation.py',
+                               'scripts/validation_remote.py', 'scripts/verify-session-profile.py'],
+                      runtime=['tests/clients/pointer_enter.py', 'tests/clients/pointer_enter.qml',
+                               'tests/clients/qt_bootstrap.py', 'scripts/qt_runtime.py']))
+    desktop = ExitStack()
+    launch = remote = None
     held = False
     try:
         if args.session:
             manifest = args.session.resolve()
+            session = wait(lambda: read(manifest), 'actual private desktop', 40)
         else:
-            desktop = run / 'desktop'
-            manifest = desktop / 'session.json'
-            flags = ['--with-remote'] if args.remote_input else []
-            launch = subprocess.Popen([str(ROOT / 'scripts/run-session.sh'), '--with-demo', *flags,
-                                       '--output-dir', str(desktop)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-
-        def session_ready():
-            if launch and launch.poll() is not None:
-                raise RuntimeError(launch.communicate()[0].decode())
-            return read(manifest)
-
-        session = wait(session_ready, 'actual private desktop', 40)
+            manifest = run/'desktop/session.json'
+            launch, session = desktop.enter_context(target.launch(manifest.parent, home, None, remote=args.remote_input))
         ticks = Path(f"/proc/{session['session_pid']}/stat").read_text().rsplit(')', 1)[1].split()[19]
         assert ticks == session['session_start_ticks']
         assert bool(session['remote']) == args.remote_input
         qt = session['qt_build']
-        paths = {stem: qt[key] for stem, key in (('libQt6Gui.so', 'gui_library'),
-                 ('libQt6WaylandClient.so', 'receipt_library'), ('libxdg-shell.so', 'xdg_shell_plugin'))}
-        for path, key in zip(paths.values(), ('gui_library_sha256', 'library_sha256', 'xdg_shell_plugin_sha256'), strict=True):
-            assert digest(path) == qt[key]
+        assert session.get('shell_qt_build', qt)['build_manifest_sha256'] == qt['build_manifest_sha256']
+        libraries = target.libraries if target.manifest else runtime_libraries()
+        env, paths, result['probe_sha256'] = probe_runtime(qt, libraries, args.probe_qt)
         result['qt_build'] = qt
         result['core'] = session['compositor_build']
         result['running_core_sha256'] = digest(Path(f"/proc/{session['compositor_pid']}/exe"))
@@ -87,22 +122,22 @@ def main():
 
         engine_log = run / 'wire.log'
         observation = run / 'events.json'
-        env = dict(os.environ, WAYLAND_DEBUG='client', QT_QPA_PLATFORM='wayland',
+        env.update(HOME=str(home), PATH=os.defpath, LANG='C.UTF-8', WAYLAND_DEBUG='client', QT_QPA_PLATFORM='wayland',
                    QT_WAYLAND_DISABLE_WINDOWDECORATION='1', XDG_RUNTIME_DIR=session['runtime'],
-                   WAYLAND_DISPLAY=session['wayland_display'], DBUS_SESSION_BUS_ADDRESS=session['dbus_address'],
-                   LD_LIBRARY_PATH=os.pathsep.join((str(Path(qt['receipt_library']).parent), str(runtime_libraries()))),
-                   LUMA_QT_GUI_LIBRARY=qt['gui_library'], LUMA_QT_GUI_LIBRARY_SHA256=qt['gui_library_sha256'],
-                   LUMA_QT_XDG_SHELL_PLUGIN=qt['xdg_shell_plugin'],
-                   LUMA_QT_XDG_SHELL_PLUGIN_SHA256=qt['xdg_shell_plugin_sha256'])
-        for key in ('WAYLAND_SOCKET', 'DISPLAY', 'LUMA_SHELL_INPUT_RECEIPTS', 'LUMA_CONTROL_TOKEN'):
-            env.pop(key, None)
+                   WAYLAND_DISPLAY=session['wayland_display'], DBUS_SESSION_BUS_ADDRESS=session['dbus_address'])
         with engine_log.open('wb') as log:
-            fixture = subprocess.Popen([str(ROOT / '.local/venv/bin/python'), str(sources[1]), str(observation)],
-                                       env=env, stdout=log, stderr=log)
+            command = [str(target.root/'.local/venv/bin/python'), '-B',
+                       str(target.root/'tests/clients/pointer_enter.py'), str(observation)]
+            fixture = desktop.enter_context(owned_process(command, env=env, stdout=log, stderr=log, stop_timeout=8))
 
-        control = ControlClient(session['runtime'])
+        control = desktop.enter_context(ControlClient(session['runtime']))
         if args.remote_input:
             remote = RemoteInput(session, manifest.parent, control)
+
+            @desktop.callback
+            def release_remote():
+                if remote.socket:
+                    result['remote_terminal'] = remote.close(control)
 
         def ev(*arguments):
             nonlocal held
@@ -117,6 +152,11 @@ def main():
             if arguments == ('mouseup', 1):
                 held = False
 
+        @desktop.callback
+        def release_button():
+            if held:
+                ev('mouseup', 1)
+
         if not remote:
             ev('windowfocus', '--sync', session['host_window'])
 
@@ -128,7 +168,7 @@ def main():
 
         w = wait(window, 'mapped stock Qt Quick probe')
         result['window'] = w
-        assert_mapped(fixture.pid, paths)
+        assert_mapped(Path('/proc', str(fixture.pid), 'maps').read_text(), paths)
         result['actual_mappings'] = paths
         result['activation'] = activate_window_menu(control, manifest.parent, w['id'], ev)
         output = control.state()['state']['outputs'][0]
@@ -227,27 +267,16 @@ def main():
         print(result['error'], flush=True)
     finally:
         try:
-            if held:
-                ev('mouseup', 1)
-        finally:
-            try:
-                if fixture:
-                    if fixture.poll() is None:
-                        fixture.terminate()
-                    fixture.wait(timeout=8)
-                if remote and remote.socket:
-                    result['remote_terminal'] = remote.close(control)
-            except Exception:
-                result.update(passed=False, input_cleanup_error=traceback.format_exc())
-            finally:
-                if control:
-                    control.close()
-                if launch:
-                    if launch.poll() is None:
-                        os.kill(session['session_pid'] if session else launch.pid, signal.SIGTERM)
-                    (run / 'launcher.log').write_bytes(launch.communicate(timeout=20)[0])
-                    result['cleanup'] = bool(session and launch.returncode == 0 and not Path(session['runtime']).exists())
-                    result['passed'] = result.get('passed', False) and result['cleanup']
+            desktop.close()
+            if launch:
+                result['cleanup'] = launch.returncode == 0 and not Path(session['runtime']).exists()
+                result['passed'] = result.get('passed', False) and result['cleanup']
+        except Exception:
+            result.update(passed=False, cleanup_error=traceback.format_exc())
+        try:
+            target.check_seal(result)
+        except Exception:
+            result.update(passed=False, seal_error=traceback.format_exc())
         (run / 'result.json').write_text(json.dumps(result, indent=2) + '\n')
         print(run, flush=True)
     return 0 if result['passed'] else 1
