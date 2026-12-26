@@ -6,7 +6,6 @@ from contextlib import ExitStack, contextmanager
 import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
-import os
 from pathlib import Path
 import re
 import runpy
@@ -24,7 +23,7 @@ from control_client import ControlClient
 from mime_preferences import parse as parse_preferences
 from releasectl import Releases
 from session_profile import SessionProfile
-from validation import path_identity, wait
+from validation import config_monitor, path_identity, wait
 from validation_dock import activate_window
 from validation_remote import RemoteInput
 
@@ -342,26 +341,6 @@ async def exercise(desk, servers, report, record, default, app_id, profile):
         return original_browser, firefox
     finally:
         bus.disconnect()
-
-
-def config_monitor(pid, directory):
-    """Observe the original frontend's kernel watches without allocating another instance."""
-    info = Path('/proc', str(pid), 'fdinfo')
-    try:
-        directory_stat = directory.stat()
-        # fdinfo uses the kernel's 12-bit major and 20-bit minor device encoding.
-        device = os.major(directory_stat.st_dev) << 20 | os.minor(directory_stat.st_dev)
-        identity = f'ino:{directory_stat.st_ino:x} sdev:{device:x} '
-        watches = []
-        for descriptor in info.iterdir():
-            try:
-                records = descriptor.read_text().splitlines()
-            except FileNotFoundError:
-                continue  # A descriptor was closed during enumeration.
-            watches.extend(line for line in records if line.startswith('inotify wd:'))
-    except OSError as error:
-        return dict(pid=pid, error=error.strerror)
-    return dict(pid=pid, watches=len(watches), config_directory_watched=any(identity in row for row in watches))
 
 
 def main():

@@ -18,7 +18,7 @@ from control_client import ControlClient
 from document_portal_validation import SandboxValidation, enter_namespace, reap_adopted
 from releasectl import Releases
 from session_profile import SessionProfile
-from validation import path_identity, paused_process, verification_root, wait
+from validation import path_identity, paused_process, upstream_qt_mappings, verification_root, wait
 from validation_remote import RemoteInput
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -59,7 +59,7 @@ def profile_with_handlers(profile, output, *, product=ROOT):
         f'[Default Applications]\n{MIME_SINGLE}={APP_A}.desktop;\n')
 
 
-async def exercise(desk, source, output, sandbox, result, record, *, application_choice=False):
+async def exercise(desk, source, output, sandbox, result, record, *, application_choice=False, qt_libraries=None):
     Message, Kind, Variant = (PORTAL[name] for name in ('Message', 'MessageType', 'Variant'))
     bus = await PORTAL['MessageBus'](bus_address=desk.session['dbus_address'], negotiate_unix_fd=True).connect()
     caller = PORTAL['PortalClient'](bus)
@@ -139,6 +139,8 @@ async def exercise(desk, source, output, sandbox, result, record, *, application
         try:
             pid = wait(lambda: next((row['pid'] for row in HELPERS['read'](desk.run/'portal-state.json').get('requests', [])
                                      if row['handle'] == handle and row['pid']), None), 'original chooser process')
+            if qt_libraries is not None:
+                result.setdefault('chooser_qt', {})[pid] = upstream_qt_mappings(pid, qt_libraries)
             access.request('retarget', pid=pid)
             access.node('File location')
             if sandbox:
@@ -349,6 +351,7 @@ def main():
     parser.add_argument('--flatpak-fixture', type=Path, metavar='DIR',
                         help='run the sandbox cases through the prepared original Flatpak installation')
     parser.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--expect-stock-qt', action='store_true', help='verify the mapped chooser Qt libraries')
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     runtime = parser.add_mutually_exclusive_group()
     runtime.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
@@ -418,6 +421,9 @@ def main():
         portal_version = (bundle.get('portal', {}).get('version') if bundle
                           else args.upstream_portal_version or default_version())
         profile_with_handlers(profile, output, product=product)
+        qt_libraries = None
+        if args.expect_stock_qt:
+            qt_libraries, = product.glob('.local/venv/lib/python*/site-packages/PySide6/Qt/lib')
         result.update(recipient_fixture_sha256=sha(PROBE), application_choice_only=args.application_choice,
                       application_chooser_sha256=sha(product/'scripts/portal_open_uri.py'),
                       upstream_portal=bool(portal_version))
@@ -446,7 +452,9 @@ def main():
                             wait(lambda: any(output['width'] == 640 and output['height'] == 480 and output['scale'] == 1.5
                                              for output in desk.state()['outputs']), 'actual 1.5x RFB output')
                         asyncio.run(exercise(desk, home, output, sandbox, result, record,
-                                             application_choice=args.application_choice))
+                                             application_choice=args.application_choice, qt_libraries=qt_libraries))
+                        if args.expect_stock_qt:
+                            assert result.get('chooser_qt'), 'missing chooser runtime evidence'
                     finally:
                         if sandbox:
                             sandbox.close()

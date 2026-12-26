@@ -21,7 +21,7 @@ from control_client import ControlClient
 from document_portal_validation import SandboxValidation, enter_namespace, reap_adopted
 from releasectl import Releases
 from session_profile import SessionProfile
-from validation import path_identity, wait
+from validation import config_monitor, path_identity, upstream_qt_mappings, verification_root, wait
 from validation_dock import activate_window_menu
 from validation_remote import RemoteInput
 
@@ -301,7 +301,8 @@ def clear_link_defaults(settings, base, opened, record):
 
 
 async def exercise(desk, base, record, sandbox, web_default, compact_geometry=None, *,
-                   scheme_lookup=False, upstream_evidence=None, live_choices=False, dispatch_policy=False, product=ROOT):
+                   scheme_lookup=False, upstream_evidence=None, live_choices=False, dispatch_policy=False, product=ROOT,
+                   chooser_mappings=None):
     frontend, object_path, backend = (PORTAL[key] for key in ('FRONTEND', 'OBJECT', 'BACKEND'))
     bus = await PORTAL['MessageBus'](bus_address=desk.session['dbus_address'], negotiate_unix_fd=True).connect()
     caller = PORTAL['PortalClient'](bus)
@@ -352,8 +353,14 @@ async def exercise(desk, base, record, sandbox, web_default, compact_geometry=No
                                 for app in desk.state()['applications']), 'worker-owned application window')
 
     def chooser_pid(handle):
-        return wait(lambda: next((row['pid'] for row in HELPERS['read'](desk.run/'portal-state.json').get('requests', [])
-                                 if row['handle'] == handle and row['pid']), None), 'original chooser process')
+        pid = wait(lambda: next((row['pid'] for row in HELPERS['read'](desk.run/'portal-state.json').get('requests', [])
+                                if row['handle'] == handle and row['pid']), None), 'original chooser process')
+        if chooser_mappings is not None:
+            # The backend created the Wayland socketpair. Check its recorded
+            # child PID for this request, also used by the AT-SPI probe.
+            libraries, = product.glob('.local/venv/lib/python*/site-packages/PySide6/Qt/lib')
+            chooser_mappings[pid] = upstream_qt_mappings(pid, libraries)
+        return pid
 
     def accessibility():
         client = runpy.run_path(str(ROOT/'scripts/verify-shell-accessibility.py'))['Accessibility']
@@ -437,6 +444,10 @@ async def exercise(desk, base, record, sandbox, web_default, compact_geometry=No
         profile = base/'profile'
         applications = profile/'data/applications'
 
+        def monitors():
+            frontend_pid = desk.session['portal_frontend_pid']
+            return {name: config_monitor(frontend_pid, profile/name) for name in ('config', 'data/applications')}
+
         def associate(mime, *members):
             for path, section in ((applications/'mimeinfo.cache', 'MIME Cache'),
                                   (profile/'config/mimeapps.list', 'Added Associations')):
@@ -458,10 +469,14 @@ async def exercise(desk, base, record, sandbox, web_default, compact_geometry=No
             access.press('URI Handler B', 'list item')
             access.node('URI Handler B', 'list item', selected=True)
             assert not access.find('URI Handler C', 'list item') and not opened()
+            upstream_evidence['monitors_before_add'] = monitors()
             with held_open(access, window):
                 associate(HTTPS, APP_A, APP_B, APP_C)
                 install_handler(profile, base, APP_C, (HTTPS,), product)
-                access.node('URI Handler C', 'list item')
+                try:
+                    access.node('URI Handler C', 'list item')
+                finally:
+                    upstream_evidence['monitors_after_add'] = monitors()
                 access.node('URI Handler B', 'list item', selected=True)
             await asyncio.sleep(.35)
             assert desk.window(CHOOSER)['id'] == window['id'] and chooser_pid(handle) == pid and not opened()
@@ -853,6 +868,7 @@ async def exercise(desk, base, record, sandbox, web_default, compact_geometry=No
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--expect-stock-qt', action='store_true', help='verify the mapped chooser Qt libraries')
     parser.add_argument('--sandbox', action='store_true')
     parser.add_argument('--flatpak-fixture', type=Path, metavar='DIR',
                         help='exercise the real Flatpak clients and document service')
@@ -893,7 +909,7 @@ def main():
         parser.error('--dispatch-policy requires Portal 1.22.1 and the native application fixture')
     if args.sandbox:
         enter_namespace(Path(__file__).resolve())
-    base = Path(tempfile.mkdtemp(prefix='open-uri-portal-', dir=ROOT/'.local/verification'))
+    base = Path(tempfile.mkdtemp(prefix='open-uri-portal-', dir=verification_root(ROOT)))
     print(base, flush=True)
     home, profile, run = (base/name for name in ('home', 'profile', 'desktop'))
     home.mkdir(mode=0o700)
@@ -916,7 +932,7 @@ def main():
         names += ('dependencies/portal/modern-source.json',)
         names += tuple(name for name in ('scripts/portal_permission_bridge.py', 'scripts/portal_chooser_hints.py')
                        if (product/name).is_file())
-    inputs = [Path(__file__), PROBE, *(ROOT/name for name in names)]
+    inputs = [Path(__file__), PROBE, ROOT/'scripts/validation.py', *(ROOT/name for name in names)]
     if not portal_version:
         inputs.append(ROOT/('dependencies/portal/upstream-source.json' if args.upstream_portal else SCHEME_HANDLER_PATCH))
     if args.web_default:
@@ -928,6 +944,7 @@ def main():
     result = dict(passed=False, remote_input=args.remote_input, sandbox=args.sandbox, web_default=args.web_default, checks=[],
                   sources={str(path.relative_to(ROOT)): hashlib.sha256(path.read_bytes()).hexdigest() for path in inputs})
     compact_geometry = result.setdefault('compact_geometry', {}) if args.compact else None
+    chooser_mappings = result.setdefault('chooser_qt', {}) if args.expect_stock_qt else None
     upstream = result.setdefault('upstream', dict(deliveries=[])) if args.upstream_portal or portal_version else None
     if portal_version:
         upstream['version'] = portal_version
@@ -986,7 +1003,10 @@ def main():
                                              args.web_default, compact_geometry,
                                              scheme_lookup=upstream is None and (product/SCHEME_HANDLER_PATCH).is_file(),
                                              upstream_evidence=upstream, live_choices=args.live_choices,
-                                             dispatch_policy=args.dispatch_policy, product=product))
+                                             dispatch_policy=args.dispatch_policy, product=product,
+                                             chooser_mappings=chooser_mappings))
+                        if args.expect_stock_qt:
+                            assert chooser_mappings, 'missing chooser runtime evidence'
                     finally:
                         if sandbox:
                             sandbox.close()
@@ -997,10 +1017,6 @@ def main():
             result['adopted_children_reaped'] = reap_adopted()
         assert before == [path_identity(path) for path in reference]
         record('the private application runtime retired without changing the reference display')
-        if bundle:
-            assert Releases(Path(store)).validate(bundle_name) == (product, bundle)
-            result['sealed_after_run'] = True
-            record('the real OpenURI frontend and compositor use the selected sealed bundle')
         if upstream is None or args.live_choices or args.compact:
             result['passed'] = True
         else:
@@ -1012,6 +1028,15 @@ def main():
         result['error'] = traceback.format_exc()
         raise
     finally:
+        if bundle:
+            try:
+                result['sealed_after_run'] = Releases(Path(store)).validate(bundle_name) == (product, bundle)
+            except (OSError, ValueError) as error:
+                result.update(sealed_after_run=False, seal_error=str(error))
+            if not result['sealed_after_run']:
+                result['passed'] = False
+            elif 'error' not in result:
+                record('the real OpenURI frontend and compositor use the selected sealed bundle')
         (base/'result.json').write_text(json.dumps(result, indent=2)+'\n')
     if not result['passed']:
         raise SystemExit('OpenURI acceptance failed. See the upstream evidence in result.json.')
