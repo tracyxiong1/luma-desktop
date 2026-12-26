@@ -12,6 +12,8 @@ import struct
 import tempfile
 import zlib
 
+from portal_launch_lifetime import require_live_request
+
 
 INTERFACE = 'org.freedesktop.impl.portal.Screenshot'
 ACCESS_INTERFACE = 'org.freedesktop.impl.portal.Access'
@@ -107,9 +109,15 @@ class Screenshot:
             raise
         return fd, width, height
 
-    async def finish(self, epoch):
+    async def finish(self, epoch, lock_reader):
         fd, width, height = await self.capture_frame(epoch)
-        return await asyncio.to_thread(save_png, fd, width, height, self.directory)
+        try:
+            # Cancellation of the awaiting task does not stop an encoder thread.
+            guard = os.dup(lock_reader)
+        except OSError:
+            os.close(fd)
+            raise
+        return await asyncio.to_thread(save_png, fd, width, height, self.directory, guard)
 
     async def attach_picker(self, epoch, review_socket):
         await self.exchange(b'V' + epoch, review_socket.fileno())
@@ -154,8 +162,8 @@ class Screenshot:
         except (OSError, TimeoutError):
             return False
 
-    def save_region(self, content):
-        with png_file(self.directory) as (path, output):
+    def save_region(self, content, lock_reader):
+        with png_file(self.directory, lock_reader) as (path, output):
             output.write(content)
             return path
 
@@ -234,22 +242,24 @@ def encode_region(fd, frame_width, selection):
 
 
 @contextmanager
-def png_file(directory):
+def png_file(directory, lock_reader):
     fd, name = tempfile.mkstemp(prefix='.Screenshot-', suffix='.pending', dir=directory)
     partial = Path(name)
     path = partial.with_name(partial.stem[1:]+'.png')
     try:
         with os.fdopen(fd, 'wb') as output:
             yield path, output
+        require_live_request(lock_reader)
         os.link(partial, path)
     finally:
         partial.unlink(missing_ok=True)
 
 
-def save_png(fd, width, height, directory):
+def save_png(fd, width, height, directory, lock_reader):
     try:
-        with png_file(directory) as (path, output):
+        with png_file(directory, lock_reader) as (path, output):
             write_png(fd, width, (0, 0, width, height), output)
             return path
     finally:
         os.close(fd)
+        os.close(lock_reader)

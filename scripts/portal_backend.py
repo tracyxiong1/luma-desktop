@@ -23,6 +23,7 @@ import portal_screencast
 import portal_open_uri
 import portal_lockdown
 from portal_chooser_hints import ChooserHints
+from portal_launch_lifetime import PortalRequestClosed, require_live_request
 from qt_runtime import prepare
 from x11_client_identity import X11IdentityError, process_start_ticks
 
@@ -279,6 +280,25 @@ class Backend:
             except asyncio.TimeoutError:process.kill();await process.wait()
         self.record()
 
+    async def watch_file_chooser(self, handles, value):
+        # Native and unparented choosers do not use a private Wayland socket.
+        # Keep the Core lifetime through the final Documents lookup as well.
+        if not self.screenshot:
+            raise OSError('The compositor portal channel is unavailable')
+        _, reader = await self.screenshot.begin_choice(handles)
+        require_live_request(reader)
+        loop = asyncio.get_running_loop()
+
+        def revoke():
+            loop.remove_reader(reader)
+            if not value['cancelled']:
+                value['cancelled'] = True
+                self.spawn(self.stop_request(value))
+
+        loop.add_reader(reader, revoke)
+        handles.callback(loop.remove_reader, reader)
+        return reader
+
     async def screenshot_ui(self, value, request, epoch=None, frame=None):
         server, child = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
         with server, child:
@@ -336,9 +356,10 @@ class Backend:
             await self.screenshot.authorize_selection(epoch)
             if value['cancelled']:
                 return None
+            require_live_request(value['lock_reader'])
             if color:
                 return {'color': Variant('(ddd)', [channel/255 for channel in pixels])}
-            path = self.screenshot.save_region(pixels)
+            path = self.screenshot.save_region(pixels, value['lock_reader'])
             return {'uri': Variant('s', path.as_uri())}
         finally:
             os.close(fd)
@@ -353,13 +374,16 @@ class Backend:
         results = {}
         response = 2
         if (not self.stopping and self.screenshot is not None and self.screenshot_handle is None
-                and handle.startswith(OBJECT+'/request/') and handle not in self.active
+                and len(self.active) < 8 and handle.startswith(OBJECT+'/request/') and handle not in self.active
                 and len(app_id) <= 256 and len(parent_window) <= 1024):
             value = dict(sender=message.sender, cancelled=False)
             self.active[handle] = value
             self.screenshot_handle = handle
             self.record()
+            handles = ExitStack()
             try:
+                _, value['lock_reader'] = await self.screenshot.begin_choice(handles)
+                require_live_request(value['lock_reader'])
                 request = {'app_id': app_id, 'mode': mode}
                 epoch, decision = await self.screenshot_ui(value, request)
                 if decision is None:
@@ -372,16 +396,22 @@ class Backend:
                         results = selection or {}
                         response = 0 if selection is not None else 1
                     else:
-                        path = await self.screenshot.finish(epoch)
-                        if value['cancelled']:
+                        path = await self.screenshot.finish(epoch, value['lock_reader'])
+                        try:
+                            require_live_request(value['lock_reader'])
+                        except PortalRequestClosed:
+                            path.unlink(missing_ok=True)
+                            raise
+                        if value['cancelled'] or self.stopping:
                             path.unlink(missing_ok=True)
                         else:
                             results = {'uri': Variant('s', path.as_uri())}
                             response = 0
-            except (OSError, TimeoutError) as error:
+            except (OSError, TimeoutError, PortalRequestClosed) as error:
                 print(f'Screenshot could not complete: {error}', file=sys.stderr, flush=True)
                 response = 2
             finally:
+                handles.close()
                 if (process := value.get('process')) is not None and process.returncode is None:
                     await self.stop_request(value)
                 self.active.pop(handle, None)
@@ -418,7 +448,13 @@ class Backend:
             handle,request=request_data(message)
             if handle in self.active:raise ValueError('The request handle is already active')
             value=dict(sender=message.sender,cancelled=False);self.active[handle]=value;self.record()
+            handles = ExitStack()
             try:
+                try:
+                    lock_reader = await self.watch_file_chooser(handles, value)
+                except (OSError, TimeoutError):
+                    self.bus.send(Message.new_method_return(message, 'ua{sv}', [2, {}]))
+                    return
                 original = await self.chooser_hints.take(message) if self.chooser_hints else {}
                 observed = {}
                 for key, hint in original.items():
@@ -444,6 +480,7 @@ class Backend:
                             accepted.update(await self.scoped_chooser_hints(document_owner, request['app_id'], fallback))
                         request.update(accepted)
                 encoded = encode_request(request)
+                require_live_request(lock_reader)
                 if value['cancelled']:
                     self.bus.send(Message.new_method_return(message, 'ua{sv}', [1, {}]))
                     return
@@ -473,6 +510,8 @@ class Backend:
                 await process.wait()
                 result=dict(response=1,results={})if value['cancelled']else json.loads(data)
                 if process.returncode and not value['cancelled']:raise ValueError('The chooser stopped before returning a result')
+                if result['response'] == 0 and (self.stopping or not await self.authorized(message)):
+                    result = dict(response=2, results={})
                 if result['response'] == 0 and needs_document_export:
                     # The frontend exports the selection after the backend
                     # returns. An unavailable or replaced store cannot complete
@@ -482,11 +521,18 @@ class Backend:
                         result = dict(response=1, results={})
                     elif not same_owner:
                         result = dict(response=2, results={})
+                if result['response'] == 0:
+                    require_live_request(lock_reader)
+                    if value['cancelled'] or self.stopping:
+                        result = dict(response=1, results={})
                 values=result['results'];reply={}
                 for key,signature in [('uris','as'),('choices','a(ss)'),('current_filter','(sa(us))'),('writable','b')]:
                     if key in values:reply[key]=Variant(signature,values[key])
                 self.bus.send(Message.new_method_return(message,signature='ua{sv}',body=[result['response'],reply]))
+            except PortalRequestClosed:
+                self.bus.send(Message.new_method_return(message, 'ua{sv}', [1, {}]))
             finally:
+                handles.close()
                 if (process:=value.get('process'))is not None and process.returncode is None:await self.stop_request(value)
                 self.active.pop(handle,None);self.record()
         except Exception as error:
