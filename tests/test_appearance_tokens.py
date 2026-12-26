@@ -1,4 +1,4 @@
-"""The Shell can share one immutable token graph per QML engine and revision."""
+"""Shell and Settings can each share one immutable token graph per engine and revision."""
 import gc
 import json
 import os
@@ -42,6 +42,8 @@ class AppearanceTokenTests(unittest.TestCase):
                 property string data: JSON.stringify(theme.tokens)
                 property string ink: theme.tokens.menuInk.muted
                 property string accent: theme.tokens.colors.accent
+                property int pageMargin: theme.tokens.space.page
+                property int duration: theme.tokens.motion.control
                 property bool frozen: Object.isFrozen(theme.tokens)
                     && Object.isFrozen(theme.tokens.material.glassMenuInk.light)
             }
@@ -55,6 +57,8 @@ class AppearanceTokenTests(unittest.TestCase):
             self.assertTrue(view.property('frozen'))
             self.assertEqual(view.property('ink'), theme.token_values['menuInk']['muted'])
             self.assertEqual(view.property('accent'), theme.token_values['colors']['accent'])
+            self.assertEqual(view.property('pageMargin'), theme.token_values['space']['page'])
+            self.assertEqual(view.property('duration'), theme.token_values['motion']['control'])
             self.assertEqual(json.loads(view.property('data')), theme.token_values)
         previous = weakref.ref(theme.tokens)
         theme.apply(Preferences())

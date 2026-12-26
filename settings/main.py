@@ -594,6 +594,7 @@ def main():
     preferences.changed.connect(displays.record)
     appearance = Appearance(app)
     engine = QQmlApplicationEngine()
+    appearance.bind_token_engine(engine)
     engine.rootContext().setContextProperty("theme", appearance)
     engine.rootContext().setContextProperty('displays', displays)
     engine.rootContext().setContextProperty('preferences', preferences)

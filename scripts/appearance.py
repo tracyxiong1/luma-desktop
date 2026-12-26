@@ -288,7 +288,7 @@ class Appearance(QObject):
         return dict(fill=colors['accent'], ink=colors['onAccent'])
 
     def bind_token_engine(self, engine):
-        # Only the single-engine Shell opts in. Notes may have multiple engines.
+        # Shell and Settings each use a single engine. Files and Notes may use several.
         if self._token_engine is not None:
             raise RuntimeError('Appearance already bound to a QML engine')
         self._token_engine = weakref.ref(engine)
@@ -313,7 +313,7 @@ class Appearance(QObject):
                 if isinstance(child, (list, dict)):
                     freeze_tree(value.property(key), child)
             if freeze.call([value]).isError():
-                raise RuntimeError('Cannot freeze Shell theme tokens')
+                raise RuntimeError('Cannot freeze QML theme tokens')
 
         tokens = engine.toScriptValue(self.token_values)
         freeze_tree(tokens, self.token_values)
