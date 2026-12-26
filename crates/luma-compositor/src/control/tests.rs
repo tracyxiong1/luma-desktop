@@ -18,6 +18,37 @@ fn reused_window_fields_report_changes_and_clear_optional_metadata() {
     );
 }
 
+#[test]
+fn tile_refusals_refresh_every_direction_and_legacy_aliases() {
+    use crate::tiling::Tile;
+
+    let mut window = json!({});
+    assert!(update_tile_refusals(&mut window, |_| None));
+    assert_eq!(
+        window["tile_refusals"].as_object().unwrap().len(),
+        Tile::ALL.len()
+    );
+    assert!(!update_tile_refusals(&mut window, |_| None));
+    for current in Tile::ALL {
+        assert!(update_tile_refusals(&mut window, |tile| {
+            (tile == current).then_some("minimum_size")
+        }));
+        for tile in Tile::ALL {
+            assert_eq!(
+                window["tile_refusals"][tile.name()],
+                json!((tile == current).then_some("minimum_size"))
+            );
+        }
+        assert_eq!(window["tile_left_refusal"], window["tile_refusals"]["left"]);
+        assert_eq!(
+            window["tile_right_refusal"],
+            window["tile_refusals"]["right"]
+        );
+    }
+    assert!(update_tile_refusals(&mut window, |_| None));
+    assert!(!update_tile_refusals(&mut window, |_| None));
+}
+
 fn local_peer() -> (Peer, UnixStream) {
     let (stream, reader) = UnixStream::pair().unwrap();
     stream.set_nonblocking(true).unwrap();

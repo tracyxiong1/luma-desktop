@@ -80,6 +80,24 @@ fn update_optional_field(model: &mut Value, key: &str, value: Option<Value>) -> 
     }
 }
 
+fn update_tile_refusals(
+    window: &mut Value,
+    refusal: impl Fn(crate::tiling::Tile) -> Option<&'static str>,
+) -> bool {
+    use crate::tiling::Tile;
+
+    let entries = &mut window["tile_refusals"];
+    let mut changed = false;
+    for tile in Tile::ALL {
+        changed |= update_field(entries, tile.name(), json!(refusal(tile)));
+    }
+    if changed {
+        window["tile_left_refusal"] = window["tile_refusals"]["left"].clone();
+        window["tile_right_refusal"] = window["tile_refusals"]["right"].clone();
+    }
+    changed
+}
+
 macro_rules! update_window_fields {
     ($window:ident, $changed:ident, {$($key:literal: $value:expr),* $(,)?}) => {
         $($changed |= update_field(&mut $window, $key, json!($value));)*
@@ -1858,11 +1876,13 @@ impl Luma {
                     "maximized_vertical":layout.maximized.1,
                     "fullscreen":layout.fullscreen,
                 }));
-                let tile_refusals: serde_json::Map<String, Value> = crate::tiling::Tile::ALL
-                    .into_iter()
-                    .map(|tile| (tile.name().to_owned(), json!(self.tile_refusal(window, tile))))
-                    .collect();
                 let mut value = old_windows.next().unwrap_or_else(|| json!({}));
+                // All eight directions use this window's current work area.
+                // Keep the result map, never a previous turn's layout inputs.
+                let area = self.window_work_area(window);
+                windows_changed |= update_tile_refusals(&mut value, |tile| {
+                    area.and_then(|area| self.tile_refusal_in(window, tile, area))
+                });
                 let modal_target = self.modal_target(window);
                 let can_center = self.can_center_window(window);
                 let (files_receiver_version, showing_trash) = self.files_window_receiver(window);
@@ -1906,8 +1926,6 @@ impl Luma {
                 "can_close": self.can_request_window_close(window),
                 "can_open_files_window": files_receiver_version >= 2,
                 "can_open_files_trash": files_receiver_version >= 3, "showing_trash": showing_trash,
-                "tile_left_refusal": tile_refusals["left"],
-                "tile_right_refusal": tile_refusals["right"],
                 "layout_pending":pending_layout.is_some(),
                 "active":self.active_window.as_ref() == Some(window)});
                 windows_changed |= update_field(&mut value, "geometry_offset",
@@ -1919,7 +1937,6 @@ impl Luma {
                 windows_changed |= update_field(&mut value, "x11_owner", x11_owner);
                 windows_changed |= update_field(&mut value, "input_popups", Value::Array(input_popups));
                 windows_changed |= update_field(&mut value, "buffer", buffer.unwrap_or(Value::Null));
-                windows_changed |= update_field(&mut value, "tile_refusals", Value::Object(tile_refusals));
                 windows_changed |= update_optional_field(&mut value, "x11_document_root",
                     window.x11_surface().map(|_| json!(self.x11_document_window_key(window).is_some())));
                 windows_changed |= update_optional_field(&mut value, "explicit_srgb",

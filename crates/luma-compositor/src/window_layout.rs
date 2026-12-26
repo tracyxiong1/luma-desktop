@@ -1096,11 +1096,16 @@ impl Luma {
     }
 
     pub fn tile_refusal(&self, window: &Window, tile: Tile) -> Option<&'static str> {
-        size_refusal(
-            window,
-            self.tile_rect(window, tile, self.window_work_area(window)?)
-                .size,
-        )
+        self.tile_refusal_in(window, tile, self.window_work_area(window)?)
+    }
+
+    pub(crate) fn tile_refusal_in(
+        &self,
+        window: &Window,
+        tile: Tile,
+        area: Rectangle<i32, Logical>,
+    ) -> Option<&'static str> {
+        size_refusal(window, self.tile_rect(window, tile, area).size)
     }
 
     fn can_drag_from_layout(&self, window: &Window) -> bool {
