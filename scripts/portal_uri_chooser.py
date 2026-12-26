@@ -7,7 +7,6 @@ import socket
 import sys
 
 from filename_jump import find_name_prefix
-from qt_runtime import preload_python_gui
 
 
 def main():
@@ -20,7 +19,6 @@ def main():
     if len(raw) > 262144:
         return 2
     request = json.loads(raw)
-    preload_python_gui()
 
     from PySide6.QtCore import QObject, Property, QSocketNotifier, QUrl, Signal, Slot
     from PySide6.QtGui import QGuiApplication
