@@ -34,8 +34,9 @@ def exercise(desk, editor, other, result, *, popup_geometry=False):
         client.wait(lambda state: state['keyboard_focus']
                     and (not text_focus or state['text_input']['focused']), 'the requested window has focus')
 
-    def enable(*updates):
-        offset = log.stat().st_size
+    def enable(*updates, offset=None):
+        if offset is None:
+            offset = log.stat().st_size
         editor.command('text-enable')
         for command in updates:
             editor.command(*command)
@@ -68,8 +69,9 @@ def exercise(desk, editor, other, result, *, popup_geometry=False):
         assert all(check['passed'] for check in result['checks'])
         return
 
-    first = enable(('text-surrounding', 'ordinary-field'))
-    record('Fcitx receives the current field context', 'ordinary-field' in first)
+    first = enable(('text-surrounding', 'superseded-field'), ('text-surrounding', 'ordinary-field'))
+    record('Fcitx receives only the final surrounding text of a commit',
+           'ordinary-field' in first and 'superseded-field' not in first)
 
     editor.command('text-surrounding', 'first-field-pending')
     editor.command('text-sensitive')
@@ -98,15 +100,43 @@ def exercise(desk, editor, other, result, *, popup_geometry=False):
                         'the new field receives an authenticated commit')
             record('authenticated text reaches the newly enabled field', True)
 
+    editor.command('text-enable')
     editor.command('text-surrounding', 'first-surface-pending')
     editor.command('text-sensitive')
     editor.command('sync')
     activate(other)
     editor.wait(lambda state: not state['text_input']['focused'], 'the text input receives leave')
     activate(editor, text_focus=True)
-    returned = metadata(enable(('text-surrounding', 'returned-field')), 'first-surface-pending')
-    record('returning to the surface only submits its new field state',
-           not any(returned.values()), **returned)
+    # Commit without re-enabling first. An immediate enable would hide a
+    # compositor that only discards old field data on the next enable.
+    offset = log.stat().st_size
+    editor.command('text-commit')
+    editor.command('sync')
+    batch = enable(('text-surrounding', 'returned-field'), offset=offset)
+    returned = metadata(batch, 'first-surface-pending')
+    record('the first activation after focus returns is for the new field',
+           'returned-field' in batch and not any(returned.values()), **returned)
+
+    editor.command('text-sensitive')
+    editor.command('text-disable')
+    editor.command('text-commit')
+    editor.command('sync')
+    if desk.remote:
+        record('a committed disable closes remote input',
+               request('prepare') == (409, {'error': 'text_input_unavailable'}))
+    fresh = enable(('text-surrounding', 'after-disable'))
+    record('the reactivated field has only its new content',
+           'after-disable' in fresh and not PASSWORD.search(fresh))
+    if desk.remote:
+        status, target = request('prepare')
+        assert status == 200, status
+        assert request('commit', ticket=target['ticket'], text='再次输入') == (200, {})
+        editor.wait(lambda state: state['text_input']['committed'] == '再次输入',
+                    'the new field receives a second authenticated commit')
+        observed = editor.state()['text_input']
+        record('done serial counts every client commit including the empty one',
+               observed['done_serial'] == observed['commits'] > 0,
+               serial=observed['done_serial'], commits=observed['commits'])
     assert all(check['passed'] for check in result['checks'])
 
 

@@ -65,6 +65,7 @@ static struct zwp_primary_selection_device_v1 *primary_device;
 static struct zwp_text_input_manager_v3 *text_input_manager;
 static struct zwp_text_input_v3 *text_input;
 static bool text_input_focus;
+static uint32_t text_commits, text_done_serial;
 static char committed_text[256];
 static char preedit_text[256];
 static struct wl_surface *surface;
@@ -143,6 +144,7 @@ static void save(void) {
     fprintf(out, "]},\"text_input\":{\"focused\":%s,\"committed\":",
             text_input_focus ? "true" : "false");
     json_string(out, committed_text);
+    fprintf(out, ",\"commits\":%u,\"done_serial\":%u", text_commits, text_done_serial);
     fputs(",\"preedit\":", out); json_string(out, preedit_text);
     fputs("},\"command_error\":", out); json_string(out, command_error); fputs("}\n", out);
     if (fclose(out) != 0 || rename(temporary, log_path) != 0) abort();
@@ -425,7 +427,8 @@ static void text_delete(void *data, struct zwp_text_input_v3 *input, uint32_t be
     (void)data; (void)input; (void)before; (void)after;
 }
 static void text_done(void *data, struct zwp_text_input_v3 *input, uint32_t serial) {
-    (void)data; (void)input; (void)serial;
+    (void)data; (void)input;
+    text_done_serial = serial;
     save();
 }
 static const struct zwp_text_input_v3_listener text_listener = {
@@ -534,9 +537,10 @@ static void text_command(char **words, size_t count) {
             rectangle[i] = value;
         }
         zwp_text_input_v3_set_cursor_rectangle(text_input, rectangle[0], rectangle[1], rectangle[2], rectangle[3]);
-    } else if (!strcmp(words[0], "text-commit") && count == 1)
+    } else if (!strcmp(words[0], "text-commit") && count == 1) {
+        text_commits++;
         zwp_text_input_v3_commit(text_input);
-    else
+    } else
         snprintf(command_error, sizeof command_error, "invalid text input command");
 }
 static void command(char *line) {
