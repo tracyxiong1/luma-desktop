@@ -26,6 +26,15 @@ from qt_runtime import prepare
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def launcher_snapshot(shell):
+    ui = shell.get('switcher_ui', {})
+    actions = ui.get('catalog_actions', {})
+    return dict(query=shell.get('catalog_query'), service_ready=shell.get('application_service_ready'),
+                popup_focus=ui.get('catalog_popup_native_focused'), search_focus=actions.get('search_focused'),
+                selected=actions.get('result_desktop_id'), enabled=(actions.get('result') or {}).get('enabled'),
+                confirmation_stage=actions.get('confirmation_stage'))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
@@ -156,7 +165,15 @@ def main():
             ev('mousemove',round(root['x']+launcher['x']+launcher['width']/2),round(root['y']+launcher['y']+launcher['height']/2),'click',1)
             wait(lambda:shell().get('catalog_popup_visible'),'real Launcher opens')
             ev('key','ctrl+a');ev('type','--clearmodifiers','System Settings')
-            wait(lambda:len(shell().get('filtered_catalog',[]))==1 and shell()['filtered_catalog'][0]['desktop_id']=='org.luma.Settings.desktop','settings is a real application catalog entry')
+            def settings_match():
+                snapshot = shell()
+                matches = snapshot.get('filtered_catalog', [])
+                return snapshot if len(matches) == 1 and matches[0]['desktop_id'] == 'org.luma.Settings.desktop' else None
+
+            # Send Return as soon as the model matches. Waiting for a rendered
+            # delegate here would conceal lost confirmations during fast search.
+            target = wait(settings_match, 'settings is a real application catalog entry')
+            result['launcher_before_return'] = launcher_snapshot(target)
             ev('key','Return')
             def app():return next((w for w in state()['windows']if w['app_id']=='org.luma.Settings'and w['mapped']and w['buffer']),None)
             original=wait(app,'real settings window')
@@ -480,6 +497,9 @@ def main():
         if app_pid:
             try:result['failure_model'] = settings().get('model', {})
             except (OSError, ValueError) as observation_error:result['failure_model_error']=repr(observation_error)
+        elif 'launcher_before_return' in result:
+            try:result['launcher_failure'] = launcher_snapshot(shell())
+            except (OSError, ValueError) as observation_error:result['launcher_error']=repr(observation_error)
         if session:
             try:capture(session['display'],session['xauthority'],run/'failure.png',session['host_window'])
             except Exception as observation_error:result['observation_error']=repr(observation_error)

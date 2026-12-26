@@ -31,6 +31,39 @@ def pointer_evidence(control):
                                              'pointer_grabbed', 'shell_popup_geometry')}
 
 
+def hover_launcher(control, run, send, evidence):
+    """Recheck the presented Dock after host focus and each pointer move."""
+    previous = None
+
+    def hovered():
+        nonlocal previous
+        shown = presented_shell(control, run)
+        if not shown:
+            previous = None
+            return False
+        _, panels, shell, _ = shown
+        dock, ui = panels['dock'], shell['switcher_ui']
+        button = ui.get('buttons', {}).get('launcher')
+        if (not button or not button['visible'] or not button['enabled'] or ui['active']
+                or dock.get('layout_pending')
+                or (ui['dock_width'], ui['dock_height']) != (dock['width'], dock['height'])):
+            previous = None
+            return False
+        scale = shell['state']['outputs'][0]['scale']
+        point = tuple(round((dock[k] - dock['geometry_offset'][k] + button[k] + button[size] / 2) * scale)
+                      for k, size in (('x', 'width'), ('y', 'height')))
+        target = (dock['id'], dock['x'], dock['y'], button, point)
+        evidence.update(window=dock['id'], dock_x=dock['x'], dock_y=dock['y'],
+                        launcher=button, point=point, hovered=ui['launcher_hovered'])
+        if previous != target:
+            previous = target
+            send('mousemove', *point)
+            return False
+        return ui['launcher_hovered'] and control.request('metrics')['pointer_window'] == dock['id']
+
+    wait(hovered, 'the pointer enters the Launcher on the settled Dock')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true', help='drive the same modal matrix through an actual authenticated RFB lease')
@@ -207,16 +240,14 @@ def main():
                 return {str(w['id']):{key:w[key] for key in keys} for w in windows()
                         if w['pid']==fixture_pid}
 
-            live, panels, ui, _ = wait(lambda: presented_shell(control, run), 'initial Shell panels are presented', 25)
+            live, _, _, _ = wait(lambda: presented_shell(control, run), 'initial Shell panels are presented', 25)
             if bundle:
                 assert Path('/proc', str(live['shell_pid']), 'cwd').resolve(strict=True) == product
             if not remote:
                 ev('windowfocus','--sync',session['host_window'])
                 wait(lambda: control.request('metrics')['native_host_keys']['focused'],'actual host focus before launch')
-            root = panels['dock']
-            launcher = ui['switcher_ui']['buttons']['launcher']
-            ev('mousemove',round(root['x']+launcher['x']+launcher['width']/2),
-               round(root['y']+launcher['y']+launcher['height']/2),'click',1)
+            hover_launcher(control, run, ev, result.setdefault('launcher_target', {}))
+            ev('click', 1)
             wait(lambda:diagnostic().get('catalog_popup_visible'),'actual application directory opens')
             wait(lambda:any(entry['desktop_id']==fixture_id for entry in diagnostic().get('application_catalog',[])), 'fixture catalog entry after actual directory refresh')
             ev('key','ctrl+a');ev('type','--clearmodifiers','Window State Probe')
