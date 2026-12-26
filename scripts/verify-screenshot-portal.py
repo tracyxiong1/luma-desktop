@@ -364,6 +364,16 @@ async def exercise_compact_consent(desktop, directory, _commands, result, record
         await bus.wait_for_disconnect()
 
 
+def snapshot_process(requests, handle, qt=None, previous=None):
+    pid = wait(lambda: next((row['pid'] for row in requests() if row['handle'] == handle
+                             and row['pid'] and row['pid'] != previous), None),
+               'the active request owns the expected dialog process')
+    if qt:
+        stage = 'consent' if previous is None else 'picker'
+        qt[stage][pid] = upstream_qt_mappings(pid, Path(qt[stage+'_lib']))
+    return pid
+
+
 async def exercise_pick_color(desktop, directory, commands, result, record):
     session, control = desktop.session, desktop.control
     images = Path(session['runtime'])/'screenshots'
@@ -448,24 +458,16 @@ async def exercise_pick_color(desktop, directory, commands, result, record):
                           error='org.freedesktop.DBus.Error.AccessDenied')
         record('the backend rejects direct requests to read a color')
 
-        def request_pid(handle, previous=None):
-            return wait(lambda: next((row['pid'] for row in requests() if row['handle'] == handle
-                                      and row['pid'] and row['pid'] != previous), None),
-                        'the active request owns the expected dialog process')
-
         async def open_picker():
             handle = await client.request('PickColor')
             wait(lambda: active('Color Request'), 'color consent window')
             assert window('Pick a Color') is None and not list(images.iterdir())
             qt = result.get('color_qt')
-            if qt:
-                consent = request_pid(handle)
-                qt['consent'][consent] = upstream_qt_mappings(consent, Path(qt['consent_lib']))
+            consent = snapshot_process(requests, handle, qt) if qt else None
             desktop.send('key', 'Tab', 'space')
             picker = wait(lambda: active('Pick a Color'), 'actual snapshot picker after consent')
             if qt:
-                pid = request_pid(handle, consent)
-                qt['picker'][pid] = upstream_qt_mappings(pid, Path(qt['picker_lib']))
+                snapshot_process(requests, handle, qt, consent)
             areas = [item['work_area'] for item in desktop.state()['outputs']]
             assert any(area['x'] <= picker['x'] and picker['x']+picker['width'] <= area['x']+area['width']
                        and area['y'] <= picker['y'] and picker['y']+picker['height'] <= area['y']+area['height']
@@ -473,7 +475,7 @@ async def exercise_pick_color(desktop, directory, commands, result, record):
             return handle, picker
 
         def inspect_picker(handle):
-            a11y.request('retarget', pid=request_pid(handle))
+            a11y.request('retarget', pid=snapshot_process(requests, handle))
 
         def local_box(rect, bounds):
             return dict(x=rect[0]-bounds[0], y=rect[1]-bounds[1], width=rect[2], height=rect[3])
@@ -695,10 +697,11 @@ async def exercise_region(desktop, directory, commands, result, record):
         async def open_region():
             handle = await client.request(interactive=True)
             wait(lambda: portal_window('Screenshot Request'), 'interactive screenshot consent')
+            qt = result.get('region_qt')
+            consent = snapshot_process(requests, handle, qt) if qt else None
             desktop.send('key', 'Tab', 'space')
             window = wait(lambda: portal_window('Select Screenshot Area'), 'interactive portal selects a real region')
-            pid = wait(lambda: next((r['pid'] for r in requests() if r['handle'] == handle and r['pid']), None),
-                       'the active request owns the selector process')
+            pid = snapshot_process(requests, handle, qt, consent)
             a11y.request('retarget', pid=pid)
             return handle, window
 
@@ -900,7 +903,7 @@ def main():
     runtime.add_argument('--upstream-portal-version', choices=('1.22.1',))
     runtime.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     parser.add_argument('--picker-qt', choices=('luma', 'upstream'),
-                        help='check the consent process uses Luma Qt and the color picker uses the selected runtime')
+                        help='check consent uses Luma Qt and the color or region picker uses the selected runtime')
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--dual-output', action='store_true')
     mode = parser.add_mutually_exclusive_group()
@@ -912,8 +915,8 @@ def main():
     args = parser.parse_args()
     if (args.compact_region or args.compact_color or args.compact_consent) and args.dual_output:
         parser.error('compact tests use a single output')
-    if args.picker_qt and not (args.pick_color or args.compact_color):
-        parser.error('--picker-qt requires --pick-color or --compact-color')
+    if args.picker_qt and not (args.pick_color or args.compact_color or args.region or args.compact_region):
+        parser.error('--picker-qt requires a color or region picker')
     product, launch = ROOT, HELPERS['launch']
     if args.installed_bundle:
         store, name = args.installed_bundle
@@ -945,7 +948,7 @@ def main():
         result['installed_bundle'] = bundle
         result['product_source_sha256'] = {key: sha(product/key) for key in (
             'scripts/portal_backend.py', 'scripts/portal_screenshot_ui.py', 'scripts/portal_screenshot.py',
-            'portal/ScreenshotConsent.qml', 'portal/PickColor.qml', 'portal/ConsentButton.qml')}
+            'portal/ScreenshotConsent.qml', 'portal/PickColor.qml', 'portal/SelectRegion.qml', 'portal/ConsentButton.qml')}
     if (product/'scripts/portal_qt.py').is_file():
         result['portal_qt_sha256'] = sha(product/'scripts/portal_qt.py')
     if args.picker_qt:
@@ -953,8 +956,9 @@ def main():
 
         prefix = product/'.local/qt-wayland' if args.installed_bundle else Path(os.environ.get(PREFIX_ENV) or PREFIX)
         libraries, = product.glob('.local/venv/lib/python*/site-packages/PySide6/Qt/lib')
-        result['color_qt'] = dict(consent_lib=str(prefix/'lib'), consent={}, picker={},
-                                  picker_lib=str(libraries if args.picker_qt == 'upstream' else prefix/'lib'))
+        qt_key = 'color_qt' if result['pick_color'] else 'region_qt'
+        result[qt_key] = dict(consent_lib=str(prefix/'lib'), consent={}, picker={},
+                              picker_lib=str(libraries if args.picker_qt == 'upstream' else prefix/'lib'))
     reference = [Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock')]
     before = [path_identity(path) for path in reference]
 
@@ -965,7 +969,7 @@ def main():
     try:
         asyncio.run(run(args, base, result, record, launch, product))
         if args.picker_qt:
-            assert result['color_qt']['consent'] and result['color_qt']['picker'], 'missing color dialog Qt evidence'
+            assert result[qt_key]['consent'] and result[qt_key]['picker'], 'missing snapshot dialog Qt evidence'
         assert before == [path_identity(path) for path in reference]
         record('the reference display paths retain their identities')
         result['passed'] = True
