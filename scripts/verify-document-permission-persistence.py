@@ -21,7 +21,7 @@ from dbus_next import Message, MessageType
 from dbus_next.aio import MessageBus
 from document_portal_validation import SandboxValidation, enter_namespace, reap_adopted
 from session_profile import SessionProfile
-from validation import path_identity, wait
+from validation import path_identity, verification_root, wait
 from validation_remote import RemoteInput
 
 
@@ -553,7 +553,7 @@ def main():
     if (args.stock_worker_recovery or args.stock_write_recovery or args.stock_batch_recovery
             or args.stock_restriction_recovery) and not portal_version:
         parser.error('stock recovery requires the original Permission Store')
-    base = Path(tempfile.mkdtemp(prefix='document-permission-persistence-', dir=ROOT/'.local/verification'))
+    base = Path(tempfile.mkdtemp(prefix='document-permission-persistence-', dir=verification_root(ROOT)))
     print(base, flush=True)
     home, profile = base/'home', base/'profile'
     home.mkdir(mode=0o700)
