@@ -11,7 +11,7 @@ import time
 
 from application_model import install_fixture_entry
 from control_client import ControlClient
-from validation import path_identity, source_digests, wait
+from validation import DesktopTarget, path_identity, source_digests, wait
 from validation_remote import RemoteInput
 from validation_shell_supervision import presented_shell
 
@@ -26,7 +26,7 @@ helpers = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(helpers)
 
 
-def exercise(desk, process, external, record, evidence, *, worktree):
+def exercise(desk, process, external, record, evidence, *, worktree, home):
     run = desk.run
     system_entry = external/'applications/nested/live.desktop'
     user_entry = run/'data/applications'/IDENTITY
@@ -144,6 +144,8 @@ def exercise(desk, process, external, record, evidence, *, worktree):
     window = wait(lambda: desk.window(APP_ID), 'a fresh Enter launches the currently listed application')
     launch, = helpers.read(run/'application-service-state.json')['launches']
     assert launch['desktop_id'] == IDENTITY and window['pid'] == launch['pid']
+    assert Path('/proc', str(launch['pid']), 'cwd').samefile(home)
+    evidence['launch_in_private_home'] = True
     probe = run/'applications'/launch['instance']/'probe.json'
     assert helpers.read(probe)['argv'] == ['after-retry']
     evidence['fresh_launch_window'] = window['id']
@@ -207,7 +209,7 @@ def exercise(desk, process, external, record, evidence, *, worktree):
     record('Filtering and clearing resize the result panel without moving its search field')
 
 
-def exercise_quick_return(desk, record, evidence):
+def exercise_quick_return(desk, record, evidence, *, home):
     """Restore one filtered row and press Return in the same physical input burst."""
     target = 'quick-result.desktop'
     query = 'zqfastlaunch'
@@ -290,6 +292,8 @@ def exercise_quick_return(desk, record, evidence):
         window = wait(lambda: desk.window(APP_ID), 'the probe maps its real window')
         launch, = launches()
         assert launch['desktop_id'] == target and launch['pid'] == window['pid']
+        assert Path('/proc', str(launch['pid']), 'cwd').samefile(home)
+        evidence['launch_in_private_home'] = True
         calls = [json.loads(line)['command'] for line in (desk.run/'application-authority.jsonl').read_text().splitlines()]
         evidence['worker_actions'] = {key: calls.count(key) for key in
                                       ('worker_prepare_plan', 'worker_claim_launch', 'worker_register_instance')}
@@ -445,21 +449,25 @@ def main():
         output['checks'].append(dict(name=name, passed=True))
         print(name, flush=True)
 
-    product, bundle, launch = ROOT, None, helpers.launch
-    if args.installed_bundle:
-        product, bundle, launch = helpers.installed_launch(*args.installed_bundle)
+    target = DesktopTarget(vars(helpers), args.installed_bundle)
+    product, bundle = target.root, target.manifest
+    if bundle:
         output['installed_bundle'] = {key: bundle[key] for key in ('name', 'commit', 'profile', 'payload')}
-    output['source_sha256'] = source_digests(ROOT, product,
-        drivers=(str(Path(__file__).relative_to(ROOT)), 'scripts/verify-session-profile.py', 'scripts/validation.py',
-                 'scripts/validation_remote.py', 'scripts/validation_shell_supervision.py',
-                 'scripts/application_model.py', 'tests/clients/launcher_probe.py'),
-        runtime=('scripts/application_catalog_watch.py', 'scripts/desktop_catalog.py',
-                 'scripts/application_service.py', 'shell/Shell.qml', 'shell/main.py'))
+
+    def sources():
+        return source_digests(ROOT, product,
+            drivers=(str(Path(__file__).relative_to(ROOT)), 'scripts/verify-session-profile.py', 'scripts/validation.py',
+                     'scripts/validation_remote.py', 'scripts/validation_shell_supervision.py',
+                     'scripts/application_model.py', 'tests/clients/launcher_probe.py'),
+            runtime=('scripts/application_catalog_watch.py', 'scripts/desktop_catalog.py', 'scripts/application_content.py',
+                     'scripts/application_service.py', 'shell/Shell.qml', 'shell/main.py'))
+
+    output['source_sha256'] = sources()
     output['shell_sha256'] = output['source_sha256']['shell/Shell.qml']
     environment = ({'QT_LINUX_ACCESSIBILITY_ALWAYS_ON': '1'} if args.accessible_context
                    else {'XDG_DATA_DIRS': str(external)})
     try:
-        with launch(run, home, None, remote=args.remote_input, demo=args.accessible_context,
+        with target.launch(run, home, None, remote=args.remote_input, demo=args.accessible_context,
                             extra_env=environment,
                             extra_args=('--profile', bundle['profile'] if bundle else args.profile)) as (process, session):
             output['running_core_sha256'] = session['compositor_build']['sha256']
@@ -473,16 +481,20 @@ def main():
                     if not remote:
                         wait(lambda: control.request('metrics')['native_host_keys']['focused'], 'native keyboard focus')
                     if args.quick_return:
-                        exercise_quick_return(desk, record, output.setdefault('quick_return', {}))
+                        exercise_quick_return(desk, record, output.setdefault('quick_return', {}), home=home)
                     elif args.accessible_context:
                         evidence = output['context_observations'] = {}
                         exercise_accessible_context(desk, record, evidence)
                     else:
-                        exercise(desk, process, external, record, output['stale_activation'], worktree=not bundle)
+                        exercise(desk, process, external, record, output['stale_activation'], worktree=not bundle, home=home)
                 finally:
                     if remote:
                         remote.close(control)
         assert [path_identity(path) for path in references] == before
+        output['sources_unchanged'] = output['source_sha256'] == sources()
+        assert output['sources_unchanged']
+        if bundle:
+            target.check_seal(output)
         if args.accessible_context:
             warnings = [line for line in (run/'shell.log').read_text().splitlines()
                         if 'QML Popup: Accessible attached property must be attached' in line]
