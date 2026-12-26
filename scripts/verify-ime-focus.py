@@ -10,19 +10,89 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import runpy
 import signal
 import socket
 import subprocess
 import time
+import traceback
+from urllib.parse import urlsplit
 
 from playwright.sync_api import Error as PlaywrightError, sync_playwright
 
 from browser_fixture import BrowserFixture
 from control_client import ControlClient
+from remote_measurement import ViewerMeasurement, check_capture, launch_flags, link_mode
 from stock_ime_runtime import default_runtime as default_ime_runtime
-from validation import path_identity, wait
+from validation import path_identity, verification_root, wait
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def toolbar_click(page, selector, native=None):
+    locator = page.locator(selector)
+    if native:
+        # Firefox mouse coordinates precede its real browser zoom.
+        assert locator.is_enabled(), f'{selector} disabled'
+        native.browser_click(locator)
+    elif selector == '#ime':
+        # This button sends Ctrl+Space and refocuses the canvas. Keep locator
+        # actionability, but don't wait for a navigation or retry a toggle.
+        locator.click(no_wait_after=True)
+    else:
+        locator.click()
+
+
+def observe_keys(page, cdp, wire):
+    def record(frame, timestamp):
+        if isinstance(frame, bytes) and ((len(frame) == 8 and frame[0] == 4) or
+                                        (len(frame) == 12 and frame[:2] == b'\xff\0')):
+            wire.append({'monotonic': timestamp, 'hex': frame.hex()})
+
+    if cdp is None:
+        def opened(socket):
+            if urlsplit(socket.url).path == '/websocket':
+                socket.on('framesent', lambda frame: record(frame, time.monotonic()))
+
+        page.on('websocket', opened)
+        return 'Playwright WebSocket callback'
+
+    def sent(event):
+        response = event['response']
+        if response['opcode'] == 2:
+            record(base64.b64decode(response['payloadData']), event['timestamp'])
+
+    cdp.on('Network.webSocketFrameSent', sent)
+    cdp.send('Network.enable')
+    return 'CDP Network.webSocketFrameSent'
+
+
+def report_metrics(control):
+    # The diagnostic needs lease generations, never the browser credential.
+    reply = control.request('metrics')
+    reply.get('remote_input', {}).pop('browser_lease', None)
+    return reply
+
+
+def failure_site(error):
+    # Browser exceptions can include a full link or session credentials.
+    # Preserve the location and the check in diagnose(), never the raw message.
+    return {'error': type(error).__name__,
+            'frames': [f'{Path(f.filename).name}:{f.lineno}' for f in traceback.extract_tb(error.__traceback__)]}
+
+
+def editor_identity(window):
+    return {key: window[key] for key in ('id', 'pid', 'window_generation')}
+
+
+def new_lease(previous, current):
+    if current['phase'] != 'active' or current['browser_lease'] == previous['browser_lease']:
+        return False
+    assert current['browser_lease'] and current['source_epoch'] == previous['source_epoch']
+    assert current['owner_generation'] == previous['owner_generation']
+    assert current['lease_generation'] > previous['lease_generation']
+    assert current['terminal_count'] == previous['expected_terminal']
+    return current['lease_generation']
 
 
 def main():
@@ -32,17 +102,30 @@ def main():
     parser.add_argument('--ime-wayland-debug', action='store_true', help='trace the private Fcitx Wayland client')
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
+    parser.add_argument('--direct-desktop', action='store_true', help='use Headless HD instead of X11 RFB')
+    engine = parser.add_mutually_exclusive_group()
+    engine.add_argument('--firefox-executable', type=Path, help='use Firefox with native zoom on the private display')
+    engine.add_argument('--chromium-executable', type=Path)
     parser.add_argument('--stock-capture', action='store_true', help='use original Debian capture in checkout runs')
     parser.add_argument('--stock-ime', action='store_true', help='use original Debian Fcitx in checkout runs')
     parser.add_argument('--ime-backports', action='store_true', help='use the original Debian Backports Fcitx in checkout runs')
     parser.add_argument('--reconnect-preedit', action='store_true',
                         help='alternate Disconnect and page reload with an uncommitted Fcitx candidate')
     args = parser.parse_args()
+    if not __debug__:
+        parser.error('assertions are required')
     if not 1 <= args.cycles <= 100:
         parser.error('cycles must be in 1..100')
     if args.installed_bundle and (args.stock_capture or args.stock_ime or args.ime_backports):
         parser.error('installed bundles select their own capture and input method runtimes')
-    run = ROOT / '.local/verification' / f"ime-focus-{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"
+    if args.direct_desktop and args.stock_capture:
+        parser.error('--stock-capture requires the X11 backend')
+    backend, mode = ('headless', 'hd') if args.direct_desktop else ('x11', 'rfb')
+    firefox = args.firefox_executable is not None
+    if firefox:
+        remote = runpy.run_path(str(ROOT/'scripts/verify-remote-dual-output.py'))
+        args.firefox_executable = args.firefox_executable.resolve(strict=True)
+    run = verification_root(ROOT) / f"ime-focus-{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"
     env = dict(os.environ)
     if args.wayland_debug:
         env['WAYLAND_DEBUG'] = '1'
@@ -54,7 +137,8 @@ def main():
               'wayland_debug': args.wayland_debug, 'cycles': [], 'gpu_validation': False,
               'ime_wayland_debug': env.get('LUMA_IME_WAYLAND_DEBUG', '0'),
               'text_input': 'paired XTest key events on the private browser display',
-              'reconnect_preedit': args.reconnect_preedit,
+              'reconnect_preedit': args.reconnect_preedit, 'mode': mode,
+              'browser_engine': 'firefox' if firefox else 'chromium', 'document_requests': 0,
               'verifier_sha256': hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
               'browser_fixture_sha256': hashlib.sha256((ROOT / 'scripts/browser_fixture.py').read_bytes()).hexdigest()}
     if args.installed_bundle:
@@ -69,7 +153,7 @@ def main():
         result['installed_bundle']['payload_sha256'] = bundle['payload']['sha256']
     references = [Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock')]
     reference_before = [path_identity(path) for path in references]
-    flags = ['--with-demo', '--with-ime', '--with-remote', '--output-dir', str(run)]
+    flags = ['--with-demo', '--with-ime', *launch_flags(backend, mode), '--output-dir', str(run)]
     if args.stock_capture:
         flags.append('--remote-stock-capture')
     if args.stock_ime:
@@ -80,7 +164,6 @@ def main():
                                cwd=product, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                start_new_session=True)
     session = browser = None
-    link = ''
     wire = []
     try:
         def ready():
@@ -100,6 +183,8 @@ def main():
         assert bool(session.get('stock_ime')) == bool(ime_runtime)
         assert bool(session.get('ime_backports_root')) == (ime_runtime == 'backports')
         result['qt_runtime'] = session['qt_build']
+        result['host_backend'] = session['host_backend']
+        result['capture'] = check_capture(session, backend, product, bundle)
         executable = Path('/proc', str(session['compositor_pid']), 'exe')
         with executable.open('rb') as binary:
             result['compositor_sha256'] = hashlib.file_digest(binary, 'sha256').hexdigest()
@@ -108,26 +193,47 @@ def main():
             assert executable.resolve(strict=True) == product / 'target' / bundle['profile'] / 'luma-compositor'
             assert Path('/proc', str(session['shell_pid']), 'cwd').resolve(strict=True) == product
         with sync_playwright() as playwright, ControlClient(session['runtime']) as control:
-            browser = BrowserFixture(run, playwright)
+            browser = BrowserFixture(run, playwright, firefox=firefox,
+                                     firefox_executable=args.firefox_executable,
+                                     firefox_native_viewport=firefox, chromium_executable=args.chromium_executable,
+                                     firefox_prefs=remote['FirefoxViewport'].preferences if firefox else None)
             page = browser.page
             result['browser'] = browser.browser.version
-            cdp = page.context.new_cdp_session(page)
+            if firefox:
+                result['firefox_viewport_sha256'] = hashlib.sha256(Path(remote['__file__']).read_bytes()).hexdigest()
+                executable = args.firefox_executable
+                cdp = None
+                viewport = remote['FirefoxViewport'](browser)
+                viewport(1440, 1040, 1)
+                native = remote['Viewer'](run, session, control, page, native_browser_zoom=True)
+            else:
+                executable = Path('/proc', str(browser.children[-1].pid), 'exe').resolve(strict=True)
+                if args.chromium_executable:
+                    assert executable == args.chromium_executable.resolve(strict=True)
+                cdp = page.context.new_cdp_session(page)
+                native = None
 
-            def sent(event):
-                response = event['response']
-                if response['opcode'] != 2:
-                    return
-                frame = base64.b64decode(response['payloadData'])
-                if ((len(frame) == 8 and frame[0] == 4) or
-                        (len(frame) == 12 and frame[:2] == b'\xff\0')):
-                    wire.append({'monotonic': event['timestamp'], 'hex': frame.hex()})
+                def viewport(width, height, scale):
+                    cdp.send('Emulation.setDeviceMetricsOverride', {'width': width, 'height': height,
+                             'deviceScaleFactor': scale, 'mobile': False})
 
-            cdp.on('Network.webSocketFrameSent', sent)
-            cdp.send('Network.enable')
+            with executable.open('rb') as binary:
+                result['browser_executable_sha256'] = hashlib.file_digest(binary, 'sha256').hexdigest()
+            result['wire_clock'] = observe_keys(page, cdp, wire)
+            viewer = ViewerMeasurement(page)
             link = (run / 'remote-url').read_text().strip()
+            assert link_mode(link) == mode
             page.goto(link)
             page.locator('body[data-state="connected"]').wait_for()
+            result['viewer'] = viewer.read(mode)
             browser.focus()
+
+            def observe_document(request):
+                if request.is_navigation_request() and request.frame == page.main_frame:
+                    result['document_requests'] += 1
+
+            page.on('request', observe_document)
+
             def app():
                 return next(w for w in control.state()['state']['windows'] if w['pid'] == session['demo_pid'])
             def state():
@@ -137,43 +243,56 @@ def main():
             def click(x, y):
                 screen = output()
                 box = page.locator('canvas').bounding_box()
-                page.mouse.click(box['x'] + (x - screen['x']) * box['width'] / screen['width'],
-                                 box['y'] + (y - screen['y']) * box['height'] / screen['height'])
+                send = native.mouse_click if native else page.mouse.click
+                send(box['x'] + (x - screen['x']) * box['width'] / screen['width'],
+                     box['y'] + (y - screen['y']) * box['height'] / screen['height'])
 
-            def active_lease():
-                owner = control.request('remote_input_status')['remote_input']
-                return owner['browser_lease'] if owner['phase'] == 'active' else None
+            def lease():
+                return control.request('remote_input_status')['remote_input']
+
+            def button(selector):
+                try:
+                    toolbar_click(page, selector, native)
+                except (PlaywrightError, AssertionError):
+                    diagnose('click ' + selector)
+                    raise
+
+            def diagnose(description, expected_text=None):
+                failure = result['failure'] = {
+                    'cycle': cycle, 'dpr': dpr, 'check': description,
+                    'expected_text': expected_text, 'monotonic': time.monotonic(),
+                }
+                # Editor polling may leave protocol notifications queued in Playwright.
+                # Drain them after a failure and keep Chromium's original timestamps.
+                try:
+                    if cdp:
+                        cdp.send('Performance.getMetrics')
+                    else:
+                        page.wait_for_timeout(0)
+                except PlaywrightError as error:
+                    failure['wire_observation_error'] = type(error).__name__
+                failure['wire_keys'] = wire.copy()
+                try:
+                    failure['state'] = state()
+                    failure['control'] = control.state()['state']
+                    failure['metrics'] = report_metrics(control)
+                except (OSError, ValueError, RuntimeError) as error:
+                    failure['observation_error'] = type(error).__name__
 
             def expect_editor(check, description, timeout=15, *, expected_text=None):
                 try:
                     return wait(check, description, timeout)
                 except AssertionError:
-                    failure = result['failure'] = {
-                        'cycle': cycle, 'dpr': dpr, 'check': description,
-                        'expected_text': expected_text, 'monotonic': time.monotonic(),
-                    }
-                    # Editor polling may leave protocol notifications queued in Playwright.
-                    # Drain them after a failure and keep Chromium's original timestamps.
-                    try:
-                        cdp.send('Performance.getMetrics')
-                    except PlaywrightError as error:
-                        failure['wire_observation_error'] = type(error).__name__
-                    failure['wire_keys'] = wire.copy()
-                    try:
-                        failure['state'] = state()
-                        failure['control'] = control.state()['state']
-                        failure['metrics'] = control.request('metrics')
-                    except (OSError, ValueError, RuntimeError) as error:
-                        failure['observation_error'] = type(error).__name__
+                    diagnose(description, expected_text)
                     raise
 
             def reconnect_preedit(cycle, expected):
                 # Exercise both reconnect paths at both scales in four cycles.
                 method = 'reload' if cycle % 4 in (1, 2) else 'disconnect'
-                original = app()
-                stale = active_lease()
-                assert stale and original['active']
-                page.locator('#ime').click()
+                original, stale = app(), lease()
+                assert stale['phase'] == 'active' and stale['browser_lease'] and original['active']
+                assert editor_identity(original) == identity
+                button('#ime')
                 browser.tap_x11_keys('ceshi', interval=0.04)
                 expect_editor(lambda: state()['preedit'].replace(' ', '') == 'ceshi' and app()['input_popups'],
                               'the original editor displays the uncommitted Fcitx candidate', expected_text=expected)
@@ -185,21 +304,25 @@ def main():
                     attempt['editor'] = {key: client[key] for key in ('text', 'preedit', 'focused')}
                     attempt['window_active'] = window['active']
                     attempt['popups'] = len(window['input_popups'])
-                    return not client['preedit'] and not window['input_popups'] and (window['active'] or not focused)
+                    return (not client['preedit'] and not window['input_popups']
+                            and (not focused or (window['active'] and client['focused'])))
 
+                viewer.handshakes.clear()
                 if method == 'reload':
                     page.reload(wait_until='domcontentloaded')
                 else:
-                    page.locator('#disconnect').click()
+                    button('#disconnect')
                     page.locator('#reconnect').wait_for(state='visible', timeout=10000)
                     expect_editor(clean_preedit, 'disconnect withdraws preedit and its candidate', expected_text=expected)
                     assert state()['text'] == expected
-                    page.locator('#reconnect').click()
+                    button('#reconnect')
                 page.locator('body[data-state="connected"]').wait_for(timeout=15000)
-                wait(lambda: (lease := active_lease()) and lease != stale, 'a new authenticated lease')
+                generation = wait(lambda: new_lease(stale, lease()), 'a new authenticated lease')
+                observed = viewer.read(mode)
+                assert observed['dpr'] == dpr and output()['scale'] == dpr
                 expect_editor(lambda: clean_preedit(focused=True),
                               'the new lease restores the same editor with clean input state', expected_text=expected)
-                assert (app()['id'], app()['pid'], state()['text']) == (original['id'], original['pid'], expected)
+                assert editor_identity(app()) == identity and state()['text'] == expected
                 page.locator('canvas').focus()
                 browser.tap_x11_keys(('space',))
                 expect_editor(lambda: state()['text'] == expected + ' ' and not state()['preedit'],
@@ -214,27 +337,30 @@ def main():
                     expect_editor(lambda: (client := state())['text'] == expected + ' ' and not client['preedit'],
                                   'Escape cancels fresh composition without committing it',
                                   expected_text=expected + ' ')
-                    page.locator('#ime').click()
+                    button('#ime')
                     browser.tap_x11_keys('x')
                 expect_editor(lambda: state()['text'] == expected + ' x' and not state()['preedit'],
                               'fresh English input reaches the same editor', expected_text=expected + ' x')
                 result.pop('reconnect_attempt')
-                return {'method': method, 'window': original['id'], 'retained_mode': bool(entered['preedit'])}
+                return {'method': method, 'window': original['id'], 'retained_mode': bool(entered['preedit']),
+                        'lease_generation': generation, 'viewer': observed}
 
+            identity = result['editor'] = editor_identity(app())
             expected = state()['text']
+            reloads = 0
             for cycle in range(args.cycles):
                 dpr = 1 if cycle % 2 else 2
                 work = output()['work_area']
                 click(work['x'] + work['width'] - 24, work['y'] + 40)
                 wait(lambda: not app()['active'], 'the desktop click removes Notes focus')
-                cdp.send('Emulation.setDeviceMetricsOverride', {'width': 1440 + 4 * dpr, 'height': 1040,
-                    'deviceScaleFactor': dpr, 'mobile': False})
+                viewport(1440 + 4 * dpr, 1040, dpr)
                 wait(lambda: control.state()['state']['outputs'][0]['scale'] == dpr
                      and page.evaluate('document.body.dataset.state') == 'connected', 'output and viewer ready')
                 window = app()
+                assert editor_identity(window) == identity
                 click(window['x'] + 100, window['y'] + 180)
                 page.keyboard.press('Control+End')
-                page.locator('#ime').click()
+                button('#ime')
                 browser.tap_x11_keys('nihao', interval=0.04)
                 expect_editor(lambda: state()['preedit'].replace(' ', '') == 'nihao',
                               'Pinyin after refocus', 3, expected_text=expected)
@@ -242,23 +368,29 @@ def main():
                 expected += '你好'
                 expect_editor(lambda: not state()['preedit'] and state()['text'] == expected,
                               'exact Chinese commit', expected_text=expected)
-                page.locator('#ime').click()
+                button('#ime')
                 browser.tap_x11_keys('x')
                 expected += 'x'
-                expect_editor(lambda: state()['text'] == expected, 'exact English text restored', expected_text=expected)
+                expect_editor(lambda: state()['text'] == expected and not state()['preedit'],
+                              'exact English text restored', expected_text=expected)
+                assert viewer.read(mode)['dpr'] == dpr
                 sample = {'cycle': cycle, 'dpr': dpr, 'passed': True, 'text_length': len(expected)}
                 if args.reconnect_preedit:
                     sample['preedit_reconnect'] = reconnect_preedit(cycle, expected)
+                    reloads += sample['preedit_reconnect']['method'] == 'reload'
                     expected += ' x'
                     sample['text_length'] = len(expected)
+                assert editor_identity(app()) == identity
+                assert result['document_requests'] == reloads, 'unexpected viewer navigation'
                 result['cycles'].append(sample)
                 print('cycle', cycle, flush=True)
             def released_keys():
-                metrics = control.request('metrics')
+                metrics = report_metrics(control)
                 result['metrics'] = metrics
                 # Text is committed on key press. The final release arrives
                 # separately from the authenticated RFB stream.
-                return metrics['keyboard_pressed_count'] == 0 and not metrics['keyboard_ctrl']
+                return not any(metrics[key] for key in ('keyboard_pressed_count', 'keyboard_ctrl',
+                                                        'pointer_buttons_pressed', 'pointer_internal_pressed_count'))
 
             wait(released_keys, 'Core receives the final RFB key release', 2)
             gate = result['metrics']['ime_gate']
@@ -266,6 +398,7 @@ def main():
             assert not result['metrics']['keyboard_ctrl']
             assert gate['counters']['timeout'] == gate['counters']['overflow'] == 0, gate
             result['final_text'] = state()['text']
+            assert result['final_text'] == expected and not state()['preedit']
             if session.get('stock_ime'):
                 from stock_ime_runtime import observe_daemon
 
@@ -274,9 +407,12 @@ def main():
             browser = None
         if bundle:
             assert releases.validate(name) == (product, bundle)
+            result['installed_bundle']['sealed_after_run'] = True
         result['passed'] = True
     except Exception as error:
-        result.update(passed=False, error=str(error).replace(link.partition('#token=')[2], '<redacted>') if link else str(error))
+        result.update(passed=False, **failure_site(error))
+        if wire and 'failure' not in result:
+            result['failure'] = {'cycle': len(result['cycles']), 'wire_keys': wire}
     finally:
         if browser:
             browser.close()
