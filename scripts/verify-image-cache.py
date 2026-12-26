@@ -370,7 +370,8 @@ class PointerProbe extends class {
   requestInputFrame() {}
   resumeViewportResize() {}
   extendLaunchPreview() {}
-''' + viewer[viewer.index('  _handleKeyEvent('):viewer.index('  get touchInputInProgress()')] + viewer[
+''' + viewer[viewer.index('  sendControlKey('):viewer.index('  requestInputFrame() {')] + viewer[
+        viewer.index('  _handleKeyEvent('):viewer.index('  get touchInputInProgress()')] + viewer[
         viewer.index('  _sendEncodings(', release):viewer.index('\n}', release)] + '}\n'
     test = """
 const assert = require('node:assert/strict');
@@ -970,6 +971,23 @@ const encodings = {encodingCopyRect:1, pseudoEncodingQualityLevel0:-32};
     assert.deepEqual(events,Array(6).fill([['KeyA',true],['KeyA',false]]).flat());
     assert.deepEqual(pulls,recovery ? [0,1,33,66] : [0,1,2,32,33,66]);
   }
+  // Chords share the keyboard pull budget and finish before any pull.
+  const sent = [];
+  const chord = Object.assign(new KeyProbe(), {
+    events:sent, health:{limits:{recovery_quality:6}},
+    sendKey(symbol,code,down) { sent.push([code,down]); },
+    requestInputFrame() { sent.push('pull'); return true; },
+  });
+  chord.sendControlKey(0xff09,'Tab',true);
+  assert.deepEqual(sent.splice(0), [['ControlLeft',true],['ShiftLeft',true],['Tab',undefined],
+    ['ShiftLeft',false],['ControlLeft',false],'pull']);
+  now += 31;
+  chord._handleKeyEvent(97,'KeyA',true);
+  chord._handleKeyEvent(97,'KeyA',false);
+  assert.deepEqual(sent.splice(0), [['KeyA',true],['KeyA',false]]);
+  now += 1;
+  chord.sendControlKey(0x20,'Space');
+  assert.deepEqual(sent.splice(0), [['ControlLeft',true],['Space',undefined],['ControlLeft',false],'pull']);
   now = start;
   rfb = null;
 }

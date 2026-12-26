@@ -983,6 +983,9 @@ class ClearRFB extends RFB {
     } finally {
       this.sendKey(0xffe3, 'ControlLeft', false);
     }
+    // Toolbar chords bypass _handleKeyEvent. Pull only after releasing
+    // both modifiers, so one request cannot split the input batch.
+    this.requestKeyboardFrame();
   }
   requestInputFrame() {
     // Stock capture can block input while writing a large lossless update.
@@ -1753,15 +1756,16 @@ class ClearRFB extends RFB {
       this.extendLaunchPreview(code);
     }
     super._handleKeyEvent(keysym, code, down);
-    if (down) {
-      // Keep key events immediate. During a typing burst, a pull between
-      // every press and release breaks up the gateway's buffered key batches.
-      const now = performance.now();
-      if (!this.health?.limits?.recovery_quality || !(now < this.nextKeyPull)) {
-        if (this.requestInputFrame()) this.nextKeyPull = now + 32;
-      }
+    if (down) this.requestKeyboardFrame();
+    else this.resumeViewportResize();
+  }
+  requestKeyboardFrame() {
+    // Keep key events immediate. During a typing burst, a pull between
+    // every press and release breaks up the gateway's buffered key batches.
+    const now = performance.now();
+    if (!this.health?.limits?.recovery_quality || !(now < this.nextKeyPull)) {
+      if (this.requestInputFrame()) this.nextKeyPull = now + 32;
     }
-    if (!down) this.resumeViewportResize();
   }
   restoreStandardText() {
     // Stock capture has no automatic lossless refinement. Negotiate
