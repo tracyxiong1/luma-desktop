@@ -19,7 +19,7 @@ import traceback
 from application_model import process_start
 from capture import capture
 from control_client import ControlClient
-from validation import wait
+from validation import unix_socket_inode, wait
 
 ROOT = Path(__file__).resolve().parents[1]
 KEY = 'x'
@@ -194,15 +194,16 @@ def main():
             server = str(Path(session['runtime'])/session['wayland_display'])
             owned = [line for line in output.splitlines()
                      if any(f'pid={pid},' in line for pid in (session['ime_pid'], session['compositor_pid']))]
-            server_inodes = {int(parts[5]) for line in owned if len(parts := line.split()) >= 8
+            server_inodes = {unix_socket_inode(parts[5]) for line in owned if len(parts := line.split()) >= 8
                              and parts[4] == server and f'pid={session["compositor_pid"]},' in line}
             rows = []
             for line in owned:
                 parts = line.split()
                 if (len(parts) >= 8 and f'pid={session["ime_pid"]},' in line
-                        and (parts[6] == server or int(parts[7]) in server_inodes)):
+                        and (parts[6] == server or unix_socket_inode(parts[7]) in server_inodes)):
                     rows.append(dict(recv_queue=int(parts[2]), send_queue=int(parts[3]),
-                                     inode=int(parts[5]), peer_inode=int(parts[7]), line=line.strip()))
+                                     inode=unix_socket_inode(parts[5]), peer_inode=unix_socket_inode(parts[7]),
+                                     line=line.strip()))
             if len(rows) != 1:
                 (run/'socket-identification-failure.json').write_text(json.dumps(dict(server=server, owned=owned), indent=2)+'\n')
                 raise AssertionError(f'Expected exactly one owned Fcitx Wayland socket; found {len(rows)}')

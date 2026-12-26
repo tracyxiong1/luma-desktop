@@ -36,7 +36,7 @@ from control_client import ControlClient
 from display_lease import DisplayLease, wait_xserver
 from qt_runtime import PREFIX_ENV as QT_PREFIX_ENV, prepare as prepare_qt
 from remote_exporter import default_exporter_build
-from validation import PRIVATE_BROWSER_IME_COMMAND
+from validation import PRIVATE_BROWSER_IME_COMMAND, unix_socket_inode
 
 ROOT = Path(__file__).resolve().parents[1]
 SESSION_IME_COMMANDS = {
@@ -838,10 +838,10 @@ def main():
                 if f'pid={exporter},' in line and ' ESTAB ' in line:
                     columns = line.split()
                     fd = int(re.search(r'pid=' + str(exporter) + r',fd=(\d+)', line)[1])
-                    inode = columns[5]
+                    inode = str(unix_socket_inode(columns[5]))
                     assert os.readlink(f'/proc/{exporter}/fd/{fd}') == 'socket:[' + inode + ']'
                     rows.append({'recv_bytes': int(columns[2]), 'send_bytes': int(columns[3]), 'inode': inode,
-                                 'fd': fd, 'peer_inode': columns[7], 'ss': line})
+                                 'fd': fd, 'peer_inode': str(unix_socket_inode(columns[7])), 'ss': line})
             assert len(rows) == 1, raw
             return rows[0]
 

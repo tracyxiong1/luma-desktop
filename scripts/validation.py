@@ -173,6 +173,25 @@ def upstream_qt_mappings(pid, libraries=None):
     return result
 
 
+def unix_socket_inode(field):
+    """Some ss builds print a UNIX socket's unsigned inode as signed int32."""
+    inode = int(field)
+    if inode < -(1 << 31):
+        raise ValueError('Invalid UNIX socket inode')
+    return inode + (1 << 32) if inode < 0 else inode
+
+
+def _queued_portal_packet(rows, inode):
+    for fields in map(str.split, rows):
+        if len(fields) < 8 or fields[:2] != ['u_seq', 'ESTAB']:
+            continue
+        # Both ends of the private socketpair are unnamed. Ignore other
+        # processes' named addresses, which can include spaces.
+        if fields[4] == fields[6] == '*' and int(fields[2]) > 0 and unix_socket_inode(fields[7]) == inode:
+            return True
+    return False
+
+
 def portal_launch_is_queued(backend_pid):
     command = Path('/proc', str(backend_pid), 'cmdline').read_bytes().split(b'\0')
     descriptor = command[command.index(b'--open-uri-fd')+1].decode()
@@ -180,8 +199,7 @@ def portal_launch_is_queued(backend_pid):
 
     def queued():
         rows = subprocess.check_output(['ss', '-xanH'], text=True, timeout=3).splitlines()
-        return any(fields[0] == 'u_seq' and fields[-1] == str(inode) and int(fields[2]) > 0
-                   for fields in map(str.split, rows))
+        return _queued_portal_packet(rows, inode)
     return queued
 
 

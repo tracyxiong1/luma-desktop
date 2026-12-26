@@ -21,7 +21,7 @@ import traceback
 
 from capture import capture
 from control_client import ControlClient
-from validation import path_identity
+from validation import path_identity, unix_socket_inode
 from validation_dock import activate_window
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -301,16 +301,17 @@ def main():
             output = subprocess.check_output(['ss', '-xnpH'], text=True, timeout=5)
             server = str(Path(session['runtime']) / session['wayland_display'])
             own = [line for line in output.splitlines() if any(f'pid={pid},' in line for pid in (session['ime_pid'], session['compositor_pid']))]
-            server_inodes = {int(fields[5]) for line in own if len(fields := line.split()) >= 8 and
+            server_inodes = {unix_socket_inode(fields[5]) for line in own if len(fields := line.split()) >= 8 and
                              fields[4] == server and f'pid={session["compositor_pid"]},' in line}
             rows = []
             for line in own:
                 fields = line.split()
-                if len(fields) >= 8 and f'pid={session["ime_pid"]},' in line and (fields[6] == server or int(fields[7]) in server_inodes):
+                if len(fields) >= 8 and f'pid={session["ime_pid"]},' in line and (fields[6] == server or unix_socket_inode(fields[7]) in server_inodes):
                     fd = int(re.search(r'pid=' + str(session['ime_pid']) + r',fd=(\d+)', line)[1])
-                    assert os.readlink(f'/proc/{session["ime_pid"]}/fd/{fd}') == 'socket:[' + fields[5] + ']'
+                    inode = unix_socket_inode(fields[5])
+                    assert os.readlink(f'/proc/{session["ime_pid"]}/fd/{fd}') == f'socket:[{inode}]'
                     rows.append({'recv_queue': int(fields[2]), 'send_queue': int(fields[3]), 'fd': fd,
-                                 'inode': int(fields[5]), 'peer_inode': int(fields[7]), 'ss': line.strip()})
+                                 'inode': inode, 'peer_inode': unix_socket_inode(fields[7]), 'ss': line.strip()})
             assert len(rows) == 1, own
             return rows[0]
 
