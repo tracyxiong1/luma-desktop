@@ -157,6 +157,10 @@ def read_preference(path, source):
         preference = json.loads(path.read_text())
     except FileNotFoundError:
         return Preferences()
+    return parse_preference(preference, source)
+
+
+def parse_preference(preference, source):
     if not isinstance(preference, dict):
         raise ValueError('Invalid appearance preference')
     scheme = preference.get('scheme')

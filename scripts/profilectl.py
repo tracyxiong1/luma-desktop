@@ -84,10 +84,16 @@ def publish(directory, staged, destination):
 
 
 def checkpoint(source_path, destination_path):
+    with closing(SessionProfile(source_path, existing=True)) as source:
+        return checkpoint_locked(source, destination_path)
+
+
+def checkpoint_locked(source, destination_path):
+    """Copy a profile while the caller keeps its original session lock."""
     destination_path = destination_path.expanduser().absolute()
     parent = destination_path.parent.resolve(strict=True)
     name = destination_path.name
-    with closing(SessionProfile(source_path, existing=True)) as source, ExitStack() as stack:
+    with ExitStack() as stack:
         if parent.is_relative_to(source.path):
             raise RuntimeError('Place the checkpoint outside the source profile')
         parent_fd = open_entry(stack, parent, DIRECTORY_FLAGS, None)
