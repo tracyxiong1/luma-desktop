@@ -869,6 +869,25 @@ async def exercise_displays(desk, base, work, runtime, result, record):
                     if prompt_path in Path('/proc', child, 'cmdline').read_bytes().split(b'\0'))
             return pid
 
+        if result['chooser_exit']:
+            share, handle = await begin()
+            pid = prompt_pid()
+            evidence = result['chooser_fault'] = dict(pid=pid, window=prompt()['id'])
+            with os.fdopen(os.pidfd_open(pid), 'rb') as child:
+                # Recheck the private backend child and this chooser after
+                # pinning its identity. Never signal a display-wide match.
+                assert pid == prompt_pid() and prompt()['id'] == evidence['window']
+                assert handle not in client.replies
+                signal.pidfd_send_signal(child.fileno(), signal.SIGKILL)
+                code, details = await client.response(handle)
+                evidence.update(status=code, outputs=list(details))
+            wait(lambda: not desk.window(PROMPT), 'the failed source chooser retires')
+            await client.remote(share, allowed=False)
+            assert not pipe.exists() and not indicator() and desk.state()['screencast_generation'] is None
+            evidence['remote_denied'] = True
+            assert code == 2 and details == {}, evidence
+            record('a chooser crash reports failure without granting access or impersonating Cancel')
+
         if order := result.get('source_order'):
             await check_source_order(desk, client, begin, prompt_pid, pipe, indicator, order)
             record('Cancel wins before a queued Share click and three independent approvals grant the left display')
@@ -1209,6 +1228,8 @@ def main():
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--hold-source', action='store_true',
                         help='change the selected display during a held Share press')
+    parser.add_argument('--chooser-exit', action='store_true',
+                        help='terminate the unapproved display chooser and require a failure reply')
     parser.add_argument('--source-order', choices=('luma', 'upstream'), dest='chooser_runtime',
                         help='check Cancel before Share with AT-SPI and verify the expected Qt runtime')
     add_bundle_arguments(parser)
@@ -1225,6 +1246,8 @@ def main():
     options = parser.parse_args()
     if options.hold_source and not options.dual_output:
         parser.error('--hold-source requires --dual-output')
+    if options.chooser_exit and not options.dual_output:
+        parser.error('--chooser-exit requires --dual-output')
     if options.chooser_runtime and not (options.dual_output and options.remote_input):
         parser.error('--source-order requires --dual-output --remote-input')
     if (options.upstream_portal or options.upstream_portal_version) and options.installed_bundle:
@@ -1259,7 +1282,8 @@ def main():
     profile_name = installed['profile'] if installed else 'release'
     compositor = product_root/'target'/profile_name/'luma-compositor'
     result = dict(passed=False, checks=[], remote_input=options.remote_input, dual_output=options.dual_output,
-                  hold_source=options.hold_source,
+                  hold_source=options.hold_source, chooser_exit=options.chooser_exit,
+                  capture_sha256=digest(product_root/'scripts/screencast_capture.py'),
                   window=options.window, handoff_only=options.handoff, frontend_owner_fault=options.frontend_owner_fault,
                   compositor_sha256=digest(compositor),
                   runtime=runtime.name, consent_sha256=digest(product_root/'portal/ScreenshotConsent.qml'),

@@ -46,7 +46,9 @@ class ScreencastCapture:
                 request = json.dumps(dict(mode='screen-share', app_id=application, sources=sources),
                                      ensure_ascii=False).encode()+b'\n'
                 decision, _ = await asyncio.wait_for(process.communicate(request), timeout=90)
-                if process.returncode != 0 or decision == b'canceled\n':
+                if process.returncode != 0:
+                    raise OSError(f'Screen sharing chooser exited with status {process.returncode}')
+                if decision == b'canceled\n':
                     return None
                 selected = json.loads(decision)
                 if type(selected) is not int or not 0 <= selected < len(sources):
