@@ -66,6 +66,7 @@ static struct zwp_text_input_manager_v3 *text_input_manager;
 static struct zwp_text_input_v3 *text_input;
 static bool text_input_focus;
 static uint32_t text_commits, text_done_serial;
+static uint32_t text_enters, text_leaves, keyboard_leaves;
 static char committed_text[256];
 static char preedit_text[256];
 static struct wl_surface *surface;
@@ -145,6 +146,8 @@ static void save(void) {
             text_input_focus ? "true" : "false");
     json_string(out, committed_text);
     fprintf(out, ",\"commits\":%u,\"done_serial\":%u", text_commits, text_done_serial);
+    fprintf(out, ",\"enters\":%u,\"leaves\":%u,\"keyboard_leaves\":%u",
+            text_enters, text_leaves, keyboard_leaves);
     fputs(",\"preedit\":", out); json_string(out, preedit_text);
     fputs("},\"command_error\":", out); json_string(out, command_error); fputs("}\n", out);
     if (fclose(out) != 0 || rename(temporary, log_path) != 0) abort();
@@ -358,7 +361,9 @@ static void key_enter(void *d, struct wl_keyboard *k, uint32_t s, struct wl_surf
     (void)d; (void)k; (void)s; (void)keys; keyboard_focus = w == surface; save();
 }
 static void key_leave(void *d, struct wl_keyboard *k, uint32_t s, struct wl_surface *w) {
-    (void)d; (void)k; (void)s; (void)w; keyboard_focus = false; input_serial = 0; save();
+    (void)d; (void)k; (void)s;
+    if (w == surface) keyboard_leaves++;
+    keyboard_focus = false; input_serial = 0; save();
 }
 static void key(void *d, struct wl_keyboard *k, uint32_t serial, uint32_t t, uint32_t code, uint32_t state) {
     (void)d; (void)k; (void)t; (void)code;
@@ -408,10 +413,12 @@ static const struct xdg_wm_base_listener wm_listener = {.ping=ping};
 static void text_enter(void *data, struct zwp_text_input_v3 *input, struct wl_surface *focused) {
     (void)data; (void)input;
     text_input_focus = focused == surface;
+    if (text_input_focus) text_enters++;
     save();
 }
 static void text_leave(void *data, struct zwp_text_input_v3 *input, struct wl_surface *focused) {
-    (void)data; (void)input; (void)focused;
+    (void)data; (void)input;
+    if (focused == surface) text_leaves++;
     text_input_focus = false;
     save();
 }

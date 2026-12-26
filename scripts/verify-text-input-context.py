@@ -23,7 +23,7 @@ PASSWORD = re.compile(rf'{IME}\.content_type\(192, 8\)')
 POPUP_CREATED = re.compile(r'get_input_popup_surface\(new id (zwp_input_popup_surface_v2[@#]\d+)')
 
 
-def exercise(desk, editor, other, result, *, popup_geometry=False):
+def exercise(desk, editor, other, result, *, popup_geometry=False, restart_product=None):
     log = desk.run / 'ime.log'
 
     def activate(client, text_focus=False):
@@ -137,7 +137,70 @@ def exercise(desk, editor, other, result, *, popup_geometry=False):
         record('done serial counts every client commit including the empty one',
                observed['done_serial'] == observed['commits'] > 0,
                serial=observed['done_serial'], commits=observed['commits'])
+    if restart_product is not None:
+        if desk.remote:
+            status, previous = request('prepare')
+            assert status == 200, status
+        editor.command('text-enable')
+        editor.command('text-surrounding', 'pending-before-restart')
+        editor.command('text-sensitive')
+        pending = editor.command('sync')
+        assert pending['keyboard_focus'] and pending['text_input']['focused']
+        before = pending['text_input']
+        log = restart_ime(desk, restart_product)
+        resumed = editor.command('sync')
+        after = resumed['text_input']
+        record('IME replacement cycles text focus once without moving keyboard focus',
+               resumed['keyboard_focus'] and after['focused']
+               and after['enters'] == before['enters'] + 1 and after['leaves'] == before['leaves'] + 1
+               and after['keyboard_leaves'] == before['keyboard_leaves'] and after['commits'] == before['commits'],
+               **{key: [before[key], after[key]] for key in ('enters', 'leaves', 'keyboard_leaves', 'commits')})
+
+        # An immediate enable would erase any stale pending state. Flush an
+        # empty commit first and observe the replacement from its first event.
+        editor.command('text-commit')
+        editor.command('sync')
+        if desk.remote:
+            record('an empty commit after IME replacement leaves remote input inactive',
+                   request('prepare') == (409, {'error': 'text_input_unavailable'}))
+        batch = enable(('text-surrounding', 'after-restart'), offset=0)
+        stale = metadata(log.read_text(errors='replace'), 'pending-before-restart')
+        record('the replacement IME only activates the fresh field',
+               'after-restart' in batch and not any(stale.values()), **stale)
+        if desk.remote:
+            rejected = request('commit', ticket=previous['ticket'], text='旧凭证')
+            record('a ticket from before IME replacement cannot reach the new field',
+                   rejected == (409, {'error': 'text_input_changed'})
+                   and editor.command('sync')['text_input']['committed'] == before['committed'])
+            status, target = request('prepare')
+            assert status == 200, status
+            assert request('commit', ticket=target['ticket'], text='重启后') == (200, {})
+            editor.wait(lambda state: state['text_input']['committed'] == '重启后',
+                        'the original editor receives the new authenticated commit')
+            observed = editor.state()['text_input']
+            record('the original serial includes both commits after IME replacement',
+                   observed['done_serial'] == observed['commits'] == before['commits'] + 2,
+                   serial=observed['done_serial'], commits=observed['commits'])
     assert all(check['passed'] for check in result['checks'])
+
+
+def restart_ime(desk, product):
+    manifest = desk.run / 'session.json'
+    old = SESSION['read'](manifest)
+    SESSION['command'](desk.run, 'restart-ime', session_root=product).check_returncode()
+
+    def replacement():
+        current, state = SESSION['read'](manifest), desk.state()
+        pid = current['ime_pid']
+        if pid != old['ime_pid'] and state['input_method_pid'] == pid and state['input_method_connected']:
+            return current
+
+    current = wait(replacement, 'restart-ime attaches the replacement Fcitx', 6)
+    assert current['ime_restarts'] == old['ime_restarts'] + 1
+    assert all(current[key] == old[key] for key in ('compositor_pid', 'shell_pid'))
+    last = current['ime_last_exit']
+    assert last['pid'] == old['ime_pid'] and last['reason'] == 'restart_requested', last
+    return desk.run / f"ime-{current['ime_restarts']}.log"
 
 
 def verify_popup_geometry(desk, editor, log, enable, record):
@@ -225,17 +288,21 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     parser.add_argument('--remote-input', action='store_true')
-    parser.add_argument('--popup-geometry', action='store_true', help='check the actual Fcitx candidate and caret')
+    scenario = parser.add_mutually_exclusive_group()
+    scenario.add_argument('--popup-geometry', action='store_true', help='check the actual Fcitx candidate and caret')
+    scenario.add_argument('--restart-pending', action='store_true', help='replace Fcitx with an uncommitted field')
     args = parser.parse_args()
     base = Path(tempfile.mkdtemp(prefix='text-input-context-', dir=ROOT / '.local/verification'))
     print(base, flush=True)
     run, home = base / 'session', base / 'home'
     home.mkdir()
-    launch = SESSION['launch']
+    product, launch = ROOT, SESSION['launch']
     result = {'passed': False, 'remote_input': args.remote_input,
               'popup_geometry': args.popup_geometry, 'checks': []}
+    if args.restart_pending:
+        result['restart_pending'] = True
     if args.installed_bundle:
-        _, bundle, launch = SESSION['installed_launch'](*args.installed_bundle)
+        product, bundle, launch = SESSION['installed_launch'](*args.installed_bundle)
         result['bundle'] = {key: bundle[key] for key in ('name', 'commit', 'payload')}
     try:
         binary = build_client(base / 'build')
@@ -248,7 +315,8 @@ def main():
                 remote = RemoteInput(session, run, control) if args.remote_input else None
                 try:
                     exercise(SESSION['Desktop'](run, session, control, remote), editor, other, result,
-                             popup_geometry=args.popup_geometry)
+                             popup_geometry=args.popup_geometry,
+                             restart_product=product if args.restart_pending else None)
                 finally:
                     if remote:
                         remote.close(control)
