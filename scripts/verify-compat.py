@@ -269,8 +269,10 @@ try:
             assert change['status'] == 'accepted', change
             current = wait(lambda: (out if (out := output())['presented_configuration_id'] == change['configuration_id']
                                     and out['scale'] == scale else None), 'the new output scale is presented')
+            # Qt rounds positive half pixels up, e.g. 642 at 1.25x becomes 803.
             wait(lambda: any(w['shell_panel'] == 'dock' and w['visible'] and w['buffer']
-                             and w['buffer']['width'] == round(w['width'] * scale) for w in windows()),
+                             and all(w['buffer'][axis] == int(w[axis] * scale + 0.5)
+                                     for axis in ('width', 'height')) for w in windows()),
                  'the Dock presents the new buffer scale')
             return current
 
