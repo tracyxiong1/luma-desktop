@@ -12,6 +12,7 @@ import tempfile
 
 from orca_runtime import ORCA_RUNTIME
 from releasectl import CHROMIUM_RUNTIME, Releases
+from remote_measurement import MODES, check_viewer
 from validation import run_bundle_cases
 
 
@@ -62,13 +63,60 @@ def case_lanes(firefox, native_firefox, chromium, orca):
     return display, recovery, clipboard, files, sound, screen_reader
 
 
-def latency_result(observed, manifest, loss):
+def latency_path(mode):
+    return ('x11', 'rfb') if mode == 'x11-rfb' else ('headless', mode)
+
+
+def valid_clicks(case, mode):
+    viewer = dict(case['viewer'])
+    negotiation = viewer.pop('handshake')
+    if viewer.pop('mode') != mode:
+        return False
+    check_viewer(mode, viewer, [negotiation])
+    scale = 1 if mode == 'low-bandwidth' else 2
+    output = case['output']
+    width, height = 1280 * scale, 800 * scale
+    if (viewer['bandwidth_mode'] != 'automatic' or viewer['dpr'] != 2
+            or case['canvas'] != dict(width=width, height=height, dpr=2)
+            or (viewer['width'], viewer['height']) != (width, height)
+            or (output['scale'], output['physical_width'], output['physical_height']) != (scale, width, height)
+            or case['server_transport']['browser_receipt_count'] <= 0
+            or case['encoding'] not in (('tight', 'hextile', 'mixed') if mode == 'rfb' else ('tight',))):
+        return False
+    samples = case['samples']
+    if len(samples) != LATENCY_SAMPLES or not all(s['trusted'] is True for s in samples):
+        return False
+    if any(b['sequence'] != a['sequence'] + 1 for a, b in zip(samples, samples[1:])):
+        return False
+    # Use the calibrated upper bound for the actual browser window, including on Firefox.
+    bounds = [sample['dom_to_browser_window_ms'] for sample in samples]
+    if not all(len(pair) == 2 and all(type(t) in (float, int) and math.isfinite(t) for t in pair)
+               and 0 <= pair[0] <= pair[1] for pair in bounds):
+        return False
+    times = sorted(pair[1] for pair in bounds)
+    summary = case['segments']['dom_to_browser_window_ms']['upper']
+    return (case['summary'] == summary
+            and summary['p95_ms'] == times[math.ceil(.95 * len(times)) - 1]
+            and summary['p99_ms'] == times[math.ceil(.99 * len(times)) - 1])
+
+
+def latency_result(observed, manifest, loss, browser, selected_mode):
+    backend, mode = latency_path(selected_mode)
+    key = 'headless_capture_sha256' if backend == 'headless' else 'exporter_sha256'
+    kind = 'headless-capture' if backend == 'headless' else (
+        'stock-x11vnc' if manifest['remote'].get('capture') == 'stock' else 'x11vnc')
     expected_bundle = {key: manifest[key] for key in ('name', 'commit', 'profile', 'payload')}
     expected_bundle['sealed_after_run'] = True
     cases = observed['cases']
     observations = []
-    valid = (observed['passed'] and observed['installed_bundle'] == expected_bundle
-             and observed['window_pixels_only'] and observed['background_load']
+    valid = (observed['passed'] is True and observed['cleanup'] is True and observed['installed_bundle'] == expected_bundle
+             and observed['window_pixels_only'] is True and observed['background_load'] is True
+             and observed['input_kind'] == 'pointer' and observed['browser_family'] == browser
+             and observed['backend'] == backend and observed['viewer_mode'] == mode
+             and observed['bandwidth_mode'] == 'automatic' and observed['rfb_timing'] is False
+             and observed['bounding_canvas_override'] is False and observed['sources_unchanged'] is True
+             and observed['capture'] == dict(backend=backend, kind=kind, sha256=manifest['remote'][key])
+             and observed['render_backend']['kind'] == ('headless' if backend == 'headless' else 'winit')
              and observed.get('tcp_loss_percent') == loss
              and (loss is None or bool(observed.get('network_namespace')))
              and len(cases) == len(LATENCY_LINKS) and {case['name'] for case in cases} == set(LATENCY_LINKS))
@@ -76,7 +124,7 @@ def latency_result(observed, manifest, loss):
         link = case['name']
         summary = case['summary']
         observation = dict(link=link, samples=summary['count'], p95_ms=summary['p95_ms'], p99_ms=summary['p99_ms'])
-        valid &= (case['scale'] == 2 and case['framebuffer_updates'] == 'pull'
+        valid &= (valid_clicks(case, mode) and case['scale'] == 2 and case['framebuffer_updates'] == 'pull'
                   and (case['propagation_rtt_ms'], case['bits_per_second_each_direction']) == LATENCY_LINKS.get(link)
                   and len(case['samples']) == summary['count'] == LATENCY_SAMPLES
                   and 0 <= summary['p95_ms'] <= summary['p99_ms'] < math.inf)
@@ -90,10 +138,22 @@ def latency_result(observed, manifest, loss):
     return valid, observations
 
 
-def measure_links(report, bundle, firefox, manifest, loss=None):
+def click_budget(measurements):
+    baseline = [run for run in measurements if not run['tcp_loss_percent']]
+    if len(baseline) != 2 or {run['browser'] for run in baseline} != {'chromium', 'firefox'}:
+        return None
+    if any(run['latency_mode'] != 'hd' or run['valid'] is not True or
+           type(run.get('devbox_budget_met')) is not bool for run in baseline):
+        return None
+    return all(run['devbox_budget_met'] for run in baseline)
+
+
+def measure_links(report, bundle, firefox, manifest, selected_mode, loss=None):
     # Run measurements serially after the functional exercises have stopped.
-    common = ('--input-kind', 'pointer', '--samples', str(LATENCY_SAMPLES), '--scales', '2',
-              '--spacing-ms', '350', '650', '--background-load', '--host-timing', '--window-pixels-only',
+    backend, mode = latency_path(selected_mode)
+    common = ('--backend', backend, '--viewer-mode', mode,
+              '--input-kind', 'pointer', '--samples', str(LATENCY_SAMPLES), '--scales', '2',
+              '--spacing-ms', '350', '650', '--background-load', '--window-pixels-only',
               '--links', *LATENCY_LINKS, '--expect-framebuffer-updates', 'pull')
     measurements = []
     chromium = ('--bundled-viewer',) if 'chromium' in manifest else ()
@@ -105,7 +165,7 @@ def measure_links(report, bundle, firefox, manifest, loss=None):
         directory = report/label
         case = (label, 'measure-latency.py', (*options, *common, '--report-dir', str(directory)))
         run, = run_bundle_cases(report, bundle, (case,))
-        run.update(observations=[], tcp_loss_percent=loss, valid=False)
+        run.update(browser=browser, latency_mode=selected_mode, observations=[], tcp_loss_percent=loss, valid=False)
         evidence = directory/'result.json'
         try:
             raw = evidence.read_bytes()
@@ -113,14 +173,14 @@ def measure_links(report, bundle, firefox, manifest, loss=None):
             run['report_sha256'] = hashlib.sha256(raw).hexdigest()
             observed = json.loads(raw)
             if run['exit_code'] == 0:
-                run['valid'], run['observations'] = latency_result(observed, manifest, loss)
+                run['valid'], run['observations'] = latency_result(observed, manifest, loss, browser, selected_mode)
             else:
                 for key in ('error', 'source_changes'):
                     if key in observed:
                         run[key] = observed[key]
-        except (OSError, ValueError, KeyError, TypeError) as error:
+        except (OSError, ValueError, KeyError, TypeError, IndexError) as error:
             run['report_error'] = str(error)
-        if run['valid'] and not loss:
+        if run['valid'] and selected_mode == 'hd' and not loss:
             baseline = next(case for case in run['observations'] if case['link'] == 'rtt20-50mbps')
             run['devbox_budget_met'] = baseline['p95_ms'] <= LATENCY_BUDGET_MS
         measurements.append(run)
@@ -139,6 +199,8 @@ def main():
                                     help='use the system Firefox and WebDriver BiDi for native tab switching')
     parser.add_argument('--orca-runtime', type=Path, help='override the bundled Orca runtime for Firefox audio playback')
     parser.add_argument('--report', type=Path, help='new directory for the summary, logs and latency samples')
+    parser.add_argument('--latency-mode', choices=(*MODES, 'x11-rfb'),
+                        help='default to headless HD when supported, otherwise X11 compatibility only')
     latency_choices = ('latency', 'packet-loss')
     parser.add_argument('--case', action='append', choices=(*names, *latency_choices),
                         help='select specific checks (packet-loss compares isolated 0%% and 1%% TCP loss)')
@@ -182,6 +244,10 @@ def main():
     with releases.use_bundle(name) as (_, product, manifest, _):
         if 'remote' not in manifest:
             parser.error('the software matrix requires the bundled RFB runtime')
+        has_headless = bool(manifest['remote'].get('headless_capture_sha256'))
+        selected_mode = args.latency_mode or ('hd' if has_headless else 'x11-rfb')
+        if losses and not has_headless and selected_mode != 'x11-rfb':
+            parser.error('the selected bundle has no headless capture runtime')
         orca = ()
         if args.orca_runtime or 'firefox-audio' in selected:
             bundled_orca = args.orca_runtime is None
@@ -211,7 +277,7 @@ def main():
             cases = [case for job in jobs for case in job.result()]
         # Keep the speech and waveform checks clear of concurrent functional cases.
         cases.extend(run_bundle_cases(report, bundle, [case for case in screen_reader if case[0] in selected]))
-        latency = [measurement for loss in losses for measurement in measure_links(report, bundle, firefox, manifest, loss)]
+        latency = [measurement for loss in losses for measurement in measure_links(report, bundle, firefox, manifest, selected_mode, loss)]
         seal_error = None
         try:
             sealed = releases.validate(name) == (product, manifest)
@@ -221,10 +287,9 @@ def main():
 
     passed = sealed and all(case['exit_code'] == 0 for case in cases) and all(run.get('valid') for run in latency)
     # null means the budget could not be assessed for both browsers in this run.
-    baseline_budgets = [run.get('devbox_budget_met') for run in latency if not run['tcp_loss_percent']]
-    budget_met = (all(baseline_budgets)
-                  if len(baseline_budgets) == 2 and None not in baseline_budgets else None)
-    result = dict(passed=passed, scope='M4 browser software regression and X11 window-pixel observations',
+    budget_met = click_budget(latency)
+    result = dict(passed=passed, scope='M4 browser software regression and browser window-pixel observations',
+                  latency_mode=selected_mode if latency else None,
                   complete_software_matrix=full, bundle=manifest, inputs=inputs, cases=cases,
                   matrix_sha256=hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
                   latency=latency, devbox_budget_ms=LATENCY_BUDGET_MS, devbox_budget_met=budget_met,

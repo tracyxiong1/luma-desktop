@@ -10,26 +10,26 @@ import math
 import os
 from pathlib import Path
 import random
-import re
 import runpy
-import shlex
 import signal
 import socket
 import subprocess
 import sys
-import tempfile
 import threading
 import time
 import traceback
 import urllib.request
 
-from PIL import ImageChops
 from playwright.sync_api import expect, sync_playwright
 
 from browser_fixture import BrowserFixture
 from capture import capture
 from control_client import ControlClient
+from measurement_window import browser_pixel, build_host_marker, calibrate_browser_window, firefox_window_pid
 from network_fault import FaultProxy
+from remote_measurement import (DEFAULT_LINKS, MODES, NETWORK_PROFILES, ViewerMeasurement, check_capture,
+                                framebuffer_update_mode, frame_encoding_history, launch_flags, link_mode,
+                                set_fixed_viewer_size)
 from releasectl import CHROMIUM_RUNTIME, Releases
 from qt_runtime import prepare
 from validation import wait
@@ -45,14 +45,7 @@ LOAD_TITLES = ('Luma Notes', 'Luma GTK Probe', 'Luma Chromium Probe', 'Luma X11 
                'Luma Render Probe', 'Latency load motion A', 'Latency load motion B', 'Latency load static')
 DUAL_SIZE = (2400, 1000)
 SECONDARY_SCALE = 1.25
-DEFAULT_LINKS = ('direct-loopback', 'relay-loopback', 'rtt20-50mbps', 'rtt80-5mbps')
-NETWORK_PROFILES = {
-    'direct-loopback': (0, None), 'relay-loopback': (0, None),
-    'rtt20-50mbps': (.01, 50_000_000), 'rtt80-5mbps': (.04, 5_000_000),
-    'rtt20-unlimited': (.01, None), 'rtt0-50mbps': (0, 50_000_000),
-}
 LOSS_ORIGIN_NAMESPACE = 'LUMA_LATENCY_LOSS_ORIGIN_NETNS'
-FRAME_ENCODING_LOG = re.compile(rb'(?:Using (hextile|tight) encoding| to (hextile|tight) Encoding) for client')
 
 
 def isolate_tcp_packet_loss():
@@ -360,8 +353,10 @@ def move_workload_window(page, control, canvas, outputs, window, handle, destina
         hit = control.request('metrics')['pointer_window']
         owner = next((w['title'] for w in control.state()['state']['windows'] if w['id'] == hit), None)
         target = page.evaluate('([x,y]) => document.elementFromPoint(x,y)?.tagName', pickup)
-        env = dict(os.environ, DISPLAY=session['display'], XAUTHORITY=session['xauthority'])
-        pointer = subprocess.check_output(['xdotool', 'getmouselocation'], env=env, text=True, timeout=3).strip()
+        pointer = 'not applicable'
+        if session['display']:
+            env = dict(os.environ, DISPLAY=session['display'], XAUTHORITY=session['xauthority'])
+            pointer = subprocess.check_output(['xdotool', 'getmouselocation'], env=env, text=True, timeout=3).strip()
         raise AssertionError(f'{title} at {(window["x"], window["y"])} could not take the pointer; '
                              f'browser point {pickup} hit {target}, remote hit {owner!r}, X11 pointer {pointer}') from error
     page.mouse.down()
@@ -408,21 +403,13 @@ def observe_workload(page, control, outputs, expected, run, session, window_moti
     }""", points)
     if not all(len(colors) >= 3 for colors in observed['colors']):
         pixels = []
-        for attempt in range(3):
+        for attempt in range(3 if session['display'] else 0):
             image = capture(session['display'], session['xauthority'], run / f'workload-failure-{attempt}.png',
                             session['host_window'])
             pixels.append([image.getpixel(tuple(point)) for point in points])
             time.sleep(.23)
         raise AssertionError(dict(browser=observed, points=points, native_pixels=pixels))
     return identity, dict(points=points, **observed)
-
-
-def set_fixed_viewer_size(page, width, height):
-    page.locator('#fixed-size-open').click()
-    page.locator('#fixed-width').fill(str(width))
-    page.locator('#fixed-height').fill(str(height))
-    page.locator('#fixed-size-apply').click()
-    expect(page.locator('#desktop-size')).to_have_text(f'桌面 {width}×{height}', timeout=15000)
 
 
 def summarize(values):
@@ -512,45 +499,6 @@ def attach_segments(samples, qt_marks, bounds, event):
                         (browser_ns - flip_end_ns - offset) / 1_000_000 for offset in (upper, lower)]
 
 
-def build_host_marker(run, source):
-    executable = run / 'x11-frame-marker'
-    compile_marker = ['cc', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', str(source),
-                      '-o', str(executable)]
-    flags = subprocess.run(['pkg-config', '--cflags', '--libs', 'xdamage', 'x11'],
-                           capture_output=True, text=True, check=False)
-    if flags.returncode == 0:
-        subprocess.run([*compile_marker, *shlex.split(flags.stdout)], check=True)
-        return executable
-
-    # Compile the measurement tool on the test host. The sealed capture
-    # runtime doesn't need to contain development headers.
-    lock = ROOT/'dependencies/remote-exporter'
-    build = runpy.run_path(str(lock/'build.py'))
-    packages = {'libx11-dev', 'libxdamage-dev', 'libxfixes-dev', 'x11proto-dev'}
-    records = [record for record in json.loads((lock/'source.json').read_text())['archives']
-               if record.get('package') in packages]
-    assert {record['package'] for record in records} == packages
-    cache = ROOT/'.local/latency-x11-debs'
-    cache.mkdir(exist_ok=True)
-    previous = ROOT/'.local/remote-exporter/downloads'
-    with tempfile.TemporaryDirectory(prefix='.x11-marker-headers-', dir=cache) as temporary:
-        workspace = Path(temporary)
-        sysroot = workspace/'sdk'
-        for record in records:
-            name = record['file']
-            archive = next((directory/name for directory in (cache, previous)
-                            if (directory/name).is_file()), None)
-            if archive is None:
-                build['download'](record, workspace)
-                archive = cache/name
-                os.replace(workspace/name, archive)
-            build['verify'](archive, record)
-            subprocess.run(['dpkg-deb', '-x', str(archive), str(sysroot)], check=True)
-        subprocess.run([*compile_marker, '-I'+str(sysroot/'usr/include'),
-                        '-l:libXdamage.so.1', '-l:libX11.so.6'], check=True)
-    return executable
-
-
 def frame_marker(outputs, geometry, scale):
     x, y = geometry['x'], geometry['y'] + 28
     def physical(column):
@@ -582,14 +530,6 @@ def wait_for_marker(probe, path, sequence):
     return wait(observed, f'frame {sequence} observed on the private Xvfb window')
 
 
-def browser_pixel(box, view, calibration, frame_x, frame_y):
-    scale_x, scale_y = calibration['css_to_x11_scale']
-    offset_x, offset_y = calibration['css_to_x11_offset']
-    css_x = box['x'] + (frame_x + .5) * box['width'] / view['width']
-    css_y = box['y'] + (frame_y + .5) * box['height'] / view['height']
-    return math.floor(offset_x + css_x * scale_x), math.floor(offset_y + css_y * scale_y)
-
-
 def observe_window_motion(browser, window, points):
     palette = {(206, 34, 34), (31, 158, 65), (40, 65, 198), (202, 129, 32)}
     colors = [set() for _ in points]
@@ -606,44 +546,7 @@ def observe_window_motion(browser, window, points):
 
 
 def browser_window_marker(browser, canvas, marker, view):
-    window = int(subprocess.check_output(['xdotool', 'getwindowfocus'], env=browser.env, timeout=5), 0)
-    points = [(100, 100, [19, 239, 91]), (800, 160, [235, 21, 189]), (120, 640, [17, 111, 253])]
-    marks = browser.page.evaluate_handle("""points => points.map(([x, y, color]) => {
-        const mark = document.createElement('div');
-        mark.style.cssText = `position:fixed;left:${x}px;top:${y}px;width:12px;height:12px;
-            background:rgb(${color.join(',')});z-index:2147483647;pointer-events:none`;
-        document.body.append(mark);
-        return mark;
-    })""", points)
-    try:
-        def visible_marks():
-            channels = capture(browser.env['DISPLAY'], browser.env['XAUTHORITY'], None, window).split()
-            bounds = []
-            for _, _, color in points:
-                red, green, blue = (channel.point([255 if value == expected else 0 for value in range(256)])
-                                    for channel, expected in zip(channels, color))
-                match = ImageChops.multiply(ImageChops.multiply(red, green), blue).getbbox()
-                if not match:
-                    return None
-                bounds.append(match)
-            return bounds
-
-        bounds = wait(visible_marks, 'CSS calibration marks visible in the browser X11 window', 5)
-    finally:
-        marks.evaluate('marks => marks.forEach(mark => mark.remove())')
-        marks.dispose()
-    scale_x = (bounds[1][0] - bounds[0][0]) / (points[1][0] - points[0][0])
-    scale_y = (bounds[2][1] - bounds[0][1]) / (points[2][1] - points[0][1])
-    offset_x = bounds[0][0] - points[0][0] * scale_x
-    offset_y = bounds[0][1] - points[0][1] * scale_y
-    assert scale_x > 0 and scale_y > 0
-    for (x, y, _, _), (css_x, css_y, _) in zip(bounds, points):
-        assert abs(x - (offset_x + css_x * scale_x)) <= 1
-        assert abs(y - (offset_y + css_y * scale_y)) <= 1
-
-    calibration = {
-        'css_to_x11_scale': [scale_x, scale_y], 'css_to_x11_offset': [offset_x, offset_y],
-        'calibration_css_points': [point[:2] for point in points], 'calibration_x11_bounds': bounds}
+    window, calibration = calibrate_browser_window(browser)
     box = canvas.bounding_box()
     def project(frame_x, frame_y):
         return browser_pixel(box, view, calibration, frame_x, frame_y)
@@ -652,32 +555,6 @@ def browser_window_marker(browser, canvas, marker, view):
     columns = [project(marker['left'] + bit, marker['top'])[0] - left for bit in marker['columns']]
     assert columns[0] > 0 and len(set(columns)) == 16 and columns == sorted(columns)
     return window, dict(left=left, top=top, width=columns[-1] + 1, columns=columns), calibration
-
-
-def firefox_window_pid(browser):
-    title = 'Luma Latency Fixture'
-    browser.page.set_content(f'<title>{title}</title>')
-    browser.focus(title)
-    window = subprocess.check_output(['xdotool', 'getwindowfocus'], env=browser.env, timeout=5).strip()
-    return int(subprocess.check_output(['xdotool', 'getwindowpid', window], env=browser.env, timeout=5))
-
-
-def framebuffer_update_mode(page):
-    return page.evaluate('''() => {
-        const control = document.querySelector('#continuous-updates-control');
-        const checkbox = document.querySelector('#continuous-updates');
-        if (!control || !checkbox || document.body.dataset.state !== 'connected') return null;
-        if (control.hidden) return 'pull';
-        if (checkbox.disabled) return null;
-        return checkbox.checked ? 'continuous' : 'pull';
-    }''')
-
-
-def frame_encoding_history(exporter_log, offset):
-    with exporter_log.open('rb') as stream:
-        stream.seek(offset)
-        return [(initial or switched).decode('ascii') for initial, switched in
-                FRAME_ENCODING_LOG.findall(stream.read())]
 
 
 def main():
@@ -692,6 +569,8 @@ def main():
     parser.add_argument('--scales', nargs='+', type=float, choices=(1, 1.5, 2), default=[1])
     parser.add_argument('--profile', choices=('debug', 'release'), help='workspace profile (default: debug)')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
+    parser.add_argument('--backend', choices=('x11', 'headless'), help='desktop backend (default: x11)')
+    parser.add_argument('--viewer-mode', choices=MODES, help='default: hd on headless, rfb on x11')
     parser.add_argument('--stock-capture', action='store_true',
                         help='measure the checkout with the stock Debian x11vnc capture runtime')
     browsers = parser.add_mutually_exclusive_group()
@@ -728,6 +607,20 @@ def main():
     parser.add_argument('--window-pixels-only', action='store_true',
                         help='measure the browser window without reading the browser canvas or instrumenting RFB')
     args = parser.parse_args()
+    explicit_mode = bool(args.backend or args.viewer_mode)
+    backend = args.backend or 'x11'
+    mode = args.viewer_mode or ('hd' if backend == 'headless' else 'rfb')
+    try:
+        remote_flags = launch_flags(backend, mode)
+    except ValueError as error:
+        parser.error(str(error))
+    if backend == 'headless' and (args.host_timing or args.stock_capture):
+        parser.error('headless has neither an X11 host window nor an X11 capture process')
+    if mode != 'rfb' and (args.bandwidth_saving or args.bounding_canvas):
+        parser.error('direct viewer measurements must retain the product encoding and canvas policy')
+    # Preserve historical unqualified X11 runs. Explicit modes use product defaults.
+    if explicit_mode and not args.bandwidth_saving:
+        args.automatic_bandwidth = True
     args.rfb_timing = args.rfb_timing or args.rfb_rectangles
     if args.window_pixels_only and args.rfb_timing:
         parser.error('--window-pixels-only cannot be combined with --rfb-timing or --rfb-rectangles')
@@ -786,7 +679,8 @@ def main():
     client_script = product_root/'tests/clients/render_probe.py'
     if event == 'pointer' and b'--pointer-latency' not in client_script.read_bytes():
         parser.error('the selected release does not include the pointer latency fixture')
-    harness = ('scripts/measure-latency.py', 'scripts/network_fault.py', 'scripts/browser_fixture.py',
+    harness = ('scripts/measure-latency.py', 'scripts/remote_measurement.py', 'scripts/network_fault.py',
+               'scripts/browser_fixture.py', 'scripts/measurement_window.py',
                'scripts/display_lease.py', 'scripts/control_client.py', 'scripts/validation.py',
                'scripts/validation_dock.py', 'scripts/validation_remote.py', 'scripts/capture.py')
     runtime = ('scripts/run-session.py', 'scripts/qt_runtime.py', 'scripts/remote_exporter.py',
@@ -806,7 +700,8 @@ def main():
     automation = 'Playwright Firefox' if firefox else 'CDP'
     result = {'scope': f'trusted {automation} browser input through RFB/native Qt to {observation}',
               'input_to_photon': False, 'gpu_validation': False, 'cases': [], 'warmup_count': 10,
-              'input_kind': args.input_kind,
+              'input_kind': args.input_kind, 'viewer_mode': mode, 'backend': backend,
+              'browser_family': 'firefox' if firefox else 'chromium',
               'background_load': args.background_load,
               'mixed_dpi_dual_output': args.mixed_dpi_dual_output,
               'input_output': args.input_output,
@@ -851,7 +746,7 @@ def main():
             flags.append('--remote-stock-capture')
         if args.mixed_dpi_dual_output:
             flags.extend(('--with-virtual-dual-output', '--virtual-secondary-scale', str(SECONDARY_SCALE)))
-        process = subprocess.Popen([*launcher, '--with-remote', '--output-dir', str(run), *flags], cwd=product_root,
+        process = subprocess.Popen([*launcher, *remote_flags, '--output-dir', str(run), *flags], cwd=product_root,
                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
         def ready():
             if process.poll() is not None:
@@ -867,19 +762,10 @@ def main():
         core = Path('/proc', str(session['compositor_pid']), 'exe')
         assert core.resolve() == product_root/'target'/profile/'luma-compositor'
         assert hashlib.sha256(core.read_bytes()).hexdigest() == result['compositor_build']['sha256']
-        exporter = session['remote_exporter']
-        stock_capture = '-viewonly' in exporter['argv']
-        if manifest:
-            assert stock_capture == (manifest['remote'].get('capture') == 'stock')
-            assert exporter['binary_sha256'] == manifest['remote']['exporter_sha256']
-        if args.stock_capture:
-            assert stock_capture, 'the checkout did not start the stock capture runtime'
-        if manifest or args.stock_capture:
-            exporter_path = '.local/remote/usr/bin/x11vnc' if stock_capture else '.local/remote-exporter/bin/x11vnc'
-            exporter_exe = Path('/proc', str(exporter['pid']), 'exe')
-            assert exporter_exe.resolve(strict=True) == product_root/exporter_path
-            with exporter_exe.open('rb') as executable:
-                assert hashlib.file_digest(executable, 'sha256').hexdigest() == exporter['binary_sha256']
+        result['capture'] = check_capture(session, backend, product_root, manifest)
+        viewer_input = result['capture']['kind'] in ('headless-capture', 'stock-x11vnc')
+        if args.stock_capture and result['capture']['kind'] != 'stock-x11vnc':
+            raise ValueError('The checkout did not start the stock capture runtime')
         timing_path = run / 'fixture-timing.json'
         fixture_env = dict(os.environ, XDG_RUNTIME_DIR=session['runtime'],
             WAYLAND_DISPLAY=session['wayland_display'], DBUS_SESSION_BUS_ADDRESS=session['dbus_address'],
@@ -930,6 +816,8 @@ def main():
             result['viewer_browser'] = {'executable': str(viewer_path), 'sha256': viewer_sha256,
                                         'bundled': args.bundled_viewer}
             result['render_backend'] = control.request('metrics')['render_backend']
+            if result['render_backend']['kind'] != ('headless' if backend == 'headless' else 'winit'):
+                raise ValueError('Unexpected active rendering backend')
             sequence = 0
             original_window = None
             workload_identity = None
@@ -953,6 +841,9 @@ def main():
                 if loss_namespace:
                     loss_port = proxy.port if proxy else session['remote']['port']
                     configure_tcp_packet_loss(loss_port, args.tcp_loss_percent)
+                if link_mode(link) != mode:
+                    raise ValueError('Launch link does not match the requested viewer mode')
+                viewer = ViewerMeasurement(page)
                 export_offset = exporter_log.stat().st_size
                 previous_overrides = overrides
                 if args.bounding_canvas:
@@ -987,6 +878,8 @@ def main():
                     with (run / 'render-probe.log').open('wb') as log:
                         fixture = subprocess.Popen(fixture_command, env=qt_env, stdin=subprocess.PIPE, stdout=log,
                                                    stderr=log, start_new_session=True)
+                output_scale = 1 if mode == 'low-bandwidth' else scale
+
                 def settled(focused=False, target=None):
                     desktop = control.state()['state']
                     outputs = desktop['outputs']
@@ -994,7 +887,7 @@ def main():
                     window = next((w for w in desktop['windows'] if w['pid'] == fixture.pid and w['mapped'] and w['buffer']), None)
                     if not window or (focused and not window['active']) or window['layout_pending']:
                         return None
-                    if ([canvas_output['width'], canvas_output['height'], canvas_output['scale']] != [width, height, scale]
+                    if ([canvas_output['width'], canvas_output['height'], canvas_output['scale']] != [width, height, output_scale]
                             or any(output['pending_configuration_id'] is not None for output in outputs)):
                         return None
                     middle = window['x'] + window['width'] / 2
@@ -1014,7 +907,7 @@ def main():
                     for library in ('gui_library', 'receipt_library', 'xdg_shell_plugin'):
                         assert any(line.endswith(fixture_qt[library]) for line in mapped.splitlines()), library
                 assert [screen['scale'] for screen in outputs] == (
-                    [scale, SECONDARY_SCALE] if args.mixed_dpi_dual_output else [scale])
+                    [output_scale, SECONDARY_SCALE] if args.mixed_dpi_dual_output else [output_scale])
                 canvas = page.locator('#desktop canvas')
                 view = canvas.evaluate('(canvas) => ({width:canvas.width,height:canvas.height,dpr:devicePixelRatio})')
                 assert view == dict(width=output['physical_width'], height=output['physical_height'], dpr=scale), view
@@ -1034,9 +927,8 @@ def main():
                     right = outputs[-1]['x']
                     destinations = ((right + 40, 610), (right + 280, 610), (975, 100)) if args.mixed_dpi_dual_output else (
                         (1010, 500), (1010, 322), (1010, 100))
-                    host_env = dict(os.environ, DISPLAY=session['display'], XAUTHORITY=session['xauthority'])
-
                     def send_host_input(*keys):
+                        host_env = dict(os.environ, DISPLAY=session['display'], XAUTHORITY=session['xauthority'])
                         subprocess.run(['xdotool', *map(str, keys)], env=host_env, check=True, timeout=5)
 
                     def send_viewer_input(*keys):
@@ -1048,12 +940,12 @@ def main():
                             page_key = {'Return': 'Enter', 'space': ' ', 'Right': 'ArrowRight', 'Down': 'ArrowDown'}
                             page.keyboard.press(page_key[key])
 
-                    if not stock_capture:
+                    if not viewer_input:
                         send_host_input('windowfocus', '--sync', session['host_window'])
                     for title, destination in zip(reversed(LOAD_TITLES[-3:]), destinations, strict=True):
                         panel = wait(lambda: (w := workload_windows(control)) and w[title], 'all workload windows')
                         activate_window_menu(control, run, panel['id'],
-                                             send_viewer_input if stock_capture else send_host_input)
+                                             send_viewer_input if viewer_input else send_host_input)
                         move_workload_window(page, control, canvas, outputs, panel, (110, 16), destination, session)
                 page.mouse.click(*browser_position(canvas.bounding_box(), outputs, geom['x'] + 400, geom['y'] + 60))
                 geom, output, outputs = wait(lambda: settled(focused=True, target=target['name']),
@@ -1095,6 +987,7 @@ def main():
                     workload_identity, load_before = observe_workload(
                         page, control, outputs, workload_identity, run, session, window_motion)
                     result['workload_windows'] = workload_identity
+                viewer_state = viewer.read(mode)
                 update_mode = framebuffer_update_mode(page)
                 if args.expect_framebuffer_updates is not None and update_mode != args.expect_framebuffer_updates:
                     raise ValueError(f'Expected {args.expect_framebuffer_updates} framebuffer updates, '
@@ -1189,8 +1082,9 @@ def main():
                 assert [s['sequence'] for s in state['samples']] == list(range(sequence + 1, sequence + args.samples + 11))
                 sequence = state['sequence']
                 assert wait(lambda: settled(focused=True), 'focus and output stay valid through the case') == (geom, output, outputs)
-                if framebuffer_update_mode(page) != update_mode:
-                    raise ValueError('Viewer framebuffer update mode changed during sampling')
+                if viewer.read(mode) != viewer_state or framebuffer_update_mode(page) != update_mode:
+                    raise ValueError('Viewer mode or output changed during sampling')
+                viewer.close()
                 measured = state['samples'][10:]
                 relay = proxy.latest() if proxy else None
                 segments = {}
@@ -1225,6 +1119,7 @@ def main():
                 summary = (segments['dom_to_browser_window_ms']['upper'] if args.window_pixels_only
                            else summarize(s['latency_ms'] for s in measured))
                 case = {'name': name, 'scale': scale, 'encoding': encoding, 'framebuffer_updates': update_mode,
+                        'viewer': viewer_state,
                         'rendered_frames_during_samples': redraw_after['rendered_frames'] - redraw_before['rendered_frames'],
                         'remote_key_redraw_requests': redraw_after.get('remote_key_redraw_requests', 0)
                         - redraw_before.get('remote_key_redraw_requests', 0),
