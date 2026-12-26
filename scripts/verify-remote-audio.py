@@ -18,18 +18,22 @@ import subprocess
 import sys
 import tempfile
 import time
+import traceback
 from urllib.parse import parse_qs, urlsplit
 
 from playwright.sync_api import Error as BrowserError, expect, sync_playwright
 
 from browser_fixture import BrowserFixture
 from control_client import ControlClient
+from measurement_window import firefox_window_pid
 from network_fault import FaultProxy
 from orca_runtime import ORCA_RUNTIME
 from releasectl import Releases, version_name
 from remote_audio import AUDIO_FORMAT, VOICE_AUDIO_FORMAT, AudioRuntime, FRAME_BYTES, SINK
+from remote_measurement import ViewerMeasurement, check_capture, link_mode
 from validation import owned_process, path_identity, wait
 from validation_orca import OrcaSpeech, capture_speech
+from validation_remote import wait_for_frame_encoding
 
 ROOT = Path(__file__).resolve().parents[1]
 LOCK = runpy.run_path(str(ROOT/'scripts/verify-session-lock.py'))
@@ -97,7 +101,7 @@ def wait_for_stereo(browser_audio, check):
                 data.extend(block)
             power = tone_powers(data)
             return power if check(power) else None
-        return wait(capture, 'audio emitted by the real Chromium PulseAudio sink', 6)
+        return wait(capture, 'audio emitted by the browser PulseAudio sink', 6)
 
 
 def stereo_present(power):
@@ -123,13 +127,73 @@ def playing_tone(source, tone, log):
         yield
 
 
+def digest(path):
+    with path.open('rb') as stream:
+        return hashlib.file_digest(stream, 'sha256').hexdigest()
+
+
+def verify_environment(pid, **expected):
+    environment = Path('/proc', str(pid), 'environ').read_bytes().split(b'\0')
+    for name, value in expected.items():
+        assert value and os.fsencode(f'{name}={value}') in environment, name
+
+
+def verify_direct_desktop(report, run, session, control, product, manifest, browser, firefox, speaker):
+    headless = runpy.run_path(str(ROOT/'scripts/verify-headless.py'))
+    report['render_backend'] = headless['check_backend'](run, session, control)
+    report['capture'] = check_capture(session, 'headless', product, manifest)
+    link = (run/'remote-url').read_text().strip()
+    assert link_mode(link) == 'hd' and urlsplit(link).port == session['remote']['port']
+    kind = 'firefox' if firefox else 'chromium'
+    assert browser.browser.browser_type.name == kind
+    pid = firefox_window_pid(browser) if firefox else browser.children[-1].pid
+    verify_environment(pid, DISPLAY=f':{browser.display_lease.number}', **speaker.client_environment())
+    executable = Path('/proc', str(pid), 'exe').resolve(strict=True)
+    if firefox:
+        assert executable in (firefox, firefox.with_name('firefox-bin'))
+        assert digest(executable) == digest(firefox)
+    else:
+        assert executable.name == 'chromium'
+    report['browser'] = dict(kind=kind, version=browser.browser.version, executable=str(executable),
+                             sha256=digest(executable), audio_pid=verified_daemon(speaker))
+    report['connections'] = []
+
+
+def verify_observer(orca, browser):
+    session = orca.session
+    assert session['xwayland_display'] != browser.env['DISPLAY']
+    assert Path('/proc', str(session['xwayland_pid']), 'exe').resolve(strict=True).name == 'Xwayland'
+    verify_environment(orca.reader.pid, DISPLAY=session['xwayland_display'],
+                       XAUTHORITY=session['xwayland_authority'], DBUS_SESSION_BUS_ADDRESS=session['dbus_address'],
+                       **orca.pulse)
+    argv = Path('/proc', str(orca.reader.pid), 'cmdline').read_bytes().split(b'\0')
+    assert os.fsencode(orca.runtime.bin/'orca') in argv
+    dispatcher = Path('/proc', str(orca.dispatcher.pid), 'exe').resolve(strict=True)
+    assert dispatcher == (orca.runtime.bin/'speech-dispatcher').resolve(strict=True)
+    return dict(role='external AT-SPI observer', display='session XWayland', integrated_orca=False,
+                reader_pid=orca.reader.pid, speech_dispatcher_sha256=digest(dispatcher))
+
+
+def direct_connection(desk):
+    owner = desk.owner()
+    verified = desk.measurement.hd_connection(desk.session, desk.control, owner, desk.leases[-1], scale=2)
+    return dict(verified, terminal_count=owner['terminal_count'], expected_terminal=owner['expected_terminal'])
+
+
 class Viewer:
-    def __init__(self, page, run, session, control, *, link=None, ready_timeout_ms=15000):
+    def __init__(self, page, run, session, control, *, link=None, ready_timeout_ms=15000, direct=None):
         self.page = page
         self.control = control
         self.run = run
         self.ready_timeout_ms = ready_timeout_ms
         self.base = (link.partition('#')[0] if link else session['remote']['url']).rstrip('/')
+        self.direct = direct
+        if direct is not None:
+            self.session = session
+            self.base = urlsplit(self.base)._replace(query='').geturl().rstrip('/')
+            self.measurement = ViewerMeasurement(page)
+            self.exporter_log = run/'remote-exporter-1.log'
+            self.log_offset = self.exporter_log.stat().st_size
         self.leases = []
         self.errors = []
         self.connection_events = deque(maxlen=32)
@@ -157,7 +221,8 @@ class Viewer:
     def console_message(self, message):
         path = urlsplit(message.location.get('url', '')).path
         if message.type in ('warning', 'error') and path.startswith('/novnc/'):
-            self.connection_event('novnc_console', level=message.type, text=message.text[:256])
+            self.connection_event('novnc_console', level=message.type,
+                                  text=message.text[:256] if self.direct is None else None)
 
     def connection_event(self, event, **fields):
         self.connection_events.append(dict(monotonic_ns=time.monotonic_ns(), event=event, **fields))
@@ -186,6 +251,17 @@ class Viewer:
         assert self.leases
         wait(lambda: self.owner()['phase'] == 'active' and
              self.owner()['browser_lease'] == self.leases[-1], 'active browser lease')
+        if self.direct is not None:
+            connections = self.direct['connections']
+            assert len(self.leases) == len(connections) + 1
+            current = direct_connection(self)
+            if connections:
+                assert current['owner_generation'] == connections[-1]['owner_generation']
+                assert current['lease_generation'] == connections[-1]['lease_generation'] + 1
+                assert current['terminal_count'] == connections[-1]['expected_terminal']
+            wait_for_frame_encoding(self.exporter_log, 'tight', self.log_offset)
+            self.direct['encoding'] = 'tight'
+            connections.append(current)
         self.connection_event('desktop_ready', connection=len(self.leases),
                               wait_milliseconds=round((time.monotonic() - started) * 1000))
 
@@ -218,8 +294,17 @@ class Viewer:
         self.connection_event('requested_disconnect', connection=len(self.leases))
         self.page.locator('#disconnect').click()
         wait(lambda: self.owner()['phase'] == 'fenced', 'old browser fenced')
+        if self.direct is not None:
+            assert len(self.measurement.handshakes) == 1
+            self.measurement.handshakes.clear()
+            self.log_offset = self.exporter_log.stat().st_size
         self.page.locator('#reconnect').click()
         self.ready()
+
+    def check_direct(self):
+        assert direct_connection(self) == self.direct['connections'][-1] and not self.errors
+        assert len(self.leases) == len(set(self.leases)) == len(self.direct['connections'])
+        self.measurement.close()
 
 
 def default_session(root, playwright, record, *, session_root=ROOT, profile='debug'):
@@ -361,7 +446,7 @@ def exercise(desk, source, browser_audio, commands, daemon, playwright, record):
 
 
 @contextmanager
-def audio_browser(root, run, playwright, firefox=None):
+def audio_browser(root, run, playwright, firefox=None, *, direct=False):
     home = root/'browser-home'
     home.mkdir(mode=0o700)
     with tempfile.TemporaryDirectory(prefix='luma-browser-audio-') as runtime:
@@ -370,8 +455,9 @@ def audio_browser(root, run, playwright, firefox=None):
             server = output.start(lambda args, name, env: subprocess.Popen(args, env=env, stdout=log, stderr=log))
             try:
                 wait(output.socket.is_socket, 'browser private PulseAudio server')
+                viewport = dict(size=(1024, 768), device_scale_factor=2) if direct else {}
                 browser = BrowserFixture(run, playwright, environment=dict(output.client_environment(), HOME=str(home)),
-                                         firefox=firefox is not None, firefox_executable=firefox)
+                                         firefox=firefox is not None, firefox_executable=firefox, **viewport)
                 try:
                     yield browser, output, log
                 finally:
@@ -415,16 +501,37 @@ def enabled_session(root, playwright, record, *, session_root=ROOT, profile='deb
         return digest
 
 
-def bundle_session(root, playwright, store, name, record):
+@contextmanager
+def bundle_launch(support, store, name, run, home, manifest, direct):
+    if not direct:
+        with support['launch'](store, run, home, run.parent/'profile', bundle=name, remote=True, with_audio=True) as session:
+            yield session
+        return
+
+    _, validated, launch = LOCK['HELPERS']['installed_launch'](store, name)
+    assert validated == manifest
+    with launch(run, home, None, demo=False, extra_args=['--direct-desktop', '--with-remote-audio']) as (proc, session):
+        assert proc.pid == session['session_pid']
+        yield session
+    assert proc.returncode == 0 and not (run/'remote-url').exists()
+
+
+def record_installation(report, name, manifest):
+    report['installed_bundle'] = dict(name=name, commit=manifest['commit'], payload=manifest['payload'],
+                                      profile=manifest['profile'], sealed_after_run=False)
+
+
+def bundle_session(root, playwright, store, name, record, report, *, direct=None, firefox=None):
     release = runpy.run_path(str(ROOT/'scripts/verify-remote-release-bundle.py'))
     support = release['BUNDLE']
-    bundle = store/'versions'/name
     selection = support['cli'](store, 'status')
-    manifest = json.loads((bundle/'bundle.json').read_bytes())
+    releases = Releases(store)
+    bundle, manifest = releases.validate(name)
+    record_installation(report, name, manifest)
     home, run, tone = root/'home', root/'session', root/'tone.raw'
     home.mkdir(mode=0o700)
     generate_tone(tone)
-    with support['launch'](store, run, home, root/'profile', bundle=name, remote=True, with_audio=True) as session:
+    with bundle_launch(support, store, name, run, home, manifest, direct is not None) as session:
         release['check_release'](session, bundle, manifest)
         bundled_audio = runpy.run_path(str(bundle/'scripts/remote_audio.py'))
         source = bundled_audio['AudioRuntime'](session['runtime'])
@@ -433,11 +540,12 @@ def bundle_session(root, playwright, store, name, record):
         verified_daemon(source)
         record('the sealed release loads its own Qt, exporter and PulseAudio daemon')
 
-        with ControlClient(session['runtime']) as control, audio_browser(root, run, playwright) as (
-            browser, browser_audio, log
-        ):
+        with ControlClient(session['runtime']) as control, \
+                audio_browser(root, run, playwright, firefox, direct=direct is not None) as (browser, browser_audio, log):
             assert source.socket != browser_audio.socket
-            desk = Viewer(browser.page, run, session, control)
+            if direct is not None:
+                verify_direct_desktop(direct, run, session, control, bundle, manifest, browser, firefox, browser_audio)
+            desk = Viewer(browser.page, run, session, control, direct=direct)
             assert desk.capability() == AUDIO_FORMAT
             browser.focus()
             with playing_tone(source, tone, log):
@@ -446,14 +554,19 @@ def bundle_session(root, playwright, store, name, record):
                 recorder = Path('/proc', stream['properties']['application.process.id'], 'exe')
                 assert recorder.resolve() == source.recorder.resolve()
                 levels = wait_for_stereo(browser_audio, stereo_present)
-                record('authenticated Chromium receives both real channels from the sealed release',
+                kind = 'Firefox' if firefox else 'Chromium'
+                record(f'authenticated {kind} receives both real channels from the sealed release',
                        browser_monitor_stereo_amplitudes=levels)
                 desk.button.click()
                 desk.stopped()
                 wait(lambda: not remote_capture(source) and not recorder.exists(), 'the bundled recorder exits')
                 record('stopping playback releases the bundled recorder')
+                if direct is not None:
+                    desk.check_direct()
 
     assert support['cli'](store, 'status') == selection
+    assert releases.validate(name) == (bundle, manifest)
+    report['installed_bundle']['sealed_after_run'] = True
     return dict(bundle=manifest, running_core_sha256=session['compositor_build']['sha256'])
 
 
@@ -896,6 +1009,7 @@ def orca_session(root, playwright, record, result, args):
         releases = Releases(args.bundle_store.resolve(strict=True))
         bundle_name = args.bundle or 'after'
         product_root, manifest = releases.validate(bundle_name)
+        record_installation(result, bundle_name, manifest)
         profile = manifest['profile']
         release = runpy.run_path(str(ROOT/'scripts/verify-remote-release-bundle.py'))
         launcher = [sys.executable, str(ROOT/'scripts/releasectl.py'), '--store', str(releases.store),
@@ -907,11 +1021,15 @@ def orca_session(root, playwright, record, result, args):
     result['orca'] = dict(source='bundle' if args.bundled_orca else 'external', path=str(orca_runtime),
                          entry_sha256=hashlib.sha256((orca_runtime/'usr/bin/orca').read_bytes()).hexdigest())
     flags = ['--with-remote-audio', '--profile', profile]
+    direct = result.get('direct_desktop')
+    if args.direct_desktop:
+        # Only the external test observer needs the session's XWayland display.
+        flags += ['--direct-desktop', '--with-xwayland']
     if args.remote_stock_capture:
         flags.append('--remote-stock-capture')
     if args.savefiles:
         flags.append('--with-portal')
-    with settings['launch'](run, home, None, demo=args.overview, remote=True, extra_args=flags,
+    with settings['launch'](run, home, None, demo=args.overview, remote=not args.direct_desktop, extra_args=flags,
                             extra_env={'QT_LINUX_ACCESSIBILITY_ALWAYS_ON': '1'},
                             session_root=product_root, launcher=launcher) as (proc, session):
         runtime = runpy.run_path(str(product_root/'scripts/remote_audio.py'))['AudioRuntime']
@@ -921,10 +1039,12 @@ def orca_session(root, playwright, record, result, args):
             assert source.daemon.is_relative_to(product_root)
             verified_daemon(source)
             record('the sealed release launches its bundled Qt, exporter and audio server')
-        with ExitStack() as cleanup, ControlClient(session['runtime']) as control, audio_browser(root, run, playwright, firefox) as (
-            browser, speaker, _
-        ):
+        with ExitStack() as cleanup, ControlClient(session['runtime']) as control, \
+                audio_browser(root, run, playwright, firefox, direct=args.direct_desktop) as (browser, speaker, _):
             assert source.socket != speaker.socket
+            if args.direct_desktop:
+                assert proc.pid == session['session_pid']
+                verify_direct_desktop(direct, run, session, control, product_root, manifest, browser, firefox, speaker)
             proxy = link = None
             rate_kbps = args.shared_link_kbps or args.audio_limit_kbps
             if rate_kbps or args.audio_delay_ms:
@@ -937,8 +1057,11 @@ def orca_session(root, playwright, record, result, args):
                 link = proxy.url((run/'remote-url').read_text().strip())
             # A full initial framebuffer shares the explicitly limited link with the page.
             ready_timeout_ms = SHARED_LINK_READY_TIMEOUT_MS if args.shared_link_kbps else 15000
-            desk = Viewer(browser.page, run, session, control, link=link, ready_timeout_ms=ready_timeout_ms)
+            desk = Viewer(browser.page, run, session, control, link=link, ready_timeout_ms=ready_timeout_ms,
+                          direct=direct)
             browser.focus()
+            if args.direct_desktop:
+                assert desk.capability() == AUDIO_FORMAT
             if args.shared_link_kbps:
                 bandwidth = desk.page.locator('#bandwidth-saving')
                 record('the browser opens the desktop through a shared audio and graphics bottleneck',
@@ -965,7 +1088,7 @@ def orca_session(root, playwright, record, result, args):
                 a11y = accessibility(session, run)
                 cleanup.callback(a11y.close)
                 wait(lambda: a11y.request('locate'), 'actual Shell AT-SPI registration')
-            orca = OrcaSpeech(orca_runtime, session, run, pulse=source.client_environment())
+            orca = OrcaSpeech(orca_runtime, session, run, pulse=source.client_environment(), xwayland=args.direct_desktop)
             orca.directory.mkdir()
             browser_pcm = root/'browser.pcm'
             try:
@@ -974,6 +1097,8 @@ def orca_session(root, playwright, record, result, args):
                         # Keep the waveform checks focused on announcements and result names.
                         record('Orca starts with the private PulseAudio output',
                                speech=orca.start(key_echo=args.savefiles))
+                        if args.direct_desktop:
+                            result['orca'].update(verify_observer(orca, browser))
                         exporter = session['remote_exporter'] if args.graphics_fault else None
                         if args.savefiles:
                             def verify_chooser(pid):
@@ -992,6 +1117,8 @@ def orca_session(root, playwright, record, result, args):
                         else:
                             # Complete Orca's greeting before the first application takes focus.
                             settings_window = open_settings(app)
+                            if args.direct_desktop:
+                                release['BUNDLE']['verify_qt'](settings_window['pid'], product_root, 'settings/main.py')
                             exercise_orca(desk, app, source, orca, browser_pcm, record, settings_window,
                                           exporter=exporter)
                         profile = 'voice' if args.voice else args.expect_audio_profile
@@ -1009,6 +1136,8 @@ def orca_session(root, playwright, record, result, args):
                 assert clean, 'Orca and Speech Dispatcher exit after the last speech check'
                 if args.expect_audio_profile == 'voice':
                     exercise_stereo_override(desk, source, record)
+                if args.direct_desktop:
+                    desk.check_direct()
             except Exception:
                 with suppress(BrowserError):
                     result['browser_failure'] = desk.status_snapshot()
@@ -1026,10 +1155,12 @@ def orca_session(root, playwright, record, result, args):
         digest = hashlib.sha256(Path('/proc', str(session['compositor_pid']), 'exe').read_bytes()).hexdigest()
         assert digest == session['compositor_build']['sha256']
     assert proc.returncode == 0
+    if args.direct_desktop:
+        assert not (run/'remote-url').exists()
     record('the isolated desktop, browser and speech processes clean up')
     if release:
         assert releases.validate(bundle_name) == (product_root, manifest)
-        result['installed_bundle'] = dict(name=bundle_name, commit=manifest['commit'], sealed_after_run=True)
+        result['installed_bundle']['sealed_after_run'] = True
     return dict(running_core_sha256=digest, browser='Firefox' if firefox else 'Chromium', browser_version=browser_version)
 
 
@@ -1042,7 +1173,9 @@ def main():
     store.add_argument('--bundle-store', type=Path, help='test the selected sealed release')
     store.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'), help='test a sealed release')
     parser.add_argument('--bundle', type=version_name, help='name in --bundle-store (default: after)')
-    parser.add_argument('--firefox-executable', type=Path, help='use a Playwright-patched Firefox for the Orca test')
+    parser.add_argument('--direct-desktop', action='store_true',
+                        help='test Headless HD on a sealed release, with an external XWayland observer for Orca tests')
+    parser.add_argument('--firefox-executable', type=Path, help='use the Playwright Firefox fixture for Orca or HD')
     parser.add_argument('--graphics-fault', action='store_true', help='pause the private exporter during Orca playback')
     scenario = parser.add_mutually_exclusive_group()
     scenario.add_argument('--savefiles', action='store_true', help='exercise SaveFiles review instead of Settings search')
@@ -1061,6 +1194,8 @@ def main():
     parser.add_argument('--remote-stock-capture', action='store_true',
                         help='select the original Debian capture in a workspace Orca test')
     args = parser.parse_args()
+    if not __debug__:
+        parser.error('assertions are required')
     if args.installed_bundle:
         if args.bundle:
             parser.error('--bundle is supplied by --installed-bundle')
@@ -1072,8 +1207,16 @@ def main():
         args.bundle_store = Path(store_path)
     if args.bundled_orca and not args.bundle_store:
         parser.error('--bundled-orca requires an installed bundle')
+    if args.direct_desktop:
+        if args.graphics_fault:
+            parser.error('--graphics-fault requires X11 manual reconnect, Headless HD retries automatically')
+        if not args.bundle_store:
+            parser.error('--direct-desktop requires an installed bundle')
+        if args.firefox_executable:
+            args.firefox_executable = args.firefox_executable.resolve(strict=True)
     with_orca = args.orca_runtime is not None or args.bundled_orca
-    if (args.firefox_executable or args.graphics_fault or args.savefiles or args.overview or args.voice
+    if ((args.firefox_executable and not args.direct_desktop) or args.graphics_fault or args.savefiles
+            or args.overview or args.voice
             or args.expect_audio_profile or args.audio_limit_kbps is not None or args.shared_link_kbps is not None
             or args.audio_delay_ms) and not with_orca:
         parser.error('voice, relay and other Orca scenario options require --bundled-orca or --orca-runtime')
@@ -1088,7 +1231,10 @@ def main():
     prefix = 'remote-audio-orca-' if with_orca else 'remote-audio-'
     base = Path(tempfile.mkdtemp(prefix=prefix, dir=ROOT/'.local'))
     print(base, flush=True)
+    # This is the checkout driving the test. A sealed product has a separate
+    # commit and payload, including when its browser run fails partway through.
     sources = (Path(__file__).resolve(), *(ROOT/path for path in (
+        'scripts/validation.py', 'scripts/control_client.py', 'scripts/control_frames.py',
         'scripts/validation_orca.py', 'scripts/orca_runtime.py', 'scripts/browser_fixture.py', 'scripts/verify-session-profile.py',
         'scripts/verify-remote-dual-output.py', 'scripts/verify-session-lock.py', 'scripts/run-session.py',
         'scripts/remote_audio.py', 'remote/gateway.py', 'remote/transport.py', 'remote/audio.js', 'remote/viewer.js',
@@ -1098,6 +1244,10 @@ def main():
     if args.bundle_store:
         sources += tuple(ROOT/'scripts'/path for path in (
             'releasectl.py', 'verify-release-bundle.py', 'verify-remote-release-bundle.py',
+        ))
+    if args.direct_desktop:
+        sources += tuple(ROOT/'scripts'/path for path in (
+            'verify-headless.py', 'remote_measurement.py', 'validation_remote.py', 'measurement_window.py',
         ))
     if args.savefiles:
         sources += tuple(ROOT/path for path in (
@@ -1109,8 +1259,12 @@ def main():
             'scripts/verify-shell-accessibility.py', 'tests/clients/atspi_probe.py',
             'shell/OverviewStatus.qml', 'shell/main.py',
         ))
-    result = dict(checks=[], passed=False, source_sha256={
-        str(path.relative_to(ROOT)): hashlib.sha256(path.read_bytes()).hexdigest() for path in sources})
+    def driver_sources():
+        return {str(path.relative_to(ROOT)): digest(path) for path in sources}
+
+    result = dict(checks=[], passed=False, source_scope='verifier checkout', source_sha256=driver_sources())
+    if args.direct_desktop:
+        result['direct_desktop'] = {}
 
     def record(name, **values):
         result['checks'].append(dict(name=name, **values))
@@ -1124,16 +1278,25 @@ def main():
                 result.update(orca_session(base, playwright, record, result, args))
             elif args.bundle_store:
                 result.update(bundle_session(base, playwright, args.bundle_store.resolve(strict=True),
-                                             args.bundle or 'after', record))
+                                             args.bundle or 'after', record, result, direct=result.get('direct_desktop'),
+                                             firefox=args.firefox_executable))
             else:
                 default_session(base/'default', playwright, record, session_root=args.session_root,
                                 profile=args.profile)
                 result['running_core_sha256'] = enabled_session(base/'enabled', playwright, record,
                                                                session_root=args.session_root, profile=args.profile)
         assert [path_identity(path) for path in refs] == before
+        result['sources_unchanged'] = driver_sources() == result['source_sha256']
+        assert result['sources_unchanged']
         result['verifier_sha256'] = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
         result['passed'] = True
     except Exception as error:
+        if args.direct_desktop:
+            # A browser exception can include the authenticated URL.
+            result['error'] = dict(kind=type(error).__name__, frames=[
+                f'{Path(frame.filename).name}:{frame.lineno}' for frame in traceback.extract_tb(error.__traceback__)
+            ])
+            raise SystemExit(1) from None
         result['error'] = str(error) or repr(error)
         raise
     finally:

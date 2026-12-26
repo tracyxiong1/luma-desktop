@@ -43,7 +43,7 @@ def capture_speech(audio, path):
 
 
 class OrcaSpeech:
-    def __init__(self, bundle, session, run, *, pulse=None):
+    def __init__(self, bundle, session, run, *, pulse=None, xwayland=False):
         self.runtime = OrcaRuntime(bundle)
         self.session = session
         self.directory = run / 'orca'
@@ -53,6 +53,7 @@ class OrcaSpeech:
         self.children = []
         self.reader = self.dispatcher = None
         self.pulse = pulse
+        self.xwayland = xwayland
 
     def launch(self, name, argv, env):
         with (self.directory / f'{name}.out').open('wb') as log:
@@ -85,8 +86,10 @@ pcm.!default {{ type file slave.pcm "sink" file {sink} format "raw" }}
              'private Speech Dispatcher socket and log', 8)
         if speech.poll() is not None:
             raise RuntimeError('Speech Dispatcher exited, see speech-dispatcher.out')
+        # The external AT-SPI test client needs X11 even on a Headless desktop.
         environment = self.runtime.reader_environment(dict(environment,
-            DISPLAY=self.session['display'], XAUTHORITY=self.session['xauthority'],
+            DISPLAY=self.session['xwayland_display' if self.xwayland else 'display'],
+            XAUTHORITY=self.session['xwayland_authority' if self.xwayland else 'xauthority'],
             DBUS_SESSION_BUS_ADDRESS=self.session['dbus_address'],
             LUMA_ORCA_LOCK=str(directory / 'reader.lock')), preferences=preferences)
         checkpoint = self.checkpoint()

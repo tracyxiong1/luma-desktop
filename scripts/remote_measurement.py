@@ -115,6 +115,22 @@ class ViewerMeasurement:
         }""")
         return check_viewer(mode, state, self.handshakes)
 
+    def hd_connection(self, session, control, owner, lease, *, scale):
+        """Match the authenticated viewer to the actual presented single output."""
+        assert owner['phase'] == 'active' and owner['delivery'] == 'control'
+        assert owner['source_epoch'] == session['remote_input_source']
+        assert owner['owner_pid'] == session['remote']['pid']
+        assert lease and owner['browser_lease'] == lease
+        assert link_mode(self.page.url) == 'hd' and not urlsplit(self.page.url).fragment
+        state = self.read('hd')
+        output, = control.state()['state']['outputs']
+        assert output['configuration_id'] == output['presented_configuration_id']
+        assert state['dpr'] == output['scale'] == scale
+        assert state['width'] == output['physical_width'] == scale * output['width'] > 0
+        assert state['height'] == output['physical_height'] == scale * output['height'] > 0
+        return dict(viewer=state, scale=scale, owner_generation=owner['owner_generation'],
+                    lease_generation=owner['lease_generation'])
+
 
 def set_fixed_viewer_size(page, width, height):
     from playwright.sync_api import expect

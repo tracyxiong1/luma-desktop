@@ -32,20 +32,8 @@ def digest(path):
 
 
 def connection(desk, viewer):
-    owner, session = desk.owner(), desk.session
-    assert owner['phase'] == 'active' and owner['delivery'] == 'control'
-    assert owner['source_epoch'] == session['remote_input_source']
-    assert owner['owner_pid'] == session['remote']['pid']
-    assert owner['browser_lease'] and desk.leases == [owner['browser_lease']]
-    assert link_mode(desk.page.url) == 'hd' and not urlsplit(desk.page.url).fragment
-    state = viewer.read('hd')
-    output, = desk.control.state()['state']['outputs']
-    assert output['configuration_id'] == output['presented_configuration_id']
-    assert state['dpr'] == output['scale'] == 2
-    assert state['width'] == output['physical_width'] == 2 * output['width'] > 0
-    assert state['height'] == output['physical_height'] == 2 * output['height'] > 0
-    return dict(viewer=state, scale=output['scale'], owner_generation=owner['owner_generation'],
-                lease_generation=owner['lease_generation'])
+    assert len(desk.leases) == 1
+    return viewer.hd_connection(desk.session, desk.control, desk.owner(), desk.leases[0], scale=2)
 
 
 def receive(fixture, mime, destination, generation):
