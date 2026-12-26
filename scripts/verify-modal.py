@@ -16,7 +16,8 @@ import traceback
 from capture import capture
 from control_client import ControlClient
 from qt_runtime import BUILD_INPUTS, prepare
-from validation import wait
+from remote_measurement import check_capture
+from validation import source_digests, wait
 from validation_dock import activate_window_menu
 from validation_remote import RemoteInput
 from validation_shell_supervision import presented_shell
@@ -39,7 +40,8 @@ def main():
         store, version = args.installed_bundle
         releases = Releases(Path(store))
         product_root, bundle = releases.validate(version)
-        prepare_qt = runpy.run_path(str(product_root/'scripts/qt_runtime.py'))['prepare']
+        qt_runtime = runpy.run_path(str(product_root/'scripts/qt_runtime.py'))
+        prepare_qt = qt_runtime['prepare']
         launch_env = bundle_environment()
         profile = bundle['profile']
         release_checks = runpy.run_path(str(ROOT/'scripts/verify-release-bundle.py'))
@@ -47,16 +49,22 @@ def main():
     result = {'scope': 'Qt 6.11.3 xdg-dialog parent-scoped modality; software winit',
               'gpu_validation': False, 'input_mode': 'RFB' if args.remote_input else 'native XTEST',
               'live_parent': args.live_parent, 'checks': []}
-    sources = [*sorted((ROOT/'crates/luma-compositor/src').rglob('*.rs')), Path(__file__),
-               ROOT/'tests/clients/modal_probe.py', ROOT/'scripts/validation_dock.py',
-               ROOT/'scripts/validation_remote.py', ROOT/'scripts/verify-remote-input-integration.py',
-               ROOT/'scripts/control_client.py', ROOT/'scripts/validation.py',
-               ROOT/'scripts/validation_shell_supervision.py',
-               ROOT/'scripts/run-session.py', ROOT/'scripts/run-session.sh', ROOT/'scripts/env.sh',
-               ROOT/'shell/Shell.qml', *sorted((ROOT/'shell').glob('*.py'))]
-    sources.extend(ROOT/name for name in BUILD_INPUTS)
-    sources = [product_root/path.relative_to(ROOT) for path in dict.fromkeys(sources)]
-    result['source_sha256'] = {str(p.relative_to(product_root)): hashlib.sha256(p.read_bytes()).hexdigest() for p in sources}
+    drivers = ['scripts/verify-modal.py', 'scripts/capture.py', 'scripts/validation_dock.py',
+               'scripts/validation_remote.py', 'scripts/verify-remote-input-integration.py',
+               'scripts/remote_measurement.py', 'scripts/control_client.py', 'scripts/validation.py',
+               'scripts/validation_shell_supervision.py']
+    if bundle:
+        drivers.extend(('scripts/releasectl.py', 'scripts/verify-release-bundle.py'))
+    runtime = ['tests/clients/modal_probe.py', 'scripts/application_service.py',
+               'scripts/run-session.py', 'scripts/run-session.sh', 'scripts/env.sh', 'shell/Shell.qml',
+               *(qt_runtime['BUILD_INPUTS'] if bundle else BUILD_INPUTS)]
+    for pattern in ('crates/luma-compositor/src/**/*.rs', 'shell/*.py'):
+        runtime.extend(str(path.relative_to(product_root)) for path in sorted(product_root.glob(pattern)))
+
+    def digests():
+        return source_digests(ROOT, product_root, drivers=drivers, runtime=runtime)
+
+    result['source_sha256'] = digests()
     if bundle:
         result['installed_bundle'] = dict(name=version, commit=bundle['commit'], profile=profile)
         result['verifier_sha256'] = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
@@ -96,7 +104,10 @@ runpy.run_path({str(product_root/'scripts/run-session.py')!r}, run_name='__main_
         result['owner_gate_sha256'] = hashlib.sha256(wrapper.read_bytes()).hexdigest()
         flags = ['--profile', profile, *(['--with-remote'] if args.remote_input else ['--max-output-size', '3200x2400'])]
         if bundle and args.remote_input:
-            flags += ['--remote-exporter-build', str(product_root/'.local/remote-exporter')]
+            if bundle['remote'].get('capture') == 'stock':
+                flags.append('--remote-stock-capture')
+            else:
+                flags += ['--remote-exporter-build', str(product_root/'.local/remote-exporter')]
         process = subprocess.Popen(['bash','-c','source "$1"; shift; cd "$LUMA_ROOT"; exec /usr/bin/python3 "$@"',
                                     'modal-owner-test', str(product_root/'scripts/env.sh'), str(wrapper),
                                     '--with-demo', *flags, '--output-dir', str(run)],
@@ -113,6 +124,8 @@ runpy.run_path({str(product_root/'scripts/run-session.py')!r}, run_name='__main_
         assert result['running_core_sha256'] == session['compositor_build']['sha256']
         if bundle:
             release_checks['verify_compositor'](session, product_root, bundle)
+        if args.remote_input:
+            result['capture'] = check_capture(session, 'x11', product_root, bundle)
         environment, result['qt_build'] = prepare_qt(dict(launch_env or os.environ, XDG_RUNTIME_DIR=session['runtime'],
             WAYLAND_DISPLAY=session['wayland_display'], DBUS_SESSION_BUS_ADDRESS=session['dbus_address'],
             QT_QPA_PLATFORM='wayland', QT_WAYLAND_DISABLE_WINDOWDECORATION='1', QT_IM_MODULE='none',
@@ -517,8 +530,7 @@ runpy.run_path({str(product_root/'scripts/run-session.py')!r}, run_name='__main_
             result['cleanup'] = (not Path(session['runtime']).exists() and not (run / 'remote-url').exists()
                                  and port_closed is not False and all(not Path(f'/proc/{pid}').exists() for pid in owned))
             result['passed'] = result.get('passed', False) and result['cleanup']
-        result['sources_unchanged'] = all(hashlib.sha256(p.read_bytes()).hexdigest()==result['source_sha256'][str(p.relative_to(product_root))]
-                                          for p in sources)
+        result['sources_unchanged'] = digests() == result['source_sha256']
         result['passed'] = result.get('passed', False) and result['sources_unchanged']
         if bundle:
             try:
