@@ -135,9 +135,13 @@ def chinese_names(values, name):
     return tuple(names)
 
 
+_QUOTED_LITERAL_PREFIX = re.compile(r'[^"\\`$]*')
+
+
 def _tokenize_exec(value):
     """Desktop Exec double-quote rules differ from POSIX shlex single quotes."""
-    value = unescape(value)
+    if '\\' in value:
+        value = unescape(value)
     result, index = [], 0
     reserved = set("'\\><~|&;$*?#()`\n\r")
     while index < len(value):
@@ -148,6 +152,12 @@ def _tokenize_exec(value):
         argument = []
         if quoted:
             index += 1
+            # Long session entries contain quoted paths and environment values.
+            # Copy the literal prefix at once. Leave the delimiter, escapes and
+            # forbidden characters for the same checks as the rest of the token.
+            literal = _QUOTED_LITERAL_PREFIX.match(value, index)
+            argument.append(literal.group())
+            index = literal.end()
             while index < len(value) and value[index] != '"':
                 character = value[index]
                 if character == '\\':

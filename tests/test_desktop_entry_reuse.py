@@ -7,7 +7,7 @@ import unittest
 from unittest.mock import patch
 
 with patch.object(sys, 'path', [str(Path(__file__).resolve().parents[1]/'scripts'), *sys.path]):
-    from desktop_catalog import read_entry
+    from desktop_catalog import EntryError, expand_exec, read_entry
 
 
 class DesktopMetadata(unittest.TestCase):
@@ -66,6 +66,25 @@ class DesktopMetadata(unittest.TestCase):
         self.assertEqual(self.entry.stat().st_size, stat.st_size)
         self.assertEqual(self.read().argv(self.env)[1], 'Notes')
         self.assertNotEqual(self.read(), first)
+
+    def test_long_quoted_launcher_arguments_preserve_boundaries_and_recheck_access(self):
+        prefix = 'QT_PATH=' + '部署 folder/' * 140
+        command = f'"app" "{prefix}" "" %c %k'
+        self.entry.write_text(self.entry.read_text().replace('Exec=app %k', 'Exec='+command))
+        entry = self.read()
+        self.assertEqual(entry.argv(self.env), [str(self.tool), prefix, '', 'Notes', str(self.entry)])
+        self.tool.chmod(0o600)
+        with self.assertRaises(EntryError):
+            entry.argv(self.env)
+
+    def test_long_quoted_prefix_keeps_escape_and_rejection_rules(self):
+        prefix = '环境 ' * 400
+        start = 'app "'+prefix
+        argv = expand_exec(start + r'\\$ and \\"" ""', 'Notes', '', self.entry)
+        self.assertEqual(argv, ['app', prefix+'$ and "', ''])
+        for suffix in ('$HOME"', '`cmd`"', '%c"', '"suffix', r'\\q"', r'\q"', ''):
+            with self.subTest(suffix=suffix), self.assertRaises(EntryError):
+                expand_exec(start+suffix, 'Notes', '', self.entry)
 
     def test_large_entry_bypasses_metadata_cache(self):
         self.entry.write_text(self.entry.read_text()+'#'+'x'*32768+'\n')
