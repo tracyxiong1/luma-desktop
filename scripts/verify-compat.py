@@ -189,6 +189,25 @@ def trace_on_failure(offsets):
         for client, offset in offsets.items()
     }
 
+
+def resize_drag_delta(moved, state):
+    # This tests free resizing. Stay beyond the 14 px alignment release
+    # distance even if an intermediate motion snapped to a neighbor.
+    area = state['outputs'][0]
+    neighbors = [w.get('presentation') or w for w in state['windows']
+                 if w['id'] != moved['id'] and w['visible'] and w['role'] == 'application']
+
+    def delta(axis, size, minimum):
+        end = moved[axis] + moved[size]
+        edges = [edge for w in neighbors for edge in (w[axis], w[axis] + w[size])]
+        for step in range(minimum, area[axis] + area[size] - end + 1):
+            if all(abs(end + step - edge) > 14 for edge in edges):
+                return step
+        raise AssertionError(f'No clear X11 resize target on {axis} from {end}, neighboring edges {edges}')
+
+    return delta('x', 'width', 80), delta('y', 'height', 40)
+
+
 def record(name, **details):
     result['checks'].append(dict(name=name, passed=True, **details))
     print(name, flush=True)
@@ -627,11 +646,15 @@ try:
                'mousemove', sx + 100, sy + 50, 'sleep', .2, 'mouseup', 1)
             moved = wait(lambda: (w if (w := window('Luma X11 Probe')) and
                          (w['x'], w['y']) == (start['x'] + 100, start['y'] + 50) else None), 'X11 interactive move')
+            dx, dy = resize_drag_delta(moved, control.state()['state'])
+            result['x11_resize_delta'] = [dx, dy]
             sx, sy = moved['x'] + moved['width'] - 2, moved['y'] + moved['height'] - 2
             ev('mousemove', sx, sy, 'mousedown', 1, 'sleep', .15,
-               'mousemove', sx + 80, sy + 40, 'sleep', .2, 'mouseup', 1)
+               'mousemove', sx + dx, sy + dy, 'sleep', .2, 'mouseup', 1)
             resized = wait(lambda: (w if (w := window('Luma X11 Probe')) and
-                           (w['width'], w['height']) == (start['width'] + 80, start['height'] + 40) else None), 'X11 interactive resize')
+                           (w['id'], w['x'], w['y']) == (start['id'], moved['x'], moved['y']) and
+                           (w['width'], w['height']) == (start['width'] + dx, start['height'] + dy) else None),
+                           'X11 interactive resize')
             capture(session['display'], session['xauthority'], run / 'x11-resized.png')
             record('X11 interactive move and resize', before=[start[k] for k in ['x','y','width','height']],
                    after=[resized[k] for k in ['x','y','width','height']])
