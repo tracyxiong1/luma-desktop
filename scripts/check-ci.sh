@@ -50,6 +50,8 @@ if [[ ${1:-} == --devbox ]]; then
     scripts/build.sh --release --offline
     /usr/bin/python3 scripts/build-headless-capture.py
     python scripts/verify-image-cache.py
+    python scripts/verify-transport.py
+    python scripts/verify-capture-channel.py --profile release
     python scripts/verify-headless.py --profile release
     python scripts/verify-headless-remote.py --profile release
     python scripts/verify-files.py --profile release --remote-input --list-navigation
