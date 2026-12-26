@@ -7,6 +7,7 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime
 from difflib import SequenceMatcher
 from hashlib import sha256
+from itertools import chain
 import json
 import os
 from pathlib import Path
@@ -157,12 +158,15 @@ class Tab:
         position = self.row_position(name)
         return self.rows[position] if position is not None else None
 
+    def sparse_lookup(self, names):
+        return self.row_positions is not None and len(names) * len(names).bit_length() < len(self.rows)
+
     def matching_positions(self, names):
         if not names:
             return
         # A few changed rows must be reported in visual order. For large
         # selections a single linear pass avoids sorting the entire directory.
-        if self.row_positions is not None and len(names) * len(names).bit_length() < len(self.rows):
+        if self.sparse_lookup(names):
             yield from sorted(self.row_positions[name] for name in names if name in self.row_positions)
         else:
             yield from (i for i, row in enumerate(self.rows) if row['_name'] in names)
@@ -1751,14 +1755,28 @@ class Browser(QAbstractListModel):
         tab = self.current
         self._selection_revision += 1
         tab.selection_pending = False
-        selection = self.filter_selection(tab.rows, selection, tab.selected)
-        changed = tab.selection ^ selection
-        tab.selection = selection
-        if changed:
-            # A selection change should not rebuild metadata and thumbnail keys.
-            self.emit_entry_changes(tab.matching_positions(changed), [self.SelectionRole])
+        previous = tab.selection
+        tab.selection = self.filter_selection(tab.rows, selection, tab.selected)
+        if previous is not tab.selection:
+            self.emit_selection_changes(tab, previous)
         self.checkpoint_selection(tab)
         self.publish()
+
+    def emit_selection_changes(self, tab, previous):
+        # Both sets contain only visible names. When one covers the entire
+        # listing, emit just the gaps around the few rows that stay selected.
+        count = len(tab.rows)
+        if max(len(previous), len(tab.selection)) == count:
+            kept = previous if len(previous) < count else tab.selection
+            if tab.sparse_lookup(kept):
+                first = 0
+                for index in chain(tab.matching_positions(kept), (count,)):
+                    if first < index:
+                        self.dataChanged.emit(self.index(first), self.index(index - 1), [self.SelectionRole])
+                    first = index + 1
+                return
+        changed = previous ^ tab.selection
+        self.emit_entry_changes(tab.matching_positions(changed), [self.SelectionRole])
 
     @Slot(QObject, 'QVariantList')
     def notify_accessible_selection(self, view, items):
@@ -1953,7 +1971,11 @@ class Browser(QAbstractListModel):
 
     @Slot()
     def selectAll(self):
-        self.set_selection({row['_name'] for row in self.current.rows})
+        tab = self.current
+        if tab.row_positions is None:
+            self.set_selection({row['_name'] for row in tab.rows})
+        else:
+            self.set_selection(tab.selection if len(tab.selection) == len(tab.rows) else set(tab.row_positions))
 
     @Slot()
     def clearSelection(self):

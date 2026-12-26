@@ -209,6 +209,35 @@ class SelectionTests(unittest.TestCase):
         browser.apply_scan_rows(tab, list(rows), tab.selection, True)
         self.assertEqual(tab.row_positions[str(focus)], focus)
 
+    def test_select_all_and_clear_emit_only_changed_ranges_without_scanning_rows(self):
+        browser = self.browser
+        rows = Rows(entry(str(i)) for i in range(12))
+        browser.apply_scan_rows(self.tab, rows, set(), False)
+        browser.select(2)
+        browser.pick(7, CTRL)
+        changes = []
+        browser.dataChanged.connect(lambda a, b, roles: changes.append((a.row(), b.row())))
+        rows.walks = 0
+        browser.selectAll()
+        self.assertEqual(changes, [(0, 1), (3, 6), (8, 11)])
+        self.assertEqual(browser.selectedCount, 12)
+        changes.clear()
+        browser.selectAll()
+        self.assertEqual(changes, [])
+        browser.select(6)
+        self.assertEqual(changes, [(0, 5), (7, 11)])
+        browser.selectAll()
+        changes.clear()
+        browser.clearSelection()
+        self.assertEqual(changes, [(0, 11)])
+        self.assertEqual(rows.walks, 0)
+
+        self.tab.row_positions = None
+        changes.clear()
+        browser.selectAll()
+        self.assertEqual(changes, [(0, 11)])
+        self.assertEqual(browser.selectedRows, list(range(12)))
+
     def test_closing_tabs_to_the_right_can_keep_the_outgoing_tab_alive(self):
         browser, first = self.browser, self.tab
         browser.open_tabs(['/Documents/second', '/Documents/third'])
