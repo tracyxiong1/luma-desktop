@@ -14,7 +14,7 @@ from capture import capture
 from control_client import ControlClient
 from validation import path_identity, verification_root, wait
 from validation_dock import activate_window_menu
-from validation_files import gtk_drag_finished
+from validation_files import confirmed_x11_copy, gtk_drag_finished, pause_files_for_drag
 from validation_remote import RemoteInput
 
 
@@ -23,12 +23,6 @@ spec = importlib.util.spec_from_file_location('application_validation', ROOT/'sc
 application = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(application)
 helpers = application.helpers
-
-
-def confirmed_x11_copy(status, start_ns, destination):
-    return (status.get('copy') is True and status.get('point') == destination and
-            start_ns <= status.get('motion_ns', -1) <= status.get('sync_ns', -1) <= time.monotonic_ns() and
-            'leave_ns' not in status)
 
 
 def exercise(desk, source, external, record, xwayland=False, xwayland_source=False, x11_incremental=None,
@@ -114,9 +108,44 @@ def exercise(desk, source, external, record, xwayland=False, xwayland_source=Fal
         finally:
             (run.parent/'gtk-start-timeout.json').write_text(json.dumps(snapshot, indent=2)+'\n')
 
+    def cross_before_drag(*motions):
+        with pause_files_for_drag(window(files_id)['pid']):
+            desk.send(*motions)
+            wait(lambda: control.request('metrics')['pointer_window'] == gtk_id,
+                 'pointer reaches GTK before the Files client resumes')
+
     def drag(src, dest, ready, start_count=None):
-        desk.send('mousemove', *src, 'mousedown', 1)
+        mode = (x11_status or {}).get('source_mode')
+        if mode:
+            step = dict(origin=src, start_ns=time.monotonic_ns())
+            x11_status['gestures'].append(step)
+        if mode in ('active', 'both'):
+            wait(lambda: not files()['ui']['fileDragActive'], 'Files reports no active previous drag')
+            step['inactive_ns'] = time.monotonic_ns()
+        if mode in ('entry', 'both'):
+            desk.send('mousemove', *src)
+            wait(lambda: control.request('metrics')['pointer_window'] == files_id, 'pointer reaches Files before pressing')
+            step['entered_ns'] = time.monotonic_ns()
+            desk.send('mousedown', 1)
+        else:
+            desk.send('mousemove', *src, 'mousedown', 1)
+        if mode == 'delayed' and len(x11_status['gestures']) == 1:
+            # Deliver the first drop after Files has fallen behind the pointer.
+            # Keep the next gesture ordinary to detect a stale source grab.
+            desk.send('sleep', .06)
+            # One target motion makes pointer_window proof of the final position.
+            cross_before_drag('mousemove', src[0]+25, src[1], 'sleep', .1,
+                              'mousemove', dest[0]+2, dest[1])
+            step['resumed_ns'] = time.monotonic_ns()
+            wait(ready, 'actual destination accepts the late file drag')
+            step['ready_ns'] = time.monotonic_ns()
+            return
         desk.send('sleep', .06, 'mousemove', src[0]+25, src[1])
+        if mode:
+            step['moved_ns'] = time.monotonic_ns()
+        if mode in ('active', 'both'):
+            wait(lambda: files()['ui']['fileDragActive'], 'Files starts the outgoing drag before crossing')
+            step['active_ns'] = time.monotonic_ns()
         if start_count is not None:
             try:
                 wait(lambda: gtk_state()['file_drags_started'] > start_count,
@@ -133,6 +162,8 @@ def exercise(desk, source, external, record, xwayland=False, xwayland_source=Fal
         desk.send('sleep', .08, 'mousemove', dest[0]+2, dest[1])
         if ready:
             wait(ready, 'actual destination accepts the file drag')
+            if mode:
+                step['ready_ns'] = time.monotonic_ns()
 
     if breadcrumb_drop:
         parent = source.parent
@@ -1023,17 +1054,7 @@ def exercise(desk, source, external, record, xwayland=False, xwayland_source=Fal
             # GTK. The source cannot send start_drag before that final motion.
             wait(lambda: not gtk_state()['file_drop_active'], 'the old GTK drop has ended')
             x, y = press_drag()
-            pid = window(files_id)['pid']
-            with os.fdopen(os.pidfd_open(pid), 'rb', buffering=0) as process:
-                signal.pidfd_send_signal(process.fileno(), signal.SIGSTOP)
-                try:
-                    wait(lambda: '\nState:\tT' in Path(f'/proc/{pid}/status').read_text(),
-                         'the private Files client pauses before the first motion')
-                    desk.send('mousemove', x + 28, y, 'mousemove', *gtk_point('file_drop_target'))
-                    wait(lambda: control.request('metrics')['pointer_window'] == gtk_id,
-                         'pointer reaches GTK before the Files client resumes')
-                finally:
-                    signal.pidfd_send_signal(process.fileno(), signal.SIGCONT)
+            cross_before_drag('mousemove', x + 28, y, 'mousemove', *gtk_point('file_drop_target'))
             wait(lambda: gtk_state().get('file_drop_ready'), 'GTK accepts a drag started after arrival')
             end_move()
             wait(lambda: gtk_state()['file_drops'] == 4, 'GTK receives the delayed drag exactly once')
@@ -1364,13 +1385,9 @@ def exercise(desk, source, external, record, xwayland=False, xwayland_source=Fal
         initial_scan = files()['generation']
         target = row_point(folder.name)
         hold_source()
-        with os.fdopen(os.pidfd_open(window(files_id)['pid']), 'rb', buffering=0) as process:
-            signal.pidfd_send_signal(process.fileno(), signal.SIGSTOP)
-            try:
-                desk.send('mousemove', *target, 'mouseup', 1)
-                wait(lambda: not control.request('metrics')['pointer_grabbed'], 'release reaches compositor')
-            finally:
-                signal.pidfd_send_signal(process.fileno(), signal.SIGCONT)
+        with pause_files_for_drag(window(files_id)['pid']):
+            desk.send('mousemove', *target, 'mouseup', 1)
+            wait(lambda: not control.request('metrics')['pointer_grabbed'], 'release reaches compositor')
         wait(lambda: (folder/'unrelated.txt').is_file() and settled_layout(initial_scan),
              'fast same-window release copies the file despite delayed acceptance')
         assert (folder/'unrelated.txt').read_bytes() == (source/'unrelated.txt').read_bytes()
@@ -1413,6 +1430,11 @@ def exercise(desk, source, external, record, xwayland=False, xwayland_source=Fal
     def wait_outgoing(check, description, before):
         try:
             wait(check, description)
+            if x11_status is not None:
+                # Isolate source cleanup in the traced comparison. The default
+                # test starts the next gesture as soon as GTK records delivery.
+                wait(lambda: not files()['ui']['fileDragActive'],
+                     'Files closes the outgoing drag after X11 delivery')
         except AssertionError as error:
             if trace_x11_drop:
                 try:
@@ -1704,7 +1726,11 @@ def main():
                         help='Preserve existing drag metrics and probe state on a Files to X11 timeout')
     parser.add_argument('--trace-x11-status', choices=('observe', 'confirmed'),
                         help='Log GTK status or require a synchronized COPY for positive drops')
+    parser.add_argument('--trace-x11-source', choices=('immediate', 'entry', 'active', 'both', 'delayed'),
+                        help='Trace normal, synchronized or deliberately late Files drag starts')
     args = parser.parse_args()
+    if args.trace_x11_source and args.trace_x11_status != 'confirmed':
+        parser.error('--trace-x11-source requires --trace-x11-status confirmed')
     if args.trace_x11_status and not args.trace_x11_drop:
         parser.error('--trace-x11-status requires --trace-x11-drop')
     if args.trace_x11_drop and (not args.xwayland or args.move):
@@ -1860,6 +1886,8 @@ if sys.argv[0].endswith('/files/scan.py'):
         result['verifier_sha256'] = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
     if args.trace_x11_status:
         result['x11_status'] = dict(mode=args.trace_x11_status, releases=[])
+        if args.trace_x11_source:
+            result['x11_status'].update(source_mode=args.trace_x11_source, gestures=[])
     if probe_gate:
         result['private_probe_hook_sha256'] = hashlib.sha256(hook.read_bytes()).hexdigest()
 
@@ -1885,6 +1913,22 @@ if sys.argv[0].endswith('/files/scan.py'):
                         files_window = next(iter(application.windows(control, application.FILES)))
                         release_validation.verify_qt(files_window['pid'], session_root, 'files/main.py')
                         record('the live compositor and Files load the installed release and its sealed Qt runtime')
+                except AssertionError as error:
+                    if args.trace_x11_source:
+                        try:
+                            # Inspect the original held press before the input lease is retired.
+                            state = application.files_state(run)
+                            metrics = control.request('metrics')
+                            result['x11_status']['at_failure'] = dict(
+                                observed_ns=time.monotonic_ns(), selected=len(state['selected_rows']),
+                                ui={k: state['ui'].get(k) for k in ('fileDragActive', 'fileDropActive',
+                                    'listingFocused', 'rootActive', 'nativeFocused', 'contentY', 'generation', 'fileDragCounts', 'pointerTrace')},
+                                pointer={k: metrics.get(k) for k in ('pointer_window', 'pointer_grabbed',
+                                    'pointer_buttons_pressed', 'pointer_internal_pressed_count',
+                                    'file_drag_motion_pending', 'file_drag_outcome')})
+                        except Exception as diagnostic_error:
+                            error.add_note(f'Could not observe drag source: {type(diagnostic_error).__name__}')
+                    raise
                 finally:
                     if desk.remote:
                         desk.remote.close(control)

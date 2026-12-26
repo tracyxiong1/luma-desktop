@@ -1,9 +1,11 @@
 from pathlib import Path
+import signal
 import sys
 import unittest
+from unittest.mock import MagicMock, call, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]/'scripts'))
-from validation_files import gtk_drag_finished
+from validation_files import confirmed_x11_copy, gtk_drag_finished, pause_files_for_drag
 
 
 def sample(started, finished, reads):
@@ -33,6 +35,36 @@ class GtkDragTests(unittest.TestCase):
                                    (True, sample(1, 1, 2))):
             with self.subTest(delivered=delivered, current=current), self.assertRaises(AssertionError):
                 gtk_drag_finished(sample(0, 0, 0), current, delivered=delivered)
+
+
+class OutgoingDragTests(unittest.TestCase):
+    @patch('validation_files.time.monotonic_ns', return_value=500)
+    def test_only_confirm_a_synchronized_copy_at_the_current_target(self, _):
+        destination = [917, 365]
+        status = dict(copy=True, point=destination, motion_ns=300, sync_ns=450)
+        self.assertTrue(confirmed_x11_copy(status, 200, destination))
+        for change in (dict(motion_ns=199), dict(sync_ns=550), dict(sync_ns=250),
+                       dict(leave_ns=475), dict(copy=False), dict(point=[915, 365])):
+            with self.subTest(change=change):
+                self.assertFalse(confirmed_x11_copy(status | change, 200, destination))
+        self.assertFalse(confirmed_x11_copy({}, 200, destination))
+
+    def test_resume_only_the_held_process_even_on_timeouts(self):
+        for stopped in (False, True):
+            with self.subTest(stopped=stopped):
+                handle = MagicMock()
+                handle.fileno.return_value = 91
+                with patch('validation_files.os.pidfd_open', return_value=91) as open_pid, \
+                     patch('validation_files.os.fdopen') as stream, \
+                     patch('validation_files.signal.pidfd_send_signal') as send, \
+                     patch('validation_files.wait', side_effect=None if stopped else AssertionError('stop')):
+                    stream.return_value.__enter__.return_value = handle
+                    with self.assertRaisesRegex(AssertionError, 'cross' if stopped else 'stop'):
+                        with pause_files_for_drag(33):
+                            raise AssertionError('cross')
+                    open_pid.assert_called_once_with(33)
+                    self.assertEqual(send.call_args_list, [call(91, signal.SIGSTOP), call(91, signal.SIGCONT)])
+                    stream.return_value.__exit__.assert_called_once()
 
 
 if __name__ == '__main__':

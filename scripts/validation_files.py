@@ -1,6 +1,31 @@
 """Validate file actions from the Files UI and external GTK drags."""
 
+from contextlib import contextmanager
+import os
+from pathlib import Path
+import signal
+import time
+
 from validation import wait
+
+
+def confirmed_x11_copy(status, start_ns, destination):
+    return (status.get('copy') is True and status.get('point') == destination and
+            start_ns <= status.get('motion_ns', -1) <= status.get('sync_ns', -1) <= time.monotonic_ns() and
+            'leave_ns' not in status)
+
+
+@contextmanager
+def pause_files_for_drag(pid):
+    """Hold this session's source across real motion, resuming on any error."""
+    with os.fdopen(os.pidfd_open(pid), 'rb', buffering=0) as process:
+        signal.pidfd_send_signal(process.fileno(), signal.SIGSTOP)
+        try:
+            wait(lambda: '\nState:\tT' in Path(f'/proc/{pid}/status').read_text(),
+                 'the private Files client pauses before the first motion')
+            yield
+        finally:
+            signal.pidfd_send_signal(process.fileno(), signal.SIGCONT)
 
 
 def gtk_drag_finished(previous, current, *, delivered):
