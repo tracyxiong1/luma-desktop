@@ -44,7 +44,7 @@ def traces(path, offset):
     return [line for line in log.splitlines() if 'X11 drag' in line or RESUMED in line]
 
 
-def check_sample(sample, destination, retract):
+def check_sample(sample, destination, retract, expire=False):
     before, after = sample['before_release'], sample['after_release']
     assert before['pointer']['mask'] & 0x1f00 == 0x100 and all(before[k] == 1 for k in SEAT), before
     assert not after['pointer']['mask'] & 0x1f00 and not any(after[k] for k in SEAT), after
@@ -52,7 +52,8 @@ def check_sample(sample, destination, retract):
     starts = [line for line in lines if 'tracking X11 drag crossing' in line]
     ends = [line for line in lines if 'finished X11 drag barrier' in line]
     assert len(starts) == 1 and 'published=false' in starts[0] and 'waiting=true' in starts[0], lines
-    assert len(ends) == 1 and 'motion=true' in ends[0] and 'confirmed=true' in ends[0], lines
+    confirmed = 'confirmed=false' if expire else 'confirmed=true'
+    assert len(ends) == 1 and 'motion=true' in ends[0] and confirmed in ends[0], lines
     assert before['pointer']['xy'] == destination, ('X11 lost the last held motion', sample)
     assert not before['dialog'] and not after['dialog'], ('spurious GTK click', sample)
     # Require a positive witness on a fixed build. A successful motion which beat
@@ -122,15 +123,32 @@ def exercise(desk, observer, host, record):
                 if phase == 'stable':
                     desk.send('mousemove', *destination)
                 else:
-                    # Queue the XTEST motion before disconnecting our Wayland fixture.
-                    # Only the private Luma Core is paused, using its pidfd.
-                    with paused_process(desk.session['compositor_pid']):
+                    # Order the exit after the crossing starts and before
+                    # its XWM reply. Hold only this private server, leaving
+                    # Luma, the host display and the Wayland client running.
+                    assert desk.session['display'] != desk.session['xwayland_display']
+                    server = desk.session['xwayland_pid']
+                    proc = Path('/proc', str(server))
+                    assert (proc/'exe').resolve().name == 'Xwayland'
+                    assert int((proc/'stat').read_text().rsplit(') ', 1)[1].split()[1]) == desk.session['compositor_pid']
+                    with paused_process(server):
+                        started = time.monotonic()
                         desk.send('mousemove', *destination)
                         row['host'] = host.read()
                         assert row['host']['position'] == destination and row['host']['buttons'] == 0x100, row
+                        while not any('tracking X11 drag crossing' in line for line in traces(log, offset)):
+                            assert time.monotonic() < started + 1, 'crossing not observed'
+                            time.sleep(.001)
                         client.terminate()
                         row['exit'] = client.wait(timeout=1)
                         assert row['exit'] == -signal.SIGTERM
+                        # In the timeout case keep the X server paused until
+                        # the real maintenance deadline completes the crossing.
+                        if record['expire_barrier']:
+                            while not any('finished X11 drag barrier' in line for line in traces(log, offset)):
+                                assert time.monotonic() < started + 2, 'missing barrier timeout'
+                                time.sleep(.002)
+                        row['held_ms'] = round((time.monotonic()-started)*1000, 3)
                     wait(lambda: all(w['id'] != native['id'] for w in desk.state()['windows']), 'native target left')
                 expect = native if phase == 'stable' else peer
                 wait(lambda: control.request('metrics')['pointer_window'] == expect['id'], 'physical pointer hit', 2)
@@ -144,7 +162,8 @@ def exercise(desk, observer, host, record):
                 desk.send('mouseup', 1)
                 time.sleep(.18)
                 row['after_release'] = sample()
-            check_sample(row, destination, phase == 'retracted')
+            check_sample(row, destination, phase == 'retracted',
+                         phase == 'retracted' and record['expire_barrier'])
         desk.send('mousemove', *start)
         wait(lambda: observer.pointer()['xy'] == list(start) and not sample()['dialog'], 'first return to GTK')
         desk.send('click', 1)
@@ -162,6 +181,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     parser.add_argument('--profile', choices=('debug', 'release'), default='release')
+    parser.add_argument('--expire-barrier', action='store_true',
+                        help='require an XWM timeout after the target exits, keeping the control case confirmed')
     args = parser.parse_args()
     target = DesktopTarget(HELPERS, args.installed_bundle)
     base = Path(tempfile.mkdtemp(prefix='x11-target-retract-', dir=verification_root(ROOT)))
@@ -172,7 +193,7 @@ def main():
     def hashes():
         return source_digests(ROOT, target.root, drivers=DRIVERS, runtime=('tests/clients/gtk_probe.py',))
 
-    result = dict(passed=False, sources=hashes())
+    result = dict(passed=False, sources=hashes(), expire_barrier=args.expire_barrier)
     flags = ['--profile', args.profile, '--with-x11']
     env = {'LUMA_COMPOSITOR_LOG': 'info,luma_compositor::xwayland::drop_site=debug'}
     try:
