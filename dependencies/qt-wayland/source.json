@@ -107,11 +107,6 @@
       "bytes": 4796
     },
     {
-      "path": "dependencies/qt-wayland/0021-expose-visible-popup-accessibility-roots.patch",
-      "sha256": "0e7176f652aa23720d27e2cc4c06f8ef939889d70ce1a4ffba47908d7f4dad53",
-      "bytes": 1401
-    },
-    {
       "path": "dependencies/qt-wayland/0022-order-atspi-keys-before-pointer-input.patch",
       "sha256": "7e8ec862fb1a3dadf3901db00696eb82b021a65c8e10de9c7811349fc8e8a4fb",
       "bytes": 6298
@@ -143,10 +138,6 @@
     "src/gui/accessible/linux/qspiapplicationadaptor_p.h": {
       "sha256": "524cc704ce9f43878243a01c296760e21ddc4f67fe2a6efe68eb275d261ad698",
       "bytes": 1587
-    },
-    "src/gui/accessible/qaccessibleobject.cpp": {
-      "sha256": "9db8668131fdd8a275a0ad716bbd6fc60cc3297a7a03d56629d2413a3c8a584f",
-      "bytes": 4895
     },
     "src/gui/kernel/qguiapplication.cpp": {
       "sha256": "e15a5af4df61c49be9be4132ce2b4faee5c5abc313badf1efe5e6875a669cd2a",

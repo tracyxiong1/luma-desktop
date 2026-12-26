@@ -1,0 +1,6 @@
+{
+    global:
+        luma_gui_notify_v1;
+        luma_shell_accessible_root_v1;
+    local: *;
+};

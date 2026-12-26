@@ -30,14 +30,13 @@ POINTER_DRAG_PATCH = 'dependencies/qt-wayland/0016-preserve-pointer-drag-serial.
 LIST_SELECTION_PATCH = 'dependencies/qt-wayland/0017-batch-file-list-selection-notifications.patch'
 CARET_PATCH = 'dependencies/qt-wayland/0018-coalesce-duplicate-atspi-caret-events.patch'
 TRANSIENT_PARENT_PATCH = 'dependencies/qt-wayland/0020-live-transient-parents.patch'
-POPUP_ACCESSIBLE_TREE_PATCH = 'dependencies/qt-wayland/0021-expose-visible-popup-accessibility-roots.patch'
 ATSPI_INPUT_ORDER_PATCH = 'dependencies/qt-wayland/0022-order-atspi-keys-before-pointer-input.patch'
 DESKTOP_POINTER_PATCH = 'dependencies/qt-wayland/0023-desktop-pointer-selection-modifiers.patch'
 PATCHES = (PATCH, FOCUS_PATCH, POINTER_FOCUS_PATCH, RECEIPT_PATCH, ATSPI_PATCH, POPUP_PATCH, CONTEXT_PATCH,
            DOCK_ENTRY_PATCH, POSITION_PATCH, ENTRY_ROOTS_PATCH, POINTER_MENU_PATCH,
            DESTROYED_RECEIPT_PATCH, POINTER_ENTER_PATCH, ACCESSIBLE_POPUP_PATCH, POINTER_DRAG_PATCH,
            LIST_SELECTION_PATCH, CARET_PATCH, TRANSIENT_PARENT_PATCH,
-           POPUP_ACCESSIBLE_TREE_PATCH, ATSPI_INPUT_ORDER_PATCH, DESKTOP_POINTER_PATCH)
+           ATSPI_INPUT_ORDER_PATCH, DESKTOP_POINTER_PATCH)
 SOURCE_LOCK = 'dependencies/qt-wayland/source.json'
 PROTOCOL = 'protocols/luma-shell-input-v1.xml'
 BUILD_INPUTS = (*PATCHES, SOURCE_LOCK, PROTOCOL,
@@ -46,7 +45,8 @@ BUILD_INPUTS = (*PATCHES, SOURCE_LOCK, PROTOCOL,
                 'dependencies/qt-build-packages.sha256', 'dependencies/build-tools.txt',
                 'dependencies/qt-gui-build-packages.txt', 'dependencies/qt-gui-build-packages.sha256',
                 'dependencies/native-packages.txt', 'dependencies/native-packages.sha256',
-                'shell/gui_notify.cpp', 'scripts/build-gui-notify.sh',
+                'shell/gui_notify.cpp', 'shell/accessible_root.cpp', 'shell/gui_notify.map',
+                'scripts/build-gui-notify.sh',
                 'shell/requirements.txt', 'scripts/bootstrap-qt-wayland.sh', 'scripts/qt_runtime.py')
 GUI_NOTIFY_FILE = 'libluma-gui-notify.so.1'
 GUI_NOTIFY_SHA256_ENV = 'LUMA_GUI_NOTIFY_SHA256'
@@ -207,9 +207,12 @@ def verify_gui_notify(path):
     dynamic = subprocess.check_output(['/usr/bin/readelf', '-W', '-d', str(path)], text=True)
     symbols = subprocess.check_output(['/usr/bin/readelf', '-W', '--dyn-syms', str(path)], text=True)
     needed = sorted(re.findall(r'\(NEEDED\).*\[(.*?)\]', dynamic))
-    if (abi['soname'] != [GUI_NOTIFY_FILE] or set(abi['symbols']) != {'luma_gui_notify_v1'}
-            or abi['symbols']['luma_gui_notify_v1']['type'] != 'FUNC'
-            or needed != ['libQt6Core.so.6', 'libQt6Gui.so.6']
+    exports = {'luma_gui_notify_v1', 'luma_shell_accessible_root_v1'}
+    dependencies = {'libQt6Core.so.6', 'libQt6Gui.so.6', 'libstdc++.so.6', 'libgcc_s.so.1',
+                    'libc.so.6', 'ld-linux-x86-64.so.2'}
+    if (abi['soname'] != [GUI_NOTIFY_FILE] or set(abi['symbols']) != exports
+            or any(abi['symbols'][name]['type'] != 'FUNC' for name in exports)
+            or needed != sorted(dependencies) or 'NODELETE' not in dynamic
             or 'PRIVATE_API' in symbols or 'RPATH' in dynamic or 'RUNPATH' in dynamic):
         raise RuntimeError('Unexpected Luma GUI notifier ABI or dependencies')
     return {**abi, 'needed': needed}
@@ -291,7 +294,7 @@ def validate_build(prefix, libraries):
     library = prefix / 'lib/libQt6WaylandClient.so.6'
     actual_libraries = {name: file_info(path) for name, path in runtime_output_paths(prefix).items()}
     lock = source_lock()
-    if (manifest['schema'] != 'luma.qt-wayland-build.v5' or manifest['version'] != VERSION
+    if (manifest['schema'] != 'luma.qt-wayland-build.v6' or manifest['version'] != VERSION
             or manifest['inputs'] != inputs(libraries)
             or manifest['source']['patched_files'] != lock['patched_files']
             or manifest['archives'] != lock['archives']
@@ -390,7 +393,10 @@ def load_gui_notify():
     notify = library.luma_gui_notify_v1
     notify.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p]
     notify.restype = ctypes.c_bool
-    return notify
+    register_root = library.luma_shell_accessible_root_v1
+    register_root.argtypes = [ctypes.c_void_p]
+    register_root.restype = ctypes.c_bool
+    return notify, register_root
 
 
 def prepare(environment, mode):
@@ -539,7 +545,7 @@ if __name__ == '__main__':
         if manifest != build_state(args.source_dir):
             raise RuntimeError('Qt build inputs changed during compilation; refusing to seal')
         library = args.prefix / 'lib/libQt6WaylandClient.so.6'
-        manifest.update(schema='luma.qt-wayland-build.v5', version=VERSION, inputs_unchanged=True,
+        manifest.update(schema='luma.qt-wayland-build.v6', version=VERSION, inputs_unchanged=True,
                         library_sha256=digest(library), library_bytes=library.stat().st_size,
                         libraries={name: file_info(path) for name, path in runtime_output_paths(args.prefix).items()},
                         generated=build_outputs(args.source_dir, args.prefix))

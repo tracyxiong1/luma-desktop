@@ -131,7 +131,7 @@ def verify_gui_notifier(root, command, args, environment, maps):
         device = tuple(int(part, 16) for part in fields[3].split(':'))
         selected.add((Path(fields[5]), device, int(fields[4])))
     receipt_client = command == 'files/main.py' or (command == 'shell/main.py' and b'--demo' not in args)
-    if seal['schema'] != 'luma.qt-wayland-build.v5' or not receipt_client:
+    if seal['schema'] not in ('luma.qt-wayland-build.v5', 'luma.qt-wayland-build.v6') or not receipt_client:
         assert not selected, (command, selected)
         return
     library = prefix/'lib/libluma-gui-notify.so.1'

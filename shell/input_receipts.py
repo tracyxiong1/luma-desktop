@@ -24,7 +24,7 @@ class InputReceipts:
         # private Qt types. A missing library or C ABI is a startup failure.
         self.library = ctypes.CDLL('libQt6WaylandClient.so.6', mode=os.RTLD_NOLOAD | ctypes.RTLD_LOCAL)
         from qt_runtime import load_gui_notify
-        self._notify = load_gui_notify()
+        self._notify, self._register_root = load_gui_notify()
         signatures = {
             'luma_input_install': ([], ctypes.c_bool),
             'luma_input_begin_notify': ([ctypes.c_void_p, ctypes.c_void_p], ctypes.c_uint64),
@@ -54,6 +54,10 @@ class InputReceipts:
         self.failed = False
         if not self.library.luma_input_install():
             raise RuntimeError('Cannot install the pinned Shell input receipt bridge')
+
+    def install_application_root(self):
+        if not self._register_root(shiboken6.getCppPointer(self.application)[0]):
+            raise RuntimeError('Cannot register the Shell accessible application root')
 
     def deliver(self, receiver, event):
         # CDLL drops the GIL while Qt may synchronously wait for its QML loader.
@@ -111,11 +115,13 @@ class ReceiptApplication(QGuiApplication):
         self._input_receipts = None
         super().__init__(arguments)
 
-    def install_input_receipts(self):
+    def install_input_receipts(self, *, shell_root=False):
         """Call after the complete QApplication constructor has returned."""
         if self._input_receipts is not None:
             raise RuntimeError('Shell input bridge is already installed')
         self._input_receipts = InputReceipts(self)
+        if shell_root:
+            self._input_receipts.install_application_root()
 
     def input_receipt(self):
         return self._input_receipts.capture() if self._input_receipts else ''

@@ -3268,7 +3268,7 @@ def main(entry_ns=_STARTUP_ENTRY_NS):
     else:
         os.environ['LUMA_SHELL_INPUT_RECEIPTS'] = '1'
         app = ReceiptApplication(sys.argv)
-        app.install_input_receipts()
+        app.install_input_receipts(shell_root=True)
         trace_startup('gui')
     app.setDesktopFileName("org.luma.Probe" if args.demo else "org.luma.Shell")
     app.setApplicationName("Luma Notes" if args.demo else "Luma")
