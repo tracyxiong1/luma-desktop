@@ -14,6 +14,7 @@ from capture import capture
 from control_client import ControlClient
 from validation import path_identity, verification_root, wait
 from validation_dock import activate_window_menu
+from validation_files import gtk_drag_finished
 from validation_remote import RemoteInput
 
 
@@ -191,17 +192,20 @@ def exercise(desk, source, external, record, xwayland=False, xwayland_source=Fal
         record('Shift moves into the linked parent and Undo restores the original inode')
 
         def incoming(path, ready=None):
-            started = gtk_state()['file_drags_started']
+            previous = gtk_state()
+            started = previous['file_drags_started']
             x, y = gtk_point('file_drag_source')
             origin = (x + (8 if started % 2 else -8), y)
             desk.send('mousemove', *origin)
             wait(lambda: control.request('metrics')['pointer_window'] == gtk_id, 'pointer reaches the GTK offer')
             drag(origin, target(path), ready, start_count=started)
+            return previous
 
-        incoming(parent.parent, lambda: crumb(parent.parent).get('mode') == 'copy')
+        previous = incoming(parent.parent, lambda: crumb(parent.parent).get('mode') == 'copy')
         finish()
-        wait(lambda: settled() and all((parent.parent/path.name).exists() for path in external.iterdir()),
-             'external URI list reaches the grandparent')
+        wait(lambda: gtk_drag_finished(previous, gtk_state(), delivered=True) and settled()
+             and all((parent.parent/path.name).exists() for path in external.iterdir()),
+             'GTK finishes and the external URI list reaches the grandparent')
         assert all((parent.parent/path.name).read_bytes() == path.read_bytes() for path in external.iterdir())
         assert control.request('metrics')['clipboard_generation'] == clipboard
         record('a GTK drag copies both pathname byte sequences onto the grandparent breadcrumb')
@@ -211,8 +215,7 @@ def exercise(desk, source, external, record, xwayland=False, xwayland_source=Fal
         generation = files()['generation']
         worker = files()['worker_pid']
         batches = {batch['id'] for batch in files()['batches']}
-        finished = gtk_state()['file_drags_finished']
-        incoming(parent, lambda: crumb(parent).get('mode') == 'copy')
+        previous = incoming(parent, lambda: crumb(parent).get('mode') == 'copy')
         try:
             physical.chmod(0o555)
             try:
@@ -223,17 +226,16 @@ def exercise(desk, source, external, record, xwayland=False, xwayland_source=Fal
             assert control.request('metrics')['pointer_grabbed']
         finally:
             finish()
-        wait(lambda: gtk_state()['file_drags_finished'] > finished, 'GTK finishes the revoked drop')
+        wait(lambda: gtk_drag_finished(previous, gtk_state(), delivered=False), 'GTK finishes the revoked drop')
         assert {batch['id'] for batch in files()['batches']} == batches
         assert not any((physical/path.name).exists() for path in external.iterdir())
         assert (files()['generation'], files()['worker_pid']) == (generation, worker)
         record('an ancestor that becomes read-only withdraws its held drop without rescanning the child folder')
 
-        finished = gtk_state()['file_drags_finished']
-        incoming(parent)
+        previous = incoming(parent)
         assert not crumb(parent).get('mode')
         finish()
-        wait(lambda: gtk_state()['file_drags_finished'] > finished, 'GTK finishes the refused drop')
+        wait(lambda: gtk_drag_finished(previous, gtk_state(), delivered=False), 'GTK finishes the refused drop')
         assert {batch['id'] for batch in files()['batches']} == batches
         assert not any((physical/path.name).exists() for path in external.iterdir())
         physical.chmod(0o755)
@@ -281,8 +283,7 @@ def exercise(desk, source, external, record, xwayland=False, xwayland_source=Fal
         next_link = parent.with_name('Next link')
         next_link.symlink_to(next_target)
         batches = {batch['id'] for batch in files()['batches']}
-        finished = gtk_state()['file_drags_finished']
-        incoming(parent, lambda: crumb(parent).get('mode') == 'copy')
+        previous = incoming(parent, lambda: crumb(parent).get('mode') == 'copy')
         generation = files()['generation']
         next_link.replace(parent)
         wait(lambda: files()['generation'] > generation and not files()['busy']
@@ -292,7 +293,7 @@ def exercise(desk, source, external, record, xwayland=False, xwayland_source=Fal
         desk.send('mousemove', x+4, y, 'sleep', .08, 'mousemove', x+6, y)
         highlight = crumb(parent).get('mode')
         finish()
-        wait(lambda: gtk_state()['file_drags_finished'] > finished, 'GTK receives the original drag completion')
+        wait(lambda: gtk_drag_finished(previous, gtk_state(), delivered=False), 'GTK receives the original drag completion')
         if highlight:
             wait(lambda: all((next_target/item.name).exists() for item in external.iterdir()),
                  'the unexpectedly rearmed breadcrumb writes to the replacement')
@@ -300,10 +301,11 @@ def exercise(desk, source, external, record, xwayland=False, xwayland_source=Fal
         assert not any((folder/item.name).exists() for item in external.iterdir() for folder in (replacement, next_target))
         record('movement inside a retargeted breadcrumb cannot rebind the held external drag')
 
-        incoming(parent, lambda: crumb(parent).get('mode') == 'copy')
+        previous = incoming(parent, lambda: crumb(parent).get('mode') == 'copy')
         finish()
-        wait(lambda: settled() and all((next_target/item.name).exists() for item in external.iterdir()),
-             'a new drag reaches the explicitly targeted replacement')
+        wait(lambda: gtk_drag_finished(previous, gtk_state(), delivered=True) and settled()
+             and all((next_target/item.name).exists() for item in external.iterdir()),
+             'GTK finishes and a new drag reaches the explicitly targeted replacement')
         assert all((next_target/item.name).read_bytes() == item.read_bytes() for item in external.iterdir())
         record('a new external drag can copy into the newly targeted breadcrumb')
         return
@@ -1773,7 +1775,7 @@ if sys.argv[0].endswith('/files/scan.py'):
               'dependencies/smithay/0014-client-dnd-cancellation.patch',
               'dependencies/smithay/0015-xwayland-file-drag-export.patch',
               'dependencies/smithay/0016-xwayland-file-drag-import.patch')
-    checks = ['scripts/validation_dock.py', str(Path(__file__).relative_to(ROOT))]
+    checks = ['scripts/validation_dock.py', 'scripts/validation_files.py', str(Path(__file__).relative_to(ROOT))]
     if args.assert_x11_drag_icon:
         checks.append('scripts/x11_test_client.py')
     hashes = application.sources(session_root, product_files=extras, checks=checks)

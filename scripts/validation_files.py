@@ -1,6 +1,20 @@
-"""Drive a file action through the visible Files toolbar or its Actions menu."""
+"""Validate file actions from the Files UI and external GTK drags."""
 
 from validation import wait
+
+
+def gtk_drag_finished(previous, current, *, delivered):
+    """Match the source's drag-end to the drag-begin after the initial sample."""
+    # A queued Files copy can finish before GTK dispatches drag-end. A delta
+    # from the old finish count could then accept the previous drag's end.
+    expected = previous['file_drags_started'] + 1
+    started, finished = current['file_drags_started'], current['file_drags_finished']
+    assert started == expected and finished <= expected, dict(expected=expected, started=started, finished=finished)
+    if finished < expected:
+        return False
+    reads = current['file_drag_reads'] - previous['file_drag_reads']
+    assert reads == int(delivered), dict(drag=expected, expected_reads=int(delivered), reads=reads)
+    return True
 
 
 def invoke_file_action(name, view, click, press):
