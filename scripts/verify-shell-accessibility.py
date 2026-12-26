@@ -197,12 +197,16 @@ def main():
     parser.add_argument('--orca-runtime', type=Path, help='also verify speech in an entry suite')
     parser.add_argument('--orca-pointer-first', action='store_true',
                         help='open the Launcher with a pointer before the remote keyboard entry')
+    parser.add_argument('--fresh-shell', action='store_true',
+                        help='start a new Shell with the pointer on Notes before the first AT-SPI Press')
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument('--rapid-reopen-only', type=int, metavar='COUNT',
                         help='only exercise 1–100 immediate Escape/reopen cycles and final editor input')
     modes.add_argument('--accessible-entry-only', action='store_true')
     modes.add_argument('--remote-entry-gate-only', action='store_true')
     args = parser.parse_args()
+    if args.fresh_shell and not args.accessible_entry_only:
+        parser.error('--fresh-shell requires --accessible-entry-only')
     if args.orca_runtime and not (args.accessible_entry_only or args.remote_entry_gate_only):
         parser.error('--orca-runtime requires --accessible-entry-only or --remote-entry-gate-only')
     if args.orca_pointer_first and not (args.orca_runtime and args.remote_entry_gate_only):
@@ -224,7 +228,7 @@ def main():
     run.mkdir(parents=True, exist_ok=False, mode=0o700)
     session_dir = run/'session'
     result = dict(scope=__doc__, source_sha256=source_hashes(args.orca_runtime, product), checks=[], passed=False,
-                  with_ime=args.with_ime, with_orca=bool(args.orca_runtime), orca_pointer_first=args.orca_pointer_first,
+                  with_ime=args.with_ime, fresh_shell=args.fresh_shell, with_orca=bool(args.orca_runtime), orca_pointer_first=args.orca_pointer_first,
                   mode='remote-entry-gate-only' if args.remote_entry_gate_only else
                   'accessible-entry-only' if args.accessible_entry_only else
                   'rapid-reopen-only' if args.rapid_reopen_only else 'full',
@@ -296,6 +300,51 @@ def main():
     def registered_event_types():
         return {value.casefold().replace('-', '').rstrip(':')
                 for value in accessibility.request('registered_event_types')}
+
+    def replace_shell(*, crash):
+        nonlocal session
+        old_shell = session['shell_pid']
+        descendants(supervisor.pid)
+        old_shell_ids = [w['id'] for w in state()['windows'] if w['pid'] == old_shell]
+        old_epoch = control.epoch
+        # Only signal descendants of this verifier's isolated session.
+        target = old_shell if crash else session['session_pid']
+        assert target in owned and process_start(target) == owned[target][0]
+        signal.pidfd_send_signal(owned[target][1], signal.SIGKILL if crash else signal.SIGUSR1)
+
+        def recovered_shell():
+            manifest = read(session_dir/'session.json')
+            if not manifest or manifest['shell_pid'] == old_shell:
+                return None
+            own(manifest['shell_pid'])
+            value = state()
+            shell = next((w for w in value['windows'] if w['pid'] == manifest['shell_pid']
+                          and w['role'] == 'shell' and w['mapped'] and w['buffer'] and w['visible']), None)
+            diagnostic_value = diagnostic()
+            if (not shell or shell['id'] not in control.request('metrics')['presented_windows']
+                    or not any(w['pid'] == manifest['shell_pid'] and w['mapped']
+                               for w in diagnostic_value.get('state', {}).get('windows', []))
+                    or diagnostic_value.get('catalog_popup_visible') is not False
+                    or not diagnostic_value.get('application_service_ready')):
+                return None
+            return dict(manifest=manifest, state=value, shell=shell)
+
+        replacement = wait(recovered_shell, 'replacement Shell mapped, presented and synchronized', 20)
+        new_session = replacement['manifest']
+        assert new_session['shell_restarts'] == session['shell_restarts'] + 1
+        for key in ('session_pid', 'compositor_pid', 'demo_pid'):
+            assert new_session[key] == session[key] and process_start(session[key]) == owned[session[key]][0]
+        session = new_session
+        result['running_qt_mappings'].append(qt_mapping(session['shell_pid'], session['qt_build'],
+                                                         product if bundle else None))
+        descendants(supervisor.pid)
+        assert control.epoch == old_epoch
+        assert not any(w['id'] in old_shell_ids for w in replacement['state']['windows'])
+        assert replacement['shell']['popup_count'] == 0
+        registration = accessibility.request('retarget', pid=session['shell_pid'])
+        registration = registration or wait(lambda: accessibility.request('locate'), 'replacement Shell AT-SPI registration')
+        return dict(old_shell=old_shell, new_shell=session['shell_pid'], old_shell_ids=old_shell_ids,
+                    new_registration=registration)
 
     def start_screen_reader():
         nonlocal orca
@@ -649,13 +698,25 @@ def main():
         elif args.accessible_entry_only:
             from validation_accessible_entry import check_accessible_entry
 
+            assert session['shell_restarts'] == 0
+            wire = session_dir/'shell.log'
+            if args.fresh_shell:
+                # The initial pointer can already have entered the menu bar at (0, 0).
+                # Keep Notes focused and inspect the new process from its first registry.
+                stage = 'replace only the Shell with focus and pointer on the original Notes window'
+                assert note()['active'] and note()['id'] == editor['id']
+                replacement = replace_shell(crash=False)
+                assert note()['active'] and note()['id'] == editor['id'] and note_text() == expected_text
+                wire = session_dir/'shell-1.log'
+                record('The new Shell preserves the original focused editor and its text',
+                       **replacement, origin=editor['id'], trace=wire.name)
+
             if args.orca_runtime:
                 stage = 'private screen reader starts while Notes is focused'
                 start_screen_reader()
             stage = 'explicit AT-SPI Press opens the Launcher from Notes focus'
             origin = note()
             assert origin['active'] and not diagnostic().get('catalog_popup_visible')
-            wire = session_dir/'shell.log'
             assert not re.search(r'luma_shell_(?:keyboard|pointer)_v1@\d+\.input\(', wire.read_text())
 
             def open_accessible_popup():
@@ -744,6 +805,7 @@ def main():
                    opening=third, settings=settings['id'])
             stage = 'native Launcher roles from the initial AT-SPI opening through Settings launch'
             record('The first popup needs no cached input and every opening has its own context',
+                   shell_pid=session['shell_pid'], trace=wire.name,
                    wire=check_accessible_entry(wire.read_text(), [first, second, third]))
             if orca:
                 stage = 'Orca reads the keyboard Launcher entry and search field from Settings'
@@ -950,49 +1012,15 @@ def main():
             fresh_window = fixture_window()
             fresh_probe = probe()
             open_directory()
-            old_shell = session['shell_pid']
-            own(old_shell)
-            old_shell_ids = [w['id'] for w in state()['windows'] if w['pid'] == old_shell]
-            old_epoch = control.epoch
-            assert process_start(old_shell) == owned[old_shell][0]
-            signal.pidfd_send_signal(owned[old_shell][1], signal.SIGKILL)
-
-            def recovered_shell():
-                manifest = read(session_dir/'session.json')
-                if not manifest or manifest['shell_pid'] == old_shell:
-                    return None
-                own(manifest['shell_pid'])
-                value = state()
-                shell = next((w for w in value['windows'] if w['pid'] == manifest['shell_pid']
-                              and w['role'] == 'shell' and w['mapped'] and w['buffer'] and w['visible']), None)
-                diagnostic_value = diagnostic()
-                if (not shell or shell['id'] not in control.request('metrics')['presented_windows']
-                        or not any(w['pid'] == manifest['shell_pid'] and w['mapped']
-                                   for w in diagnostic_value.get('state', {}).get('windows', []))
-                        or diagnostic_value.get('catalog_popup_visible') is not False
-                        or not diagnostic_value.get('application_service_ready')):
-                    return None
-                return dict(manifest=manifest, state=value, shell=shell)
-
-            replacement = wait(recovered_shell, 'replacement Shell mapped, presented and synchronized', 20)
-            session = replacement['manifest']
-            result['running_qt_mappings'].append(qt_mapping(session['shell_pid'], session['qt_build'],
-                                                             product if bundle else None))
-            descendants(supervisor.pid)
-            assert control.epoch == old_epoch
-            assert not any(w['id'] in old_shell_ids for w in replacement['state']['windows'])
-            assert replacement['shell']['popup_count'] == 0
+            replacement = replace_shell(crash=True)
             assert note_text() == expected_text and probe() == fresh_probe
-            registration = accessibility.request('retarget', pid=session['shell_pid'])
-            registration = registration or wait(lambda: accessibility.request('locate'), 'replacement Shell AT-SPI registration')
             click_note('-shell-restart')
             open_directory()
             accessibility.press('Close applications', 'push button')
             returned('-new-popup')
             assert probe() == fresh_probe
             record('Shell replacement removes the old popup identity; a new popup returns only to its new real origin',
-                   old_shell=old_shell, new_shell=session['shell_pid'], old_shell_ids=old_shell_ids,
-                   old_origin=fresh_window['id'], new_registration=registration, text=expected_text)
+                   **replacement, old_origin=fresh_window['id'], text=expected_text)
 
             for scale in (1.5, 2):
                 stage = f'native scale {scale}'

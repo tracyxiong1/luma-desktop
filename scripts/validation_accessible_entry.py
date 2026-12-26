@@ -30,8 +30,8 @@ def check_accessible_entry(trace, openings):
         raise ValueError('Missing or unexpected native Launcher opening')
     prefix = trace[:binds[0].start()]
     registry = _one(r'wl_display@1\.get_registry\(new id wl_registry@(\d+)\)', prefix, 'initial registry')
-    if _CACHE.search(prefix):
-        raise ValueError('An input device could already be cached before the first AT-SPI opening')
+    if cached := _CACHE.search(prefix):
+        raise ValueError(f'Input device possibly cached before first AT-SPI opening via {cached[0][:-1]}')
     if re.search(r'luma_shell_input_manager_v1@\d+\.bind_popup\(', trace):
         raise ValueError('Unexpected physical input binding in AT-SPI suite')
     if trace.count('.popup_context(') != len(binds):
