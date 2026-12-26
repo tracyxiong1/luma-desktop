@@ -12,13 +12,13 @@ use crate::{
     focus::KeyboardFocus,
     grouped_work::{RailKey, WORK_RAIL_SHORTCUT},
     ime_gate::KeyEvent,
+    remote_input::{RemoteInput, INPUT_CANCEL_KEY, POINTER_CANCEL_KEY},
     shell_gestures::{GestureKind, FIRST_BUTTON_CODE},
     shortcuts::Action,
     Luma,
 };
 
 const PREFIX_LIMIT: usize = 32;
-const POINTER_CANCEL_KEY: u32 = 200; // Private remote F22.
 const SEPARATE_WORK_APP_KEY: u32 = 95; // F11
 const GROUPED_WORK_KEY: u32 = 96; // F12
 const OVERVIEW_CLOSE_KEY: u32 = 25; // W
@@ -48,6 +48,7 @@ enum PrefixScope {
     LaunchShellEntry,
 }
 
+#[derive(Default)]
 pub struct SystemKeys {
     physical: HashSet<Keycode>,
     consumed: HashSet<Keycode>,
@@ -66,26 +67,22 @@ pub struct SystemKeys {
     pub(crate) remote_input_cleanup: bool,
 }
 
-impl Default for SystemKeys {
-    fn default() -> Self {
-        Self {
-            physical: HashSet::new(),
-            consumed: HashSet::new(),
-            forwarded_shifts: HashSet::new(),
-            prefix: Vec::new(),
-            prefix_scope: PrefixScope::Ordinary,
-            passthrough: false,
-            gesture: false,
-            cancel_key: std::env::var("LUMA_REMOTE_CANCEL_KEY")
+impl SystemKeys {
+    pub(crate) fn for_input(input: &RemoteInput) -> Self {
+        // Control events translate F22/F24 directly, even without an X server.
+        // Only the host delivery path needs an explicitly configured keymap.
+        let mapped = input.enabled()
+            && std::env::var("LUMA_REMOTE_CANCEL_KEY")
                 .ok()
                 .and_then(|key| key.parse().ok())
-                .filter(|key| *key == 202),
-            remote_input_cleanup: false,
+                == Some(INPUT_CANCEL_KEY);
+        Self {
+            cancel_key: (input.uses_control_events() || mapped)
+                .then_some(u32::from(INPUT_CANCEL_KEY)),
+            ..Self::default()
         }
     }
-}
 
-impl SystemKeys {
     pub(crate) fn physical_idle(&self) -> bool {
         self.physical.is_empty()
     }
@@ -123,7 +120,7 @@ impl SystemKeys {
 
     pub(crate) fn is_cancel_marker(&self, key: Keycode) -> bool {
         self.cancel_key
-            .is_some_and(|code| key.raw() == code || key.raw() == POINTER_CANCEL_KEY)
+            .is_some_and(|code| key.raw() == code || key.raw() == u32::from(POINTER_CANCEL_KEY))
     }
 
     pub(crate) fn track_remote_input_cleanup(&mut self, key: Keycode, state: KeyState) {
@@ -362,7 +359,7 @@ impl Luma {
         let pressed = event.state == KeyState::Pressed;
         if self.system_keys.is_cancel_marker(event.code) {
             if pressed {
-                if event.code.raw() == POINTER_CANCEL_KEY {
+                if event.code.raw() == u32::from(POINTER_CANCEL_KEY) {
                     if self.pressed_pointer_buttons.contains(&FIRST_BUTTON_CODE) {
                         // Withdraw the target before the browser's synthetic release.
                         if !self.cancel_held_dock_press(None) {

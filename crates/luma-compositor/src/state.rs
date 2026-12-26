@@ -205,6 +205,7 @@ impl Luma {
     pub fn new(
         event_loop: &mut EventLoop<'static, Luma>,
         display: Display<Self>,
+        remote_input: crate::remote_input::RemoteInput,
     ) -> Result<Self, smithay::input::keyboard::Error> {
         let start_time = std::time::Instant::now();
 
@@ -313,11 +314,11 @@ impl Luma {
             deferred_pinch_end: None,
             workspaces: Default::default(),
             window_placements: Default::default(),
-            system_keys: Default::default(),
+            system_keys: crate::switcher_input::SystemKeys::for_input(&remote_input),
             session_requests: None,
             scrolling: Default::default(),
             dock_keyboard: Default::default(),
-            remote_input: Default::default(),
+            remote_input,
             last_user_activity: None,
             remote_key_redraw: Default::default(),
             remote_pointer_redraw: Default::default(),

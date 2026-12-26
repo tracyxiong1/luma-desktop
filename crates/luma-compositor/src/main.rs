@@ -108,9 +108,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     pointer_gestures::test_host::install(&event_loop.handle())?;
 
     let display: Display<Luma> = Display::new()?;
-    let mut data = Luma::new(&mut event_loop, display)?;
+    let mut data = Luma::new(&mut event_loop, display, remote_input)?;
     data.session_requests = session_requests;
-    data.remote_input = remote_input;
     data.remote_clipboard.bind_png()?;
     if let Some(path) = std::env::var_os("LUMA_SCROLL_PREFERENCE_PATH") {
         data.scrolling.restore(path.into());

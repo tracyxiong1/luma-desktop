@@ -12,7 +12,9 @@ mod capture;
 
 const SOURCE_ENV: &str = "LUMA_REMOTE_INPUT_SOURCE";
 const SUPERVISED_ENV: &str = "LUMA_REMOTE_INPUT_SUPERVISED";
+pub(crate) const POINTER_CANCEL_KEY: u8 = 200; // Private remote F22.
 pub(crate) const TERMINAL_KEY: u32 = 201;
+pub(crate) const INPUT_CANCEL_KEY: u8 = 202; // Private remote F24.
 const MAX_BROWSER_LEASE: usize = 64;
 
 /// Authority captured for one lease. Generations never wrap or reset.
@@ -676,6 +678,39 @@ mod tests {
 
     fn remote() -> RemoteInput {
         RemoteInput::from_source(SOURCE.to_owned()).unwrap()
+    }
+
+    #[test]
+    fn control_cleanup_markers_do_not_require_an_x11_keymap() {
+        use crate::switcher_input::SystemKeys;
+        use smithay::backend::input::{KeyState, Keycode};
+
+        let pointer = Keycode::new(200);
+        let terminal = Keycode::new(201);
+        let cleanup = Keycode::new(202);
+        let mut native = SystemKeys::for_input(&RemoteInput::default());
+        for code in [pointer, terminal, cleanup] {
+            assert!(!native.is_cancel_marker(code));
+            native.track_remote_input_cleanup(code, KeyState::Pressed);
+            assert!(!native.remote_input_cleanup);
+        }
+
+        let mut input = remote();
+        input.control_delivery = true;
+        let mut keys = SystemKeys::for_input(&input);
+        assert!(keys.is_cancel_marker(pointer));
+        assert!(!keys.is_cancel_marker(terminal));
+        assert!(keys.is_cancel_marker(cleanup));
+        keys.track_remote_input_cleanup(pointer, KeyState::Pressed);
+        assert!(!keys.remote_input_cleanup);
+        keys.track_remote_input_cleanup(cleanup, KeyState::Pressed);
+        assert!(keys.remote_input_cleanup);
+        keys.track_remote_input_cleanup(cleanup, KeyState::Released);
+        assert!(!keys.remote_input_cleanup);
+        keys.track_remote_input_cleanup(cleanup, KeyState::Pressed);
+        keys.reset();
+        assert!(!keys.remote_input_cleanup);
+        assert!(keys.is_cancel_marker(cleanup));
     }
 
     fn identity() -> Value {

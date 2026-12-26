@@ -12,7 +12,10 @@ use smithay::{
 };
 use std::path::PathBuf;
 
-use crate::{remote_input::TERMINAL_KEY, Luma};
+use crate::{
+    remote_input::{INPUT_CANCEL_KEY, POINTER_CANCEL_KEY, TERMINAL_KEY},
+    Luma,
+};
 
 const MAX_EVENTS: usize = 64;
 const SHIFT_KEYS: [u8; 2] = [50, 62];
@@ -23,7 +26,7 @@ fn keycode(code: u8) -> Keycode {
 }
 
 fn rfb_keycodes() -> impl Iterator<Item = u8> {
-    (8..=u8::MAX).filter(|code| !matches!(code, 200..=202))
+    (8..=u8::MAX).filter(|code| !matches!(code, POINTER_CANCEL_KEY..=INPUT_CANCEL_KEY))
 }
 
 fn modifier_mask(keymap: &xkb::Keymap, name: &str) -> xkb::ModMask {
@@ -439,8 +442,8 @@ impl Luma {
     fn deliver_remote_keysym(&mut self, symbol: u32, pressed: bool, at: u64) {
         // These private browser cleanup markers are layout independent.
         let cleanup_code = match symbol {
-            keysyms::KEY_F22 => Some(200),
-            keysyms::KEY_F24 => Some(202),
+            keysyms::KEY_F22 => Some(POINTER_CANCEL_KEY),
+            keysyms::KEY_F24 => Some(INPUT_CANCEL_KEY),
             _ => None,
         };
         if let Some(code) = cleanup_code {
