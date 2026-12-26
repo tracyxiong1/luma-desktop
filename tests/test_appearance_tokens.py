@@ -28,6 +28,46 @@ class AppearanceTokenTests(unittest.TestCase):
         self.theme = Appearance(app)
         self.addCleanup(self.theme.deleteLater)
 
+    def test_shared_tokens_are_isolated_and_updated_in_each_engine(self):
+        theme = Appearance(QCoreApplication.instance(), multiple_engines=True)
+        self.addCleanup(theme.deleteLater)
+
+        def open_window():
+            engine = QQmlEngine()
+            engine.rootContext().setContextProperty('theme', theme)
+            component = QQmlComponent(engine)
+            component.setData(b"""import QtQml
+                QtObject {
+                    property string data: JSON.stringify(theme.tokens)
+                    function changeCopy() {
+                        const copy = theme.tokens
+                        copy.colors.text = "edited"
+                        return copy.colors.text
+                    }
+                    function readColor() { return theme.tokens.colors.text }
+                }
+            """, QUrl())
+            self.assertTrue(component.isReady(), component.errorString())
+            return engine, component, component.create()
+
+        first, second = open_window(), open_window()
+        with self.assertRaises(RuntimeError):
+            theme.bind_token_engine(first[0])
+        for preference in (Preferences(), Preferences(mode='dark', accent='teal'), Preferences(high_contrast=True)):
+            theme.apply(preference)
+            self.assertEqual(first[2].changeCopy(), 'edited')
+            for view in (first[2], second[2]):
+                self.assertEqual(view.readColor(), theme.token_values['colors']['text'])
+                self.assertEqual(json.loads(view.property('data')), theme.token_values)
+        reference = weakref.ref(first[0])
+        del first
+        gc.collect()
+        self.assertIsNone(reference())
+        theme.apply(Preferences(translucent_popups=True))
+        self.assertEqual(json.loads(second[2].property('data')), theme.token_values)
+        replacement = open_window()
+        self.assertEqual(json.loads(replacement[2].property('data')), theme.token_values)
+
     def test_snapshot_tracks_preferences_and_releases_the_engine(self):
         theme = self.theme
         self.assertIsInstance(theme.tokens, dict)

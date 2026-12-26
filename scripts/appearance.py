@@ -11,7 +11,7 @@ import tempfile
 import time
 import weakref
 
-from PySide6.QtCore import QEvent, QLocale, QObject, Property, Signal, Slot, Qt, QTimer, QTranslator
+from PySide6.QtCore import QEvent, QJsonValue, QLocale, QObject, Property, Signal, Slot, Qt, QTimer, QTranslator
 from PySide6.QtGui import QNativeInterface, QWindow, QColor, QPalette, QFont
 
 from appearance_preferences import (DESKTOP_ITEM_ORDERS, DOCK_POSITIONS, DOCK_SIZES, HOT_CORNER_ACTIONS, HOT_CORNER_MODIFIERS, HOT_CORNER_NAMES,
@@ -74,7 +74,7 @@ class Appearance(QObject):
             self.titleAltChanged.emit(window, bool(event.modifiers() & Qt.KeyboardModifier.AltModifier))
         return False
 
-    def __init__(self, app, *, verified_fonts=None):
+    def __init__(self, app, *, verified_fonts=None, multiple_engines=False):
         super().__init__(app)
         self.app = app
         locale = QLocale.system()
@@ -99,6 +99,7 @@ class Appearance(QObject):
         self.path = preference_path()
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._token_engine = None
+        self._multiple_engines = multiple_engines
         self._preference = Preferences()
         self._scheme = 'light'
         self._error, self.revision = '', 0
@@ -291,6 +292,8 @@ class Appearance(QObject):
         # Shell and Settings each use a single engine. Files and Notes may use several.
         if self._token_engine is not None:
             raise RuntimeError('Appearance already bound to a QML engine')
+        if self._multiple_engines:
+            raise RuntimeError('A shared appearance cannot hold an engine-specific snapshot')
         self._token_engine = weakref.ref(engine)
         engine.destroyed.connect(self._detach_token_engine)
         self._qml_tokens = self._engine_tokens()
@@ -301,6 +304,10 @@ class Appearance(QObject):
         self._qml_tokens = self.token_values
 
     def _engine_tokens(self):
+        # A JSON value has no engine affinity. Qt creates a local object for
+        # each read without converting the whole Python dictionary again.
+        if self._multiple_engines:
+            return QJsonValue.fromVariant(self.token_values)
         # A QVariantMap getter rebuilds the entire tree on each QML binding read.
         # Share one immutable snapshot in this engine until preferences change.
         engine = self._token_engine() if self._token_engine else None

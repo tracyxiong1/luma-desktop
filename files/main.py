@@ -2757,7 +2757,7 @@ def main():
     app.setApplicationName('Luma Files')
     app.setApplicationDisplayName(app.translate('Files', 'Files'))
     app.setDesktopFileName('org.luma.Files')
-    appearance = Appearance(app)
+    appearance = Appearance(app, multiple_engines=True)
     outputs = OutputObserver(app)
     tab_session = None
     mode = os.environ.get('LUMA_MANAGED_FILES_TABS')
