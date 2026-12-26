@@ -503,6 +503,8 @@ def replay_image_cache(messages, cache_type):
 
 def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, control, pointer_log=None, cards=False, scale=1, from_dock=False, trace_images=False, feed=False, line_wheel=False, resume_wheel=False, stall_wheel=False, delay_tail=False, steps=120, check_cards=False,
             minute_rollover=False, floating_bar=False):
+    from network_fault import viewer_url
+
     stock = password is not None
     messages = []
     recording = False
@@ -1604,7 +1606,7 @@ def main():
         parser.error('--idle, --sidebar, --large-window and --trace-pointer require --tab, --chrome or --chromium')
     executable = '/usr/bin/chromium' if args.chromium else '/usr/bin/google-chrome-stable'
     from playwright.sync_api import sync_playwright
-    from network_fault import FaultProxy, viewer_url
+    from network_fault import FaultProxy
 
     launch = runpy.run_path(str(ROOT/'scripts/verify-session-profile.py'))['launch']
     base = Path(tempfile.mkdtemp(prefix='scroll-pair-', dir=ROOT/'.local/verification'))
