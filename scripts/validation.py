@@ -133,6 +133,25 @@ def config_monitor(pid, directory):
     return dict(pid=pid, watches=len(watches), config_directory_watched=any(identity in row for row in watches))
 
 
+def add_chooser_runtime_check(parser):
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument('--expect-stock-qt', dest='chooser_runtime', action='store_const', const='upstream',
+                       help='verify that the application chooser maps Qt from the wheel')
+    group.add_argument('--expect-luma-qt', dest='chooser_runtime', action='store_const', const='luma',
+                       help='verify that the application chooser maps the selected Luma runtime')
+
+
+def chooser_libraries(args, product):
+    if args.chooser_runtime == 'upstream':
+        libraries, = product.glob('.local/venv/lib/python*/site-packages/PySide6/Qt/lib')
+        return libraries
+    if args.chooser_runtime == 'luma':
+        from qt_runtime import PREFIX, PREFIX_ENV
+        prefix = product/'.local/qt-wayland' if args.installed_bundle else Path(os.environ.get(PREFIX_ENV) or PREFIX)
+        return prefix/'lib'
+    return None
+
+
 def upstream_qt_mappings(pid, libraries=None):
     from qt_runtime import PLUGIN_PATH, runtime_libraries
 

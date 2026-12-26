@@ -2,6 +2,7 @@
 """Send real file descriptors through OpenFile and verify the delivered document."""
 import argparse
 import asyncio
+from contextlib import contextmanager
 import hashlib
 import json
 import os
@@ -17,7 +18,8 @@ from capture import capture
 from control_client import ControlClient
 from document_portal_validation import SandboxValidation, enter_namespace, reap_adopted
 from session_profile import SessionProfile
-from validation import path_identity, paused_process, record_bundle_seal, upstream_qt_mappings, verification_root, wait
+from validation import (add_chooser_runtime_check, chooser_libraries, path_identity, paused_process, record_bundle_seal,
+                        upstream_qt_mappings, verification_root, wait)
 from validation_remote import RemoteInput
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -131,7 +133,8 @@ async def exercise(desk, source, output, sandbox, result, record, *, application
         return wait(lambda: (window if (window := desk.window('org.luma.OpenLink'))
                              and window['title'] == 'Open File With' else None), 'real local file chooser')
 
-    def select(handle, window, name, *, by_name=False):
+    @contextmanager
+    def chooser_access(handle):
         accessibility = runpy.run_path(str(ROOT/'scripts/verify-shell-accessibility.py'))['Accessibility']
         namespace = sandbox.a if sandbox and sandbox.flatpak_fixture else None
         access = accessibility(desk.session, desk.run, namespace=namespace)
@@ -144,6 +147,12 @@ async def exercise(desk, source, output, sandbox, result, record, *, application
             access.node('File location')
             if sandbox:
                 access.node('Requested by '+sandbox.a.app_id)
+            yield access, pid
+        finally:
+            access.close()
+
+    def select(handle, window, name, *, by_name=False):
+        with chooser_access(handle) as (access, pid):
             def click(label):
                 bounds = access.node('Open File With')['rect']
                 x, y, width, height = access.node(label)['rect']
@@ -174,8 +183,6 @@ async def exercise(desk, source, output, sandbox, result, record, *, application
                 desk.send('key', 'Return')
             else:
                 click('Open')
-        finally:
-            access.close()
 
     def holds_original(path):
         owner = 'portal_backend_pid' if result['upstream_portal'] else 'portal_frontend_pid'
@@ -248,6 +255,26 @@ async def exercise(desk, source, output, sandbox, result, record, *, application
         if not sandbox:
             wait(lambda: not holds_original(second), 'original source descriptor is released')
         record('typing the handler name then pressing Return on Open delivers the selected file')
+
+        if 'order' in result:
+            from validation_portal_order import cancel_application
+            for label in ('cancel_only', 'cancel_first'):
+                document = source/(label+'.luma-file')
+                document.write_bytes(b'private cancellation fixture\n')
+                handle = await request(document, ask=True)
+                window = chooser()
+                assert holds_original(document)
+                with chooser_access(handle) as (access, _):
+                    with cancel_application(desk, access, window, 'File Handler B', result['order'], label) as evidence:
+                        reply = await caller.response(handle)
+                        evidence.update(status=reply[0], outputs=list(reply[1]))
+                if reply[0] == 0:
+                    arrived(APP_B, document, sha(document))
+                evidence['launches'] = len(rows())-2
+                assert reply == [1, {}] and len(rows()) == 2, evidence
+                wait(lambda: not holds_original(document), 'ordered cancellation releases the original file')
+                wait(lambda: not desk.window('org.luma.OpenLink'), 'cancelled file chooser retires')
+            record('keyboard cancellation prevents a later click from delivering the file and releases its descriptor')
 
         stale = source/'replace.luma-file'
         stale.write_bytes(b'original stale test\n')
@@ -350,7 +377,9 @@ def main():
     parser.add_argument('--flatpak-fixture', type=Path, metavar='DIR',
                         help='run the sandbox cases through the prepared original Flatpak installation')
     parser.add_argument('--remote-input', action='store_true')
-    parser.add_argument('--expect-stock-qt', action='store_true', help='verify the mapped chooser Qt libraries')
+    parser.add_argument('--chooser-order', action='store_true',
+                        help='check keyboard cancellation followed by a queued Open click over RFB')
+    add_chooser_runtime_check(parser)
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     runtime = parser.add_mutually_exclusive_group()
     runtime.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
@@ -363,6 +392,8 @@ def main():
         args.sandbox = True
     if args.application_choice and args.sandbox:
         parser.error('--application-choice uses a native file caller')
+    if args.chooser_order and (args.sandbox or not args.remote_input):
+        parser.error('--chooser-order requires --remote-input and the native file caller')
     if args.sandbox:
         enter_namespace(Path(__file__).resolve())
     base = Path(tempfile.mkdtemp(prefix='portal-open-file-', dir=verification_root(ROOT)))
@@ -420,9 +451,12 @@ def main():
         portal_version = (bundle.get('portal', {}).get('version') if bundle
                           else args.upstream_portal_version or default_version())
         profile_with_handlers(profile, output, product=product)
-        qt_libraries = None
-        if args.expect_stock_qt:
-            qt_libraries, = product.glob('.local/venv/lib/python*/site-packages/PySide6/Qt/lib')
+        qt_libraries = chooser_libraries(args, product)
+        if args.chooser_order:
+            result['order'] = {}
+            result['order_sources'] = {name: sha(ROOT/name) for name in (
+                'scripts/validation_portal_order.py', 'scripts/validation_remote.py', 'scripts/verify-portal-open-file.py',
+                'scripts/verify-shell-accessibility.py', 'tests/clients/atspi_probe.py')}
         result.update(recipient_fixture_sha256=sha(PROBE), application_choice_only=args.application_choice,
                       application_chooser_sha256=sha(product/'scripts/portal_open_uri.py'),
                       upstream_portal=bool(portal_version))
@@ -454,7 +488,7 @@ def main():
                                              for output in desk.state()['outputs']), 'actual 1.5x RFB output')
                         asyncio.run(exercise(desk, home, output, sandbox, result, record,
                                              application_choice=args.application_choice, qt_libraries=qt_libraries))
-                        if args.expect_stock_qt:
+                        if qt_libraries is not None:
                             assert result.get('chooser_qt'), 'missing chooser runtime evidence'
                     finally:
                         if sandbox:

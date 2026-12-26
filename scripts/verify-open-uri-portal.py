@@ -20,7 +20,8 @@ from capture import capture
 from control_client import ControlClient
 from document_portal_validation import SandboxValidation, enter_namespace, reap_adopted
 from session_profile import SessionProfile
-from validation import config_monitor, path_identity, record_bundle_seal, upstream_qt_mappings, verification_root, wait
+from validation import (add_chooser_runtime_check, chooser_libraries, config_monitor, path_identity, record_bundle_seal,
+                        upstream_qt_mappings, verification_root, wait)
 from validation_dock import activate_window_menu
 from validation_remote import RemoteInput
 
@@ -301,7 +302,7 @@ def clear_link_defaults(settings, base, opened, record):
 
 async def exercise(desk, base, record, sandbox, web_default, compact_geometry=None, *,
                    scheme_lookup=False, upstream_evidence=None, live_choices=False, dispatch_policy=False, product=ROOT,
-                   chooser_mappings=None):
+                   chooser_mappings=None, qt_libraries=None, order=None):
     frontend, object_path, backend = (PORTAL[key] for key in ('FRONTEND', 'OBJECT', 'BACKEND'))
     bus = await PORTAL['MessageBus'](bus_address=desk.session['dbus_address'], negotiate_unix_fd=True).connect()
     caller = PORTAL['PortalClient'](bus)
@@ -357,8 +358,7 @@ async def exercise(desk, base, record, sandbox, web_default, compact_geometry=No
         if chooser_mappings is not None:
             # The backend created the Wayland socketpair. Check its recorded
             # child PID for this request, also used by the AT-SPI probe.
-            libraries, = product.glob('.local/venv/lib/python*/site-packages/PySide6/Qt/lib')
-            chooser_mappings[pid] = upstream_qt_mappings(pid, libraries)
+            chooser_mappings[pid] = upstream_qt_mappings(pid, qt_libraries)
         return pid
 
     def accessibility():
@@ -737,6 +737,29 @@ async def exercise(desk, base, record, sandbox, web_default, compact_geometry=No
         recipient(APP_B, second)
         record('ask mode launches only the alternative actually selected in the native chooser')
 
+        if order is not None:
+            from validation_portal_order import cancel_application
+            access = accessibility()
+            try:
+                for label in ('cancel_only', 'cancel_first'):
+                    uri = 'https://example.invalid/'+label
+                    handle = await open_uri(uri, ask=True)
+                    window = wait(lambda: (w := desk.window(CHOOSER)) and w['active'] and w,
+                                  'active chooser for ordered cancellation')
+                    access.request('retarget', pid=chooser_pid(handle))
+                    with cancel_application(desk, access, window, 'URI Handler B', order, label) as evidence:
+                        reply = await response(handle)
+                        evidence.update(status=reply[0], outputs=list(reply[1]))
+                    if reply[0] == 0:
+                        # On a regression the response may precede the real recipient's first frame.
+                        recipient(APP_B, uri)
+                    evidence['launches'] = len(opened())-2
+                    assert reply == [1, {}] and len(opened()) == 2, evidence
+                    wait(lambda: not desk.window(CHOOSER), 'cancelled chooser retires')
+            finally:
+                access.close()
+            record('keyboard cancellation prevents a queued click from launching the selected application')
+
         handle = await open_uri('https://example.invalid/closed', ask=True)
         wait(lambda: desk.window(CHOOSER), 'second native chooser')
         await close(handle)
@@ -867,7 +890,7 @@ async def exercise(desk, base, record, sandbox, web_default, compact_geometry=No
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
-    parser.add_argument('--expect-stock-qt', action='store_true', help='verify the mapped chooser Qt libraries')
+    add_chooser_runtime_check(parser)
     parser.add_argument('--sandbox', action='store_true')
     parser.add_argument('--flatpak-fixture', type=Path, metavar='DIR',
                         help='exercise the real Flatpak clients and document service')
@@ -878,6 +901,8 @@ def main():
     scope = parser.add_mutually_exclusive_group()
     scope.add_argument('--web-default', action='store_true')
     scope.add_argument('--compact', action='store_true')
+    scope.add_argument('--chooser-order', action='store_true',
+                       help='check keyboard cancellation followed by a queued Open click over RFB')
     scope.add_argument('--dispatch-policy', action='store_true',
                        help='check explicit policy, kernel exec errors and worker expiry with the stock Portal')
     scope.add_argument('--live-choices', action='store_true',
@@ -894,6 +919,8 @@ def main():
         parser.error('--upstream-portal-version requires a workspace run with --live-choices and without --sandbox')
     if args.live_choices and args.sandbox:
         parser.error('--live-choices needs the native application fixture')
+    if args.chooser_order and (args.sandbox or not args.remote_input):
+        parser.error('--chooser-order requires --remote-input and the native application fixture')
     product, bundle, launch = ROOT, None, HELPERS['launch']
     from portal_frontend import default_version
 
@@ -933,7 +960,10 @@ def main():
         names += ('dependencies/portal/modern-source.json',)
         names += tuple(name for name in ('scripts/portal_permission_bridge.py', 'scripts/portal_chooser_hints.py')
                        if (product/name).is_file())
-    inputs = [Path(__file__), PROBE, ROOT/'scripts/validation.py', *(ROOT/name for name in names)]
+    inputs = [Path(__file__), PROBE, ROOT/'scripts/validation.py']
+    if args.chooser_order:
+        inputs.extend(ROOT/name for name in ('scripts/validation_portal_order.py', 'scripts/validation_remote.py',
+                                            'scripts/verify-shell-accessibility.py', 'tests/clients/atspi_probe.py'))
     if not portal_version:
         inputs.append(ROOT/('dependencies/portal/upstream-source.json' if args.upstream_portal else SCHEME_HANDLER_PATCH))
     if args.web_default:
@@ -944,8 +974,10 @@ def main():
         ))
     result = dict(passed=False, remote_input=args.remote_input, sandbox=args.sandbox, web_default=args.web_default, checks=[],
                   sources={str(path.relative_to(ROOT)): hashlib.sha256(path.read_bytes()).hexdigest() for path in inputs})
+    result['sources'].update({name: hashlib.sha256((product/name).read_bytes()).hexdigest() for name in names})
     compact_geometry = result.setdefault('compact_geometry', {}) if args.compact else None
-    chooser_mappings = result.setdefault('chooser_qt', {}) if args.expect_stock_qt else None
+    qt_libraries = chooser_libraries(args, product)
+    chooser_mappings = result.setdefault('chooser_qt', {}) if qt_libraries is not None else None
     upstream = result.setdefault('upstream', dict(deliveries=[])) if args.upstream_portal or portal_version else None
     if portal_version:
         upstream['version'] = portal_version
@@ -1005,8 +1037,9 @@ def main():
                                              scheme_lookup=upstream is None and (product/SCHEME_HANDLER_PATCH).is_file(),
                                              upstream_evidence=upstream, live_choices=args.live_choices,
                                              dispatch_policy=args.dispatch_policy, product=product,
-                                             chooser_mappings=chooser_mappings))
-                        if args.expect_stock_qt:
+                                             chooser_mappings=chooser_mappings, qt_libraries=qt_libraries,
+                                             order=result.setdefault('order', {}) if args.chooser_order else None))
+                        if qt_libraries is not None:
                             assert chooser_mappings, 'missing chooser runtime evidence'
                     finally:
                         if sandbox:

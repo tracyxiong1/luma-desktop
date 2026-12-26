@@ -21,6 +21,15 @@ def button_box(access, title, action):
     return dict(x=x-left, y=y-top, width=w, height=h)
 
 
+def cancel_application(desktop, access, window, application, result, label):
+    title = window['title']
+    desktop.click(window, button_box(access, title, application))
+    access.node(application, 'list item', selected=True)
+    focus_cancel(desktop, access)
+    access.node(application, 'list item', selected=True)
+    return cancel_first(desktop, access, window, button_box(access, title, 'Open'), result, label)
+
+
 @contextmanager
 def cancel_first(desktop, access, window, button, result, label):
     access.node('Cancel', focused=True)
