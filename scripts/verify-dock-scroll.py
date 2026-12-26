@@ -24,6 +24,35 @@ from validation_remote import RemoteInput
 ROOT = Path(__file__).resolve().parents[1]
 LONG_WORKSPACE_ID = 900000000000001
 SESSION = runpy.run_path(str(ROOT / 'scripts/verify-session-profile.py'))
+DRAG_STEPS = 12
+DRAG_STEP_PX = 7
+
+
+def dock_drag_origin(ui, direction):
+    """Find the nearest button body with room for the entire horizontal drag."""
+    area = ui['dock_area']
+    scroll = ui['dock_scroll']
+    center = area['x'] + area['width'] / 2
+    y = round(area['y'] + area['height'] / 2)
+    # A pin grip keeps the pointer grab even when its button has scrolled
+    # under the viewport center. Leave a pixel for coordinate rounding.
+    handles = [row['pin_grip'] for row in ui['dock_buttons']] + [scroll['thumb'], scroll['track']]
+
+    def contains(box, x, margin=0):
+        return (box['visible'] and box['enabled']
+                and box['x'] - margin <= x < box['x'] + box['width'] + margin
+                and box['y'] - margin <= y < box['y'] + box['height'] + margin)
+
+    candidates = range(round(area['x']), round(area['x'] + area['width']))
+    for x in sorted(candidates, key=lambda point: abs(point - center)):
+        end = x + direction * DRAG_STEPS * DRAG_STEP_PX
+        if not contains(area, x) or not contains(area, end) or any(contains(box, x, 1) for box in handles):
+            continue
+        for row in ui['dock_buttons']:
+            if contains(row['geometry'], x, -1):
+                return dict(x=x, y=y, end_x=end, key=row['key'], area=area,
+                            button=row['geometry'], pin_grip=row['pin_grip'])
+    raise AssertionError('No full-length Dock drag fits outside the handles')
 
 
 def exercise(desk, record, result):
@@ -48,19 +77,26 @@ def exercise(desk, record, result):
 
     for direction in (-1, 1, -1, 1):
         before = ui['dock_scroll']['position']
-        area = ui['dock_area']
-        x = round(dock['x'] + area['x'] + area['width'] / 2)
-        y = round(dock['y'] + area['y'] + area['height'] / 2)
+        origin = dock_drag_origin(ui, direction)
+        result['last_drag'] = dict(direction=direction, start=before, origin=origin)
+        x = round(dock['x'] + origin['x'])
+        y = round(dock['y'] + origin['y'])
         desk.send('mousemove', x, y)
         wait(lambda: desk.control.request('metrics')['pointer_window'] == dock['id'], 'pointer enters the true Dock')
         desk.send('mousedown', 1)
         try:
-            for step in range(1, 13):
-                desk.send('mousemove', x + direction * step * 7, y)
+            held = wait(lambda: m if (m := desk.control.request('metrics'))['pointer_buttons_pressed'] == 1 else None,
+                        'the compositor received the original press')
+            result['last_drag']['pressed'] = {k: held[k] for k in ('pointer_window', 'pointer_buttons_pressed')}
+            assert held['pointer_window'] == dock['id']
+            for step in range(1, DRAG_STEPS + 1):
+                desk.send('mousemove', x + direction * step * DRAG_STEP_PX, y)
                 time.sleep(.03)
             moved = wait(lambda: scroll if (scroll := view().get('dock_scroll', {})).get('dragging')
                          and (scroll['position'] - before) * -direction > 10 else None,
                          'Dock actually renders horizontal movement during the drag')
+            result['last_drag']['while_pressed'] = moved
+            assert not view()['dock_pin_drag']['active']
             # Hold still so release can end the drag without an inertial
             # animation to produce another frame or refresh diagnostics.
             time.sleep(.5)
@@ -68,7 +104,6 @@ def exercise(desk, record, result):
             desk.send('mouseup', 1)
         wait(lambda: desk.control.request('metrics')['pointer_buttons_pressed'] == 0,
              'the original release reached the compositor')
-        result['last_drag'] = dict(direction=direction, start=before, while_pressed=moved)
 
         def stopped():
             current = view()
