@@ -53,12 +53,15 @@ class Observer(QObject):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('output', type=Path)
+    parser.add_argument('--drag-serial', action='store_true')
     args = parser.parse_args()
     parent = os.getppid()
     if ctypes.CDLL(None).prctl(1, signal.SIGKILL, 0, 0, 0) or os.getppid() != parent:
         return 1
     app = QGuiApplication([])
     engine = QQmlApplicationEngine()
+    if args.drag_serial:
+        engine.setInitialProperties({'dragProbe': True})
     engine.load(str(Path(__file__).with_suffix('.qml')))
     if not engine.rootObjects():
         return 2

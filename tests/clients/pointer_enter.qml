@@ -2,6 +2,8 @@ import QtQuick
 import QtQuick.Controls
 
 ApplicationWindow {
+    id: window
+    property bool dragProbe: false
     width: 400
     height: 260
     visible: true
@@ -20,5 +22,22 @@ ApplicationWindow {
         hoverEnabled: true
         onClicked: clicks++
         background: Rectangle { color: control.hovered ? "#e2a74f" : "#4979e6" }
+    }
+
+    // Outside the hover/click path. Nothing accepts this private type.
+    MouseArea {
+        enabled: window.dragProbe
+        x: 240; y: 160; width: 140; height: 80
+        property real pressX: 0
+        onPressed: mouse => pressX = mouse.x
+        onPositionChanged: mouse => {
+            if (pressed && !Drag.active && mouse.x - pressX > Qt.styleHints.startDragDistance) {
+                Drag.mimeData = ({ "application/x-luma-serial-probe": "probe" })
+                Drag.active = true
+            }
+        }
+        Drag.dragType: Drag.Automatic
+        Drag.supportedActions: Qt.CopyAction
+        Drag.onDragFinished: Drag.active = false
     }
 }

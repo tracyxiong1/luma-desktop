@@ -20,6 +20,72 @@ from validation_remote import RemoteInput
 
 ROOT = Path(__file__).resolve().parents[1]
 WIRE_MOTION = re.compile(r'wl_pointer[@#]\d+\.motion\(\d+, ([\d.]+), ([\d.]+)\)')
+DRAG = re.compile(r'wl_data_device[@#]\d+\.start_drag\(wl_data_source[@#](\d+), '
+                  r'wl_surface[@#](\d+), [^,]+, (\d+)\)')
+
+
+def drag_request(wire, offset, shift_first):
+    """One physical press and one Shift on the same surface, then one start_drag."""
+    gesture = wire[offset:]
+    request, = DRAG.finditer(gesture)
+    before = gesture[:request.start()]
+    inputs = re.findall(r'wl_((?:pointer|keyboard)[@#]\d+)\.(?:button|key)'
+                        r'\((\d+), \d+, (\d+), (\d+)\)', before)
+    assert len(inputs) == 2, inputs
+    shift, press = inputs if shift_first else reversed(inputs)
+    assert shift[0].startswith('keyboard') and shift[2:] == ('42', '1'), inputs
+    assert press[0].startswith('pointer') and press[2:] == ('272', '1'), inputs
+    assert shift[1] != press[1]
+    assert before.rfind('wl_' + press[0] + '.motion(') > max(before.rfind('.key('), before.rfind('.button('))
+    source, surface, serial = request.groups()
+    for name, *_ in inputs:
+        device = re.escape(name)
+        focus = re.findall(r'wl_' + device + r'\.(enter|leave)\(\d+, wl_surface[@#](\d+)', wire[:offset])
+        assert focus[-1] == ('enter', surface), (name, focus, surface)
+        assert not re.search(r'wl_' + device + r'\.(enter|leave)\(', before)
+    return dict(press=int(press[1]), shift=int(shift[1]), start_drag=int(serial),
+                keyboard=shift[0], pointer=press[0], source=int(source), surface=int(surface))
+
+
+def check_drag_serial(engine_log, ev, move, last, control, record):
+    for shift_first, y in ((True, 180), (False, 215)):
+        start = (265, y)
+        move(start)
+        wait(lambda: last('MouseMove', start) or last('Enter', start), 'pointer reaches the drag source')
+        offset = len(engine_log.read_text())
+
+        def gesture():
+            return engine_log.read_text()[offset:]
+
+        with ExitStack() as release:
+            release.callback(ev, 'keyup', 'Shift_L')
+            release.callback(ev, 'mouseup', 1)
+            if shift_first:
+                ev('keydown', 'Shift_L')
+            ev('mousedown', 1)
+            if not shift_first:
+                ev('keydown', 'Shift_L')
+            move((350, y))
+            wait(lambda: DRAG.search(gesture()), 'real Qt Quick Drag.Automatic request')
+            details = drag_request(engine_log.read_text(), offset, shift_first)
+            correct = details['press'] == details['start_drag']
+            if correct:
+                # Smithay clears pointer focus when it accepts the implicit grab.
+                wait(lambda: re.search('wl_' + re.escape(details['pointer']) + r'\.leave\(\d+, wl_surface[@#]'
+                                       + str(details['surface']) + r'\)', gesture()), 'DnD takes over the grab')
+
+        wait(lambda: (m := control.request('metrics'))['pointer_buttons_pressed'] == 0
+             and not m['pointer_grabbed'] and m['pointer_internal_pressed_count'] == 0, 'released pointer')
+        wait(lambda: re.search('wl_' + re.escape(details['keyboard']) + r'\.key\(\d+, \d+, 42, 0\)', gesture()),
+             'released Shift')
+        if correct:
+            source = r'wl_data_source[@#]' + str(details['source'])
+            wait(lambda: re.search(source + r'\.cancelled\(\)', gesture()), 'unaccepted source cancelled')
+            assert not re.search(source + r'\.(dnd_drop_performed|dnd_finished|send)\(', gesture())
+        assert len(DRAG.findall(gesture())) == 1
+        record('Shift before press' if shift_first else 'Shift after press', correct, **details)
+        if not correct:
+            break  # The rejected request may leave Qt in its nested drag loop.
 
 
 def near(actual, expected):
@@ -82,6 +148,8 @@ def main():
     target_group.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     parser.add_argument('--probe-qt', choices=('luma', 'upstream'), default='luma',
                         help='select Gui, WaylandClient and xdg-shell for the unprivileged pointer probe alone')
+    parser.add_argument('--drag-serial', action='store_true',
+                        help='also check Drag.Automatic with Shift before and after the button press')
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--output', type=Path)
     args = parser.parse_args()
@@ -89,11 +157,12 @@ def main():
            f"pointer-enter-{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}").resolve()
     run.mkdir(parents=True, mode=0o700)
     target = DesktopTarget(runpy.run_path(str(ROOT/'scripts/verify-session-profile.py')), args.installed_bundle)
+    fixture_root = ROOT if args.drag_serial else target.root
     home = run/'home'
     home.mkdir(mode=0o700)
     result = dict(scope='stock Qt Quick, actual native Wayland and QWindow events', checks=[], commands=[],
                   probe_qt=args.probe_qt, remote_input=args.remote_input,
-                  source_sha256=source_digests(ROOT, target.root,
+                  source_sha256=source_digests(ROOT, fixture_root,
                       drivers=['scripts/verify-pointer-enter.py', 'scripts/validation_dock.py', 'scripts/validation.py',
                                'scripts/validation_remote.py', 'scripts/verify-session-profile.py'],
                       runtime=['tests/clients/pointer_enter.py', 'tests/clients/pointer_enter.qml',
@@ -127,7 +196,10 @@ def main():
                    WAYLAND_DISPLAY=session['wayland_display'], DBUS_SESSION_BUS_ADDRESS=session['dbus_address'])
         with engine_log.open('wb') as log:
             command = [str(target.root/'.local/venv/bin/python'), '-B',
-                       str(target.root/'tests/clients/pointer_enter.py'), str(observation)]
+                       str(fixture_root/'tests/clients/pointer_enter.py'), str(observation)]
+            if args.drag_serial:
+                command.append('--drag-serial')
+                result['drag_serial'] = dict(fixture='verifier', passed=False)
             fixture = desktop.enter_context(owned_process(command, env=env, stdout=log, stderr=log, stop_timeout=8))
 
         control = desktop.enter_context(ControlClient(session['runtime']))
@@ -261,6 +333,11 @@ def main():
         wait(lambda: count('MouseButtonRelease') == 4, 'both real double-click releases reach QWindow')
         record('normal double-click recognition and release counts are retained',
                count('MouseButtonDblClick') == doubled + 1 and control.request('metrics')['pointer_buttons_pressed'] == 0)
+        if args.drag_serial:
+            before = len(result['checks'])
+            check_drag_serial(engine_log, ev, move, last, control, record)
+            cases = result['checks'][before:]
+            result['drag_serial']['passed'] = len(cases) == 2 and all(case['passed'] for case in cases)
         result['passed'] = all(item['passed'] for item in result['checks'])
     except BaseException:
         result.update(passed=False, error=traceback.format_exc())
