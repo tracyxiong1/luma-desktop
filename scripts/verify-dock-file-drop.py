@@ -37,7 +37,7 @@ NO_FILE_ARGUMENT = 'org.luma.DockNoFileArgument.desktop'
 TRASH = 'trash'
 
 
-def exercise(base, home, desk, record, x11_payload=None, *, pinned=False, auto_hide=False,
+def exercise(base, home, desk, record, x11_payload=None, *, xdnd_order=None, pinned=False, auto_hide=False,
              fullscreen_source=False, scroll_overflow=False, minimized_tail=False,
              card_file_feedback=False, unsupported_targets=False, capability_change=False, multiple_folders=False,
              trash_drop=False, trash_presence=False, a11y=None, position='bottom', check_badge=False):
@@ -300,6 +300,9 @@ def exercise(base, home, desk, record, x11_payload=None, *, pinned=False, auto_h
             dock = reveal_dock(fullscreen=fullscreen)
             if not scroll and not card:
                 button = reveal_drop_target(dock, desktop_id)
+        trace = xdnd_order and xdnd_order.display and not (edge_only or scroll_only or card or rejected)
+        if trace:
+            xdnd_order.start()
         desk.send('mousemove', sx, sy)
         if auto_hide or fullscreen:
             wait(lambda: dock_surface().get('visible') is False, 'moving to the drag source hides the Dock')
@@ -355,9 +358,11 @@ def exercise(base, home, desk, record, x11_payload=None, *, pinned=False, auto_h
             desk.send('sleep', .08, 'mousemove', tx+2, ty)
         if card or rejected:
             return previous
+        accepted = False
         try:
             wait(lambda: dock_button(desktop_id, active=True)
                  and (previous is None or x11_state()['file_drag_accepted']), 'the exact Dock target accepts the offered files')
+            accepted = True
         except AssertionError as error:
             try:
                 details = dock_drop_timeout(desk, desktop_id, dock['id'], (tx+2 if previous is None else tx, ty),
@@ -368,6 +373,17 @@ def exercise(base, home, desk, record, x11_payload=None, *, pinned=False, auto_h
             except Exception as diagnostic_error:
                 error.add_note(f'Could not capture Dock drag state: {type(diagnostic_error).__name__}')
             raise
+        finally:
+            if trace:
+                try:
+                    order = xdnd_order.snapshot()
+                    order.update(origin=(sx, sy), last_source_motion=(sx+delta, sy), requested=(tx, ty),
+                                 desktop_id=desktop_id, accepted=accepted)
+                    (base/'xdnd-order.json').write_text(json.dumps(order, indent=2)+'\n')
+                except Exception as diagnostic_error:
+                    print(f'Could not capture X11 order: {type(diagnostic_error).__name__}', file=sys.stderr)
+                finally:
+                    xdnd_order.close()
         return previous
 
     def check_source(previous, delivered):
@@ -1339,6 +1355,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--xwayland-source', action='store_true')
+    parser.add_argument('--trace-xdnd-order', action='store_true',
+                        help='observe X11 server events during the first Dock acceptance check')
     parser.add_argument('--pinned', action='store_true', help='offer the files over a visible reorder grip')
     parser.add_argument('--auto-hide', action='store_true', help='reveal the hidden Dock while dragging')
     parser.add_argument('--fullscreen-source', action='store_true', help='offer files from the fullscreen source')
@@ -1358,6 +1376,8 @@ def main():
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
+    if args.trace_xdnd_order and not args.xwayland_source:
+        parser.error('--trace-xdnd-order requires --xwayland-source')
     if args.minimized_tail and not args.scroll_overflow:
         parser.error('--minimized-tail requires --scroll-overflow')
     if args.card_file_feedback and not args.minimized_tail:
@@ -1432,6 +1452,7 @@ def main():
         result['bundle'] = manifest
     result['source_sha256'] = application.sources(product, product_files=paths, checks=(
         'scripts/verify-shell-accessibility.py', 'scripts/verify-document-recovery.py',
+        *(('scripts/xdnd_order.py', 'scripts/x11_test_client.py') if args.trace_xdnd_order else ()),
         'scripts/validation_dock.py', str(Path(__file__).relative_to(ROOT))))
 
     def record(name, **details):
@@ -1469,7 +1490,12 @@ def main():
                         spec.loader.exec_module(accessibility)
                         a11y = accessibility.Accessibility(session, run)
                         resources.callback(a11y.close)
-                    exercise(base, home, desk, record, x11_payload, pinned=args.pinned,
+                    xdnd_order = None
+                    if args.trace_xdnd_order:
+                        from xdnd_order import XdndOrder
+                        xdnd_order = XdndOrder(session)
+                        resources.callback(xdnd_order.close)
+                    exercise(base, home, desk, record, x11_payload, xdnd_order=xdnd_order, pinned=args.pinned,
                              auto_hide=args.auto_hide, fullscreen_source=args.fullscreen_source,
                              scroll_overflow=args.scroll_overflow, minimized_tail=args.minimized_tail,
                              card_file_feedback=args.card_file_feedback,

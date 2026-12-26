@@ -32,7 +32,7 @@ class SizeHints(C.Structure):
 
 
 class X11Windows:
-    def __init__(self, display, authority):
+    def __init__(self, display, authority, *, only_existing_atoms=False):
         self.x = C.CDLL('libX11.so.6')
         signatures = {
             'XOpenDisplay': ([C.c_char_p], C.c_void_p),
@@ -63,8 +63,8 @@ class X11Windows:
             else: os.environ['XAUTHORITY'] = previous
         if not self.display: raise RuntimeError('Cannot connect to the private XWayland display')
         self.root = self.x.XDefaultRootWindow(self.display)
-        self.protocols = self.x.XInternAtom(self.display, b'WM_PROTOCOLS', 0)
-        self.delete_window = self.x.XInternAtom(self.display, b'WM_DELETE_WINDOW', 0)
+        self.protocols = self.x.XInternAtom(self.display, b'WM_PROTOCOLS', only_existing_atoms)
+        self.delete_window = self.x.XInternAtom(self.display, b'WM_DELETE_WINDOW', only_existing_atoms)
 
     def create(self, title, *, size=(300, 200)):
         window = self.x.XCreateSimpleWindow(self.display, self.root, 0, 0, *size, 0, 0, 0x226699)
