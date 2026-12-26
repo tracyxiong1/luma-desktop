@@ -319,7 +319,7 @@ def exercise(desk, accessibility, orca, result, record, *, position, retry_menu)
         pending.write_text(json.dumps(dict(sequence=sequence, command=name, **fields)))
         pending.replace(work/'command.json')
 
-    initial_speech = orca.start(key_echo=False)
+    initial_speech = orca.start(key_echo=False, debug=result['orca_debug'])
     subscriptions = {'object:statechanged:focused', 'window:activate'}
     wait(lambda: subscriptions <= {value.casefold().replace('-', '').rstrip(':')
                                    for value in accessibility.request('registered_event_types')},
@@ -448,8 +448,13 @@ def exercise(desk, accessibility, orca, result, record, *, position, retry_menu)
     assert starting_node['path'] == background['path'] and starting_node['service'] == background['service']
     assert background['name'] == f'{NAME}, running without open windows', background
     assert menu_hint in background['description'], background
+    phrase = 'running without open windows'
+    try:
+        background_speech = orca.hear(checkpoint, phrase)
+    finally:
+        result['background_synthesis'] = orca.synthesis_events_since(checkpoint, phrase)
     record('Dock speaks that the running application has no open windows and exposes its menu',
-           node=background, speech=orca.hear(checkpoint, 'running without open windows'))
+           node=background, speech=background_speech)
 
     if vertical:
         assert key == [row['key'] for row in view()['dock_controls']
@@ -547,6 +552,8 @@ def exercise(desk, accessibility, orca, result, record, *, position, retry_menu)
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--orca-runtime', required=True, type=Path)
+    parser.add_argument('--orca-debug', action=argparse.BooleanOptionalAction, default=True,
+                        help='record verbose Orca events in the private run directory')
     parser.add_argument('--hover-launch', action='store_true')
     parser.add_argument('--reduce-motion', action='store_true')
     parser.add_argument('--remote-input', action='store_true')
@@ -563,7 +570,7 @@ def main():
     product, launcher = ROOT, None
     result = dict(passed=False, checks=[], observations={}, remote=args.remote_input, dock_position=args.dock_position,
                   scheme=args.scheme, retry_menu=args.retry_menu, hover_launch=args.hover_launch, reduce_motion=args.reduce_motion,
-                  orca=args.orca_runtime.resolve().parent.name)
+                  orca=args.orca_runtime.resolve().parent.name, orca_debug=args.orca_debug)
     if args.installed_bundle:
         store, version = args.installed_bundle
         releases = Releases(Path(store))

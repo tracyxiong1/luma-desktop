@@ -40,6 +40,7 @@ def main():
     parser.add_argument('--chooser-keyboard', action='store_true',
                         help='exercise initial keyboard focus and recover from an empty application list')
     parser.add_argument('--orca-runtime', type=Path, help='verify spoken application choices with an isolated Orca runtime')
+    parser.add_argument('--orca-debug', action='store_true', help='record verbose Orca events in the private run directory')
     parser.add_argument('--compact-chooser', action='store_true',
                         help='resize the open application chooser and confirm on a 320×240 output')
     parser.add_argument('--default-applications', action='store_true')
@@ -71,6 +72,8 @@ def main():
         parser.error('--compact-chooser requires --chooser-keyboard')
     if args.orca_runtime and not args.chooser_keyboard:
         parser.error('--orca-runtime requires --chooser-keyboard')
+    if args.orca_debug and not args.orca_runtime:
+        parser.error('--orca-debug requires --orca-runtime')
     if args.default_resize and not args.default_applications:
         parser.error('--default-resize requires --default-applications')
     if args.settings_defaults and not args.direct_default:parser.error('--settings-defaults requires --direct-default')
@@ -133,6 +136,9 @@ raise SystemExit(app.exec())
                ROOT/'scripts/validation_shell_supervision.py']
     if args.context_menu or args.chooser_keyboard or args.default_resize:
         drivers.extend((ROOT/'scripts/verify-shell-accessibility.py', ROOT/'tests/clients/atspi_probe.py'))
+    if args.orca_runtime:
+        drivers.extend((ROOT/'scripts/validation_orca.py', ROOT/'scripts/orca_runtime.py'))
+        result.update(orca=args.orca_runtime.resolve().parent.name, orca_debug=args.orca_debug)
     if args.settings_defaults:
         drivers.append(ROOT/'scripts/default_applications_validation.py')
     result['driver_sha256'] = {str(p.relative_to(ROOT)): sha(p) for p in drivers}
@@ -334,7 +340,7 @@ builtins.__import__=importing
                 spoken['cleanup'] = speech.close(wake=wake_reader)
 
             accessibility_lifetime.callback(close_speech)
-            spoken['startup'] = speech.start(key_echo=False, debug=False)
+            spoken['startup'] = speech.start(key_echo=False, debug=args.orca_debug)
             wait(lambda: subscriptions <= registered_a11y_events(),
                  'Orca subscribes to focus and window activation')
 
@@ -727,7 +733,10 @@ builtins.__import__=importing
                              'visible content change failure')
         check('source changes after the actual dialog opens refuse target execution and show the original gate error',failed=failed)
         if speech:
-            spoken['refused_open'] = speech.hear(error_checkpoint, error_message)
+            try:
+                spoken['refused_open'] = speech.hear(error_checkpoint, error_message)
+            finally:
+                result['refusal_synthesis'] = speech.synthesis_events_since(error_checkpoint, error_message)
             standard = 'object:announcement' in registered_a11y_events()
             events = chooser_actor.request('events', after=error_mark)
             delivered = [event for event in events if event['member'] == 'Announcement'
