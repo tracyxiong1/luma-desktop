@@ -1691,7 +1691,8 @@ def main():
         base = args.report_dir.resolve()
         base.mkdir(mode=0o700, parents=True)
     else:
-        base = Path(tempfile.mkdtemp(dir=ROOT/'.local',prefix='remote-files-'))
+        # Files publishes the physical Inbox and Outbox under a shared .local.
+        base = Path(tempfile.mkdtemp(dir=(ROOT/'.local').resolve(), prefix='remote-files-'))
     print(base,flush=True)
     result = {'passed':False,'checks':[]}
     launch, product, profile = LAUNCH, ROOT, args.profile or 'debug'
