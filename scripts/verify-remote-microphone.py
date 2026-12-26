@@ -856,11 +856,15 @@ def main():
                         });
                     })()'''.replace('RESTORE_TIMING', 'true' if args.restore_shared_link else 'false'))
                 if args.bandwidth_saving:
+                    viewer = urlsplit(link or (run/'remote-url').read_text().strip())
+                    assert viewer.scheme in ('http', 'https') and viewer.username is None
+                    origin = f'{viewer.scheme}://{viewer.netloc}'
                     browser.page.add_init_script('''(() => {
+                        if (window !== window.top || location.origin !== VIEWER_ORIGIN) return;
                         const key = 'luma.viewer.encoding';
                         const options = JSON.parse(sessionStorage.getItem(key)) || {};
                         sessionStorage.setItem(key, JSON.stringify({...options, bandwidthSaving: true}));
-                    })()''')
+                    })()'''.replace('VIEWER_ORIGIN', json.dumps(origin)))
                 try:
                     ready_timeout_ms = AUDIO['SHARED_LINK_READY_TIMEOUT_MS'] if args.shared_link else 15000
                     desk = AUDIO['Viewer'](browser.page, run, session, control, link=link,
