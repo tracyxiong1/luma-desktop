@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import runpy
 import tempfile
+import time
 import traceback
 
 from PIL import Image, ImageDraw
@@ -32,7 +33,7 @@ def fixture(path, colors, orientation=None):
         image.save(path, 'PNG')
 
 
-def exercise(desk, home, record, *, screenshot):
+def exercise(desk, home, record, *, screenshot, repaint):
     first, rotated, link, invalid, oversized, fake, last = names = (
         'A Landscape.PNG', 'B Portrait.jpg', 'C Linked.png', 'D Broken.png', 'E Large.png',
         'F Vector.png', 'Z Last.png',
@@ -78,8 +79,12 @@ def exercise(desk, home, record, *, screenshot):
         return (layout.get('iconView') and jobs.get('running') == 0 and jobs.get('requested') == requested
                 and all(thumbnail(name) for name in names))
 
-    def pixels(box, colors, *, vertical=False, destination=None, waiting=False):
-        frame = capture(desk.session['display'], desk.session['xauthority'], destination, desk.session['host_window'])
+    def frame_at_host(destination=None):
+        return capture(desk.session['display'], desk.session['xauthority'], destination, desk.session['host_window'])
+
+    def pixels(box, colors, *, vertical=False, destination=None, waiting=False, frame=None):
+        if frame is None:
+            frame = frame_at_host(destination)
         current = desk.window(FILES)
         offset = current['geometry_offset']
         scale = desk.state()['outputs'][0]['scale']
@@ -121,8 +126,19 @@ def exercise(desk, home, record, *, screenshot):
         replacement.replace(path)
     wait(lambda: displayed((first, rotated, link), 5) and view()['thumbnails']['cached'] == 7,
          'both new file identities have decoded automatically')
-    pixels(thumbnail(first), green_teal)
-    pixels(thumbnail(link), red_blue)
+    # The provider can finish both decodes before the compositor presents
+    # their new textures. Require both replacements in the same host frame.
+    decoded = time.monotonic()
+    def repainted():
+        if not displayed((first, rotated, link), 5):
+            return False
+        frame = frame_at_host()
+        repaint['frames'] += 1
+        repaint['elapsed_ms'] = round(1000 * (time.monotonic() - decoded), 2)
+        return (pixels(thumbnail(first), green_teal, frame=frame, waiting=True)
+                and pixels(thumbnail(link), red_blue, frame=frame, waiting=True))
+
+    wait(repainted, 'one host frame presents both updated thumbnails')
     record('replacing either the file or a link target under the same name repaints the new pixels')
 
     desk.send('key', 'End')
@@ -184,9 +200,10 @@ def main():
     product, bundle, launch = ROOT, None, HELPERS.launch
     if args.installed_bundle:
         product, bundle, launch = HELPERS.installed_launch(*args.installed_bundle)
-    result = dict(passed=False, remote_input=args.remote_input, checks=[])
+    result = dict(passed=False, remote_input=args.remote_input, checks=[], repaint=dict(frames=0))
     if bundle:
-        result['bundle'] = {key: bundle[key] for key in ('name', 'commit', 'profile')}
+        result['bundle'] = {key: bundle[key] for key in ('name', 'commit', 'profile', 'payload')}
+        result['sealed_after_run'] = False
     paths = [(product, name) for name in (
         'files/main.py', 'files/Files.qml', 'files/thumbnails.py', 'files/preview_worker.py', 'scripts/raster_image.py',
     )]
@@ -206,10 +223,16 @@ def main():
                     product/'target'/bundle['profile']/'luma-compositor')
             remote = RemoteInput(session, run, control) if args.remote_input else None
             try:
-                exercise(HELPERS.Desktop(run, session, control, remote), home, record, screenshot=args.screenshot)
+                exercise(HELPERS.Desktop(run, session, control, remote), home, record,
+                         screenshot=args.screenshot, repaint=result['repaint'])
             finally:
                 if remote:
                     remote.close(control)
+        if bundle:
+            assert HELPERS.installed_launch(*args.installed_bundle)[:2] == (product, bundle)
+            result['sealed_after_run'] = True
+        assert all(hashlib.sha256((directory/name).read_bytes()).hexdigest() == result['sources'][name]
+                   for directory, name in paths)
         result['passed'] = True
     except Exception:
         result['error'] = traceback.format_exc()
