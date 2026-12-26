@@ -15,7 +15,7 @@ from validation import wait
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / 'remote'), str(ROOT / '.local/remote/usr/lib/python3/dist-packages')]
-from transport import BoundedWebSocket, CHUNK, LIMITS, next_credit, proxy
+from transport import BoundedWebSocket, CHUNK, Expired, LIMITS, next_credit, proxy
 from rfb_capture import KeyEvent, PointerEvent, ScrollEvent, VERSION
 
 run = ROOT / '.local/verification' / f"transport-{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"
@@ -54,7 +54,8 @@ def read_frame(connection):
 
 
 @contextmanager
-def connection(frontend_buffer=None, *, receipts=False, interactive=False, capture_input=None, read_cap=None, image_cache=0):
+def connection(frontend_buffer=None, *, receipts=False, interactive=False, capture_input=None, read_cap=None,
+               image_cache=0, cancelled=lambda: False):
     client, frontend = socket.socketpair()
     target, backend = socket.socketpair()
     if read_cap:
@@ -70,7 +71,7 @@ def connection(frontend_buffer=None, *, receipts=False, interactive=False, captu
     stats = {}
     def work():
         try:
-            stats.update(proxy(websocket, target, receipts=receipts, interactive=interactive,
+            stats.update(proxy(websocket, target, cancelled, receipts=receipts, interactive=interactive,
                                capture_input=capture_input, image_cache=image_cache))
         except Exception as error:
             stats['unexpected'] = repr(error)
@@ -542,6 +543,94 @@ try:
         assert [batch for batch in batches if any(isinstance(e, KeyEvent) for e in batch)] == [[pulses[100]]]
         assert stats['joined_wheel_messages'] > 0
         record('buffered wheel bursts retain every detent and never cross a key', stats)
+
+    wheel_started, allow_reply = threading.Event(), threading.Event()
+    captured = []
+
+    def blocked_wheel(events):
+        captured.extend(events)
+        if not wheel_started.is_set():
+            wheel_started.set()
+            assert allow_reply.wait(3)
+
+    wheel_down = struct.pack('!BBHH', 5, 16, 77, 101)
+    key_down = struct.pack('!BBxxI', 4, 1, ord('a'))
+    with connection(capture_input=blocked_wheel, receipts=True) as (client, backend, _, stats, thread):
+        received = initialize_capture(client, backend)
+        try:
+            client.sendall(frame(wheel_down + pointer))
+            assert wheel_started.wait(1)
+            # More than a credit window requires processing receipts while
+            # input waits. The later key and pull cannot overtake the wheel.
+            client.settimeout(.8)
+            pixels = bytes(range(256)) * 256
+            for _ in range(6):
+                client.sendall(frame(wheel_down + pointer))
+                send_capture_bytes(client, backend, pixels)
+                received += len(pixels)
+                client.sendall(frame(f'luma-received:{received:016x}'.encode(), opcode=1))
+            client.sendall(frame(key_down) + frame(refresh))
+            send_capture_bytes(client, backend, b'last')
+            assert captured == [PointerEvent(16, 77, 101), PointerEvent(0, 77, 101)]
+        finally:
+            allow_reply.set()
+        assert read_exact(backend, len(refresh)) == refresh
+        assert captured == [PointerEvent(16, 77, 101), PointerEvent(0, 77, 101)] * 7 + [KeyEvent(ord('a'), True)]
+        client.shutdown(socket.SHUT_RDWR)
+        finished(thread, stats, {'peer_closed'})
+        assert stats['browser_receipt_count'] == 6
+        assert stats['peak_unconfirmed_bytes'] <= LIMITS['receipt_window_bytes']
+        record('a pending wheel reply allows graphics only, with input kept in order', stats)
+
+    captured = []
+
+    def rejected_wheel(events):
+        captured.extend(events)
+        raise Expired('fixture_rejected')
+
+    with connection(capture_input=rejected_wheel) as (client, backend, _, stats, thread):
+        initialize_capture(client, backend)
+        client.sendall(frame(wheel_down) + frame(key_down))
+        finished(thread, stats, {'fixture_rejected'})
+        assert captured == [PointerEvent(16, 77, 101)]
+        record('a rejected wheel reply closes the stream before the next key', stats)
+
+    captured = []
+    wheel_started.clear()
+    allow_reply.clear()
+    revoked = threading.Event()
+    with connection(capture_input=blocked_wheel, cancelled=revoked.is_set) as (client, backend, _, stats, thread):
+        initialize_capture(client, backend)
+        try:
+            client.sendall(frame(wheel_down) + frame(pointer) + frame(key_down))
+            assert wheel_started.wait(1)
+            revoked.set()
+        finally:
+            allow_reply.set()
+        finished(thread, stats, {'client_disconnect'})
+        assert captured == [PointerEvent(16, 77, 101), PointerEvent(0, 77, 101)]
+        record('revoking a waiting seat never replays the buffered key', stats)
+
+    captured = []
+
+    def stalled_wheel(events):
+        captured.extend(events)
+        time.sleep(LIMITS['input_age_s'] + .25)
+
+    with connection(capture_input=stalled_wheel) as (client, backend, _, stats, thread):
+        initialize_capture(client, backend)
+        client.sendall(frame(wheel_down) + frame(key_down))
+        finished(thread, stats, {'input_timeout'})
+        assert stats['input_timeout_phase'] == 'seat'
+        assert captured == [PointerEvent(16, 77, 101)]
+        record('an expired seat queue drops waiting input before retiring', stats)
+
+    with connection(capture_input=captured.extend) as (client, backend, _, stats, thread):
+        initialize_capture(client, backend)
+        client.sendall(frame(wheel_down * 65))
+        finished(thread, stats, {'remote_seat_batch_limit'})
+        assert captured == [PointerEvent(16, 77, 101)]
+        record('a single WebSocket message cannot exceed the seat batch cap', stats)
 
     with connection(capture_input=captured.extend) as (client, backend, _, stats, thread):
         initialize_capture(client, backend)

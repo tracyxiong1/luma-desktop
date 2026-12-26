@@ -5,7 +5,9 @@ On expiry we terminate the connection, discard its queues, and let the
 gateway release its input lease. Desktop processes have a separate lifetime.
 """
 from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 import fcntl
+import os
 import re
 import secrets
 import select
@@ -17,7 +19,7 @@ import zlib
 
 from websockify.websockifyserver import CompatibleWebSocket
 from websockify.websocket import WebSocketWantReadError, WebSocketWantWriteError
-from rfb_capture import CaptureProtocol, CaptureProtocolError, KeyEvent
+from rfb_capture import CaptureProtocol, CaptureProtocolError, KeyEvent, PointerEvent, ScrollEvent
 
 LIMITS = {
     'heartbeat_interval_s': 1.0,
@@ -432,6 +434,87 @@ class ImageCache:
         return encoded
 
 
+class SeatDelivery:
+    """Allow graphics to drain while a scroll RPC waits for the same seat."""
+
+    def __init__(self, deliver, cancelled, trace):
+        self.deliver = deliver
+        self.cancelled = cancelled
+        self.trace = trace
+        self.worker = self.signal = self.pending = None
+        self.queued = deque()
+
+    @staticmethod
+    def _scroll_point(events):
+        first = events[0]
+        if not isinstance(first, (PointerEvent, ScrollEvent)):
+            return None
+        point = first.x, first.y
+        if all((isinstance(e, ScrollEvent) or
+                (isinstance(e, PointerEvent) and e.mask in (0, 8, 16, 32, 64)))
+               and (e.x, e.y) == point for e in events):
+            return point
+        return None
+
+    def can_read(self):
+        # During a wheel RPC continue consuming receipts. Stop at the
+        # first boundary or full batch. Keep at most one following message.
+        return (not self.queued or (len(self.queued) == 1 and self.queued[0][2] is not None
+                                    and len(self.queued[0][0]) < 32))
+
+    def _call(self, events):
+        if self.cancelled():
+            raise Expired('client_disconnect')
+        if self.trace is not None:
+            started = time.monotonic_ns() // 1000
+        self.deliver(events)
+        if self.trace is not None:
+            self.trace.seat_reply(started, len(events))
+
+    def send(self, events):
+        # Match the input owner's hard per-request limit before retaining
+        # any events from the browser behind an outstanding request.
+        if len(events) > 64:
+            raise Expired('remote_seat_batch_limit')
+        if self.pending is not None:
+            point = self._scroll_point(events)
+            if (self.queued and point is not None and point == self.queued[0][2]
+                    and len(self.queued[0][0]) + len(events) <= 32):
+                self.queued[0][0].extend(events)
+            else:
+                self.queued.append((events, time.monotonic(), point))
+            return
+        if not any(isinstance(e, ScrollEvent) or (isinstance(e, PointerEvent) and e.mask & 0x78)
+                   for e in events):
+            self._call(events)
+            return
+        # No work queues on the worker. Use a pollable completion so neither
+        # idle nor a blocked frame requires a timer to resume input.
+        if self.worker is None:
+            self.signal = os.eventfd(0, os.EFD_CLOEXEC | os.EFD_NONBLOCK)
+            self.worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix='wheel')
+        assert self.pending is None
+        self.pending = self.worker.submit(self._call, events)
+        self.pending.add_done_callback(lambda _: os.eventfd_write(self.signal, 1))
+
+    def finish(self):
+        os.eventfd_read(self.signal)
+        pending, self.pending = self.pending, None
+        pending.result()
+        while self.queued and self.pending is None:
+            events, started, _ = self.queued.popleft()
+            if time.monotonic() - started >= LIMITS['input_age_s']:
+                raise Expired('input_timeout')
+            self.send(events)
+
+    def close(self):
+        # The owner RPC has its own deadline. Join before retiring its lease.
+        if self.worker is not None:
+            self.worker.shutdown()
+        if self.signal is not None:
+            os.close(self.signal)
+
+
 class DeliveryTrace:
     """Bounded metadata for one private diagnostic connection, without message contents."""
 
@@ -477,6 +560,7 @@ def proxy(websocket, target, cancelled=lambda: False, *, receipts=False, interac
     chunk = 16 * 1024 if adaptive else CHUNK
     sample = None
     capture = CaptureProtocol(LIMITS['input_bytes']) if capture_input is not None else None
+    seat = SeatDelivery(capture_input, cancelled, delivery) if capture is not None else None
     websocket.batch_seat = capture is not None
     watch_key_releases = capture is None and receipts and target.family == socket.AF_UNIX
     forwarded_release_waiting = False
@@ -497,6 +581,9 @@ def proxy(websocket, target, cancelled=lambda: False, *, receipts=False, interac
         if incoming and now - incoming[0][1] >= LIMITS['input_age_s']:
             stats.update(input_timeout_phase='target_write', queued_output_bytes=output_size,
                          queued_output_chunks=len(outgoing))
+            raise Expired('input_timeout')
+        if seat is not None and seat.queued and now - seat.queued[0][1] >= LIMITS['input_age_s']:
+            stats['input_timeout_phase'] = 'seat'
             raise Expired('input_timeout')
         if (capture is not None and capture.partial_since is not None
                 and now - capture.partial_since >= LIMITS['input_age_s']):
@@ -549,7 +636,11 @@ def proxy(websocket, target, cancelled=lambda: False, *, receipts=False, interac
                 elif outgoing and (not receipts or websocket.sent_bytes - websocket.received_bytes
                                    + len(outgoing[0][0]) <= credit):
                     pending = ('data', images.encode(outgoing[0][0]) if images else outgoing[0][0])
-            reads = [websocket]
+            waiting = seat is not None and seat.pending is not None
+            read_browser = not waiting or (not incoming and seat.can_read())
+            reads = [seat.signal] if waiting else []
+            if read_browser:
+                reads.append(websocket)
             output_limit = output_budget
             if forwarded_release_waiting:
                 forwarded_release_waiting = fcntl.ioctl(target, termios.TIOCOUTQ, bytes(4)) != bytes(4)
@@ -569,11 +660,14 @@ def proxy(websocket, target, cancelled=lambda: False, *, receipts=False, interac
                 output_limit = LIMITS['output_bytes']
             if output_size < output_limit and len(outgoing) < LIMITS['queue_chunks']:
                 reads.append(target)
-            writes = ([websocket] if pending else []) + ([target] if incoming else [])
-            readable, writable, _ = select.select(reads, writes, [], 0 if websocket.pending() else .05)
+            writes = ([websocket] if pending else []) + ([target] if incoming and not waiting else [])
+            buffered = read_browser and websocket.pending()
+            readable, writable, _ = select.select(reads, writes, [], 0 if buffered else .05)
             check_deadlines(time.monotonic())
 
-            if websocket in readable or websocket.pending():
+            if waiting and seat.signal in readable:
+                seat.finish()
+            if websocket in readable or buffered:
                 try:
                     data = websocket.recvmsg()
                     if data is None:
@@ -586,11 +680,7 @@ def proxy(websocket, target, cancelled=lambda: False, *, receipts=False, interac
                         data, events = capture.receive_browser(data, time.monotonic())
                         if events:
                             check_deadlines(time.monotonic())
-                            if delivery is not None:
-                                started_us = time.monotonic_ns() // 1000
-                            capture_input(events)
-                            if delivery is not None:
-                                delivery.seat_reply(started_us, len(events))
+                            seat.send(events)
                             if all(isinstance(e, KeyEvent) for e in events):
                                 stats['peak_key_batch'] = max(stats.get('peak_key_batch', 0), len(events))
                                 stats['key_batches'] = stats.get('key_batches', 0) + 1
@@ -695,6 +785,8 @@ def proxy(websocket, target, cancelled=lambda: False, *, receipts=False, interac
     except OSError:
         stats['reason'] = 'socket_error'
     finally:
+        if seat is not None:
+            seat.close()
         if websocket.batch_seat:
             stats['joined_key_messages'] = websocket.joined_key_messages
             stats['joined_wheel_messages'] = websocket.joined_wheel_messages
