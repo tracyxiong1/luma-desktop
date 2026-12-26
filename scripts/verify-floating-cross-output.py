@@ -736,6 +736,22 @@ def exercise_move_across_hotplug_seam(desk, result, left, right, windows, state_
             assert metrics()['pointer_buttons_pressed'] == 1
             desk.send('mousemove', 700, 230)
             committed = [held[0] + 700 - pointer_after[0], held[1] + 230 - pointer_after[1], *size]
+            if label == 'gtk' and 'crates/luma-compositor/src/grabs/alignment.rs' in result['sources']:
+                # Notes stayed on the primary. At the original return point the
+                # two bottom edges are seven logical pixels apart, within the
+                # eight-pixel snap radius. Check the snap and then leave it
+                # without releasing the original press.
+                nx, ny, nw, nh = samples['notes']['committed']
+                x0, y0, width, height = committed
+                delta = ny + nh - (y0 + height)
+                assert x0 < nx + nw and x0 + width > nx
+                assert abs(y0 - ny) > 8 and 0 < abs(delta) <= 8, (committed, samples['notes'])
+                sample['unsnapped_return'] = committed
+                sample['aligned_return'] = at([x0, y0 + delta, width, height],
+                                              'the returning GTK bottom edge aligns with Notes')
+                assert metrics()['pointer_move_window'] == original['id']
+                desk.send('mousemove', 700, 190)
+                committed = [x0, y0 - 40, width, height]
             at(committed, 'the same drag returns to its original display')
         finally:
             desk.send('mouseup', 1)
