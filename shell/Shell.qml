@@ -3224,6 +3224,9 @@ ApplicationWindow {
                             && searchMode === "app" && !fromPanel && !showingActions
                         if (typedApp) {
                             if (applicationSearch.inputMethodComposing || switchingCatalogPage || gridMode) return
+                            // The grid can still own the layout's entire result area.
+                            // Give the list its geometry before asking for its delegate.
+                            resultList.parent.ensurePolished()
                             resultList.forceLayout()
                             if (resultList.currentIndex < 0 && resultList.count === 1)
                                 resultList.currentIndex = 0
