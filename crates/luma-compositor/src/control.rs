@@ -1777,7 +1777,19 @@ impl Luma {
                             self.is_dock(window) && window.wl_surface().as_deref() == Some(root)
                         })
                     });
-            self.update_dock_reveal(None);
+            // A new window can grow the Dock briefly before grouping with its
+            // application. Keep an existing hover only if the stationary
+            // pointer still hits the resized strip. Never preserve a press.
+            let hover = (width_only
+                && self.dock_pointer_revealed
+                && self.cursor.inside
+                && self.pressed_pointer_buttons.is_empty()
+                && self.remote_input.allows_input()
+                && self.primary_fullscreen_window().is_none())
+            .then(|| self.seat.get_pointer())
+            .flatten()
+            .map(|pointer| pointer.current_location());
+            self.update_dock_reveal(hover);
             if !width_only {
                 self.update_menu_bar_reveal(None);
             }
