@@ -10,13 +10,14 @@ import time
 
 from capture import capture
 from control_client import ControlClient
-from qt_runtime import digest, runtime_libraries
+from qt_runtime import PREFIX, PREFIX_ENV, digest, runtime_libraries
 from validation import wait
 from validation_dock import activate_window_menu
 
 ROOT = Path(__file__).resolve().parents[1]
 parser = argparse.ArgumentParser()
 parser.add_argument('--qt-wayland', choices=('luma', 'upstream'), default='luma')
+parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
 parser.add_argument('--cycles', type=int, default=10)
 scenario = parser.add_mutually_exclusive_group()
 scenario.add_argument('--pointer-only', action='store_true', help='diagnose click/selection order independently')
@@ -24,7 +25,7 @@ scenario.add_argument('--keys-only', action='store_true', help='diagnose native 
 args = parser.parse_args()
 assert 1 <= args.cycles <= 100
 run = ROOT / '.local/verification' / f"input-order-{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"
-process = subprocess.Popen([str(ROOT / 'scripts/run-session.sh'), '--with-demo', '--with-ime',
+process = subprocess.Popen([str(ROOT / 'scripts/run-session.sh'), '--with-demo', '--with-ime', '--profile', args.profile,
                             '--qt-wayland', args.qt_wayland, '--output-dir', str(run)], cwd=ROOT,
                            env=dict(os.environ, LUMA_IME_WAYLAND_DEBUG='1'),
                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
@@ -61,11 +62,12 @@ try:
                          if w['pid'] == session['demo_pid'] and w['buffer']), None)
 
         w = wait(window, 'Qt startup')
-        expected = ((ROOT / '.local/qt-wayland/lib') if args.qt_wayland == 'luma'
-                    else runtime_libraries()) / 'libQt6WaylandClient.so.6'
+        prefix = Path(os.environ.get(PREFIX_ENV) or PREFIX).expanduser()
+        expected = (prefix/'lib' if args.qt_wayland == 'luma' else runtime_libraries()) / 'libQt6WaylandClient.so.6'
         mapped = {line.split()[-1] for line in Path(f"/proc/{session['demo_pid']}/maps").read_text().splitlines()
                   if 'libQt6WaylandClient.so' in line}
         assert mapped == {str(expected.resolve())}, mapped
+        assert digest(expected) == session['qt_build']['library_sha256']
         record('requested Qt Wayland library is actually mapped', library_sha256=digest(expected))
         ev('windowfocus', '--sync', session['host_window'])
         wait(lambda: (run / 'shell-state.json').is_file(), 'original Shell state available')
