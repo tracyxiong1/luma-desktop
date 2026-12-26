@@ -51,6 +51,7 @@ impl Luma {
         self.revoke_remote_clipboard();
         self.remote_text_input.retire_source();
         let time = self.start_time.elapsed().as_millis() as u32;
+        let crossing = self.retire_xwayland_crossing();
         let xwayland_drag = self.retire_xwayland_file_drag_input(time);
         if let Some(xwm) = self.xwm.as_mut() {
             xwm.cancel_xdnd(&self.loop_handle);
@@ -59,7 +60,7 @@ impl Luma {
         self.launch_intents.revoke_foreground();
         self.shell_input.revoke();
         self.shell_input_delivery = None;
-        if xwayland_drag && self.pressed_pointer_buttons.remove(&0x110) {
+        if (crossing || xwayland_drag) && self.pressed_pointer_buttons.remove(&0x110) {
             if let Some(pointer) = self.seat.get_pointer() {
                 // The X11 source receives the paired release while its implicit grab is live.
                 pointer.button(

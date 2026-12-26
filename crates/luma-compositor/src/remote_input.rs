@@ -265,6 +265,20 @@ impl RemoteInput {
         }
     }
 
+    /// Compare only for paired seat cleanup. This is never input permission:
+    /// the lease is retained through fencing even after its owner disconnects.
+    pub(crate) fn same_cleanup_source(&self, input: InputSource) -> bool {
+        match input {
+            InputSource::Native => self.phase == Phase::Disabled,
+            InputSource::Remote {
+                owner_generation,
+                lease_generation,
+            } => self.lease.as_ref().is_some_and(|lease| {
+                owner_generation == lease.owner_generation && lease_generation == lease.generation
+            }),
+        }
+    }
+
     /// Authorize a gateway action against its live lease without mutating it.
     /// Native sessions retain their existing control-command authorization.
     pub fn authorize_owner(
@@ -839,6 +853,8 @@ mod tests {
             (Ok(()), InputEffect::Quarantine)
         );
         assert_eq!(input.input_source(), None);
+        assert!(input.same_cleanup_source(old));
+        assert!(!input.same_cleanup_source(InputSource::Native));
         terminal(&mut input);
         assert_eq!(input.input_source(), None);
         let mut next = identity();
@@ -856,6 +872,7 @@ mod tests {
             })
         );
         assert_ne!(input.input_source(), Some(old));
+        assert!(!input.same_cleanup_source(old));
         assert_eq!(input.block("source_died"), InputEffect::Quarantine);
         assert_eq!(input.input_source(), None);
     }
@@ -866,6 +883,8 @@ mod tests {
         let old = input.input_source().unwrap();
         assert_eq!(input.owner_closed(PEER), InputEffect::Quarantine);
         assert_eq!(input.input_source(), None);
+        assert!(input.same_cleanup_source(old));
+        assert!(!input.same_cleanup_source(InputSource::Native));
         terminal(&mut input);
         assert_eq!(
             input.command(PEER + 1, PID, "register_remote_owner", &identity()),
@@ -888,6 +907,7 @@ mod tests {
             })
         );
         assert_ne!(input.input_source(), Some(old));
+        assert!(!input.same_cleanup_source(old));
     }
 
     #[test]

@@ -149,6 +149,7 @@ impl Luma {
                 let code = event.key_code().raw().saturating_sub(8);
                 let pressed = event.state() == KeyState::Pressed;
                 if code == 1 && pressed {
+                    self.flush_xwayland_crossing();
                     self.cancel_xwayland_file_drag();
                     let cancelled = self.cancel_client_drag(Event::time_msec(&event));
                     self.discard_inactive_fullscreen_dock_reveal();
@@ -370,6 +371,7 @@ impl Luma {
                 if finger && self.cancel_work_rail_finger_scroll() {
                     return;
                 }
+                self.flush_xwayland_crossing();
                 pointer.axis(self, frame);
                 pointer.frame(self);
             }
@@ -456,6 +458,9 @@ impl Luma {
         if !pressed && self.system_keys.remote_input_cleanup {
             self.shell_input.cancel_held(GestureKind::Button, button);
         }
+        // Keep ordinary X11 drags ordered if a second edge arrives before
+        // the XWM confirms whether this is a file drag.
+        self.flush_xwayland_crossing();
         let gesture = self
             .shell_input
             .observe(origin, GestureKind::Button, button, pressed);

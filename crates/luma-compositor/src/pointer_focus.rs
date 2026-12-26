@@ -172,7 +172,10 @@ impl PointerTarget<Luma> for PointerFocus {
     }
 
     fn motion(&self, seat: &Seat<Luma>, data: &mut Luma, event: &MotionEvent) {
-        PointerTarget::<Luma>::motion(&self.surface, seat, data, &self.local_motion(event));
+        let event = self.local_motion(event);
+        if seat != &data.seat || !data.hold_x11_drag_motion(&self.surface, &event) {
+            PointerTarget::<Luma>::motion(&self.surface, seat, data, &event);
+        }
     }
 
     fn relative_motion(&self, seat: &Seat<Luma>, data: &mut Luma, event: &RelativeMotionEvent) {

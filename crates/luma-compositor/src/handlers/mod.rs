@@ -301,6 +301,7 @@ impl ServerDndGrabHandler for Luma {
         };
         if let Err(error) = wm.xdnd_import_reply(id, event, &self.loop_handle) {
             tracing::warn!(%error, "XWayland offer reply failed");
+            self.xwayland_drop_target = None;
             if let Some(id) = wm.cancel_xdnd_import(&self.loop_handle) {
                 // The receiving client's offer lock is held during this callback.
                 self.loop_handle

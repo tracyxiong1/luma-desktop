@@ -19,6 +19,7 @@ use smithay::{
     reexports::wayland_server::protocol::{
         wl_data_device_manager::DndAction, wl_surface::WlSurface,
     },
+    reexports::wayland_server::Resource,
     utils::{Logical, Point, Rectangle, Serial, Size, SERIAL_COUNTER},
     wayland::{
         selection::{data_device, primary_selection, SelectionTarget},
@@ -26,7 +27,7 @@ use smithay::{
     },
     xwayland::{
         xwm::{Reorder, ResizeEdge as X11ResizeEdge, XdndImportEvent, XdndImportTarget, XwmId},
-        X11Surface, X11Wm, XwmHandler,
+        X11Surface, X11Wm, XWaylandClientData, XwmHandler,
     },
 };
 mod caption;
@@ -34,6 +35,8 @@ pub(crate) use caption::{CaptionPress, TitleBarDoubleClick, TitleClicks};
 mod caption_text;
 mod caption_touch;
 pub(crate) use caption_touch::CaptionTouch;
+mod drop_site;
+pub(crate) use drop_site::DropSite;
 mod lifecycle;
 pub(crate) use lifecycle::XwaylandRuntime;
 
@@ -179,6 +182,13 @@ impl XWaylandShellHandler for Luma {
 delegate_xwayland_shell!(Luma);
 
 impl Luma {
+    // The XWM reader requires strictly increasing, nonzero tickets. Keep them
+    // independent of public owner proof IDs and never reuse them on restart.
+    pub(crate) fn next_xwm_fence(&mut self) -> Option<u64> {
+        self.last_xwm_fence = self.last_xwm_fence.checked_add(1)?;
+        Some(self.last_xwm_fence)
+    }
+
     fn xwayland_drop_site(
         &self,
         location: Point<f64, Logical>,
@@ -207,7 +217,14 @@ impl Luma {
     }
 
     fn xwayland_drag_origin(&self) -> Option<(X11Surface, Serial, Point<f64, Logical>)> {
-        if !self.remote_input.allows_input() || !self.pressed_pointer_buttons.contains(&0x110) {
+        if !self.remote_input.allows_input() {
+            return None;
+        }
+        self.xwayland_click_origin()
+    }
+
+    fn xwayland_click_origin(&self) -> Option<(X11Surface, Serial, Point<f64, Logical>)> {
+        if !self.pressed_pointer_buttons.contains(&0x110) {
             return None;
         }
         let pointer = self.seat.get_pointer()?;
@@ -215,7 +232,13 @@ impl Luma {
             .with_grab(|serial, grab| grab.downcast_ref::<ClickGrab<Self>>().map(|_| serial))??;
         let start = pointer.grab_start_data()?;
         let (focus, _) = start.focus?;
-        if start.button != 0x110 {
+        if start.button != 0x110
+            || focus
+                .surface
+                .client()?
+                .get_data::<XWaylandClientData>()
+                .is_none()
+        {
             return None;
         }
         self.mapped_windows
@@ -243,6 +266,7 @@ impl Luma {
         time: u32,
     ) {
         if !self.xwayland_file_drag_has_grab() {
+            self.check_xwayland_crossing(location);
             return;
         }
         let target = self.xwayland_drop_site(location);
@@ -254,6 +278,7 @@ impl Luma {
             return;
         }
         let current = site.and_then(|site| wm.xdnd_import_offer(site));
+        self.track_xwayland_drop_site(site, true);
         if let Some(offer) = self.xwayland_file_offer.as_mut() {
             if let Some((_, point)) = target.filter(|_| current == Some(offer.id)) {
                 offer.drag.external_motion(
@@ -269,6 +294,7 @@ impl Luma {
     }
 
     pub(crate) fn release_xwayland_file_drag(&mut self, location: Point<f64, Logical>) {
+        self.xwayland_drop_target = None;
         if self.xwayland_file_drag_has_grab() {
             let target = self.xwayland_drop_site(location).map(|(site, _)| site);
             let wm = self.xwm.as_mut().unwrap();
@@ -296,6 +322,7 @@ impl Luma {
     }
 
     pub(crate) fn expire_xwayland_file_drag(&mut self) {
+        self.expire_xwayland_crossing();
         let Some(wm) = self.xwm.as_mut() else {
             return;
         };
@@ -308,11 +335,13 @@ impl Luma {
         if lost_grab {
             self.cancel_xwayland_file_drag();
         } else if wm.expire_xdnd_import(&self.loop_handle).is_some() {
+            self.xwayland_drop_target = None;
             self.withdraw_xwayland_file_offer();
         }
     }
 
     pub(crate) fn cancel_xwayland_file_drag(&mut self) {
+        self.xwayland_drop_target = None;
         if let Some(wm) = self.xwm.as_mut() {
             wm.cancel_xdnd_import(&self.loop_handle);
         }
@@ -498,7 +527,14 @@ impl XwmHandler for Luma {
         }
         match event {
             XdndImportEvent::Owner { owner, timestamp } => {
+                // XFixes can reach the XWM after the corresponding physical
+                // crossing. Keep only that as-yet unclaimed sample.
+                let crossing = self
+                    .xwayland_drop_target
+                    .take()
+                    .filter(|site| !site.published);
                 self.cancel_xwayland_file_drag();
+                self.xwayland_drop_target = crossing;
                 let Some((window, grab, location)) =
                     self.xwayland_drag_origin().filter(|_| owner != 0)
                 else {
@@ -510,6 +546,7 @@ impl XwmHandler for Luma {
                     .unwrap()
                     .begin_xdnd_import(&window, grab, owner, timestamp)
                 {
+                    tracing::debug!(?grab, "tracking X11 drag origin");
                     self.clear_dock_folder_release();
                     self.move_xwayland_file_drag(
                         location,
@@ -583,7 +620,9 @@ impl XwmHandler for Luma {
         id: u64,
         outcome: Result<(), smithay::xwayland::xwm::LifecycleFenceFailure>,
     ) {
-        self.complete_window_owner_fence(xwm, id, outcome);
+        if !self.finish_xwayland_drop_site(xwm, id, outcome.is_ok()) {
+            self.complete_window_owner_fence(xwm, id, outcome);
+        }
     }
     fn allow_selection_access(&mut self, xwm: XwmId, target: SelectionTarget) -> bool {
         !self.session_locked() && self.x11_selection_wm(target) == Some(xwm)

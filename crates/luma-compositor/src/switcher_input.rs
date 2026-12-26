@@ -366,6 +366,8 @@ impl Luma {
                             self.shell_input
                                 .cancel_held(GestureKind::Button, FIRST_BUTTON_CODE);
                         }
+                        // Preserve the last ordinary motion before the same-position cleanup release.
+                        self.flush_xwayland_crossing();
                         self.retire_xwayland_file_drag_input(event.time);
                         self.cancel_client_drag(event.time);
                         self.cancel_interactive_resize();

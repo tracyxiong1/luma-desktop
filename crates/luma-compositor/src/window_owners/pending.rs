@@ -40,6 +40,7 @@ pub(super) struct PendingOwner {
     peer: u64,
     worker: u64,
     xwm: XwmId,
+    fence: u64,
     owner: ClientOwner,
     deadline: Instant,
     cancel: Option<LifecycleFenceCancel>,
@@ -154,10 +155,12 @@ impl Luma {
         let id = self.window_owners.next_pending;
         self.window_owners.next_pending = id.checked_add(1).ok_or("window_owner_exhausted")?;
         let window_id = *self.window_ids.get(&window).ok_or("window_unavailable")?;
+        // Public proof IDs are independent of other users of the XWM queue.
+        let fence = self.next_xwm_fence().ok_or("window_owner_exhausted")?;
         let xwm = self.xwm.as_mut().ok_or("window_owner_source_retired")?;
         let xwm_id = xwm.id();
         let cancel = xwm
-            .try_lifecycle_fence(id, deadline)
+            .try_lifecycle_fence(fence, deadline)
             .map_err(|_| "window_owner_fence_unavailable")?;
         self.window_owners.pending.insert(
             id,
@@ -167,6 +170,7 @@ impl Luma {
                 peer,
                 worker,
                 xwm: xwm_id,
+                fence,
                 owner,
                 deadline,
                 cancel: Some(cancel),
@@ -190,10 +194,15 @@ impl Luma {
     pub(crate) fn complete_window_owner_fence(
         &mut self,
         xwm: XwmId,
-        id: u64,
+        fence: u64,
         outcome: Result<(), LifecycleFenceFailure>,
     ) {
-        let Some(p) = self.window_owners.pending.get(&id) else {
+        let Some((&id, p)) = self
+            .window_owners
+            .pending
+            .iter()
+            .find(|(_, p)| p.fence == fence)
+        else {
             return;
         };
         if p.xwm != xwm || p.stage != OwnerStage::Waiting {
