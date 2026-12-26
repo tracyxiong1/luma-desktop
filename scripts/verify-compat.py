@@ -401,7 +401,26 @@ try:
         result['client_backends'] = {label: client['backend'] for label, client in
                                      (('qt', qt), ('gtk', gtk), ('chromium', chrome))}
         assert set(result['client_backends'].values()) == {'wayland'}, result['client_backends']
-        wait(lambda: any(w['role'] == 'shell' for w in windows()), 'Shell')
+        # Equal sizes alone can describe the previous set of Dock buttons.
+        # Wait for all of this session's original clients before sampling
+        # the center of one button. Do not click again if activation fails.
+        probes = [qt, gtk, chrome]
+        if not args.native_only:
+            probes.append(wait(lambda: window('Luma X11 Probe'), 'initial X11 application'))
+
+        def initial_dock():
+            path = run / 'shell-state.json'
+            if not path.is_file():
+                return None
+            shell = json.loads(path.read_text())
+            rows = {row['application'] for row in shell.get('switcher_ui', {}).get('dock_buttons', [])}
+            published = {w['id']: w['application'] for w in shell.get('state', {}).get('windows', [])}
+            current = {w['id']: w['application'] for w in windows() if w['mapped'] and w['buffer']}
+            if all(p['id'] in current and current[p['id']] in rows and published.get(p['id']) == current[p['id']]
+                   for p in probes):
+                return [current[p['id']] for p in probes]
+
+        result['initial_dock_applications'] = wait(initial_dock, 'the Dock lists the original client windows')
         if not remote:
             ev('search', '--name', '^Luma Desktop$', 'windowfocus', '--sync')
         chromium_identity = (chrome['id'], chrome['pid'], chrome['window_generation'])
