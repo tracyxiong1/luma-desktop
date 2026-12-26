@@ -101,6 +101,7 @@ class ReleaseSourceArchiveTests(unittest.TestCase):
                 releases.launch('historical-browser', ['--with-chromium'])
                 self.assertEqual(launch.call_args.args[0], 'historical-browser')
 
+    @patch.dict(os.environ, {releasectl.QT_RUNTIME_ENV: ''})
     def test_stage_and_install_reuse_only_a_valid_sealed_runtime(self):
         core = 'target/release/luma-compositor'
 
@@ -109,6 +110,8 @@ class ReleaseSourceArchiveTests(unittest.TestCase):
             runtime.mkdir()
             (runtime/'library').write_bytes(b'same library')
             (runtime/'alias').symlink_to('library')
+            (runtime/'qt-wayland').mkdir()
+            (runtime/'qt-wayland/build.json').write_text('{"schema": "test"}')
 
         def build(candidate, profile, work, upstream_portal_version):
             executable = candidate/'target'/profile/'luma-compositor'
@@ -141,6 +144,14 @@ class ReleaseSourceArchiveTests(unittest.TestCase):
                 self.assertTrue((second_path/'.local/alias').is_symlink())
                 self.assertTrue((second_path/core).samefile(first_path/core))
                 self.assertEqual(releases.stage('second', 'HEAD', 'release', without_gtk3=True), second)
+                qt = root/'requested'
+                qt.mkdir()
+                with patch.dict(os.environ, {releasectl.QT_RUNTIME_ENV: str(qt)}):
+                    (qt/'build.json').write_text('{"schema": "test"}')
+                    self.assertEqual(releases.stage('second', 'HEAD', 'release', without_gtk3=True), second)
+                    (qt/'build.json').write_text('{"schema": "different"}')
+                    with self.assertRaisesRegex(FileExistsError, 'different Qt runtime'):
+                        releases.stage('second', 'HEAD', 'release', without_gtk3=True)
 
             before = releases.export('first', root/'before.tar.gz')
             after = releases.export('second', root/'after.tar.gz')
