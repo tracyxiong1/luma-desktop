@@ -16,7 +16,7 @@ import traceback
 from capture import capture as capture_frame
 from control_client import ControlClient
 from releasectl import Releases
-from validation import wait
+from validation import record_bundle_seal, source_digests, wait
 from validation_dock import activate_window_menu, open_window_menu
 from validation_remote import RemoteInput
 from x11_test_client import X11Windows
@@ -1848,9 +1848,9 @@ def main():
         parser.error('--blur-host-during-move requires native input')
     report = Path(tempfile.mkdtemp(prefix='floating-cross-output-', dir=ROOT/'.local/verification'))
     print(report, flush=True)
-    paths = ('scripts/verify-floating-cross-output.py', 'tests/clients/gtk_probe.py', 'scripts/x11_test_client.py',
-             'scripts/capture.py',
-             'scripts/validation_dock.py', 'scripts/validation_remote.py',
+    drivers = ('scripts/verify-floating-cross-output.py', 'scripts/verify-session-profile.py', 'scripts/x11_test_client.py',
+               'scripts/capture.py', 'scripts/validation.py', 'scripts/validation_dock.py', 'scripts/validation_remote.py')
+    paths = ('tests/clients/gtk_probe.py',
              'shell/Shell.qml', 'shell/WindowMenuContent.qml', 'shell/window_actions.py',
              'crates/luma-compositor/src/control.rs', 'crates/luma-compositor/src/shell_actions.rs',
              'crates/luma-compositor/src/x11_layout.rs', 'crates/luma-compositor/src/window_state.rs',
@@ -1875,8 +1875,7 @@ def main():
                   resize_preview_hotplug=args.resize_preview_hotplug,
                   switcher_window_gesture=args.switcher_window_gesture,
                   cancel_floating_move=bool(args.cancel_floating_move), move_cancel_trigger=args.cancel_floating_move,
-                  transfer_position=args.transfer_position, checks=[], sources={
-        path: hashlib.sha256((ROOT/path).read_bytes()).hexdigest() for path in paths})
+                  transfer_position=args.transfer_position, checks=[])
     flags = ('--profile', 'release', '--with-x11')
     if not args.switcher_window_gesture and args.resize_mode_change != 'standalone-scale':
         flags += ('--with-virtual-dual-output', '--virtual-secondary-scale', '1.25')
@@ -1899,6 +1898,12 @@ def main():
                         'launch', '--bundle', name, '--']
             checks = runpy.run_path(str(ROOT/'scripts/verify-release-bundle.py'))
             result['installed_bundle'] = {key: bundle[key] for key in ('name', 'commit', 'profile', 'payload')}
+            drivers += ('scripts/verify-release-bundle.py', 'scripts/releasectl.py')
+        # Older releases predate the separate window store and alignment module.
+        paths += tuple(path for path in ('crates/luma-compositor/src/window_state/store.rs',
+                                         'crates/luma-compositor/src/grabs/alignment.rs')
+                       if (product/path).is_file())
+        result['sources'] = source_digests(ROOT, product, drivers=drivers, runtime=paths)
         with tempfile.TemporaryDirectory(prefix='luma-cross-output-home-') as directory:
             run = report/'session'
             with SESSION['launch'](run, Path(directory), None, remote=args.remote_input, extra_args=flags,
@@ -1926,14 +1931,14 @@ def main():
                         if remote:
                             remote.close(control)
             assert process.returncode == 0
-        if bundle:
-            assert releases.validate(name) == (product, bundle)
-            result['installed_bundle']['sealed_after_run'] = True
         result['passed'] = True
     except Exception:
         result['error'] = traceback.format_exc()
         print(result['error'], flush=True)
     finally:
+        if 'installed_bundle' in result:
+            record_bundle_seal(result, store, name, product, bundle)
+            result['installed_bundle']['sealed_after_run'] = result['sealed_after_run']
         (report/'result.json').write_text(json.dumps(result, indent=2)+'\n')
     return 0 if result['passed'] else 1
 
