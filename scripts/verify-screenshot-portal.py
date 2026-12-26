@@ -22,7 +22,8 @@ from PIL import Image, ImageDraw
 from capture import capture
 from control_client import ControlClient
 from portal_runtime import verify
-from validation import path_identity, wait
+from validation import path_identity, record_bundle_seal, upstream_qt_mappings, verification_root, wait
+from validation_dock import activate_window_menu
 from validation_remote import RemoteInput
 
 sys.path.insert(0, str(verify()))
@@ -403,8 +404,15 @@ async def exercise_pick_color(desktop, directory, commands, result, record):
     def requests():
         return HELPERS['read'](directory/'portal-state.json').get('requests', [])
 
-    wait(lambda: desktop.window('org.luma.Probe'), 'Notes ready before hiding apps')
-    desktop.send('keydown', 'Super_L', 'key', 'd', 'keyup', 'Super_L')
+    notes = wait(lambda: desktop.window('org.luma.Probe'), 'Notes ready before hiding apps')
+    if result['dual_output']:
+        # Show Desktop paints a border on both sides of the output seam.
+        # Minimize Notes to expose the two exact wallpaper pixels instead.
+        activate_window_menu(control, directory, notes['id'], desktop.send, operation='minimize')
+        wait(lambda: any(w['id'] == notes['id'] and w['minimized'] for w in desktop.state()['windows']),
+             'Notes is minimized without painting the Show Desktop borders')
+    else:
+        desktop.send('keydown', 'Super_L', 'key', 'd', 'keyup', 'Super_L')
     wait(lambda: not desktop.window('org.luma.Probe'), 'desktop backgrounds are exposed')
     set_wallpaper(left, right)
     def sample(name, expected):
@@ -440,12 +448,24 @@ async def exercise_pick_color(desktop, directory, commands, result, record):
                           error='org.freedesktop.DBus.Error.AccessDenied')
         record('the backend rejects direct requests to read a color')
 
+        def request_pid(handle, previous=None):
+            return wait(lambda: next((row['pid'] for row in requests() if row['handle'] == handle
+                                      and row['pid'] and row['pid'] != previous), None),
+                        'the active request owns the expected dialog process')
+
         async def open_picker():
             handle = await client.request('PickColor')
             wait(lambda: active('Color Request'), 'color consent window')
             assert window('Pick a Color') is None and not list(images.iterdir())
+            qt = result.get('color_qt')
+            if qt:
+                consent = request_pid(handle)
+                qt['consent'][consent] = upstream_qt_mappings(consent, Path(qt['consent_lib']))
             desktop.send('key', 'Tab', 'space')
             picker = wait(lambda: active('Pick a Color'), 'actual snapshot picker after consent')
+            if qt:
+                pid = request_pid(handle, consent)
+                qt['picker'][pid] = upstream_qt_mappings(pid, Path(qt['picker_lib']))
             areas = [item['work_area'] for item in desktop.state()['outputs']]
             assert any(area['x'] <= picker['x'] and picker['x']+picker['width'] <= area['x']+area['width']
                        and area['y'] <= picker['y'] and picker['y']+picker['height'] <= area['y']+area['height']
@@ -453,9 +473,7 @@ async def exercise_pick_color(desktop, directory, commands, result, record):
             return handle, picker
 
         def inspect_picker(handle):
-            pid = wait(lambda: next((r['pid'] for r in requests() if r['handle'] == handle and r['pid']), None),
-                       'picker process belongs to the active portal request')
-            a11y.request('retarget', pid=pid)
+            a11y.request('retarget', pid=request_pid(handle))
 
         def local_box(rect, bounds):
             return dict(x=rect[0]-bounds[0], y=rect[1]-bounds[1], width=rect[2], height=rect[3])
@@ -828,7 +846,7 @@ async def exercise_region(desktop, directory, commands, result, record):
         await bus.wait_for_disconnect()
 
 
-async def run(args, base, result, record):
+async def run(args, base, result, record, launch, product):
     binary, protocol = LOCK['build_fixture'](base)
     result['lock_fixture_sha256'] = sha(binary)
     result['lock_protocol_sha256'] = sha(protocol)
@@ -839,7 +857,9 @@ async def run(args, base, result, record):
     wrapper.chmod(0o700)
     home, directory = base/'home', base/'live'
     home.mkdir(mode=0o700)
-    extra = ['--profile', args.profile, '--with-portal', '--session-locker', str(wrapper)]
+    extra = ['--with-portal', '--session-locker', str(wrapper)]
+    if not args.installed_bundle:
+        extra += ['--profile', args.profile]
     if args.upstream_portal_version:
         extra += ['--upstream-portal-version', args.upstream_portal_version]
     if args.dual_output:
@@ -847,8 +867,12 @@ async def run(args, base, result, record):
     region_mode = args.region or args.compact_region
     color_mode = args.pick_color or args.compact_color
     env = {'QT_LINUX_ACCESSIBILITY_ALWAYS_ON': '1'} if color_mode or region_mode or args.compact_consent else None
-    with HELPERS['launch'](directory, home, None, remote=args.remote_input, extra_args=extra, extra_env=env) as (_, session):
-        if args.upstream_portal_version:
+    with launch(directory, home, None, remote=args.remote_input, extra_args=extra, extra_env=env) as (_, session):
+        if args.installed_bundle:
+            proof = runpy.run_path(str(ROOT/'scripts/verify-release-bundle.py'))
+            proof['verify_compositor'](session, product, result['installed_bundle'])
+            result['frontend_sha256'] = proof['verify_portal_frontend'](session, product)
+        elif args.upstream_portal_version:
             from portal_upstream_runtime import verify as verify_upstream
 
             frontend = Path('/proc', str(session['portal_frontend_pid']), 'exe').resolve(strict=True)
@@ -872,7 +896,11 @@ async def run(args, base, result, record):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
-    parser.add_argument('--upstream-portal-version', choices=('1.22.1',))
+    runtime = parser.add_mutually_exclusive_group()
+    runtime.add_argument('--upstream-portal-version', choices=('1.22.1',))
+    runtime.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
+    parser.add_argument('--picker-qt', choices=('luma', 'upstream'),
+                        help='check the consent process uses Luma Qt and the color picker uses the selected runtime')
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--dual-output', action='store_true')
     mode = parser.add_mutually_exclusive_group()
@@ -884,10 +912,18 @@ def main():
     args = parser.parse_args()
     if (args.compact_region or args.compact_color or args.compact_consent) and args.dual_output:
         parser.error('compact tests use a single output')
-    base = Path(tempfile.mkdtemp(prefix='screenshot-portal-', dir=ROOT/'.local/verification'))
+    if args.picker_qt and not (args.pick_color or args.compact_color):
+        parser.error('--picker-qt requires --pick-color or --compact-color')
+    product, launch = ROOT, HELPERS['launch']
+    if args.installed_bundle:
+        store, name = args.installed_bundle
+        product, bundle, launch = HELPERS['installed_launch'](store, name)
+        args.profile = bundle['profile']
+    base = Path(tempfile.mkdtemp(prefix='screenshot-portal-', dir=verification_root(ROOT)))
     print(base, flush=True)
     inputs = [Path(__file__), LOCK['CLIENT'], *[ROOT/name for name in (
-        'scripts/run-session.py', 'scripts/portal_backend.py', 'scripts/portal_screenshot.py',
+        'scripts/run-session.py', 'scripts/portal_backend.py', 'scripts/portal_screenshot.py', 'scripts/validation.py',
+        'scripts/validation_dock.py', 'shell/WallpaperWindow.qml',
         'scripts/portal_screenshot_ui.py', 'scripts/output_observer.py', 'portal/ScreenshotConsent.qml', 'portal/luma.portal',
         'portal/ConsentButton.qml', 'portal/PickColor.qml', 'portal/SelectRegion.qml', 'scripts/verify-shell-accessibility.py',
         'tests/clients/atspi_probe.py', 'scripts/wallpaper.py',
@@ -903,8 +939,22 @@ def main():
     result = dict(passed=False, checks=[], remote_input=args.remote_input, dual_output=args.dual_output,
                   pick_color=args.pick_color or args.compact_color, region_mode=args.region or args.compact_region,
                   compact_region=args.compact_region, compact_color=args.compact_color, compact_consent=args.compact_consent,
-                  profile=args.profile, compositor_sha256=sha(ROOT/'target'/args.profile/'luma-compositor'),
+                  profile=args.profile, compositor_sha256=sha(product/'target'/args.profile/'luma-compositor'),
                   source_sha256={str(path.resolve().relative_to(ROOT)): sha(path) for path in inputs})
+    if args.installed_bundle:
+        result['installed_bundle'] = bundle
+        result['product_source_sha256'] = {key: sha(product/key) for key in (
+            'scripts/portal_backend.py', 'scripts/portal_screenshot_ui.py', 'scripts/portal_screenshot.py',
+            'portal/ScreenshotConsent.qml', 'portal/PickColor.qml', 'portal/ConsentButton.qml')}
+    if (product/'scripts/portal_qt.py').is_file():
+        result['portal_qt_sha256'] = sha(product/'scripts/portal_qt.py')
+    if args.picker_qt:
+        from qt_runtime import PREFIX, PREFIX_ENV
+
+        prefix = product/'.local/qt-wayland' if args.installed_bundle else Path(os.environ.get(PREFIX_ENV) or PREFIX)
+        libraries, = product.glob('.local/venv/lib/python*/site-packages/PySide6/Qt/lib')
+        result['color_qt'] = dict(consent_lib=str(prefix/'lib'), consent={}, picker={},
+                                  picker_lib=str(libraries if args.picker_qt == 'upstream' else prefix/'lib'))
     reference = [Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock')]
     before = [path_identity(path) for path in reference]
 
@@ -913,12 +963,18 @@ def main():
         result['checks'].append(check)
 
     try:
-        asyncio.run(run(args, base, result, record))
+        asyncio.run(run(args, base, result, record, launch, product))
+        if args.picker_qt:
+            assert result['color_qt']['consent'] and result['color_qt']['picker'], 'missing color dialog Qt evidence'
         assert before == [path_identity(path) for path in reference]
         record('the reference display paths retain their identities')
         result['passed'] = True
     finally:
+        if args.installed_bundle:
+            record_bundle_seal(result, store, name, product, bundle)
         (base/'result.json').write_text(json.dumps(result, indent=2)+'\n')
+    if not result['passed']:
+        raise SystemExit('Screenshot acceptance failed. See result.json.')
 
 
 if __name__ == '__main__':
