@@ -66,7 +66,10 @@ def gateway_interval(streams, start, end):
                 gateway_thread_cpu_ms=(writes[-1].cpu_us - reads[0].cpu_us)/1000)
 
 
-def stages(run):
+PULL_REASONS = {1: 'connected', 2: 'pipelined', 3: 'copy_drained', 4: 'viewer_pull'}
+
+
+def stages(run, *, requests=None):
     """Never use proximity alone to choose between two candidate captures."""
     exports, captures = defaultdict(list), defaultdict(list)
     encodes = []
@@ -83,6 +86,14 @@ def stages(run):
                     captures[inode].append(fields)
                 elif kind == 'delivery_encode':
                     encodes.append((inode, *fields))
+                elif kind == 'delivery_request' and requests is not None:
+                    start, sent, seq, reason, pulls = fields
+                    if seq != len(requests)+1 or reason not in PULL_REASONS or sent < start or pulls < 0:
+                        raise ValueError('Inconsistent incremental request trace')
+                    # The inode identifies the preceding frame. It cannot
+                    # identify a future reply or prove that one was produced.
+                    requests.append(dict(trigger_inode=inode, start_us=start, sent_us=sent,
+                                         sequence=seq, reason=PULL_REASONS[reason], pull_count=pulls))
     return exports, captures, encodes
 
 
@@ -94,7 +105,8 @@ def scroll_delivery(bursts, run):
     """
     trace = json.loads((run/'remote-delivery.json').read_text())
     blocks = streams(trace)
-    exports, captures, encodes = stages(run)
+    requests = []
+    exports, captures, encodes = stages(run, requests=requests)
     previous_end = 0
     for burst in bursts:
         if burst['trace_overflow']:
@@ -116,14 +128,17 @@ def scroll_delivery(bursts, run):
 
         burst['server'] = dict(
             seat=[dict(start_us=a, response_us=b, events=n) for a, b, n in trace['seat'] if during(a)],
-            exports=sorted((dict(start_us=a, sent_us=b, copy_us=c, readback_us=d, pixels=n)
-                            for rows in exports.values() for a, b, c, d, n in rows if during(a)),
+            exports=sorted((dict(inode=i, start_us=a, sent_us=b, copy_us=c, readback_us=d, pixels=n)
+                            for i, rows in exports.items() for a, b, c, d, n in rows if during(a)),
                            key=lambda row: row['start_us']),
-            captures=sorted((dict(received_us=a, refresh_us=b, ready_us=c, size=n, pending=p)
-                             for rows in captures.values() for a, b, c, n, p in rows if during(a)),
+            captures=sorted((dict(inode=i, received_us=a, refresh_us=b, ready_us=c, size=n, pending=p)
+                             for i, rows in captures.items() for a, b, c, n, p in rows if during(a)),
                             key=lambda row: row['received_us']),
-            encodes=[dict(start_us=a, end_us=b, frames=n, success=ok, rectangle_bytes=size)
-                     for _, a, b, n, ok, size in encodes if during(a)])
+            encodes=[dict(inode=i, start_us=a, end_us=b, frames=n, success=ok, rectangle_bytes=size)
+                     for i, a, b, n, ok, size in encodes if during(a)],
+            # Old bundles do not report requests. Distinguish that from
+            # an instrumented session with no requests in this interval.
+            requests=[r for r in requests if during(r['start_us'])] if requests else None)
 
 
 def capture_interval(logs, gateway, marks):

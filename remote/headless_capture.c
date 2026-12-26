@@ -1903,6 +1903,23 @@ static int receive_fd(int channel, void *header, size_t length) {
     return fd;
 }
 
+enum request_reason { AFTER_CONNECT = 1, PIPELINED, COPY_DRAINED, VIEWER_PULL };
+
+static int request_next(int channel, rfbClientPtr client, unsigned long long trigger,
+                        enum request_reason reason) {
+    static unsigned long long sequence;
+    int64_t start = trace_segments ? monotonic_us() : 0;
+    if (send(channel, "N", 1, MSG_NOSIGNAL) != 1) return -1;
+    if (trace_segments) {
+        int64_t sent = monotonic_us();
+        int pulls = client ? rfbStatGetMessageCountRcvd(client, rfbFramebufferUpdateRequest) : 0;
+        // trigger is the frame that prompted this pull, not its future reply.
+        fprintf(stderr, "delivery_request %llu %lld %lld %llu %d %d\n",
+                trigger, (long long)start, (long long)sent, ++sequence, reason, pulls);
+    }
+    return 0;
+}
+
 static int frame(int channel, rfbScreenInfoPtr screen, int *waiting) {
     unsigned char header[9];
     if (recv(channel, header, 1, MSG_PEEK) == 1 && header[0] == 'C') {
@@ -1980,7 +1997,8 @@ static int frame(int channel, rfbScreenInfoPtr screen, int *waiting) {
     int defer = *waiting < 0 && !awaiting_pull &&
         (paced_area || compact_pane || (partial && oversized_scroll(screen->clientHead, width * height))) &&
         screen->clientHead && region_pixels(screen->clientHead->requestedRegion) <= 1;
-    if (*waiting < 0 && !awaiting_pull && !defer && send(channel, "N", 1, MSG_NOSIGNAL) != 1) {
+    if (*waiting < 0 && !awaiting_pull && !defer &&
+        request_next(channel, screen->clientHead, st.st_ino, PIPELINED)) {
         munmap(pixels, bytes);
         return -1;
     }
@@ -2060,7 +2078,7 @@ static int frame(int channel, rfbScreenInfoPtr screen, int *waiting) {
         client->clientGoneHook = disconnected;
         if (trace_enabled) client->clientFramebufferUpdateRequestHook = trace_pull;
         viewer = peer;
-        return send(channel, "N", 1, MSG_NOSIGNAL) == 1 ? 0 : -1;
+        return request_next(channel, client, latest_export, AFTER_CONNECT);
     }
     return 0;
 }
@@ -2084,14 +2102,14 @@ static int resume_capture(int channel, rfbClientPtr client) {
     if (awaiting_copy && client) {
         if (!sraRgnEmpty(client->copyRegion)) return 0;
         awaiting_copy = 0;
-        return send(channel, "N", 1, MSG_NOSIGNAL) == 1 ? 0 : -1;
+        return request_next(channel, client, latest_export, COPY_DRAINED);
     }
     // Process the current update first. An unchanged frame leaves the
     // request outstanding, so keep sampling even without new socket data.
     if (!awaiting_pull || !client || sraRgnEmpty(client->requestedRegion)) return 0;
     if (!sraRgnEmpty(client->copyRegion) && region_pixels(client->requestedRegion) == 1) return 0;
     awaiting_pull = 0;
-    return send(channel, "N", 1, MSG_NOSIGNAL) == 1 ? 0 : -1;
+    return request_next(channel, client, latest_export, VIEWER_PULL);
 }
 
 int main(int argc, char **argv) {

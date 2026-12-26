@@ -39,7 +39,23 @@ class ScrollDeliveryTests(unittest.TestCase):
         self.assertEqual([row['pixels'] for row in server['exports']], [50])
         self.assertEqual([row['size'] for row in server['captures']], [200])
         self.assertEqual([row['start_us'] for row in server['encodes']], [2000])
+        self.assertIsNone(server['requests'])
         self.assertNotIn('capture', first)
+
+    def test_pull_sequence_references_the_trigger_and_is_not_a_frame_join(self):
+        with (self.run/'remote-exporter-1.log').open('a') as output:
+            output.write('delivery_request 17 500 510 1 1 0\n'
+                         'delivery_request 19 1550 1560 2 4 7\n')
+        scroll_delivery([self.burst], self.run)
+        server = self.burst['server']
+        self.assertEqual(server['requests'], [dict(trigger_inode=19, start_us=1550, sent_us=1560,
+                                                   sequence=2, reason='viewer_pull', pull_count=7)])
+        for key in ('exports', 'captures', 'encodes'):
+            self.assertEqual(server[key][0]['inode'], 19)
+        with (self.run/'remote-exporter-1.log').open('a') as output:
+            output.write('delivery_request 26 2400 2500 4 2 8\n')
+        with self.assertRaisesRegex(ValueError, 'Inconsistent incremental request'):
+            scroll_delivery([self.burst], self.run)
 
     def test_overflow_missing_frames_and_duplicate_intervals_are_errors(self):
         for changes in (dict(trace_overflow=True), dict(updates=[])):
