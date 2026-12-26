@@ -12,7 +12,7 @@ from application_content import entry_plan
 from application_model import install_fixture_entry
 from capture import capture
 from desktop_catalog import read_entry
-from validation import wait
+from validation import verification_path, wait
 from validation_remote import _transport
 
 ROOT=Path(__file__).resolve().parents[1]
@@ -48,7 +48,7 @@ def importing(name,*args,**kwargs):
 builtins.__import__=importing
 '''.replace('GATE',repr(str(gate))))
     import hashlib
-    result.setdefault('private_sources',{})[str(module.relative_to(ROOT))]=hashlib.sha256(module.read_bytes()).hexdigest()
+    result.setdefault('private_sources',{})[verification_path(ROOT, module)]=hashlib.sha256(module.read_bytes()).hexdigest()
     alternative=install_fixture_entry(desktop/'data','org.luma.AlternateProbe.desktop','<b>Other Editor</b>',probe_argv,visible=False,app_ids=['org.luma.OpenProbe'])
     alternative.write_text('\n'.join(line+' %F'if line.startswith('Exec=')else line for line in alternative.read_text().splitlines())+'\nMimeType=text/plain;\n')
     target=desktop/'config/mimeapps.list';target.write_bytes(b'# original private preference\r\n[Default Applications]\r\ntext/plain=org.luma.AlternateProbe.desktop;\r\n[Added Associations]\r\ntext/plain=org.luma.AlternateProbe.desktop;org.luma.OpenProbe.desktop;\r\n[User Notes]\r\nvalue=keep me\r\n')
