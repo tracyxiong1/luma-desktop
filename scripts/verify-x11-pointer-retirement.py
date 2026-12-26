@@ -245,10 +245,11 @@ def exercise_drain(desk, observer, source, check, args):
         # This down belongs to the cancelled sequence. No client received it.
         desk.send('mousedown', lost)
         added = sample('added', 2)
-        assert not added['pointer']['mask'] & (1 << (lost + 7)), added
+        assert added['pointer']['mask'] & 0x1f00 == mask << 8, added
         assert not any(e[0] == 4 for e in added['source_edges']), added
         desk.send('mouseup', kept)
-        sample('old_released', 1)
+        old_released = sample('old_released', 1)
+        assert not old_released['pointer']['mask'] & 0x1f00, old_released
         final = lost
     if args.mode == 'release':
         desk.send('mouseup', final)
@@ -261,7 +262,8 @@ def exercise_drain(desk, observer, source, check, args):
         assert check['generation'][1] > check['generation'][0]
         assert desk.remote.active['terminal_count'] == retired['terminal_count'] == old.active['expected_terminal']
         sample('resumed', 0)
-    assert not any(e['kind'] in ('enter', 'motion') for e in peer.events['idle']), peer.events
+    assert not any(e['kind'] in ('enter', 'motion') for phase, events in peer.events.items()
+                   if phase != 'setup' for e in events), peer.events
     tail = [event for phase in ('destroyed', 'moved', 'added', 'old_released', 'idle', 'resumed')
             if phase in check for event in check[phase]['source_edges']]
     assert tail == ([] if check['destroy'] else [[5, kept]]), tail
