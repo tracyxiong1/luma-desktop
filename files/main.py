@@ -149,7 +149,8 @@ class Tab:
     def row_position(self, name, default=None):
         if self.row_positions is not None:
             return self.row_positions.get(name, default)
-        # Synchronous model observers can see intermediate orders during row moves.
+        # A tab awaiting its reader and synchronous observers of row moves
+        # can both see rows without an index.
         return next((i for i, row in enumerate(self.rows) if row['_name'] == name), default)
 
     def row_named(self, name):
@@ -157,6 +158,8 @@ class Tab:
         return self.rows[position] if position is not None else None
 
     def matching_positions(self, names):
+        if not names:
+            return
         # A few changed rows must be reported in visual order. For large
         # selections a single linear pass avoids sorting the entire directory.
         if self.row_positions is not None and len(names) * len(names).bit_length() < len(self.rows):
@@ -879,13 +882,21 @@ class Browser(QAbstractListModel):
         if not force and not tab.selection_dirty:
             return
         tab.selection_dirty = False
+        lookup = tab.row_named
+        if tab.row_positions is None:
+            # Copying or closing a background tab may need many saved items.
+            # Collect their original identities in one pass without retaining an index.
+            wanted = {tab.selected, tab.anchor}
+            if len(tab.selection) <= MAX_SELECTION_ITEMS:
+                wanted.update(tab.selection)
+            lookup = {row['_name']: row for row in tab.rows if row['_name'] in wanted}.get
         items = ()
         if len(tab.selection) <= MAX_SELECTION_ITEMS:
-            entries = tuple(self.selection_entry(tab.row_named(name)) for name in sorted(tab.selection))
+            entries = tuple(self.selection_entry(lookup(name)) for name in sorted(tab.selection))
             if None not in entries:
                 items = entries
-        tab.saved_selection = SelectionState(items, self.selection_entry(tab.row_named(tab.selected)),
-                                             self.selection_entry(tab.row_named(tab.anchor))).bounded()
+        tab.saved_selection = SelectionState(items, self.selection_entry(lookup(tab.selected)),
+                                             self.selection_entry(lookup(tab.anchor))).bounded()
 
     def restore_selection(self, tab, by_name):
         def matches(entry):
@@ -2019,9 +2030,16 @@ class Browser(QAbstractListModel):
     def insert_tab(self, index, tab):
         self.insert_tabs(index, [tab])
 
-    def insert_tabs(self, index, tabs):
+    def begin_tab_change(self):
         self.cancel()
+        # Save pending changes with the live index. The incoming tab's normal
+        # scan will populate its own index without a synchronous rebuild.
+        self.capture_selection(self.current)
         self.beginResetModel()
+        self.current.row_positions = None
+
+    def insert_tabs(self, index, tabs):
+        self.begin_tab_change()
         tabs[-1].loading = True
         self._tabs[index:index] = tabs
         self._next_id += len(tabs)
@@ -2048,8 +2066,7 @@ class Browser(QAbstractListModel):
     @Slot(int)
     def switchTab(self, index):
         if 0 <= index < len(self._tabs) and index != self._active:
-            self.cancel()
-            self.beginResetModel()
+            self.begin_tab_change()
             self._active = index
             self.current.loading = True
             self.endResetModel()
@@ -2135,8 +2152,7 @@ class Browser(QAbstractListModel):
         remaining = [tab for index, tab in enumerate(self._tabs) if index not in positions]
         switching = remaining[active] is not self.current
         if switching:
-            self.cancel()
-            self.beginResetModel()
+            self.begin_tab_change()
             remaining[active].loading = True
         self._tabs = remaining
         self._active = active

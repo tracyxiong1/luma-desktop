@@ -20,6 +20,14 @@ def entry(name, **options):
                 read_only=False, link=False, _identity=dict.fromkeys(files.FIELDS, 1)) | options
 
 
+class Rows(list):
+    walks = 0
+
+    def __iter__(self):
+        self.walks += 1
+        return super().__iter__()
+
+
 class SelectionTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -71,13 +79,6 @@ class SelectionTests(unittest.TestCase):
         self.assertEqual(browser.selectedRows, [0])
 
     def test_sparse_navigation_and_checkpoint_do_not_walk_the_directory(self):
-        class Rows(list):
-            walks = 0
-
-            def __iter__(self):
-                self.walks += 1
-                return super().__iter__()
-
         browser = self.browser
         rows = Rows(entry(str(i)) for i in range(2500))
         browser.apply_scan_rows(self.tab, rows, set(), False)
@@ -99,6 +100,49 @@ class SelectionTests(unittest.TestCase):
         self.assertEqual(browser.selectedRows, list(range(len(rows))))
         browser.clearSelection()
         self.assertEqual(changes[-1], (0, 2499))
+
+    def test_switch_drops_index_and_copy_captures_many_entries_in_one_pass(self):
+        browser, tab = self.browser, self.tab
+        stop = 2000 + files.MAX_SELECTION_ITEMS
+        focus = stop + 9
+        rows = Rows(entry(str(i)) for i in range(focus + 1))
+        browser.apply_scan_rows(tab, rows, set(), False)
+        browser.select(2000)
+        browser.stepModified(files.MAX_SELECTION_ITEMS - 1, SHIFT)
+        browser.stepModified(10, CTRL)
+        tab.selection_dirty = True
+        rows.walks = 0
+        browser.newTab()
+        self.assertIsNone(tab.row_positions)
+        self.assertEqual(rows.walks, 0)
+        expected = tab.saved_selection
+        self.assertEqual(len(expected.items), files.MAX_SELECTION_ITEMS)
+        self.assertEqual((expected.anchor[0], expected.focus[0]), ('2000', str(focus)))
+        copy = browser.copy_tab_view(tab, 3)
+        self.assertEqual(copy.saved_selection, expected)
+        self.assertLessEqual(rows.walks, 1)
+        self.assertIsNone(tab.row_positions)
+
+        rows.walks = 0
+        browser.switchTab(0)
+        self.assertEqual(rows.walks, 0)
+        self.assertIsNone(tab.row_positions)
+        self.assertEqual(browser.selectedRows, list(range(2000, stop)))
+        browser.apply_scan_rows(tab, list(rows), tab.selection, True)
+        self.assertEqual(tab.row_positions[str(focus)], focus)
+
+    def test_closing_tabs_to_the_right_can_keep_the_outgoing_tab_alive(self):
+        browser, first = self.browser, self.tab
+        browser.open_tabs(['/Documents/second', '/Documents/third'])
+        browser.switchTab(0)
+        browser.apply_scan_rows(first, [entry('a'), entry('b')], set(), False)
+        browser.select(1)
+        self.assertTrue(browser.closeOtherTabs(2, True))
+        self.assertEqual(browser.activeTabId, 2)
+        self.assertIsNone(first.row_positions)
+        self.assertTrue(browser.closeTabById(first.identity))
+        self.assertTrue(browser.reopenClosedTab())
+        self.assertEqual(browser.current.saved_selection.items[0][0], 'b')
 
     def test_reorder_filter_and_incremental_rescan_preserve_selection_order(self):
         browser = self.browser
