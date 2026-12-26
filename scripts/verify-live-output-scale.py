@@ -171,13 +171,19 @@ def main():
                 choose(desk, 1.5)
                 _, right = apply(desk, 1.5)
                 settled(desk, 1.5)
-                wait(lambda: helpers.read(report).get('dpr') == 1.5, 'real Qt receives the new preferred density')
+                before = wait(lambda: sample if (sample := helpers.read(report)).get('dpr') == 1.5
+                              and not sample['fullscreen'] else None, 'real Qt receives the new preferred density')
                 window = desk.window(dual.APP)
-                desk.send('mousemove', *mixed.physical(right, 95, 115, window), 'click', 1)
-                position = wait(lambda: pos if (pos := helpers.read(report).get('click'))
+                # The compositor reports the outer rectangle. The Qt mouse
+                # event is relative to the content inside the restored frame.
+                left, top = before['content_origin']
+                desk.send('mousemove', *mixed.physical(right, left + 95, top + 115, window), 'click', 1)
+                position = wait(lambda: pos if (sample := helpers.read(report))['click_count'] > before['click_count']
+                                and (pos := sample.get('click'))
                                 and abs(pos[0] - 95) <= 1 and abs(pos[1] - 115) <= 1 else None,
                                 'real pointer maps through the new live scale')
-                record('150 percent updates the same client DPR and actual click coordinates', click=position)
+                record('150 percent updates the same client DPR and actual click coordinates',
+                       click=position, content_origin=[left, top])
 
                 activate_window_menu(control, run, identifier, desk.send)
                 choose(desk, 1.0)
