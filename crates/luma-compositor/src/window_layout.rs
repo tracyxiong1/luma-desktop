@@ -422,8 +422,8 @@ impl Luma {
             .and_then(|layout| layout.output.as_ref())
             .filter(|output| self.space.output_geometry(output).is_some())
             .or_else(|| {
-                self.resize_outputs
-                    .get(window)
+                self.window_store
+                    .resize_output(window)
                     .filter(|output| self.space.output_geometry(output).is_some())
             })
             .or_else(|| self.initial_window_placement_output(window))
@@ -1008,7 +1008,7 @@ impl Luma {
         let mut layout = previous.cloned().unwrap_or_default();
         layout.floating = Some(new_rect);
         layout.before_output_fit = Some(preferred);
-        if let Some(output) = self.resize_outputs.get(window) {
+        if let Some(output) = self.window_store.resize_output(window) {
             layout.output = Some(output.clone());
         }
         self.window_layouts.insert(window.clone(), layout);

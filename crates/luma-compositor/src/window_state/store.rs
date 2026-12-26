@@ -4,6 +4,7 @@
 use crate::Luma;
 use smithay::{
     desktop::Window,
+    output::Output,
     utils::{Logical, Point},
 };
 use std::{collections::HashMap, hash::Hash};
@@ -27,6 +28,9 @@ struct Record<W> {
     // The requested work-area offset while output geometry clamps the window.
     // It survives minimization but belongs only to the current mapping.
     floating_offset: Option<Origin>,
+    // Anchor for the grab and the final Wayland commit. Space still
+    // decides whether the output is mapped and what geometry it has.
+    resize_output: Option<Output>,
 }
 
 pub(crate) struct WindowStore<W = Window> {
@@ -63,6 +67,7 @@ impl<W: Eq + Hash> WindowStore<W> {
                 parent: None,
                 children: Vec::new(),
                 floating_offset: None,
+                resize_output: None,
                 retained: unmapped.map(|p| (Retained::Unmapped, p)),
             },
         );
@@ -160,6 +165,20 @@ impl<W: Eq + Hash> WindowStore<W> {
         Some(position)
     }
 
+    pub(crate) fn resize_output(&self, window: &W) -> Option<&Output> {
+        self.records.get(window)?.resize_output.as_ref()
+    }
+
+    pub(crate) fn pin_resize_output(&mut self, window: &W, output: Output) {
+        if let Some(record) = self.records.get_mut(window) {
+            record.resize_output = Some(output);
+        }
+    }
+
+    pub(crate) fn take_resize_output(&mut self, window: &W) -> Option<Output> {
+        self.records.get_mut(window)?.resize_output.take()
+    }
+
     pub(crate) fn floating_offset(&self, window: &W) -> Option<Origin> {
         self.records.get(window)?.floating_offset
     }
@@ -241,6 +260,47 @@ impl<W: Eq + Hash> WindowStore<W> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn output(name: &str) -> Output {
+        use smithay::output::{PhysicalProperties, Subpixel};
+        Output::new(
+            name.into(),
+            PhysicalProperties {
+                size: (0, 0).into(),
+                subpixel: Subpixel::Unknown,
+                make: "Test".into(),
+                model: name.into(),
+            },
+        )
+    }
+
+    #[test]
+    fn a_pending_resize_can_move_to_the_surviving_output_until_the_final_commit() {
+        let mut store = WindowStore::default();
+        store.register(1, None);
+        let primary = output("primary");
+        let secondary = output("secondary");
+        let unplugged = secondary.downgrade();
+        store.pin_resize_output(&1, secondary);
+        assert_eq!(store.resize_output(&1).unwrap().name(), "secondary");
+        store.pin_resize_output(&1, primary.clone());
+        assert!(unplugged.upgrade().is_none());
+        assert_eq!(store.take_resize_output(&1), Some(primary));
+        assert!(store.take_resize_output(&1).is_none());
+    }
+
+    #[test]
+    fn removing_a_role_releases_its_resize_anchor_even_without_a_grab_callback() {
+        let mut store = WindowStore::default();
+        store.register(1, None);
+        let anchor = output("primary");
+        let released = anchor.downgrade();
+        store.pin_resize_output(&1, anchor);
+        store.remove(&1);
+        assert!(released.upgrade().is_none());
+        store.pin_resize_output(&1, output("late"));
+        assert!(store.resize_output(&1).is_none());
+    }
 
     #[test]
     fn native_unmap_survives_restore_cancellation_until_the_next_buffer() {

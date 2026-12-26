@@ -187,7 +187,7 @@ impl XdgShellHandler for Luma {
 
             // A late commit from the previous resize must not undo this move.
             resize_grab::cancel(wl_surface);
-            self.resize_outputs.remove(&window);
+            self.window_store.take_resize_output(&window);
             self.window_placements.cancel_secondary_restore(&window);
 
             let presentation_anchor = self

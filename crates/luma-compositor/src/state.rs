@@ -10,7 +10,6 @@ use indexmap::IndexMap;
 use smithay::{
     desktop::{PopupManager, Space, Window, WindowSurfaceType},
     input::{Seat, SeatState},
-    output::Output,
     reexports::{
         calloop::{generic::Generic, EventLoop, Interest, LoopSignal, Mode, PostAction},
         wayland_server::{
@@ -115,7 +114,6 @@ pub struct Luma {
     pub(crate) window_store: crate::window_state::WindowStore,
     pub(crate) startup_fits: HashMap<Window, crate::startup_fit::StartupFit>,
     pub window_layouts: HashMap<Window, crate::window_layout::WindowLayout>,
-    pub(crate) resize_outputs: HashMap<Window, Output>,
     pub tile_preview: Option<crate::tiling::TilePreview>,
     pub(crate) tile_margins: bool,
     pub(crate) tile_by_dragging: bool,
@@ -326,7 +324,6 @@ impl Luma {
             startup_fits: HashMap::new(),
             minimized_windows: IndexMap::new(),
             window_layouts: HashMap::new(),
-            resize_outputs: HashMap::new(),
             tile_preview: None,
             tile_margins: false,
             tile_by_dragging: true,

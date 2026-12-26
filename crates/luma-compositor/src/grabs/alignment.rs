@@ -73,7 +73,7 @@ impl WindowAlignment {
         moving_edges: ResizeEdge,
         acquire: bool,
     ) -> Point<i32, Logical> {
-        let Some(output) = state.resize_outputs.get(moving) else {
+        let Some(output) = state.window_store.resize_output(moving) else {
             self.clear();
             return Point::default();
         };

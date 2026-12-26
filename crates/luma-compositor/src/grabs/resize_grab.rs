@@ -182,7 +182,7 @@ impl Luma {
                 ResizeSurfaceState::active_frame(top.wl_surface(), initial_rect.size),
             )
         });
-        let output = self.resize_outputs.get(&window).cloned();
+        let output = self.window_store.resize_output(&window).cloned();
         let refit = self.window_work_area(&window) != initial_x11_work_area;
         // The cancelled grab drains the old press with no client focus.
         self.cancel_window_interactions(&window);
@@ -212,7 +212,7 @@ impl Luma {
                     };
                 });
                 if let Some(output) = output {
-                    self.resize_outputs.insert(window, output);
+                    self.window_store.pin_resize_output(&window, output);
                 }
                 self.needs_redraw = true;
             }
@@ -333,7 +333,7 @@ impl ResizeSurfaceGrab {
         }
 
         if let Some(output) = output {
-            data.resize_outputs.insert(window, output);
+            data.window_store.pin_resize_output(&window, output);
         }
         data.set_operation_cursor(Some(edges.cursor()));
     }
@@ -509,7 +509,7 @@ impl PointerGrab<Luma> for ResizeSurfaceGrab {
             if self.alignment.active() {
                 self.resize_to_pointer(data, handle.current_location(), false);
             }
-            let output = data.resize_outputs.get(&self.window).cloned();
+            let output = data.window_store.resize_output(&self.window).cloned();
             let refit = data.window_work_area(&self.window) != self.initial_x11_work_area;
             let frame = self.window.toplevel().map_or_else(
                 || ResizeFrame::new(PaintedSize::initial(self.initial_rect.size)),
@@ -558,7 +558,7 @@ impl PointerGrab<Luma> for ResizeSurfaceGrab {
                 };
             });
             if let Some(output) = output {
-                data.resize_outputs.insert(self.window.clone(), output);
+                data.window_store.pin_resize_output(&self.window, output);
             }
         }
     }
@@ -653,7 +653,7 @@ impl PointerGrab<Luma> for ResizeSurfaceGrab {
     }
 
     fn unset(&mut self, data: &mut Luma) {
-        data.resize_outputs.remove(&self.window);
+        data.window_store.take_resize_output(&self.window);
         data.set_operation_cursor(None);
         if let Some(top) = self.window.toplevel() {
             cancel(top.wl_surface());
@@ -948,7 +948,7 @@ pub fn handle_commit(data: &mut Luma, surface: &WlSurface, painted: bool) -> Opt
         data.refresh_modal_pointer();
         data.needs_redraw = true;
     }
-    if finished && data.resize_outputs.remove(&window).is_some() {
+    if finished && data.window_store.take_resize_output(&window).is_some() {
         data.update_window_scale(&window);
     }
 

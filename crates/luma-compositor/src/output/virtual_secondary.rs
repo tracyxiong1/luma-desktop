@@ -219,7 +219,9 @@ impl Luma {
             if window.toplevel().is_some_and(|top| {
                 resize_grab::defer_released_resize_reflow(top.wl_surface(), displacement)
             }) {
-                state.resize_outputs.insert(window.clone(), primary.clone());
+                state
+                    .window_store
+                    .pin_resize_output(window, primary.clone());
                 rect.loc
             } else if floating {
                 state.restore_floating_position(window, rect, work_area)
