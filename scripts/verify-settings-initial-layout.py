@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Exercise Settings startup with and without a work-area snapshot."""
 import argparse
-import hashlib
 import json
 from pathlib import Path
 import runpy
@@ -13,7 +12,7 @@ from application_model import install_fixture_entry
 from capture import capture
 from control_client import ControlClient
 from desktop_catalog import read_entry
-from validation import wait
+from validation import DesktopTarget, record_bundle_seal, source_digests, wait
 from validation_remote import RemoteInput
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -458,6 +457,8 @@ def main():
     parser.add_argument('--arrangement-atspi', action='store_true')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
+    if not __debug__:
+        parser.error('Assertions required')
     if args.arrangement_atspi and not args.compact_primary:
         parser.error('--arrangement-atspi requires --compact-primary')
     report = Path(tempfile.mkdtemp(prefix='settings-initial-layout-', dir=ROOT/'.local/verification'))
@@ -466,14 +467,14 @@ def main():
     home = report/'home'
     home.mkdir()
     product_paths = ('settings/main.py', 'settings/Displays.qml', 'settings/DisplayArrangement.qml',
-                     'settings/SettingsFinder.qml', 'scripts/output_observer.py')
+                     'settings/SettingsFinder.qml', 'scripts/output_observer.py', 'scripts/appearance.py',
+                     'ui/tokens.json')
     harness_paths = ('scripts/capture.py', 'scripts/verify-settings-initial-layout.py',
+                     'scripts/validation.py', 'scripts/validation_remote.py', 'scripts/verify-session-profile.py',
                      'scripts/verify-shell-accessibility.py', 'tests/clients/atspi_probe.py')
-    product, bundle, launch = ROOT, None, SESSION['launch']
-    if args.installed_bundle:
-        product, bundle, launch = SESSION['installed_launch'](*args.installed_bundle)
-    sources = {path: hashlib.sha256((product/path).read_bytes()).hexdigest() for path in product_paths}
-    sources.update({path: hashlib.sha256((ROOT/path).read_bytes()).hexdigest() for path in harness_paths})
+    target = DesktopTarget(SESSION, args.installed_bundle)
+    product, bundle = target.root, target.manifest
+    sources = source_digests(ROOT, product, drivers=harness_paths, runtime=product_paths)
     result = dict(passed=False, remote=args.remote_input, compact_primary=args.compact_primary,
                   atspi=args.arrangement_atspi, checks=[], sources=sources)
     if bundle:
@@ -490,8 +491,8 @@ def main():
         if args.compact_primary:
             flags += ('--with-virtual-dual-output', '--virtual-secondary-scale', '1.25')
         environment = {'QT_LINUX_ACCESSIBILITY_ALWAYS_ON': '1'} if args.arrangement_atspi else None
-        with launch(run, home, None, remote=args.remote_input, demo=False,
-                    extra_args=flags, extra_env=environment) as (process, session):
+        with target.launch(run, home, None, remote=args.remote_input, demo=False,
+                           extra_args=flags, extra_env=environment) as (process, session):
             result['core'] = session['compositor_build']
             with ControlClient(session['runtime']) as control:
                 remote = RemoteInput(session, run, control) if args.remote_input else None
@@ -534,11 +535,16 @@ def main():
                                      and 'Displays.qml:' in line]
             assert not confirmation_warnings, confirmation_warnings
             record('the display confirmation dialog measures its height without a binding loop')
+        result['sources_unchanged'] = sources == source_digests(
+            ROOT, product, drivers=harness_paths, runtime=product_paths)
+        assert result['sources_unchanged']
         result['passed'] = True
     except Exception:
         result['error'] = traceback.format_exc()
         print(result['error'], flush=True)
     finally:
+        if bundle:
+            record_bundle_seal(result, *args.installed_bundle, product, bundle)
         (report/'result.json').write_text(json.dumps(result, indent=2)+'\n')
     return 0 if result['passed'] else 1
 
