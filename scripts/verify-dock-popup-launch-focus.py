@@ -13,7 +13,7 @@ import tempfile
 from application_model import install_fixture_entry
 from control_client import ControlClient
 from session_profile import SessionProfile
-from validation import path_identity, wait
+from validation import path_identity, record_bundle_seal, upstream_qt_mappings, verification_root, wait
 from validation_dock import activate_window_menu, open_window_menu
 from validation_launch import build_fixture
 from validation_remote import RemoteInput
@@ -23,6 +23,89 @@ SESSION = runpy.run_path(str(ROOT/'scripts/verify-session-profile.py'))
 ENTRY = 'org.luma.LauncherProbe.desktop'
 PROBE = 'org.luma.LauncherProbe'
 NOTES = 'org.luma.Probe'
+
+
+def check_control_release(desk, note, dock, result):
+    """A Dock Ctrl+click requires Control on both edges, unlike desktop selection."""
+    def shell():
+        return SESSION['read'](desk.run/'shell-state.json')
+
+    previous = None
+
+    def over_notes():
+        nonlocal previous
+        state = shell()
+        ui = state['switcher_ui']
+        popup = state['popup_authority']
+        snapshot = desk.state()
+        current = next((w for w in snapshot['windows'] if w['id'] == dock['id']
+                        and w['pid'] == dock['pid'] and w['visible'] and not w['layout_pending']), None)
+        active = next((w for w in snapshot['windows'] if w['id'] == note['id']
+                       and w['pid'] == note['pid'] and w['active']), None)
+        row = next((item for item in ui['dock_buttons'] if active and item['application'] == active['application']
+                    and item['desktop_id'] == 'org.luma.Notes.desktop' and item['window_count'] == 1), None)
+        if (not current or not row or popup['openings'] or popup['captures']
+                or (current['width'], current['height']) != (ui['dock_width'], ui['dock_height'])):
+            previous = None
+            return None
+        # Mapping Notes can recenter the Dock. Track the activation control
+        # until Core geometry and QML hover agree, before starting the gesture.
+        box = next((item['geometry'] for item in ui['dock_controls'] if item['key'] == row['key']),
+                   row['geometry'])
+        point = desk.hit_point(current, box)
+        if point != previous:
+            desk.send('mousemove', *point)
+            previous = point
+        elif row['hovered']:
+            return current, state
+
+    def edge(pressed, ctrl):
+        metrics = desk.control.request('metrics')
+        if (metrics['pointer_window'] == dock['id'] and metrics['keyboard_ctrl'] == ctrl
+                and metrics['pointer_buttons_pressed'] == metrics['pointer_internal_pressed_count'] == int(pressed)):
+            return metrics['shell_input']['last']
+
+    dock, before = wait(over_notes, 'the real Notes button is under the pointer')
+    assert not before['switcher_ui']['launcher_hovered']
+    ctrl_released = False
+    try:
+        desk.send('keydown', 'Control_L', 'mousedown', 1)
+        press = wait(lambda: edge(True, True), 'Dock receives the primary press with Control')
+        desk.send('keyup', 'Control_L')
+        ctrl_released = True
+        wait(lambda: edge(True, False), 'Control is up while the primary button remains held')
+    finally:
+        if not ctrl_released:
+            desk.send('keyup', 'Control_L')
+        desk.send('mouseup', 1)
+    release = wait(lambda: edge(False, False), 'Dock receives the release without Control')
+    assert all(event['kind'] == 'button' and event['code'] == 0x110 and event['state'] == state
+               for event, state in ((press, 1), (release, 0)))
+    assert press['gesture'] and int(press['receipt']) < int(release['receipt'])
+    assert all(press[key] == release[key] for key in ('gesture', 'surface', 'feed', 'shell_generation', 'source'))
+
+    # A new QML hover fences the release. Reading stale state immediately after
+    # the Core event could miss a delayed menu or a plain activation.
+    desk.send('mousemove', *desk.hit_point(dock, before['switcher_ui']['buttons']['launcher']))
+
+    def processed():
+        state = shell()
+        if (state['switcher_ui']['launcher_hovered']
+                or state['popup_authority']['last'] != before['popup_authority']['last']
+                or state['dock_actions']['last'] != before['dock_actions']['last']):
+            return state
+
+    after = wait(processed, 'Shell processes the next hover after the cancelled click')
+    popup, actions = after['popup_authority'], after['dock_actions']
+    result['control_release'] = check = dict(
+        menu_attempt=popup['last'] != before['popup_authority']['last'],
+        menu_visible=any(menu['visible'] for menu in after['switcher_ui']['window_menus']),
+        activation=actions['last'] != before['dock_actions']['last'],
+        pending=actions['pending'] + actions['inflight'] + popup['captures'] + popup['openings'],
+        focus_changed=not any(w['id'] == note['id'] and w['active'] for w in desk.state()['windows']),
+        shell_changed=actions['shell_generation'] != before['dock_actions']['shell_generation'])
+    assert not any(check.values()), check
+    assert actions['shell_generation'] == release['shell_generation']
 
 
 def exercise(desk, result, record):
@@ -61,15 +144,19 @@ def exercise(desk, result, record):
         return next((menu for menu in ui().get('window_menus', []) if menu['visible'] and menu['native_focused']
                      and menu['opening'] and any(item['window'] == str(note['id']) for item in menu['items'])), None)
 
-    def open_pointer_menu(control_click=False):
+    def note_target():
         state = desk.state()
         dock = next(window for window in state['windows'] if window.get('shell_panel') == 'dock')
         original = next(window for window in state['windows'] if window['id'] == note['id'])
-        button = next(item['geometry'] for item in ui()['dock_buttons']
-                      if item['application'] == original['application'])
-        scale, offset = state['outputs'][0]['scale'], dock['geometry_offset']
-        x = round((dock['x']-offset['x']+button['x']+button['width']/2)*scale)
-        y = round((dock['y']-offset['y']+button['y']+button['height']/2)*scale)
+        view = ui()
+        button = next((item['geometry'] for item in view['dock_buttons']
+                       if item['application'] == original['application'] and item['window_count']), None)
+        if (button and not dock['layout_pending']
+                and (dock['width'], dock['height']) == (view['dock_width'], view['dock_height'])):
+            return desk.hit_point(dock, button)
+
+    def open_pointer_menu(control_click=False):
+        x, y = wait(note_target, 'the mapped Notes window and its Dock button agree')
         if control_click:
             desk.send('mousemove', x, y, 'keydown', 'Control_L', 'click', 1, 'keyup', 'Control_L')
         else:
@@ -77,6 +164,16 @@ def exercise(desk, result, record):
 
     note = desk.open_app('Luma Notes', NOTES, desktop_id='org.luma.Notes.desktop')
     wait(lambda: desk.window(NOTES)['active'], 'the original Notes window starts in the foreground')
+    if result['release_control_first']:
+        dock = next(w for w in desk.state()['windows'] if w.get('shell_panel') == 'dock')
+        build = desk.session['shell_qt_build']
+        mapped = upstream_qt_mappings(dock['pid'], Path(build['receipt_library']).parent)
+        result['shell_qt'] = dict(pid=dock['pid'], libraries=sorted(mapped),
+                                  build_manifest_sha256=build['build_manifest_sha256'],
+                                  source_lock_sha256=build['source_lock_sha256'],
+                                  protocol_sha256=build['protocol_sha256'])
+        check_control_release(desk, note, dock, result)
+        record('releasing Control before the Dock button neither opens the menu nor activates the app')
     result['cases'] = cases = {}
     modes = ('undisturbed',) if result['exit_during_press'] else ('control_click', 'undisturbed', 'keyboard', 'pointer')
     for mode in modes:
@@ -266,6 +363,8 @@ def main():
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     parser.add_argument('--cancel-press', action='store_true', help='move off Launcher before releasing')
+    parser.add_argument('--release-control-first', action='store_true',
+                        help='release Control before the Dock button, then exercise normal menu entry')
     parser.add_argument('--exit-during-press', action='store_true', help='exit a running app while Launcher is held')
     parser.add_argument('--withdrawn-focus', action='store_true',
                         help='remap the original return target while the Dock has keyboard focus')
@@ -274,7 +373,9 @@ def main():
         parser.error('--cancel-press requires --exit-during-press')
     if args.withdrawn_focus and args.exit_during_press:
         parser.error('choose one focus scenario')
-    root = Path(tempfile.mkdtemp(prefix='dock-popup-launch-focus-', dir=ROOT/'.local/verification'))
+    if args.release_control_first and (args.exit_during_press or args.withdrawn_focus):
+        parser.error('--release-control-first requires the normal menu scenarios')
+    root = Path(tempfile.mkdtemp(prefix='dock-popup-launch-focus-', dir=verification_root(ROOT)))
     print(root, flush=True)
     home, profile, run = root/'home', root/'profile', root/'session'
     home.mkdir(mode=0o700)
@@ -282,6 +383,7 @@ def main():
     if args.installed_bundle:
         product, bundle, launch = SESSION['installed_launch'](*args.installed_bundle)
     result = dict(passed=False, cancel_press=args.cancel_press, exit_during_press=args.exit_during_press, remote_input=args.remote_input, checks=[], withdrawn_focus=args.withdrawn_focus,
+                  release_control_first=args.release_control_first,
                   verifier_sha256=hashlib.sha256(Path(__file__).read_bytes()).hexdigest())
     if bundle:
         result['bundle'] = {key: bundle[key] for key in ('name', 'commit', 'profile')}
@@ -321,7 +423,11 @@ def main():
         result['error'] = str(error)
         raise
     finally:
+        if args.installed_bundle and args.release_control_first:
+            record_bundle_seal(result, *args.installed_bundle, product, bundle)
         (root/'result.json').write_text(json.dumps(result, indent=2)+'\n')
+    if not result['passed']:
+        raise SystemExit('Dock focus acceptance failed. See result.json.')
 
 
 if __name__ == '__main__':
