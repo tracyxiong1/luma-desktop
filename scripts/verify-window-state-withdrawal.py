@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import runpy
 import signal
 import socket
 import subprocess
@@ -90,7 +91,10 @@ def main():
         if bundle:
             assert image.resolve(strict=True) == product/'target'/bundle['profile']/'luma-compositor'
             environment[PREFIX_ENV] = str(product/'.local/qt-wayland')
-        environment, result['qt_build'] = prepare(environment, 'luma')
+        # The archived verifier knows this release's build inputs and ABI.
+        prepare_qt = runpy.run_path(str(product/'scripts/qt_runtime.py'))['prepare'] if bundle else prepare
+        environment, result['qt_build'] = prepare_qt(environment, 'luma')
+        assert result['qt_build']['build_manifest_sha256'] == session['qt_build']['build_manifest_sha256']
         command_dir=run/'fixture-commands';command_dir.mkdir()
         fixture_id = 'org.luma.ModalProbe.desktop'
         pin_keys=('LD_LIBRARY_PATH','LUMA_QT_GUI_LIBRARY','LUMA_QT_GUI_LIBRARY_SHA256',

@@ -23,7 +23,6 @@ from validation_dock import activate_window_menu
 from validation_remote import RemoteInput,_transport
 from validation_shell_supervision import presented_shell
 from capture import capture
-from qt_runtime import BUILD_INPUTS
 
 ROOT=Path(__file__).resolve().parents[1]
 
@@ -123,7 +122,8 @@ raise SystemExit(app.exec())
         sources.extend(p for p in (product_root/'settings').glob('*') if p.is_file())
         sources.extend(product_root/'scripts'/name for name in (
             'default_applications_model.py', 'default_applications_worker.py'))
-    sources=list(dict.fromkeys([*sources,*(product_root/name for name in BUILD_INPUTS),*sorted((product_root/'crates/luma-compositor/src').rglob('*.rs'))]))
+    qt_inputs = runpy.run_path(str(product_root/'scripts/qt_runtime.py'))['BUILD_INPUTS']
+    sources=list(dict.fromkeys([*sources,*(product_root/name for name in qt_inputs),*sorted((product_root/'crates/luma-compositor/src').rglob('*.rs'))]))
     sha=lambda p:hashlib.sha256(p.read_bytes()).hexdigest();result=dict(remote=args.remote_input,scope='actual Files selection and Shell Open With confirmation through original Core receipts and managed content execution',checks=[],sources={str(p.relative_to(product_root)):sha(p)for p in sources},references=_transport.reference_processes(),gpu_validation=False,default_applications=args.default_applications,direct_default=args.direct_default,double_click_default=args.double_click_default,replay_default=args.replay_default,cancel_prepared_default=args.cancel_prepared_default,settings_defaults=args.settings_defaults,context_default=args.context_default)
     if bundle:
         result['installed_bundle'] = dict(name=version, commit=bundle['commit'], profile=bundle['profile'])

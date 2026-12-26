@@ -120,6 +120,29 @@ def verify_portal_frontend(session, root):
     return actual
 
 
+def verify_gui_notifier(root, command, args, environment, maps):
+    prefix = root/'.local/qt-wayland'
+    seal = json.loads((prefix/'build.json').read_text())
+    selected = set()
+    for line in maps.splitlines():
+        fields = line.split(maxsplit=5)
+        if len(fields) != 6 or not Path(fields[5]).name.startswith('libluma-gui-notify.so'):
+            continue
+        device = tuple(int(part, 16) for part in fields[3].split(':'))
+        selected.add((Path(fields[5]), device, int(fields[4])))
+    receipt_client = command == 'files/main.py' or (command == 'shell/main.py' and b'--demo' not in args)
+    if seal['schema'] != 'luma.qt-wayland-build.v5' or not receipt_client:
+        assert not selected, (command, selected)
+        return
+    library = prefix/'lib/libluma-gui-notify.so.1'
+    assert not library.is_symlink()
+    info = library.stat()
+    assert selected == {(library, (os.major(info.st_dev), os.minor(info.st_dev)), info.st_ino)}
+    expected = seal['libraries']['GuiNotify']['sha256']
+    assert executable_digest(library) == expected
+    assert b'LUMA_GUI_NOTIFY_SHA256=' + expected.encode() in environment
+
+
 def verify_qt(pid, root, command):
     directory = Path('/proc', str(pid))
     args = (directory/'cmdline').read_bytes().split(b'\0')
@@ -127,11 +150,12 @@ def verify_qt(pid, root, command):
     assert (directory/'cwd').resolve() == root or Path(os.fsdecode(args[1])).is_absolute()
     assert (root/Path(os.fsdecode(args[1]))).resolve() == root/command
     environment = (directory/'environ').read_bytes().split(b'\0')
+    maps = (directory/'maps').read_text()
+    verify_gui_notifier(root, command, args, environment, maps)
     if command == 'settings/main.py' and not any(value.startswith(b'LUMA_QT_GUI_LIBRARY=') for value in environment):
         libraries, = root.glob('.local/venv/lib/python*/site-packages/PySide6/Qt/lib')
         upstream_qt_mappings(pid, libraries)
         return
-    maps = (directory/'maps').read_text()
     assert any(str(root/'.local/qt-wayland/lib/libQt6Gui.so') in row for row in maps.splitlines())
     assert any(str(root/'.local/qt-wayland/lib/libQt6WaylandClient.so') in row for row in maps.splitlines())
     assert any(str(root/'.local/qt-wayland/plugins/wayland-shell-integration/libxdg-shell.so') in row
