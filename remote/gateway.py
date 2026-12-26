@@ -21,6 +21,7 @@ import select
 import signal
 import socket
 import sys
+import tempfile
 import threading
 import time
 from urllib.parse import parse_qs, quote, unquote, urlsplit
@@ -47,8 +48,22 @@ FILE_UPLOADS = ('/files/upload', '/files/upload/resume', '/files/upload-director
 FILE_ARCHIVES = ('/files/archive', '/files/archive-directory')
 FILE_ROUTES = (*FILE_UPLOADS, *FILE_ARCHIVES, '/files/upload/progress', '/files/list', '/files/download')
 MICROPHONE_LOCK_CLOSE_GRACE = .35
+MICROPHONE_TRACE_LIMIT = 512
 VIEWER_ASSETS = ('/viewer.js', '/canvas-damage.js', '/connection-health.js', '/wheel-input.js', '/audio.js', '/files.js',
                  '/text-input.js', '/video.js', '/microphone.js', '/microphone-processor.js', '/style.css')
+
+
+def save_microphone_delivery(run, trace):
+    # Publish a complete trace once per recording, after releasing the microphone.
+    try:
+        with tempfile.NamedTemporaryFile(mode='w', dir=run, prefix='remote-microphone-delivery-',
+                                         suffix='.tmp') as stream:
+            json.dump(trace, stream, separators=(',', ':'))
+            stream.write('\n')
+            stream.flush()
+            os.link(stream.name, Path(stream.name).with_suffix('.json'))
+    except (OSError, ValueError, TypeError):
+        pass
 
 
 def text_asset(path):
@@ -974,6 +989,9 @@ class Handler(ProxyRequestHandler):
         ws.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         reason = 'microphone_closed'
         frames = dropped = 0
+        rows = [] if os.getenv('LUMA_TRACE_DELIVERY') == 'segments' else None
+        if rows is not None:
+            started_us = time.monotonic_ns() // 1000
         try:
             generation = owner.transfer_generation(connection.lease, 'audio')
             with self.server.microphone.microphone() as process:
@@ -1008,6 +1026,9 @@ class Handler(ProxyRequestHandler):
                         break
                     if len(frame) != MICROPHONE_FRAME_BYTES or ws.health_replies:
                         raise Expired('microphone_format')
+                    trace_frame = rows is not None and frames < MICROPHONE_TRACE_LIMIT
+                    if trace_frame:
+                        received_us = time.monotonic_ns() // 1000
                     if owner.transfer_generation(connection.lease, 'audio') != generation:
                         raise Expired('microphone_locked')
                     if connection.stop.is_set() or self.server.stopping.is_set():
@@ -1017,13 +1038,22 @@ class Handler(ProxyRequestHandler):
                     if next_frame > last_frame + burst:
                         raise Expired('microphone_rate')
                     frames += 1
+                    if trace_frame:
+                        row = [received_us, int(last_frame * 1_000_000), None, None, None]
+                        rows.append(row)
+                        previous_drops = dropped
                     try:
                         # One 40 ms frame fits atomically. Skip it if PulseAudio
                         # is stalled instead of backlogging older speech.
                         os.write(fd, frame)
                     except BlockingIOError:
                         dropped += 1
+                    if trace_frame:
+                        row[2] = time.monotonic_ns() // 1000
+                        row[3] = dropped != previous_drops
                     ws.sendmsg(b'\x01')
+                    if trace_frame:
+                        row[4] = time.monotonic_ns() // 1000
         except OwnerError as error:
             reason = 'microphone_locked' if error.reason == 'audio_locked' else 'microphone_closed'
         except Expired as error:
@@ -1032,6 +1062,11 @@ class Handler(ProxyRequestHandler):
             reason = 'microphone_unavailable'
         finally:
             connection.microphone_active.clear()
+        if rows is not None:
+            self.microphone_delivery = dict(
+                started_us=started_us, finished_us=time.monotonic_ns() // 1000,
+                frames=frames, dropped=dropped, reason=reason, truncated=frames > len(rows),
+                fields=['received_us', 'authorized_us', 'pipe_us', 'dropped', 'ack_us'], rows=rows)
         self.server.record_event('microphone_stopped', reason=reason, frames=frames, dropped=dropped)
         if ws.socket is None:
             return
@@ -1057,6 +1092,7 @@ class Handler(ProxyRequestHandler):
                 return self.send_error(403)
             if not self.server.microphone_lock.acquire(blocking=False):
                 return self.send_error(409)
+            self.microphone_delivery = None
             try:
                 try:
                     self.connection_context = self.lease_connection(lease)
@@ -1065,6 +1101,8 @@ class Handler(ProxyRequestHandler):
                 return super().handle_upgrade()
             finally:
                 self.server.microphone_lock.release()
+                if self.microphone_delivery is not None:
+                    save_microphone_delivery(self.server.run, self.microphone_delivery)
         if not self.server.connection_lock.acquire(blocking=False):
             return self.send_error(409)
         connection = None
