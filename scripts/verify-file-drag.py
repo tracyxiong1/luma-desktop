@@ -29,7 +29,7 @@ helpers = application.helpers
 def exercise(desk, source, external, record, xwayland=False, xwayland_source=False, x11_incremental=None,
              folder_row=False, move=False, tab_drop=False, restored_tabs=False, probe_gate=None,
              location_drop=False, breadcrumb_drop=False, favorite_drop=False, assert_x11_drag_icon=False, trace_x11_drop=False,
-             x11_status=None, delayed_window=None):
+             x11_status=None, delayed_window=None, delayed_tab=None):
     run, control = desk.run, desk.control
 
     def files(slot=1):
@@ -796,14 +796,32 @@ def exercise(desk, source, external, record, xwayland=False, xwayland_source=Fal
         def highlighted(mode, index=1):
             return any(t['index'] == index and t['mode'] == mode for t in files()['ui'].get('tabTargets', []))
 
-        def start_local(path, moving=False, index=1, stationary=False):
+        def start_local(path, moving=False, index=1, stationary=False, delay=False):
             origin = row_point(path)
             target_point = tab_point(index)
             desk.send('mousemove', *origin)
             wait(lambda: control.request('metrics')['pointer_window'] == files_id, 'pointer reaches Files')
             if moving:
                 desk.send('keydown', 'Shift_L')
-            if stationary:
+            if delay:
+                pid = window(files_id)['pid']
+                delayed_tab.update(source=files_id, pid=pid, destination=target_point, index=index)
+                desk.send('mousedown', 1)
+
+                def held(window_id):
+                    state = control.request('metrics')
+                    return (state['pointer_window'] == window_id and state['pointer_grabbed']
+                            and state['pointer_buttons_pressed'] == 1)
+
+                with pause_files_for_drag(pid):
+                    # First leave Files so that a hit on Files can only be
+                    # from the final motion back to the original surface.
+                    desk.send('mousemove', *gtk_point('file_drag_source'))
+                    wait(lambda: held(gtk_id), 'the held pointer leaves Files before drag startup')
+                    desk.send('mousemove', *target_point)
+                    wait(lambda: held(files_id), 'the held pointer returns to the source tab strip')
+                    delayed_tab['returned_ns'] = time.monotonic_ns()
+            elif stationary:
                 x, y = origin
                 desk.send('mousedown', 1, 'sleep', .06, 'mousemove', x+25, y)
                 desk.send('sleep', .12, 'mousemove', *target_point)
@@ -844,13 +862,18 @@ def exercise(desk, source, external, record, xwayland=False, xwayland_source=Fal
             (probe_gate/'arm').write_text('allow')
 
         generation = files()['generation']
-        start_local(first, stationary=restored_tabs)
+        start_local(first, stationary=restored_tabs, delay=delayed_tab is not None)
         if probe_gate:
             wait(lambda: helpers.read(probe_gate/'allow.json'), 'fresh gesture pauses its own metadata probe')
             assert highlighted('')
             (probe_gate/'release-allow').touch()
         if 'tabTargets' in files()['ui']:
             wait(lambda: highlighted('copy'), 'the inactive tab highlights the copy target')
+        if delayed_tab is not None:
+            assert highlighted('copy')
+            delayed_tab['ready_ns'] = time.monotonic_ns()
+            assert delayed_tab['ready_ns'] > delayed_tab['returned_ns']
+            record('the original Files surface accepts the stationary drag after the pointer returns')
         if probe_gate:
             (probe_gate/'arm').unlink()
             record('the same stationary pointer highlights after the real metadata response arrives')
@@ -1772,6 +1795,8 @@ def main():
                         help='check the actual GTK drag icon input shape during a folder-row copy')
     parser.add_argument('--delay-window-crossing', action='store_true',
                         help='Pause the source and destination Files windows until the final motion arrives')
+    parser.add_argument('--delay-tab-entry', action='store_true',
+                        help='Pause Files until the held pointer has returned to its own tab strip')
     parser.add_argument('--trace-x11-frames', action='store_true',
                         help='Save frame timing at completed drag checkpoints for comparison with XWM session_us')
     parser.add_argument('--trace-x11-drop', action='store_true',
@@ -1781,6 +1806,8 @@ def main():
     parser.add_argument('--trace-x11-source', choices=('immediate', 'entry', 'active', 'both', 'delayed'),
                         help='Trace normal, synchronized or deliberately late Files drag starts')
     args = parser.parse_args()
+    if args.delay_tab_entry and (not args.tab_drop or args.restored_tab_drop):
+        parser.error('--delay-tab-entry requires --tab-drop without --restored-tab-drop')
     if args.delay_window_crossing and (args.folder_row or args.tab_drop or args.restored_tab_drop
                                        or args.location_drop or args.favorite_drop or args.breadcrumb_drop
                                        or args.xwayland_incremental or (args.xwayland and not args.move)):
@@ -1946,6 +1973,8 @@ if sys.argv[0].endswith('/files/scan.py'):
         result['verifier_sha256'] = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
     if args.delay_window_crossing:
         result['delayed_window'] = {}
+    if args.delay_tab_entry:
+        result['delayed_tab'] = {}
     if args.trace_x11_status:
         result['x11_status'] = dict(mode=args.trace_x11_status, releases=[])
         if args.trace_x11_source:
@@ -1981,7 +2010,8 @@ if sys.argv[0].endswith('/files/scan.py'):
                     exercise(desk, source, external, checkpoint, xwayland, xwayland_source, x11_incremental,
                              args.folder_row, args.move, tab_drop, args.restored_tab_drop, probe_gate,
                              args.location_drop, args.breadcrumb_drop, args.favorite_drop, args.assert_x11_drag_icon,
-                             args.trace_x11_drop, result.get('x11_status'), result.get('delayed_window'))
+                             args.trace_x11_drop, result.get('x11_status'), result.get('delayed_window'),
+                             result.get('delayed_tab'))
                     if args.delay_window_crossing:
                         evidence = result['delayed_window']
                         assert evidence['crossed_ns'] < evidence['ready_ns']
