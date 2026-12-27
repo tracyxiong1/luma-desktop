@@ -2838,7 +2838,7 @@ ApplicationWindow {
                     function sameFittedPress() {
                         const press = fittedPress
                         if (!press || !opened || openingKey !== press.opening || !fitAppResults || workspacePage
-                                || switchingCatalogPage || gridMode || applicationSearch.inputMethodComposing
+                                || switchingCatalogPage || gridMode || applicationSearch.composing
                                 || applicationSearch.text !== press.query || resultList.count !== 1
                                 || resultList.currentIndex !== 0 || !press.item || press.item !== resultList.currentItem
                                 || !press.item.visible || !press.item.enabled || press.item.launchOwnerKey !== press.owner
@@ -2884,12 +2884,15 @@ ApplicationWindow {
                     function beginCurrent(key) {
                         if (pendingAction.length) return
                         cancelKeyboard()
+                        // After Escape, Qt may still report inputMethodComposing
+                        // even though Pinyin has no remaining preedit.
+                        if (applicationSearch.activeFocus && applicationSearch.composing) return
                         // Search updates the model immediately. A following Return
                         // can arrive before ListView has applied the row changes.
                         const typedApp = applicationSearch.activeFocus && applicationSearch.length > 0
                             && searchMode === "app" && !fromPanel && !showingActions
                         if (typedApp) {
-                            if (applicationSearch.inputMethodComposing || switchingCatalogPage || gridMode) return
+                            if (switchingCatalogPage || gridMode) return
                             // The grid can still own the layout's entire result area.
                             // Give the list its geometry before asking for its delegate.
                             resultList.parent.ensurePolished()
@@ -3211,6 +3214,10 @@ ApplicationWindow {
                                 id: applicationSearch
                                 persistentSelection: applicationDirectory.searchMode === "app"
                                 readonly property bool composing: preeditText.length > 0
+                                onComposingChanged: {
+                                    if (composing && applicationDirectory.keyboardHandle.length)
+                                        applicationDirectory.cancelKeyboard("result_changed")
+                                }
                                 onPreeditTextChanged: Qt.callLater(shellWindow.recordSwitcherUi)
                                 Layout.row: applicationDirectory.inlineSearch ? 0 : 1
                                 Layout.column: 0

@@ -14,10 +14,12 @@ Window {
     property int finishes: 0
     property bool hideResult: false
     function ready() { return applicationDirectory.opened && applicationSearch.activeFocus && appGrid.currentItem !== null }
-    function press(hidden) {
+    function prepare(hidden) {
         hideResult = hidden
         applicationSearch.text = "S"
         applicationSearch.text = "Sy"
+    }
+    function press() {
         applicationDirectory.beginCurrent(Qt.Key_Return)
         return applicationDirectory.confirmationStage
     }
@@ -113,6 +115,7 @@ Window {
             columns: 2
             TextField {
                 id: applicationSearch
+                // SEARCH_COMPOSITION
                 Layout.columnSpan: 2
                 onTextChanged: {
                     applicationDirectory.cancelAttempt()

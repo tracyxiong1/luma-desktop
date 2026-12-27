@@ -22,7 +22,7 @@ class LauncherLayoutTest(unittest.TestCase):
 def probe():
     from types import SimpleNamespace
     from PySide6.QtCore import QObject, Slot
-    from PySide6.QtGui import QGuiApplication
+    from PySide6.QtGui import QGuiApplication, QInputMethodEvent
     from PySide6.QtQml import QQmlApplicationEngine
     sys.path[:0] = [str(ROOT/'shell'), str(ROOT/'scripts')]
     from launch_owners import LaunchOwners
@@ -47,6 +47,9 @@ def probe():
         handlers.append(block.group())
     template = (ROOT/'tests/clients/launcher_layout.qml').read_text()
     source = template.replace('// SHELL_HANDLERS', '\n'.join(handlers))
+    composition, = re.finditer(r'^( +)readonly property bool composing: preeditText.length > 0\n'
+                                r'\1onComposingChanged: \{.*?^\1}$', shell, re.M | re.S)
+    source = source.replace('// SEARCH_COMPOSITION', composition.group())
     app = QGuiApplication([])
     assert app.platformName() == 'offscreen'
     desktop = Desktop()
@@ -55,6 +58,7 @@ def probe():
         cases[change] = 'layout_changed'
     for change in ('resize', 'focus', 'opening', 'target', 'row', 'ambiguous'):
         cases[change] = 'result_changed'
+    cases.update(cursor='pressed', cursorDuring='pressed', preedit='idle', preeditDuring='result_changed')
     for change, expected in cases.items():
         engine = QQmlApplicationEngine()
         engine.rootContext().setContextProperty('owners', desktop)
@@ -66,8 +70,27 @@ def probe():
                 break
         assert window.ready()
         # No event processing between the first edit, Return, and cancellation.
-        stage = window.press(change == 'hidden')
-        assert stage == ('press_rejected' if change == 'hidden' else 'pressed'), (change, stage)
+        window.prepare(change == 'hidden')
+
+        def compose(text):
+            field = app.focusObject()
+            # A cursor attribute alone can leave Qt's composing flag set
+            # after the IME has cleared the actual preedit.
+            cursor = QInputMethodEvent.Attribute(QInputMethodEvent.AttributeType.Cursor, len(text), 1, None)
+            app.sendEvent(field, QInputMethodEvent(text, [cursor]))
+            assert field.property('text') == 'Sy' and field.property('preeditText') == text
+            assert field.property('inputMethodComposing')
+
+        if change in ('preedit', 'cursor'):
+            compose('ni')
+            if change == 'cursor':
+                compose('')
+        stage = window.press()
+        assert stage == (expected if change in ('preedit', 'hidden') else 'pressed'), (change, stage)
+        if change in ('cursorDuring', 'preeditDuring'):
+            if change == 'preeditDuring':
+                compose('ni')
+            compose('')
         stage = window.release(change)
         assert stage == expected, (change, stage)
         assert window.property('finishes') == int(expected == 'pressed')
