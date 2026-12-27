@@ -43,13 +43,9 @@ impl Luma {
     }
 
     pub(crate) fn window_group(&self, window: &Window) -> Vec<Window> {
-        let root = self.window_group_root(window);
-        let mut group: Vec<_> = self
-            .window_ids
-            .keys()
-            .filter(|w| self.mapped_windows.contains(*w) && self.window_group_root(w) == root)
-            .cloned()
-            .collect();
+        let mut group = self.window_store.subtree(self.window_group_root(window));
+        // An unmapped intermediate role must not hide a mapped descendant.
+        group.retain(|w| self.mapped_windows.contains(w) && self.window_ids.contains_key(w));
         group.sort_by_key(|w| self.window_ids.get(w).copied().unwrap_or_default());
         group
     }

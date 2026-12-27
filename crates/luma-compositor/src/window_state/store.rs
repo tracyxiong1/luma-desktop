@@ -140,6 +140,23 @@ impl<W: Eq + Hash> WindowStore<W> {
             .flat_map(|r| &r.children)
     }
 
+    // set_parent maintains an acyclic forest with one incoming link per
+    // child. Use the result as the queue, even for deeply nested dialogs.
+    pub(super) fn subtree(&self, root: W) -> Vec<W>
+    where
+        W: Clone,
+    {
+        let mut members = vec![root];
+        let mut next = 0;
+        while next < members.len() {
+            if let Some(record) = self.records.get(&members[next]) {
+                members.extend_from_slice(&record.children);
+            }
+            next += 1;
+        }
+        members
+    }
+
     fn can_attach(&self, child: &W, parent: &W) -> bool {
         let mut ancestor = parent;
         // No valid parent chain can be longer than the number of roles.

@@ -201,6 +201,40 @@ fn unmapping_a_foreign_parent_detaches_without_retiring_its_role() {
 }
 
 #[test]
+fn window_group_keeps_id_order_across_parent_replacement() {
+    let mut event_loop = EventLoop::try_new().unwrap();
+    let mut s = Luma::new(&mut event_loop, Display::new().unwrap(), Default::default()).unwrap();
+    let (mut app, client) = connect(&mut s, 1);
+    // Register in the opposite order to the parent chain.
+    let leaf = app.top(&mut s, &client, 7);
+    let parent = app.top(&mut s, &client, 10);
+    let root = app.top(&mut s, &client, 13);
+    app.request(12, 1, &[15]);
+    app.request(9, 1, &[12]);
+    app.events(&mut s);
+    assert_eq!(
+        s.window_group(&leaf),
+        [leaf.clone(), parent.clone(), root.clone()]
+    );
+
+    // Isolate membership filtering from the effects of unmap_window.
+    assert!(s.mapped_windows.remove(&parent));
+    assert_eq!(s.window_group(&root), [leaf.clone(), root.clone()]);
+    assert!(s.mapped_windows.insert(parent.clone()));
+
+    app.request(12, 0, &[]);
+    app.events(&mut s);
+    relation(&s, &leaf, Some(&root));
+    assert!(s.window_group(&parent).is_empty());
+    let replacement = app.role(&mut s, &client, 10);
+    assert_eq!(
+        s.window_group(&replacement),
+        std::slice::from_ref(&replacement)
+    );
+    assert_eq!(s.window_group(&root), [leaf, root.clone()]);
+}
+
+#[test]
 fn replacing_either_role_cannot_revive_an_old_owner() {
     let mut event_loop = EventLoop::try_new().unwrap();
     let mut s = Luma::new(&mut event_loop, Display::new().unwrap(), Default::default()).unwrap();
