@@ -197,6 +197,50 @@ class ScrollReport(unittest.TestCase):
             self.samples['r-'+slot] = sample(arm, (81+index*20)*1_000_000_000, tail)
         return 'r-{slot}-{browser}.log'
 
+    def gateway_trace(self, slot):
+        events = []
+        for run in self.samples[slot]['runs']:
+            start = run['commands_ns'][0] // 1000
+            stop = run['release_ns'] // 1000
+            end = run['settle_end_ns'] // 1000
+            events.append(['read', start-1, 10, 600, None])
+            for at, size in ((start-1, 90), (start, 10), (stop-1, 20), (stop, 40), (end-1, 7), (end, 61)):
+                events.append(['sent', at, 10, 100, size])
+        path = self.root/('viewer-scroll-'+slot)/'session/remote-delivery.json'
+        path.parent.mkdir()
+        path.write_text(json.dumps(dict(events=events, seat=[], truncated=False)))
+        return path
+
+    def test_successful_payload_bytes_use_half_open_intervals_and_exclude_framing(self):
+        reverse = self.reverse_block()
+        for slot in self.samples:
+            self.gateway_trace(slot)
+        self.assertNotIn('input_payload_bytes', self.report()['samples'][0]['down'])
+        report = self.report(payload=True, reverse_pattern=reverse)
+        self.assertTrue(report['complete'])
+        for arm in ('a', 'b'):
+            for direction in ('down', 'up'):
+                metrics = report['medians']['chromium'][direction][arm]['metrics']
+                self.assertEqual(metrics['input_payload_bytes'], 30)
+                self.assertEqual(metrics['settling_payload_bytes'], 47)
+                self.assertEqual(metrics['bytes_down'], 130000)
+
+    def test_requested_payload_requires_matched_writes_and_disjoint_intervals(self):
+        path = self.gateway_trace('a1')
+        delivery = json.loads(path.read_bytes())
+        delivery['events'] = delivery['events'][:7]
+        path.write_text(json.dumps(delivery))
+        self.gateway_trace('b1')
+        self.gateway_trace('a2')
+        down, up = self.samples['b1']['runs']
+        down['settle_end_ns'] = up['commands_ns'][0]+1
+        self.assertTrue(self.report()['complete'])
+        report = self.report(payload=True)
+        self.assertFalse(report['complete'])
+        self.assertEqual([s['problems'] for s in report['samples']],
+                         [['no gateway writes in scroll interval'], ['overlapping settling intervals'],
+                          ['missing gateway writes'], []])
+
     def ink_trace(self, slot, observations):
         report = self.samples[slot]
         report['initial_ink'] = 200

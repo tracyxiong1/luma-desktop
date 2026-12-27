@@ -18,6 +18,7 @@ ORDER = ('a1', 'b1', 'b2', 'a2')
 BROWSERS = ('chromium', 'firefox')
 VISIBLE = ('visible_changes_per_second', 'p95_ms', 'longest_ms', 'tail_ms', 'first_ms',
            'last_active_to_release_ms', 'gaps_over_50ms', 'input_duration_ms', 'visible_changes', 'bytes_down')
+OPTIONAL = ('ink_return_ms', 'input_payload_bytes', 'settling_payload_bytes')
 CONTEXT = ('browser_version', 'browser_sha256', 'link', 'propagation_rtt_ms', 'bits_per_second_each_direction',
            'viewer', 'pixel_region', 'endpoint', 'input_method', 'interval_ns', 'notches')
 FIXTURES = ('scripts/measure-viewer-scroll.py', 'scripts/network_fault.py', 'tests/clients/x11_scroll_pixels.c')
@@ -168,7 +169,24 @@ def identity(report):
     return ('source', hashlib.sha256(json.dumps(measured, sort_keys=True).encode()).hexdigest())
 
 
-def inspect(report, browser, expected, path):
+def payload_timing(run, writes):
+    # Use the gateway's monotonic write timestamps, not browser time.
+    # Count each successful write once even if it spans multiple updates.
+    # Payload excludes WebSocket framing and can precede delivery by an RTT.
+    start, stop, end = run['commands_ns'][0], run['release_ns'], run['settle_end_ns']
+    require(start < stop < end, 'invalid payload interval')
+    active = settling = 0
+    for write in writes:
+        at = write.wall_us * 1000
+        if start <= at < stop:
+            active += write.payload
+        elif stop <= at < end:
+            settling += write.payload
+    require(active + settling > 0, 'no gateway writes in scroll interval')
+    return dict(input_payload_bytes=active, settling_payload_bytes=settling)
+
+
+def inspect(report, browser, expected, path, *, payload=False):
     require(report['browser'] == browser, 'browser differs from slot')
     require(report['backend'] == 'headless' and report['viewer_mode'] == 'hd' and
             report['delivery_timing'] is True and report['framebuffer_updates'] == 'pull', 'wrong measurement mode')
@@ -198,15 +216,19 @@ def inspect(report, browser, expected, path):
     # Older series may predate individual helpers. Keep those intact, but
     # never silently combine different coordinates, XTest drivers or clocks.
     context['fixtures'].update({k: report['sources'][k] for k in OBSERVERS if k in report['sources']})
-    trace = None
+    trace = writes = None
     raw = path.parent/'session/remote-delivery.json'
     if raw.is_file():
         delivery = json.loads(raw.read_bytes())
-        streams(delivery)  # validate completeness and monotonic order
+        _, writes = streams(delivery)  # validate completeness and monotonic order
         trace = delivery['seat'], [mark[1] for mark in delivery['events']]
-    return dict(version=version, context=context, start=down['commands_ns'][0], end=up['release_ns'],
-                down=metrics(down, trace, report['notches'], report['input_method']),
-                up=metrics(up, trace, report['notches'], report['input_method']))
+    result = dict(version=version, context=context, start=down['commands_ns'][0], end=up['release_ns'])
+    for direction, run in (('down', down), ('up', up)):
+        result[direction] = metrics(run, trace, report['notches'], report['input_method'])
+        if payload:
+            require(writes is not None, 'missing gateway writes')
+            result[direction].update(payload_timing(run, writes))
+    return result
 
 
 def ink_return_ms(path, report):
@@ -245,7 +267,7 @@ def ink_return_ms(path, report):
     return max(0, match-stop) / 1e6 if match is not None else None
 
 
-def read_sample(log, browser, slot, expected, *, settling=False, ink_return=False):
+def read_sample(log, browser, slot, expected, *, settling=False, ink_return=False, payload=False):
     sample = dict(slot=slot, browser=browser, log=str(log), passed=None, problems=[])
     try:
         if log.is_dir() or log.name == 'result.json':
@@ -266,10 +288,10 @@ def read_sample(log, browser, slot, expected, *, settling=False, ink_return=Fals
             if key in report:
                 sample[key] = report[key]
         require(report.get('passed') is True, 'failed run: ' + str(report.get('failure', 'unknown')))
-        sample.update(inspect(report, browser, expected, path))
+        sample.update(inspect(report, browser, expected, path, payload=payload))
         if ink_return:
             sample['up']['ink_return_ms'] = ink_return_ms(path, report)
-        if settling:
+        if settling or payload:
             down, up = report['runs']
             for run in (down, up):
                 commands = run['commands_ns']
@@ -304,9 +326,9 @@ def paired(samples, direction):
     return dict(pairs=[i for i, _, _ in pairs], metrics=result)
 
 
-def block_report(directory, pattern, browsers, a, b, *, settling, ink_return=False):
+def block_report(directory, pattern, browsers, a, b, *, settling, ink_return=False, payload=False):
     samples = [read_sample(directory/pattern.format(slot=slot, browser=browser), browser, slot,
-                           a if slot.startswith('a') else b, settling=settling, ink_return=ink_return)
+                           a if slot.startswith('a') else b, settling=settling, ink_return=ink_return, payload=payload)
                for browser in browsers for slot in ORDER]
     paths = Counter(s.get('result') for s in samples)
     for s in samples:
@@ -360,9 +382,7 @@ def combined_medians(forward, reverse):
         medians[browser] = {}
         for direction in ('down', 'up'):
             table = medians[browser][direction] = {}
-            fields = VISIBLE
-            if all(s[direction].get('ink_return_ms') is not None for s in runs):
-                fields += ('ink_return_ms',)
+            fields = VISIBLE + tuple(k for k in OPTIONAL if all(s[direction].get(k) is not None for s in runs))
             for arm, version in (('a', a), ('b', b)):
                 bursts = [s[direction] for s in runs if s['version'] == version]
                 require(len(bursts) == 4, 'expected four bursts per version')
@@ -370,12 +390,14 @@ def combined_medians(forward, reverse):
     return medians
 
 
-def compare(directory, pattern, browsers=BROWSERS, a=None, b=None, reverse_pattern=None, *, ink_return=False):
+def compare(directory, pattern, browsers=BROWSERS, a=None, b=None, reverse_pattern=None, *,
+            ink_return=False, payload=False):
     forward = block_report(directory, pattern, browsers, a, b, settling=reverse_pattern is not None,
-                           ink_return=ink_return)
+                           ink_return=ink_return, payload=payload)
     if reverse_pattern is None:
         return forward
-    reverse = block_report(directory, reverse_pattern, browsers, b, a, settling=True, ink_return=ink_return)
+    reverse = block_report(directory, reverse_pattern, browsers, b, a, settling=True, ink_return=ink_return,
+                           payload=payload)
     result = dict(complete=False, forward=forward, reverse=reverse, problems=[], medians={})
     try:
         result['medians'] = combined_medians(forward, reverse)
@@ -422,7 +444,7 @@ def show_block(report, details):
             print(f"{browser} {direction}   pairs={len(table['pairs'])}/2")
             print(f"{'metric':<27} n {'A':>11} {'B':>11} {'delta':>11} {'B1-A1':>11} {'B2-A2':>11}")
             for name, row in table['metrics'].items():
-                if not details and name not in VISIBLE and name != 'ink_return_ms':
+                if not details and name not in VISIBLE and name not in OPTIONAL:
                     continue
                 values = [row['a'], row['b'], row['delta'], *(row['differences'].get(i) for i in ('1', '2'))]
                 print(f"{name:<27} {row['n']}", *(f'{v:11.3f}' if v is not None else f"{'-':>11}" for v in values))
@@ -441,12 +463,14 @@ def main():
     parser.add_argument('--details', action='store_true', help='include diagnostic stage metrics')
     parser.add_argument('--ink-return', action='store_true',
                         help='read pixels.jsonl to time the final exact return of the initial text mask on scroll up')
+    parser.add_argument('--payload-timing', action='store_true',
+                        help='split gateway WebSocket payload at wheel release using successful write times')
     parser.add_argument('--json', action='store_true', help='include raw per-sample measurements and metadata')
     options = parser.parse_args()
     browsers = [options.browser] if options.browser else BROWSERS
     try:
         report = compare(options.directory, options.pattern, browsers, options.a, options.b, options.reverse_pattern,
-                         ink_return=options.ink_return)
+                         ink_return=options.ink_return, payload=options.payload_timing)
     except (KeyError, IndexError, ValueError) as exc:
         parser.error(str(exc))
     if options.json:
