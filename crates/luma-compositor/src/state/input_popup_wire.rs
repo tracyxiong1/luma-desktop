@@ -238,3 +238,84 @@ fn exercise(reuse_surface: bool) {
     );
     assert_eq!(tracked(&parent).unwrap().1, A);
 }
+
+#[test]
+fn second_input_method_is_inert_and_leaves_the_active_field_untouched() {
+    let mut event_loop = EventLoop::try_new().unwrap();
+    let mut state =
+        Luma::new(&mut event_loop, Display::new().unwrap(), Default::default()).unwrap();
+    state
+        .input_method_pid
+        .store(std::process::id() as i32, Ordering::Relaxed);
+    let (mut editor, parent) = Peer::connect(&mut state, false);
+    let (mut ime, original) = Peer::connect(&mut state, true);
+    let keyboard = state.seat.get_keyboard().unwrap();
+    keyboard.set_focus(
+        &mut state,
+        Some(KeyboardFocus::Wayland(parent.clone())),
+        SERIAL_COUNTER.next_serial(),
+    );
+    assert_eq!(editor.events(&mut state), [(TEXT, 0, vec![SURFACE])]);
+    assert_eq!(ime.events(&mut state), [(IM, 1, vec![]), (IM, 5, vec![])]);
+    editor.request(TEXT, 1, &[]); // enable
+    editor.request(TEXT, 6, &A);
+    editor.request(TEXT, 7, &[]);
+    assert_eq!(ime.events(&mut state), [(IM, 0, vec![]), (IM, 5, vec![])]);
+    ime.request(IM, 4, &[8, SURFACE]);
+    assert_eq!(ime.events(&mut state), [(8, 0, A.to_vec())]);
+    let epoch = state.ime_gate.ime_epoch;
+    let grab = state.ime_gate.grab_generation;
+
+    const SECOND: u32 = 9;
+    ime.request(5, 0, &[4, SECOND]);
+    // Requests queued before the client learns it was refused can include
+    // new object IDs. They must not bind a popup, grab or text transaction.
+    ime.request(3, 0, &[10]);
+    ime.request(SECOND, 4, &[11, 10]);
+    ime.request(SECOND, 5, &[12]);
+    ime.request(SECOND, 3, &[2]);
+    assert_eq!(ime.events(&mut state), [(SECOND, 6, vec![])]); // unavailable
+    assert!(editor.events(&mut state).is_empty()); // no extra enter or done
+    assert_eq!(state.ime_gate.ime_epoch, epoch);
+    assert_eq!(state.ime_gate.grab_generation, grab);
+    assert_eq!(tracked(&parent), Some((original.clone(), A)));
+    for id in [12, 11, SECOND] {
+        ime.request(id, if id == SECOND { 6 } else { 0 }, &[]);
+        assert_eq!(ime.events(&mut state), [(1, 1, vec![id])]);
+    }
+    assert!(state.input_method_connected);
+    assert_eq!(state.ime_gate.ime_epoch, epoch);
+    assert!(editor.events(&mut state).is_empty()); // no leave
+    editor.request(TEXT, 6, &B);
+    editor.request(TEXT, 7, &[]);
+    assert_eq!(ime.events(&mut state), [(8, 0, B.to_vec())]);
+    assert_eq!(tracked(&parent), Some((original, B)));
+    ime.request(IM, 3, &[2]);
+    assert_eq!(editor.events(&mut state), [(TEXT, 5, vec![2])]);
+
+    // Leave a refused object alive while the actual input method restarts.
+    ime.request(5, 0, &[4, 13]);
+    assert_eq!(ime.events(&mut state), [(13, 6, vec![])]);
+    // After the real method has retired, the same seat is available again.
+    ime.request(8, 0, &[]);
+    ime.request(IM, 6, &[]);
+    assert_eq!(ime.events(&mut state), [(1, 1, vec![8]), (1, 1, vec![IM])]);
+    assert!(!state.input_method_connected);
+    editor.events(&mut state);
+    ime.request(5, 0, &[4, SECOND]);
+    assert!(ime.events(&mut state).is_empty());
+    assert!(state.input_method_connected);
+    assert_eq!(editor.events(&mut state), [(TEXT, 0, vec![SURFACE])]);
+    let replacement_epoch = state.ime_gate.ime_epoch;
+    ime.request(13, 6, &[]);
+    assert_eq!(ime.events(&mut state), [(1, 1, vec![13])]);
+    assert!(state.input_method_connected);
+    assert_eq!(state.ime_gate.ime_epoch, replacement_epoch);
+    assert!(editor.events(&mut state).is_empty());
+    editor.request(TEXT, 1, &[]);
+    editor.request(TEXT, 7, &[]);
+    assert_eq!(
+        ime.events(&mut state),
+        [(SECOND, 0, vec![]), (SECOND, 5, vec![])]
+    );
+}

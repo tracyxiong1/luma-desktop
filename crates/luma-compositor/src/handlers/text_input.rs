@@ -369,6 +369,48 @@ delegate_global_dispatch!(Luma: [ZwpInputMethodManagerV2: InputMethodManagerGlob
 delegate_dispatch!(Luma: [ZwpInputMethodKeyboardGrabV2: InputMethodKeyboardUserData<Self>] => InputMethodManagerState);
 delegate_dispatch!(Luma: [ZwpInputPopupSurfaceV2: InputMethodPopupSurfaceUserData] => InputMethodManagerState);
 
+// An unavailable method can already have requests in flight. Initialize
+// their object IDs, but never assign a surface role or install a grab.
+struct UnavailableMethod;
+struct InertChild;
+
+impl Dispatch<ZwpInputMethodV2, UnavailableMethod> for Luma {
+    fn request(
+        _: &mut Self,
+        _: &Client,
+        _: &ZwpInputMethodV2,
+        request: zwp_input_method_v2::Request,
+        _: &UnavailableMethod,
+        _: &DisplayHandle,
+        init: &mut DataInit<'_, Self>,
+    ) {
+        use zwp_input_method_v2::Request;
+        match request {
+            Request::GetInputPopupSurface { id, .. } => {
+                init.init(id, InertChild);
+            }
+            Request::GrabKeyboard { keyboard } => {
+                init.init(keyboard, InertChild);
+            }
+            _ => {}
+        }
+    }
+}
+
+// Both children have only a destructor. Neither owns any active seat state.
+impl<I: Resource> Dispatch<I, InertChild> for Luma {
+    fn request(
+        _: &mut Self,
+        _: &Client,
+        _: &I,
+        _: I::Request,
+        _: &InertChild,
+        _: &DisplayHandle,
+        _: &mut DataInit<'_, Self>,
+    ) {
+    }
+}
+
 impl Dispatch<ZwpInputMethodManagerV2, ()> for Luma {
     fn request(
         state: &mut Self,
@@ -379,6 +421,16 @@ impl Dispatch<ZwpInputMethodManagerV2, ()> for Luma {
         display: &DisplayHandle,
         init: &mut DataInit<'_, Self>,
     ) {
+        // Luma advertises one seat. A second method on that seat must
+        // receive unavailable without resetting the active field or serial.
+        if state.input_method_connected {
+            if let zwp_input_method_manager_v2::Request::GetInputMethod { input_method, .. } =
+                request
+            {
+                init.init(input_method, UnavailableMethod).unavailable();
+                return;
+            }
+        }
         let connected = matches!(
             &request,
             zwp_input_method_manager_v2::Request::GetInputMethod { .. }
