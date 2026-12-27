@@ -169,7 +169,7 @@ def main():
         product, bundle = releases.validate(name)
         launch = ['/usr/bin/python3', '-B', str(ROOT/'scripts/releasectl.py'), '--store', str(releases.store),
                   'launch', '--bundle', name, '--']
-        result['installed_bundle'] = {key: bundle[key] for key in ('name', 'commit', 'profile')}
+        result['installed_bundle'] = {key: bundle[key] for key in ('name', 'commit', 'profile', 'payload')}
         result['bundle_shell_sha256'] = digest(product/'shell/Shell.qml')
     runtime_sources = [*sorted((product/'shell').glob('*.py')), *sorted((product/'shell').glob('*.qml')),
                        product/'ui/tokens.json', product/'dependencies/fonts/source.json',
