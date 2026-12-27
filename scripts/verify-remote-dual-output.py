@@ -1365,10 +1365,18 @@ def exercise(desk, report, secondary_scale, record, *, hotplug, result, viewport
     assert all(compact_area[pos] <= compact_frame[pos] and
                compact_frame[pos] + compact_frame[extent] <= compact_area[pos] + compact_area[extent]
                for pos, extent in (('x', 'width'), ('y', 'height'))), (compact_frame, compact_area)
-    # The reduced work area puts Notes over the wider test's wallpaper sample.
-    compact_points = ((18, 72), (compact['physical_width'] - 60, 65))
-    pixels = wait(lambda: colors if (colors := desk.pixels(*compact_points)) == samples else None,
-                  'both outputs remain drawn in the compact viewer')
+    # As in the short-screen resize checks, sample wallpaper below the Dock.
+    # A centered Notes window can cast a shadow on the upper-left margin.
+    compact_points = ((16, compact_left['physical_height'] - 8), (compact['physical_width'] - 60, 65))
+    sample = result['compact_sample'] = dict(configuration_id=compact['configuration_id'],
+                                             pixel_points=compact_points, expected=samples)
+
+    def compact_pixels():
+        colors = desk.pixels(*compact_points)
+        sample['pixels'] = colors
+        return colors if colors == samples else None
+
+    pixels = wait(compact_pixels, 'both outputs remain drawn in the compact viewer')
     rotation = page.locator('#secondary-rotation')
 
     def focus_rotation():
