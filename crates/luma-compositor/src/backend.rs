@@ -23,6 +23,7 @@ use std::{
 };
 mod frame_export;
 mod input_redraw;
+mod redraw_order;
 mod scene_renderer;
 mod target;
 mod thumbnails;
@@ -232,7 +233,7 @@ pub fn init_output(
             .and_then(|window| window.window_handle().ok())
             .is_some_and(|handle| matches!(handle.as_raw(), RawWindowHandle::Wayland(_)));
         let mut host_scale = backend.borrow().window().map_or(1.0, |w| w.scale_factor());
-        move |event, data| {
+        let handle = move |event, data: &mut Luma| {
             let state = data;
 
             match event {
@@ -678,7 +679,18 @@ pub fn init_output(
                 }
                 _ => (),
             };
-        }
+        };
+        // A held crossing can be waiting on another source in this very
+        // dispatch. Leave expose events and locked scenes synchronous.
+        redraw_order::after_ready_sources(handle, |state| {
+            (state.needs_redraw
+                && state
+                    .xwayland_drop_target
+                    .as_ref()
+                    .is_some_and(|site| site.waiting_for_motion())
+                && !state.session_locked())
+            .then_some(&state.loop_handle)
+        })
     })?;
 
     Ok(move |state: &mut Luma| {

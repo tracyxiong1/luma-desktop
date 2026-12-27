@@ -22,6 +22,14 @@ pub(crate) struct DropSite {
 }
 
 impl DropSite {
+    pub(crate) fn waiting_for_motion(&self) -> bool {
+        self.motion.is_some()
+            && self
+                .pending
+                .as_ref()
+                .is_some_and(|barrier| Instant::now() < barrier.deadline)
+    }
+
     // Only a held crossing needs to reach the source before the redraw.
     pub(super) fn yield_redraw(&mut self) -> bool {
         self.motion.is_some() && self.pending.as_mut().is_some_and(DragBarrier::yield_redraw)
