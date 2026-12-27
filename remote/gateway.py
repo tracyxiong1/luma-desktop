@@ -311,7 +311,16 @@ class Handler(ProxyRequestHandler):
             return self.json_response(200 if authenticated else 401, state)
         if path != '/' and path not in VIEWER_ASSETS and not path.startswith('/novnc/'):
             return self.send_error(404)
-        super().do_GET()
+        # Small HTTP/1.1 module bodies can stall behind a delayed header
+        # ACK. Restore the socket before the next request on this connection.
+        peer = self.connection
+        if peer.family not in (socket.AF_INET, socket.AF_INET6) or peer.getsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY):
+            return super().do_GET()
+        peer.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        try:
+            super().do_GET()
+        finally:
+            peer.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 0)
 
     def send_head(self):
         if not text_asset(urlsplit(self.path).path):
