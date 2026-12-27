@@ -758,6 +758,7 @@ def exercise(desk, record, desktop_contexts, shell_recovery, minimized, resize_m
                focused_window=active, neighbor_window=first['id'])
 
         choose_workspace(desk, 'New Desktop')
+        wait(lambda: desk.state()['workspaces']['active'] == '3', 'the new desktop is active before switching back')
         desk.send('key', 'Super_L+Left')
         wait(lambda: desk.state()['workspaces']['active'] == '1' and find_window(second['id'])['active'],
              'the previous active editor returns after switching back')

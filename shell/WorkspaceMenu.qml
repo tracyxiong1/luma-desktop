@@ -206,6 +206,10 @@ Popup {
                 const action = {name: item.Accessible.name || item.text, window: item.windowTarget || "", enabled: item.enabled, hovered: !!item.hovered,
                     visible: at.y >= 0 && at.y + item.height <= menuScroll.availableHeight,
                     geometry: {x: point.x, y: point.y, width: item.width, height: item.height}}
+                if (menu.dockMenu) {
+                    const local = item.mapToItem(null, 0, 0)
+                    action.popup_geometry = {x: local.x, y: local.y, width: item.width, height: item.height}
+                }
                 if (item.showShortcut) {
                     action.shortcut = item.shortcut
                     action.shortcut_text = item.shortcutText

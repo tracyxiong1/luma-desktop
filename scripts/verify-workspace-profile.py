@@ -10,7 +10,7 @@ import time
 
 from control_client import ControlClient
 from validation import path_identity, wait
-from validation_dock import activate_window_menu
+from validation_dock import activate_window_menu, window_control_point
 from validation_remote import RemoteInput
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -58,11 +58,29 @@ def open_menu(desk):
 
 
 def choose(desk, name):
-    open_menu(desk)
-    def action():
-        return next((row['geometry'] for row in ui(desk)['workspace_menu']['actions']
-                     if row['name'] == name and row['visible'] and row['enabled']), None)
-    desk.click(wait(lambda: dock(desk), 'original Dock'), wait(action, 'visible desktop action '+name))
+    opened = open_menu(desk)
+    aimed = None
+
+    def hovered():
+        nonlocal aimed
+        menu = ui(desk)['workspace_menu']
+        if menu['opening'] != opened['opening'] or not menu['native_focused']:
+            return False
+        action = next((row for row in menu['actions']
+                       if row['name'] == name and row['visible'] and row['enabled']), None)
+        tray = dock(desk)
+        if not action or not tray:
+            return False
+        popup = desk.control.request('metrics').get('shell_popup_geometry')
+        point = window_control_point(action, tray, popup, desk.state()['outputs'][0]['scale'])
+        if point and point != aimed:
+            desk.send('mousemove', *point)
+            aimed = point
+            return False
+        return point and action['hovered']
+
+    wait(hovered, 'the original desktop menu highlights '+name)
+    desk.send('click', 1)
     wait(lambda: not ui(desk)['workspace_menu']['visible'], 'desktop action accepted and original menu closes')
 
 
