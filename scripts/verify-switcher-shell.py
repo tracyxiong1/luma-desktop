@@ -444,11 +444,23 @@ def main():
             assert right-left>8
             dock, scale = shell(), state()['outputs'][0]['scale']
             ev('mousemove', round((dock['x']+(left+right)/2)*scale), round((dock['y']+row['y']+row['height']/2)*scale), 'click', 3)
-            wait(lambda: shell()['popup_count']>0, 'original Dock window menu')
-            # onOpened selects row 0; Down chooses the second mapped root.
-            menu_target = next(a for a in state()['applications'] if a['id'] == application)['mapped_window_ids'][1]
+            # A passive name hint can be another xdg_popup on this Dock.
+            # Require the actual two-window menu to own native keyboard focus.
+            roots = next(a for a in state()['applications'] if a['id'] == application)['mapped_window_ids']
+            assert len(roots) == 2
+            def menu_ready():
+                return any(m['visible'] and m['native_focused'] and m['opening']
+                           and [item['window'] for item in m['items']] == list(map(str, roots))
+                           and m['items'][0]['focused'] for m in ui()['window_menus'])
+            wait(menu_ready, 'first row of original Dock window menu has focus')
+            menu_target = roots[1]
             ev('key', 'Down', 'Return')
-            wait(lambda: shell()['popup_count']==0, 'Dock item selected')
+            wait(lambda: active() == menu_target and not any(m['visible'] for m in ui()['window_menus']),
+                 'Dock selects the second root and closes the menu')
+            # A hint may reopen under the stationary pointer after selection.
+            assert not control.request('metrics')['pointer_grabbed']
+            ev('mousemove', 0, 0)
+            wait(lambda: shell()['popup_count'] == 0, 'no Dock popup survives pointer exit')
             input_to(0 if menu_target == window(0)['id'] else 1)
             assert active() == menu_target
             assert not control.request('metrics')['pointer_grabbed']
