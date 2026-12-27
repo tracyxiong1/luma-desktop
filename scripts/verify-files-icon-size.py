@@ -22,7 +22,7 @@ APP = runpy.run_path(str(ROOT/'scripts/verify-application-recovery.py'))
 HELPERS, FILES = APP['helpers'], APP['FILES']
 
 
-def exercise(desk, home, profile, record, *, screenshot):
+def exercise(desk, home, profile, record, *, screenshot, picker_state):
     config = profile/'config/luma'
     config.mkdir(parents=True, exist_ok=True)
     view_path, size_path = (config/name for name in ('files-view.json', 'files-icon-size.json'))
@@ -185,8 +185,14 @@ def exercise(desk, home, profile, record, *, screenshot):
     assert all(a['x'] + a['width'] <= b['x'] for a, b in zip(toolbar, toolbar[1:])), toolbar
     assert all(0 <= box['x'] < box['x'] + box['width'] <= frame_width for box in toolbar), (frame_width, toolbar)
     assert narrow['listing']['x'] + narrow['listing']['width'] <= frame_width
-    set_size(2)
-    set_size(1)
+    # Keep the pointer on the opener while real keyboard input selects a size.
+    # Retain the failing choice without adding polls to the repeated sequence.
+    for _ in range(picker_state['cycles']):
+        for index in (2, 1):
+            picker_state['pending'] = index
+            set_size(index)
+            picker_state['selections'] += 1
+            picker_state['pending'] = None
     record('all view controls fit and remain actionable just above the compact breakpoint')
 
     if desk.remote:
@@ -236,14 +242,19 @@ def main():
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--screenshot', action='store_true')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
+    parser.add_argument('--toolbar-cycles', type=int, default=1,
+                        help='repeat Large and Medium with the pointer parked at the narrow toolbar')
     args = parser.parse_args()
+    if args.toolbar_cycles < 1:
+        parser.error('--toolbar-cycles must be positive')
     base = Path(tempfile.mkdtemp(prefix='files-icon-size-', dir=ROOT/'.local/verification'))
     home, run, profile = (base/name for name in ('home', 'session', 'profile'))
     home.mkdir()
     product, bundle, launch = ROOT, None, HELPERS.launch
     if args.installed_bundle:
         product, bundle, launch = HELPERS.installed_launch(*args.installed_bundle)
-    result = dict(passed=False, remote_input=args.remote_input, checks=[])
+    result = dict(passed=False, remote_input=args.remote_input, checks=[],
+                  toolbar=dict(cycles=args.toolbar_cycles, selections=0, pending=None))
     if bundle:
         result['bundle'] = {key: bundle[key] for key in ('name', 'commit', 'profile')}
     paths = [(product, name) for name in ('files/main.py', 'files/Files.qml', 'files/preview_worker.py',
@@ -267,7 +278,7 @@ def main():
             remote = RemoteInput(session, run, control) if args.remote_input else None
             try:
                 exercise(HELPERS.Desktop(run, session, control, remote), home, profile, record,
-                         screenshot=args.screenshot)
+                         screenshot=args.screenshot, picker_state=result['toolbar'])
             finally:
                 if remote:
                     remote.close(control)
