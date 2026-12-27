@@ -26,6 +26,37 @@ DIRECT = [*BUNDLE, '--direct-desktop']
 SHARED = ['--shape-desktop', '--shared-link', '--bits-per-second', '2000000']
 
 
+class InstallationCheckTests(unittest.TestCase):
+    def test_original_failure_survives_teardown_and_revalidation(self):
+        expected = (Path('product'), {'commit': 'one'})
+        for same in (True, False):
+            with self.subTest(same=same):
+                result = {'installed_bundle': {'name': 'sealed', 'sealed_after_run': False}}
+                releases = Mock()
+                releases.validate.side_effect = [expected if same else ValueError('private fixture path')]
+                with self.assertRaisesRegex(AssertionError, 'dropped frames'):
+                    with MIC['check_installation_on_exit'](result, releases, expected):
+                        releases.validate.assert_not_called()
+                        raise AssertionError('dropped frames')
+                releases.validate.assert_called_once_with('sealed')
+                self.assertEqual(result['installed_bundle']['sealed_after_run'], same)
+                self.assertNotIn('private fixture path', str(result))
+                if not same:
+                    self.assertEqual(result['installed_bundle']['validation_error'], 'ValueError')
+
+    def test_modified_or_inaccessible_installation_cannot_pass(self):
+        expected = (Path('product'), {'commit': 'one'})
+        for observed in ((Path('other'), expected[1]), (expected[0], {'commit': 'two'}), OSError()):
+            with self.subTest(observed=observed):
+                result = {'installed_bundle': {'name': 'sealed', 'sealed_after_run': False}}
+                releases = Mock()
+                releases.validate.side_effect = [observed]
+                with self.assertRaisesRegex(AssertionError, 'revalidation'):
+                    with MIC['check_installation_on_exit'](result, releases, expected):
+                        pass
+                self.assertFalse(result['installed_bundle']['sealed_after_run'])
+
+
 class ResizeTraceTests(unittest.TestCase):
     def test_failed_resize_stops_its_own_trace_and_keeps_timing_evidence(self):
         control = Mock()
@@ -155,14 +186,15 @@ class MicrophoneOptionsTests(unittest.TestCase):
                     patch('subprocess.Popen') as spawn, redirect_stdout(io.StringIO()), self.assertRaises(SystemExit):
                 MIC['main']()
             spawn.assert_not_called()
-            release.validate.assert_called_once_with('sealed')
+            self.assertEqual(release.validate.call_args_list, [call('sealed'), call('sealed')])
             options = launch.call_args.kwargs
             self.assertFalse(options['remote'])
             self.assertIn('--direct-desktop', options['extra_args'])
             self.assertEqual(options['launcher'][-4:], ['launch', '--bundle', 'sealed', '--'])
             report, = base.glob('remote-microphone-*/result.json')
             result = json.loads(report.read_text())
-            self.assertFalse(result['passed'] or result['installed_bundle']['sealed_after_run'])
+            self.assertFalse(result['passed'])
+            self.assertTrue(result['installed_bundle']['sealed_after_run'])
             self.assertEqual(result['error']['kind'], 'RuntimeError')
             self.assertNotIn('private-link', report.read_text())
 

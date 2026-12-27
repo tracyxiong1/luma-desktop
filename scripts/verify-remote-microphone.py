@@ -771,6 +771,23 @@ def driver_hashes():
     return hashes
 
 
+@contextmanager
+def check_installation_on_exit(result, releases, expected):
+    """Revalidate after desktop teardown, including a failed delivery check."""
+    bundle = result['installed_bundle']
+    try:
+        yield
+    finally:
+        try:
+            bundle['sealed_after_run'] = releases.validate(bundle['name']) == expected
+        except Exception as error:
+            # Keep the original failure and avoid including private paths in the report.
+            bundle['sealed_after_run'] = False
+            bundle['validation_error'] = type(error).__name__
+    # An exception from the session propagates directly after the finally block.
+    assert bundle['sealed_after_run'], 'installed bundle did not pass revalidation'
+
+
 def main():
     args = parse_args()
     session_root = args.session_root.resolve(strict=True)
@@ -826,8 +843,9 @@ def main():
              if args.restore_shared_link or args.trace_microphone_queue else None)
     refs = [Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock')]
     before = [path_identity(path) for path in refs]
+    seal = check_installation_on_exit(result, releases, (session_root, manifest)) if check_release else nullcontext()
     try:
-        with sync_playwright() as playwright, AUDIO['LAUNCH'](
+        with seal, sync_playwright() as playwright, AUDIO['LAUNCH'](
             run, home, None, remote=not args.direct_desktop, extra_args=flags, extra_env=trace,
             session_root=session_root, launcher=launcher
         ) as (proc, session), ControlClient(session['runtime']) as control, browser_input(root) as source, ExitStack() as cleanup:
@@ -1099,9 +1117,6 @@ def main():
             else:
                 assert 0 < peak <= 256 * 1024
         assert [path_identity(path) for path in refs] == before
-        if check_release:
-            assert releases.validate(bundle_name) == (session_root, manifest)
-            result['installed_bundle']['sealed_after_run'] = True
         if args.restore_shared_link:
             assert result['recovery']['resizing']['meets_delivery'], 'too many frames lost while resizing'
         result['passed'] = True
