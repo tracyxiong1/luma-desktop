@@ -14,7 +14,7 @@ from capture import capture
 from control_client import ControlClient
 from profile_record import write_private_json
 from session_profile import SessionProfile
-from validation import path_identity, wait
+from validation import path_identity, record_bundle_seal, wait
 from validation_dock import activate_window_menu
 from validation_remote import RemoteInput
 from validation_shell_supervision import note_input, replace_shell
@@ -726,6 +726,17 @@ def exercise_dock_menu_recovery(desk, record, result, dock_entries, open_dock, d
         record(f'crashing Shell in {button} preserves the workspace and retires the old confirmation before reopening')
 
 
+def menu_height_bounds(height, box, dock, actions, gap):
+    """An old, scrolled frame can still paint the last action just after the output grows."""
+    overlap = box['x'] < dock['x'] + dock['width'] and dock['x'] < box['x'] + box['width']
+    bottom = min(height, dock['y']) if overlap else height
+    limit = min(480, height - 48, bottom - box['y'] - gap)
+    # All rows, including scrolled-out actions, report coordinates in the same space.
+    rows = [action['geometry'] for action in actions]
+    span = max(row['y'] + row['height'] for row in rows) - min(row['y'] for row in rows)
+    return min(span, limit), limit
+
+
 def exercise_live_resize(desk, record, result, *, held_confirmation=False):
     def shell():
         return helpers.read(desk.run/'shell-state.json')
@@ -849,10 +860,12 @@ def exercise_live_resize(desk, record, result, *, held_confirmation=False):
         assert workspace_count() == 2
         record('rotation dismisses Spaces without applying the old held Return')
 
-    colors = json.loads((ROOT/'ui/tokens.json').read_bytes())['colors']['light']
+    tokens = json.loads((ROOT/'ui/tokens.json').read_bytes())
+    colors = tokens['colors']['light']
     panel_rgb = tuple(bytes.fromhex(colors['panel'][1:]))
     samples = result['live_resize_samples'] = {}
     for page, label in (('desktops', 'Close current Desktop'), ('window', 'Close Window')):
+        page_width = result['window_page_width'] if page == 'window' else 360
         if page == 'window':
             resize(*narrow)
             first, second = launch_probe(desk, 'wayland')
@@ -876,40 +889,47 @@ def exercise_live_resize(desk, record, result, *, held_confirmation=False):
                 return None
             header = view['desktop_button' if page == 'desktops' else 'window_button']
             expected_x = round(max(0, min(width - box['width'], header['x'])))
-            rect = next((action['geometry'] for action in state['actions'] if action['name'] == label
-                         and action['visible'] and action['enabled']), None)
+            target = next((action for action in state['actions'] if action['name'] == label), None)
+            rect = target['geometry'] if target and target['visible'] and target['enabled'] else None
             sample.update(popup=box, expected_x=expected_x, dock_top=dock['y'],
-                          opening=state['opening'], focused=state['focused_action'], action=rect)
+                          opening=state['opening'], focused=state['focused_action'], action=rect,
+                          target=target, native_focused=state['native_focused'])
             if ((state['opening'], state['page'], state['window'], state['focused_action'])
                     != (opening, page, original_window, label) or not state['native_focused']):
                 return None
-            if box['width'] != min(360, width - 24) or box['x'] != expected_x or box['y'] != view['height']:
+            if box['width'] != min(page_width, width - 24) or box['x'] != expected_x or box['y'] != view['height']:
                 return None
             if not rect or not (box['x'] <= rect['x'] <= box['x'] + box['width'] - rect['width']
                     and box['y'] <= rect['y'] <= box['y'] + box['height'] - rect['height']):
                 return None
-            if box['y'] + box['height'] > height or (box['x'] < dock['x'] + dock['width']
-                    and dock['x'] < box['x'] + box['width'] and box['y'] + box['height'] > dock['y']):
+            minimum, limit = menu_height_bounds(height, box, dock, state['actions'], tokens['space']['sm'])
+            sample.update(minimum_height=minimum, height_limit=limit)
+            if not minimum <= box['height'] <= limit:
                 return None
             frame = capture(desk.session['display'], desk.session['xauthority'], None, desk.session['host_window'])
             if frame.size != (width, height):
                 return None
-            backdrop = sum(frame.getpixel((box['x'] + offset, box['y'] + box['height'] - 20)) == panel_rgb
-                           for offset in range(3, 9))
-            sample['painted_backdrop_pixels'] = backdrop
+            # At 320 px the focused row begins six pixels from the left.
+            # Sample both gutters, outside the outline and the rounded corners.
+            left, right = box['x'], box['x'] + box['width'] - 1
+            line = box['y'] + box['height'] - 20
+            gutters = [sum(frame.getpixel((edge + step * dx, line)) == panel_rgb for dx in range(3, 6))
+                       for edge, step in ((left, 1), (right, -1))]
+            sample['painted_backdrop_edges'] = gutters
+            sample['painted_backdrop_pixels'] = sum(gutters)
             x, y, w, h = (round(rect[key]) for key in ('x', 'y', 'width', 'height'))
             cols = range(x + 6, x + w - 6)
             edges = [max(sum(frame.getpixel((col, row)) == focus_rgb for col in cols)
                          for row in range(edge - 1, edge + 2)) for edge in (y, y + h - 1)]
             sample['painted_focus_edges'] = edges
-            if backdrop < 4 or min(edges) <= len(cols) * .75:
+            if min(gutters) < 2 or min(edges) <= len(cols) * .75:
                 return None
             if page == 'window' and width == 1040:
                 frame.save(desk.run/'wide-window-menu.png')
             return rect
 
         # At 400px the right edge constrains the left-aligned popup. Widening
-        # releases that constraint without changing its 360px width.
+        # releases that constraint without changing the requested page width.
         pair = [(640, 560), (900, 560)] if desk.remote else [(400, 380), (900, 380)]
         cases = [narrow, *pair, (900, 660), (1040, 660)]
         if page == 'window':
@@ -919,20 +939,34 @@ def exercise_live_resize(desk, record, result, *, held_confirmation=False):
             resize(width, height)
             sample = dict(output=[width, height])
             samples[page].append(sample)
-            rect = wait(lambda: inspect(width, height, sample), f'{page} stays anchored with {label} painted at {width}x{height}')
+            try:
+                rect = wait(lambda: inspect(width, height, sample),
+                            f'{page} stays anchored with {label} painted at {width}x{height}')
+            except AssertionError:
+                # Cleanup can unmap the target and replace the last menu diagnostics.
+                capture(desk.session['display'], desk.session['xauthority'], desk.run/'resize-failed.png',
+                        desk.session['host_window'])
+                raise
             if held_confirmation and len(samples[page]) == 1:
                 held_key = 'Return' if page == 'desktops' else 'KP_Enter'
                 desk.send('keydown', held_key)
                 wait(lambda: desk.control.request('metrics')['keyboard_pressed_count'] == 1,
                      f'the actual {held_key} press reaches {label}')
         first_wide, wider = [sample['popup'] for sample in samples[page][1:3]]
-        assert first_wide['width'] == wider['width'] and first_wide['height'] == wider['height']
-        # Remote outputs start at 640px. Window there has room to stay
-        # aligned with the same app name, while Spaces gains File and Go.
-        if not desk.remote or page == 'desktops':
-            assert first_wide['x'] != wider['x'], (first_wide, wider)
-        else:
+        # The bottom Dock grows taller when it leaves the narrow layout.
+        # Equal-width popups must have the same height up to actual available space.
+        wide_samples = samples[page][1:5]
+        full_height = max(row['popup']['height'] for row in wide_samples)
+        for row in wide_samples:
+            assert row['popup']['width'] == page_width
+            assert row['popup']['height'] == min(full_height, row['height_limit']), row
+        # The app name can fit both 640 and 900. Wider menu headers shift
+        # again at 1040. Require actual motion on a width-only resize.
+        if desk.remote and page == 'window':
             assert first_wide['x'] == wider['x'], (first_wide, wider)
+        else:
+            assert any(a['popup']['x'] != b['popup']['x']
+                       for a, b in (wide_samples[:2], wide_samples[2:])), wide_samples
         if held_confirmation:
             previous_count = workspace_count()
             before = {row['id'] for row in desk.state()['windows'] if row['mapped'] and not row.get('shell_panel')}
@@ -1520,6 +1554,8 @@ def main():
             continue  # Older bundles predate the shared menu symbols.
         source_sha256[str(relative)] = hashlib.sha256(live_source.read_bytes()).hexdigest()
     result = dict(passed=False, checks=[], remote=args.remote_input, compact_menus=args.compact_menus,
+                  window_page_width=360 if manifest and 'windowPageWidth' not in
+                                    (product/'shell/Shell.qml').read_text() else 280,
                   legacy_window_outline=bool(manifest and 'PanelSymbol {' not in
                                              (product/'shell/WindowMenuContent.qml').read_text()),
                   long_desktop_labels=args.long_desktop_labels,
@@ -1537,7 +1573,7 @@ def main():
     try:
         flags = ('--profile', manifest['profile'] if manifest else args.profile)
         if manifest:
-            result['bundle'] = {key: manifest[key] for key in ('name', 'commit', 'profile')}
+            result['bundle'] = {key: manifest[key] for key in ('name', 'commit', 'profile', 'payload')}
         if args.header_hints and not manifest and not args.remote_input:
             flags += ('--max-output-size', '3200x2400')
         if args.compact_menus or args.dock_recovery or args.long_desktop_labels:
@@ -1591,8 +1627,12 @@ def main():
         record('the private session exits with the reference display intact')
         result['passed'] = True
     finally:
+        if manifest:
+            record_bundle_seal(result, *args.installed_bundle, product, manifest)
         (base/'result.json').write_text(json.dumps(result, indent=2)+'\n')
         print(base, flush=True)
+    if not result['passed']:
+        raise SystemExit(result.get('seal_error', 'Installed bundle changed during verification'))
 
 
 if __name__ == '__main__':

@@ -16,13 +16,14 @@ from control_client import ControlClient
 from profile_record import write_private_json
 from releasectl import Releases
 from session_profile import SessionProfile
-from validation import path_identity, source_digests, supervised_shell_entry, verification_root, wait
+from validation import path_identity, record_bundle_seal, source_digests, supervised_shell_entry, verification_root, wait
 from validation_dock import bottom_dock_width, side_dock_height, activate_window, drag_bottom_thumb
 from validation_remote import RemoteInput
 
 
 ROOT = Path(__file__).resolve().parents[1]
 LONG_WORKSPACE_ID = 900000000000001
+LONG_WORKSPACE_NAME = 'Workspace for Window Management Review'
 SESSION = runpy.run_path(str(ROOT / 'scripts/verify-session-profile.py'))
 DRAG_STEPS = 12
 DRAG_STEP_PX = 7
@@ -485,6 +486,37 @@ def exercise_keyboard_pages(desk, record, result, position, medium):
     result['keyboard_pages'] = dict(position=position, compact_step=compact, expanded_step=expanded)
 
 
+def compact_tools_ready(layout, dock):
+    """The short sidebar and the default 320px bottom Dock share a row of tools."""
+    width, height = dock['width'], dock['height']
+    if (layout.get('dock_width'), layout.get('dock_height')) != (width, height):
+        return False
+    left, right = (layout['buttons'].get(key) for key in ('apps', 'windows'))
+    return (all(button and button['visible'] and button['enabled'] and min(button['width'], button['height']) >= 24
+                and 0 <= button['x'] <= width - button['width'] and 0 <= button['y'] <= height - button['height']
+                for button in (left, right))
+            and left['y'] == right['y'] and left['x'] + left['width'] <= right['x'])
+
+
+def chromium_labels(snapshot, window, catalog_name, dock_key):
+    """An external browser can borrow a display name without acquiring a launcher identity."""
+    expected = catalog_name or window['title']
+    # A catalog name will already match in the last snapshot before the rename.
+    ui = snapshot['switcher_ui']
+    if not any(row['id'] == window['id'] and row['active'] and row['title'] == window['title']
+               and row['application'] == window['application'] for row in snapshot['state']['windows']):
+        return None
+    if not any(row['key'] == dock_key and row['application'] == window['application'] for row in ui['dock_buttons']):
+        return None
+    entry = next((row for row in snapshot['dock_applications'] if row.get('application_id') == window['application']), None)
+    button = next((row for row in ui['dock_controls'] if row['key'] == dock_key), None)
+    if (not entry or not button or entry['name'] != expected or entry['desktop_id'] or entry['pin_id']
+            or entry.get('external_browser', False) != bool(catalog_name)
+            or button['name'] != 'Activate ' + expected or snapshot['top_panel'].get('name') != expected):
+        return None
+    return dict(title=window['title'], application=window['application'], label=expected, key=dock_key)
+
+
 def exercise_compact_switcher(desk, record, result, *, sidebar=None):
     def view():
         return SESSION['read'](desk.run/'shell-state.json').get('switcher_ui', {})
@@ -517,12 +549,9 @@ def exercise_compact_switcher(desk, record, result, *, sidebar=None):
             published = next((w for w in snapshot['state']['windows'] if w['id'] == dock['id']), None)
             if not published or any(published[k] != dock[k] for k in ('x', 'y', 'width', 'height')):
                 return None
-            if name == 'apps':
-                other = layout['buttons']['windows']
-                if sidebar and dock['height'] < 280 and box['y'] != other['y']:
-                    return None
-                if not sidebar and dock['width'] < (496 if layout['active'] else 400) and box['x'] != other['x']:
-                    return None
+            if (name in ('apps', 'windows') and (dock['height'] < 280 if sidebar else dock['width'] < 400)
+                    and not compact_tools_ready(layout, dock)):
+                return None
             if preview is not None:
                 if (not layout['active'] or layout['generation'] != preview['generation']
                         or layout['selected'] != preview['selected']):
@@ -667,6 +696,16 @@ def exercise_compact_switcher(desk, record, result, *, sidebar=None):
 
     resize(800, 600)
     browser = next(w for w in desk.state()['windows'] if w['id'] == chromium['id'])
+    executable = Path('/proc', str(browser['pid']), 'exe').resolve(strict=True)
+    catalog_name = None
+    if executable == Path('/usr/lib/chromium/chromium').resolve():
+        catalog_name = next((row['name'] for row in SESSION['read'](desk.run/'shell-state.json')['application_catalog']
+                             if row['desktop_id'] == 'chromium.desktop'), None)
+
+    def labels(window):
+        return chromium_labels(SESSION['read'](desk.run/'shell-state.json'), window, catalog_name, dock_key)
+
+    before = wait(lambda: labels(browser), 'the original Dock button and menu bar identify the active browser')
     desk.click(browser, {'x': 110, 'y': 125, 'width': 20, 'height': 20})
     desk.send('key', 'ctrl+a')
     desk.send('type', '--clearmodifiers', '<b>Tag</b>')
@@ -676,18 +715,15 @@ def exercise_compact_switcher(desk, record, result, *, sidebar=None):
                    'real Chromium input updates the original window title')
     assert renamed['app_id'] == chromium['app_id'] and renamed['application'] == chromium['application']
     assert application(renamed)['name'] == title and application(renamed)['identity_source'] == 'window'
-    wait(lambda: any(row['key'] == dock_key and row['name'] == 'Activate ' + title
-                     for row in view()['dock_controls']), 'the same Dock button uses the current window title')
-    wait(lambda: SESSION['read'](desk.run/'shell-state.json').get('top_panel', {}).get('name') == title,
-         'the real menu bar presents the updated application label')
+    after = wait(lambda: labels(renamed), 'the same Dock button and menu bar identify the renamed browser')
     preview = choose_window(start(), chromium['id'])
     wait(lambda: view()['generation'] == preview['generation'] and view()['name'] == title,
          'the reopened switcher uses the literal updated label')
     click('cancel')
     wait(lambda: not switcher()['active'] and active_application_window() == chromium['id'],
          'cancel keeps the renamed browser focused')
-    record('renaming an unregistered Chromium window updates the Shell labels without changing application identity',
-           title=title, application=chromium['application'])
+    record('the switcher follows the Chromium title while the Dock and menu bar retain the application identity',
+           before=before, after=after)
 
     if sidebar:
         dock = resize(320, 240)
@@ -717,7 +753,7 @@ def exercise_compact_switcher(desk, record, result, *, sidebar=None):
                **result['compact_switcher'])
 
     resize(800, 600)
-    destination = f'Desktop {LONG_WORKSPACE_ID}'
+    destination = LONG_WORKSPACE_NAME
     activate_window(desk.control, desk.run, chromium['id'], desk.send, overflow='keyboard')
     desk.send('key', 'Super_L+Shift_L+Right')
     wait(lambda: any(w['id'] == chromium['id'] and w['workspace'] == str(LONG_WORKSPACE_ID)
@@ -728,24 +764,40 @@ def exercise_compact_switcher(desk, record, result, *, sidebar=None):
     if sidebar:
         dock = resize(320, 240)
     else:
-        dock = resize(450, 600)
+        # At 520px the default Dock first reaches its full 76px height.
+        dock = resize(520, 600)
     preview = choose_window(start(), chromium['id'])
 
-    def check_ordinal(key, screenshot, *, expect_compact):
+    def check_ordinal(key, screenshot, *, expect_compact, expect_truncated=True):
         def presented():
             ui = view()
             track = ui.get('motion', {}).get('track', {})
-            if (ui.get('generation') == preview['generation'] and ui.get('selected') == preview['selected']
-                    and ui.get('workspaceLabel') == destination and track
-                    and all(ui['buttons'][name]['y'] >= track['y']+track['height'] for name in names) == expect_compact):
-                return ui
+            if (not ui.get('active') or ui.get('generation') != preview['generation']
+                    or ui.get('selected') != preview['selected'] or ui.get('workspaceLabel') != destination
+                    or (ui.get('dock_width'), ui.get('dock_height')) != (dock['width'], dock['height'])
+                    or not track or not track['visible'] or ui.get('scopeTruncated') is not expect_truncated):
+                return None
+            for name in names:
+                box = ui['buttons'][name]
+                if (not box['visible'] or not box['enabled']
+                        or not 0 <= box['x'] < box['x'] + box['width'] <= dock['width']
+                        or not 0 <= box['y'] < box['y'] + box['height'] <= dock['height']):
+                    return None
+                if expect_compact:
+                    if box['y'] < track['y'] + track['height']:
+                        return None
+                elif box['x'] < track['x'] + track['width']:
+                    return None
+            return ui
 
         current = wait(presented, 'the switcher presents the original Chromium destination in the requested layout')
         expected = f"{current['position']}/{len(preview['entries'])}"
         layout = result[key] = {field: current.get(field) for field in
             ('scopeText', 'scopeTruncated', 'workspaceLabel', 'scopePosition', 'scopePositionFits', 'scopePositionGeometry')}
+        layout.update(width=dock['width'], height=dock['height'], track=current['motion']['track'],
+                      controls={name: current['buttons'][name] for name in names})
         capture(desk.session['display'], desk.session['xauthority'], desk.run/screenshot, desk.session['host_window'])
-        assert current['scopeTruncated'] and current.get('scopePosition') == expected, layout
+        assert current['scopeTruncated'] is expect_truncated and current.get('scopePosition') == expected, layout
         assert current['scopePositionFits'] is True
         marker, track = current['scopePositionGeometry'], current['motion']['track']
         assert marker['visible'] and 0 < marker['width'] and track['x'] <= marker['x']
@@ -756,6 +808,11 @@ def exercise_compact_switcher(desk, record, result, *, sidebar=None):
         check_ordinal('normal_workspace_ordinal_layout', 'workspace-ordinal-normal.png', expect_compact=False)
         record('the normal bottom switcher keeps the position beside the long desktop label',
                **result['normal_workspace_ordinal_layout'])
+        dock = resize(450, 600)
+        check_ordinal('trimmed_workspace_ordinal_layout', 'workspace-ordinal-trimmed.png',
+                      expect_compact=True, expect_truncated=False)
+        record('the trimmed bottom Dock shows the full label and position above all four controls',
+               **result['trimmed_workspace_ordinal_layout'])
         dock = resize(320, 360)
     check_ordinal('workspace_ordinal_layout', 'workspace-ordinal.png', expect_compact=True)
     click('confirm')
@@ -824,6 +881,8 @@ def main():
         if args.short_sidebar or args.compact_switcher:
             write_private_json(profile/'state/workspaces.json', dict(version=1, ids=[1, LONG_WORKSPACE_ID],
                                                                     active=1, next=LONG_WORKSPACE_ID + 1))
+            write_private_json(profile/'state/workspace-names.json',
+                               dict(version=1, names={str(LONG_WORKSPACE_ID): LONG_WORKSPACE_NAME}))
         with SESSION['launch'](run, home, profile, remote=args.remote_input, extra_args=flags,
                                launcher=launcher, session_root=product) as (process, session):
             result['compositor_build'] = session['compositor_build']
@@ -853,7 +912,11 @@ def main():
         result['error'] = str(error) or repr(error)
         raise
     finally:
+        if 'bundle' in result:
+            record_bundle_seal(result, *args.installed_bundle, product, result['bundle'])
         (base / 'result.json').write_text(json.dumps(result, indent=2) + '\n')
+    if not result['passed']:
+        raise SystemExit(result.get('seal_error', 'Installed bundle changed during verification'))
 
 
 if __name__ == '__main__':
