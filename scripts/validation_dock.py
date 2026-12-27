@@ -451,17 +451,32 @@ def hover_window_control(control, menu, opening, window_id, send_input, operatio
                     hovered=hovered, pointer_window=metrics.get('pointer_window'),
                     pointer_buttons_pressed=metrics.get('pointer_buttons_pressed'))
 
-    aimed_at = None
+    last_layout = aimed_layout = aimed_at = None
     aim_count = 0
 
     def hovered_pointer_target():
-        nonlocal aimed_at, aim_count, stage
+        nonlocal last_layout, aimed_layout, aimed_at, aim_count, stage
         target = presented_pointer_target()
         if target is None:
+            last_layout = None
             return None
         position = (target['x'], target['y'])
-        if position != aimed_at:
+        popup = target['popup']
+        layout = (position, target['dock'], popup['x'], popup['y'], popup['width'], popup['height'])
+        page_height = (current_menu.get('desktop_action_toggle') or {}).get('pageHeight')
+        if page_height is not None:
+            # Changing the selected window can shrink the menu. The new Qt
+            # button can fit inside the old, taller popup at the wrong y.
+            # Wait for matching heights and the same placement on both reads.
+            if round(page_height) != popup['height']:
+                last_layout = None
+                return None
+            if last_layout != layout:
+                last_layout = layout
+                return None
+        if layout != aimed_layout:
             stage = 'move'
+            aimed_layout = layout
             aimed_at = position
             aim_count += 1
             # Reopening at the last click position leaves X11
@@ -490,6 +505,7 @@ def hover_window_control(control, menu, opening, window_id, send_input, operatio
                 dock = next((w for w in state['windows'] if w.get('shell_panel') == 'dock'), {})
                 details = dict(stage=stage, window=window_id, operation=operation, workspace=workspace,
                                aimed_at=aimed_at, aim_count=aim_count, menu_found=bool(last),
+                               menu_height=(last.get('desktop_action_toggle') or {}).get('pageHeight'),
                                same_opening=last.get('opening') == opening, native_focused=last.get('native_focused'),
                                buttons=buttons, scale=state['outputs'][0]['scale'],
                                target_present=any(w['id'] == window_id for w in state['windows']),

@@ -165,6 +165,39 @@ class DockWindowMenuTests(unittest.TestCase):
         self.assertIsNone(window_control_point(button, dock, popup, 2))
         self.assertIsNone(window_control_point(button, dock, None, 2))
 
+    def test_overview_waits_for_the_menu_and_the_presented_popup_to_shrink_together(self):
+        popup = dict(x=434, y=190, width=280, height=520)
+        dock = dict(id=3, shell_panel='dock', mapped=True, visible=True, buffer=dict(width=704))
+        button = dict(window='6', operation='application_overview', focused=True, in_view=True, hovered=False,
+                      geometry=dict(enabled=True, width=264), popup_geometry=dict(x=8, y=370, width=264, height=26))
+        menu = dict(opening='same', native_focused=True, state_controls=[button],
+                    desktop_action_toggle=dict(pageHeight=520))
+        control, moves = Mock(), []
+        control.state.return_value = dict(state=dict(windows=[dock], outputs=[dict(scale=1)]))
+        control.request.return_value = dict(shell_popup_geometry=popup, pointer_window=3)
+
+        def observe(check, description):
+            self.assertIsNone(check())  # The old button would have the same screen center.
+            menu['desktop_action_toggle']['pageHeight'] = 412
+            button['popup_geometry']['y'] = 262
+            self.assertIsNone(check())
+            self.assertIsNone(check())  # A mixed snapshot would send the pointer to y=465.
+            popup['height'] = 412
+            self.assertIsNone(check())  # New size at the old origin.
+            popup['y'] = 298
+            self.assertIsNone(check())
+            self.assertEqual(moves, [])
+            self.assertIsNone(check())
+            self.assertEqual(moves, [('mousemove', 573, 573), ('mousemove', 574, 573)])
+            self.assertIsNone(check())
+            button['hovered'] = True
+            return check()
+
+        with patch('validation_dock.wait', side_effect=observe):
+            target = hover_window_control(control, lambda: menu, 'same', 6, lambda *args: moves.append(args),
+                                          'application_overview')
+        self.assertTrue(target['hovered'])
+
     def test_hold_requires_hover_of_the_original_button_at_its_latest_position(self):
         popup = dict(x=100, y=200, width=300, height=260)
         dock = dict(id=8, shell_panel='dock', mapped=True, visible=True, buffer=dict(width=640))
