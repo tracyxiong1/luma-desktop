@@ -1,4 +1,23 @@
-"""AT-SPI observations for short-lived Shell notifications."""
+"""Live Shell geometry and AT-SPI observations for notification checks."""
+
+
+def notification_button_point(output, panel):
+    # Output state can change before the Shell publishes its new layout.
+    # Never scale the old header with the new output's pixel ratio.
+    if (output['configuration_id'] != output['presented_configuration_id']
+            or output.get('pending_configuration_id') is not None
+            or panel.get('width') != output['width']):
+        return None
+    box = panel.get('notification_button')
+    if not box or box['width'] <= 0 or box['height'] <= 0:
+        return None
+    if not (0 <= box['x'] <= panel['width'] - box['width']
+            and 0 <= box['y'] <= panel['height'] - box['height']):
+        return None
+    x = round((box['x'] + box['width']/2) * output['scale'])
+    y = round((box['y'] + box['height']/2) * output['scale'])
+    if 0 <= x < output['physical_width'] and 0 <= y < output['physical_height']:
+        return x, y
 
 
 def showing_event(a11y, checkpoint, name, *, service=None):

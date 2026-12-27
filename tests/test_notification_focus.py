@@ -5,7 +5,25 @@ import unittest
 from unittest.mock import Mock, call, patch
 
 with patch.object(sys, 'path', [str(Path(__file__).resolve().parents[1]/'scripts'), *sys.path]):
-    from validation_notifications import transient_node
+    from validation_notifications import notification_button_point, transient_node
+
+
+class NotificationButtonTest(unittest.TestCase):
+    def test_resize_does_not_mix_the_old_button_and_new_scale(self):
+        output = dict(width=640, height=480, scale=1.5, physical_width=960, physical_height=720,
+                      configuration_id=1, presented_configuration_id=1, pending_configuration_id=None)
+        box = dict(x=513, y=0, width=32, height=28)
+        panel = dict(width=640, height=28, notification_button=box)
+        self.assertEqual(notification_button_point(output, panel), (794, 21))
+        old = dict(panel, width=1280, notification_button=dict(box, x=1059))
+        self.assertIsNone(notification_button_point(output, old))
+        self.assertIsNone(notification_button_point(output, dict(old, width=640)))
+        self.assertIsNone(notification_button_point(output, dict(panel, width=1280)))
+        self.assertIsNone(notification_button_point(output, dict(panel, notification_button={})))
+        for change in [dict(presented_configuration_id=0), dict(pending_configuration_id=2),
+                       dict(physical_width=794), dict(physical_height=21)]:
+            with self.subTest(change=change):
+                self.assertIsNone(notification_button_point(dict(output, **change), panel))
 
 
 class TransientFocusTest(unittest.TestCase):

@@ -21,7 +21,7 @@ from portal_runtime import verify
 from releasectl import Releases
 from validation import path_identity, wait
 from validation_dock import activate_window_menu
-from validation_notifications import showing_event, transient_node
+from validation_notifications import notification_button_point, showing_event, transient_node
 from validation_orca import OrcaSpeech
 from validation_remote import RemoteInput
 
@@ -1280,9 +1280,8 @@ async def exercise_center(desk, a11y, record, notify, close, event, signals, ban
         send('mousemove', *point(name, role), 'click', 1)
 
     def header_point():
-        box = wait(lambda: panel().get('notification_button'), 'rendered Notifications button')
-        scale = state()['outputs'][0]['scale']
-        return round((box['x']+box['width']/2)*scale), round((box['y']+box['height']/2)*scale)
+        return wait(lambda: notification_button_point(state()['outputs'][0], panel()),
+                    'Notifications button on the presented output and matching top bar')
 
     def verify_symbol(quiet, name, *, filled=False):
         if not check_symbols:
@@ -1337,8 +1336,10 @@ async def exercise_center(desk, a11y, record, notify, close, event, signals, ban
             raise AssertionError((center(), shell.get('popup_authority'), core, state()['dock_keyboard'])) from error
 
     def open_mouse():
-        send('mousemove', *header_point(), 'click', 1)
+        target = header_point()
+        send('mousemove', *target, 'click', 1)
         wait_mouse_opening()
+        return target
 
     def checked(value):
         node = a11y.find('Do Not Disturb', 'check box')
@@ -1844,7 +1845,7 @@ async def exercise_center(desk, a11y, record, notify, close, event, signals, ban
     for index in range(66):
         identity = await notify(f'Archive sample {index}', body='Archive witness')
         await close(identity)
-    open_mouse()
+    archive_target = open_mouse()
     wait(lambda: center().get('count') == 64, 'bounded closed history contains 64 records')
     a11y.node('Archive sample 65', 'label')
     assert not a11y.find('Archive sample 0', 'label') and not a11y.find('Archive sample 1', 'label')
@@ -1916,7 +1917,7 @@ async def exercise_center(desk, a11y, record, notify, close, event, signals, ban
     assert center()['count'] == 64 and a11y.find(remove, 'push button')
     leave_center()
     record('Home, End and paging keep notification focus visible and retire a held removal',
-           older_page=near_end, newer_page=next_page, focused_summary=bounds)
+           older_page=near_end, newer_page=next_page, focused_summary=bounds, archive_target=archive_target)
     open_mouse()
     a11y.node('Do Not Disturb', 'check box', focused=True)
     send('key', 'Tab')
