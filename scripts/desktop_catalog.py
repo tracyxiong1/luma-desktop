@@ -3,7 +3,6 @@
 File-free launches remove file/URL field codes. Explicit URI launches expand
 them without a shell. Terminal entries use an independent Wayland terminal.
 """
-from configparser import ConfigParser, Error as ConfigError
 from dataclasses import dataclass
 from functools import cached_property, lru_cache
 from types import MappingProxyType
@@ -450,6 +449,9 @@ class DesktopEntry:
 
 
 def _parse_groups(raw):
+    # The Shell uses URI and identity helpers without parsing desktop files.
+    from configparser import ConfigParser
+
     parser = ConfigParser(interpolation=None, delimiters=('=',), strict=True)
     parser.optionxform = str
     parser.read_string(raw.decode('utf-8'))
@@ -552,6 +554,8 @@ def _entry_metadata(identity, path, parser, environment):
 
 
 def scan_catalog(environment, *, for_handlers=False, observe_directory=None):
+    from configparser import Error as ConfigError
+
     entries, errors = {}, []
     try:
         for identity, path in desktop_paths(environment, observe_directory):
