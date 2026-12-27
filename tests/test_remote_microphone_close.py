@@ -171,6 +171,57 @@ class DesktopWindowTests(unittest.TestCase):
         self.assertEqual(window.next_write, 0)
         self.assertIsNone(window.sample)
 
+    def test_only_a_recent_slow_heartbeat_paces_ordinary_recording_start(self):
+        from unittest.mock import patch
+        import transport
+
+        def first_block(rtt, *, age=0, recording=True, interactive=False):
+            ws = transport.BoundedWebSocket()
+            sent = []
+            now = 10.
+            # An old slow sample must not penalize a new low-latency link.
+            ws.max_pong_rtt_ms = 800
+            ws.expected_pong = b'probe'
+            ws.ping_started = now - age - rtt
+            with patch.object(transport.time, 'monotonic', return_value=now-age):
+                ws.handle_pong(b'probe')
+            self.assertAlmostEqual(ws.last_pong_rtt, rtt)
+            ws.last_receipt = now
+            ws.sendmsg = sent.append
+            ws.pending = lambda: False
+            ws.setblocking = ws.setsockopt = lambda *_: None
+            target = SimpleNamespace(family=socket.AF_INET, setblocking=lambda *_: None,
+                                     setsockopt=lambda *_: None, recv=bytes)
+
+            def ready(reads, writes, _, timeout):
+                return ([] if writes else [target]), writes, []
+
+            with patch.object(transport, 'select', SimpleNamespace(select=ready)), \
+                    patch.object(transport.time, 'monotonic', return_value=now):
+                transport.proxy(ws, target, lambda: bool(sent), receipts=True,
+                                microphone_active=lambda: recording, interactive=interactive)
+            return len(sent[0])
+
+        self.assertEqual(first_block(.15), 4096)
+        self.assertEqual(first_block(.04), 16384)
+        self.assertEqual(first_block(.15, age=3), 16384)
+        self.assertEqual(first_block(.15, recording=False), 65536)
+        self.assertEqual(first_block(.15, interactive=True), 16384)
+
+    def test_first_receipt_can_end_startup_pacing_below_a_full_window(self):
+        from transport import DesktopWindow
+
+        for elapsed, paced in ((.04, False), (.18, True)):
+            window = DesktopWindow(pace_first=True)
+            window.observe(1, 0, True)
+            self.assertTrue(window.paced)
+            window.sent(1, 800, 800, 800)
+            window.observe(1.01, 799, True)
+            self.assertTrue(window.paced)
+            window.observe(1+elapsed, 800, True)
+            self.assertFalse(window.pace_first)
+            self.assertEqual(window.paced, paced)
+
     def test_one_fast_tail_cannot_reopen_a_slow_recording_window(self):
         from transport import DesktopWindow, next_credit
 

@@ -69,6 +69,7 @@ class BoundedWebSocket(CompatibleWebSocket):
         self.ping_started = None
         self.pong_count = 0
         self.last_pong = None
+        self.last_pong_rtt = 0.0
         self.max_pong_rtt_ms = 0.0
         self.message_started = None
         self.fragment_bytes = 0
@@ -113,8 +114,8 @@ class BoundedWebSocket(CompatibleWebSocket):
     def handle_pong(self, data):
         if self.expected_pong is not None and data == self.expected_pong:
             self.last_pong = time.monotonic()
-            self.max_pong_rtt_ms = max(self.max_pong_rtt_ms,
-                                      (self.last_pong - self.ping_started) * 1000)
+            self.last_pong_rtt = self.last_pong - self.ping_started
+            self.max_pong_rtt_ms = max(self.max_pong_rtt_ms, self.last_pong_rtt * 1000)
             self.expected_pong = None
             self.pong_count += 1
 
@@ -295,7 +296,8 @@ def next_credit(credit, elapsed, *, microphone=False, recent_drain=0.0):
 class DesktopWindow:
     """Per-viewer receipts and pacing for the interactive byte stream."""
 
-    def __init__(self):
+    def __init__(self, *, pace_first=False):
+        self.pace_first = pace_first
         self.credit = INITIAL_WINDOW
         self.sample = None
         self.recording = False
@@ -314,18 +316,22 @@ class DesktopWindow:
             elapsed = now - self.sample[1]
             self.credit = next_credit(self.credit, elapsed, microphone=recording, recent_drain=self.last_drain)
             self.last_drain = elapsed
+            self.pace_first = False
             self.sample = None
 
     @property
     def paced(self):
         # At 2 Mbps, a 32 KiB write can queue an audio ACK for 131 ms.
-        # Spread wire bytes only when the smallest window drains slowly.
-        return self.recording and self.credit == RECORDING_WINDOW and self.last_drain >= .16
+        # On a long link even the first burst can exhaust six audio credits.
+        return (self.recording and self.credit == RECORDING_WINDOW
+                and (self.pace_first or self.last_drain >= .16))
 
     def sent(self, now, sent, unconfirmed, wire_size):
         if self.paced:
             self.next_write = now + wire_size / RECORDING_BYTES_PER_SECOND
-        if self.sample is None and unconfirmed >= self.credit * 3 // 4:
+        # A fast link may never fill a paced window. Let the first receipt
+        # override the RTT estimate even for a single small write.
+        if self.sample is None and (self.pace_first or unconfirmed >= self.credit * 3 // 4):
             self.sample = (sent, now)
 
 
@@ -693,7 +699,12 @@ def proxy(websocket, target, cancelled=lambda: False, *, receipts=False, interac
             # Ordinary RFB also shares the downlink with microphone ACKs.
             # Restore its fixed budget immediately after recording ends.
             if not adaptive and recording != (window is not None):
-                window = DesktopWindow() if recording else None
+                # The most recent completed heartbeat is a hint only until
+                # a recording receipt provides the actual drain time.
+                slow = (websocket.last_pong is not None
+                        and now - websocket.last_pong < 2 * LIMITS['heartbeat_interval_s']
+                        and websocket.last_pong_rtt >= .11)
+                window = DesktopWindow(pace_first=slow) if recording else None
             if window:
                 window.observe(now, websocket.received_bytes, recording)
                 if not adaptive:
