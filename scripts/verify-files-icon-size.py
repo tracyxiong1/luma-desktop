@@ -22,7 +22,7 @@ APP = runpy.run_path(str(ROOT/'scripts/verify-application-recovery.py'))
 HELPERS, FILES = APP['helpers'], APP['FILES']
 
 
-def exercise(desk, home, profile, record, *, screenshot, worktree):
+def exercise(desk, home, profile, record, *, screenshot):
     config = profile/'config/luma'
     config.mkdir(parents=True, exist_ok=True)
     view_path, size_path = (config/name for name in ('files-view.json', 'files-icon-size.json'))
@@ -70,8 +70,6 @@ def exercise(desk, home, profile, record, *, screenshot, worktree):
         return icon_size(index, slot)
 
     def check_margins(size):
-        if not worktree:
-            return
         def margins():
             ui = view()
             area = ui['listing']
@@ -117,7 +115,7 @@ def exercise(desk, home, profile, record, *, screenshot, worktree):
     # Read the anchor only once all seven 48 px wheel pulses have arrived.
     target = (7 * 48 // small['rowHeight']) * small['columns']
     anchor = wait(lambda: (ui := view()).get('firstVisibleIndex', 0) > 1
-                  and (not worktree or ui['firstVisibleIndex'] == target)
+                  and ui['firstVisibleIndex'] == target
                   and not ui['listingMoving'] and ui['firstVisibleIndex'],
                   'the grid scrolls past the selected items')
     record(f'the top visible file before reflow is index {anchor}')
@@ -159,9 +157,8 @@ def exercise(desk, home, profile, record, *, screenshot, worktree):
         try:
             wait(lambda: view()['resizeFrame']['lastRequest'] == {'edges': corner['edges'], 'sent': True},
                  'Files requests an interactive resize through the real window handle')
-            if worktree:
-                wait(lambda: desk.control.request('metrics').get('pointer_resize_window') == window['id'],
-                     'the compositor accepts the resize before pointer motion')
+            wait(lambda: desk.control.request('metrics').get('pointer_resize_window') == window['id'],
+                 'the compositor accepts the resize before pointer motion')
             desk.send('mousemove', x - round((frame['width'] - width) * scale),
                       y if height is None else y - round((frame['height'] - height) * scale))
             wait(lambda: abs(view()['resizeFrame']['width'] - width) <= 2, 'the real Files window reaches the requested width')
@@ -268,7 +265,7 @@ def main():
             remote = RemoteInput(session, run, control) if args.remote_input else None
             try:
                 exercise(HELPERS.Desktop(run, session, control, remote), home, profile, record,
-                         screenshot=args.screenshot, worktree=not bundle)
+                         screenshot=args.screenshot)
             finally:
                 if remote:
                     remote.close(control)
