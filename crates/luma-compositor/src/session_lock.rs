@@ -35,7 +35,7 @@ use smithay::{
             Client, DataInit, Dispatch, DisplayHandle, Resource,
         },
     },
-    utils::{Logical, Size, SERIAL_COUNTER},
+    utils::SERIAL_COUNTER,
     wayland::session_lock::{
         ExtLockSurfaceUserData, LockSurface, SessionLockHandler, SessionLockManagerGlobalData,
         SessionLockManagerState, SessionLockState, SessionLocker,
@@ -43,6 +43,8 @@ use smithay::{
 };
 
 use crate::{focus::KeyboardFocus, state::ClientState, Luma};
+
+mod panel;
 
 const LOCKER_RESTART_LIMIT: usize = 3;
 const LOCKER_RESTART_WINDOW: Duration = Duration::from_secs(30);
@@ -168,7 +170,7 @@ pub(crate) struct SessionProtection {
     active: bool,
     owner: Option<ExtSessionLockV1>,
     pending: Option<SessionLocker>,
-    surfaces: Vec<(Output, LockSurface)>,
+    surfaces: Vec<(Output, panel::Panel)>,
     restore_focus: Option<Window>,
     sleep: SleepProtection,
     retry: LockerRetry,
@@ -215,11 +217,6 @@ impl Drop for SessionProtection {
             let _ = child.wait();
         }
     }
-}
-
-fn configure(surface: &LockSurface, size: Size<i32, Logical>) {
-    surface.with_pending_state(|state| state.size = Some((size.w as u32, size.h as u32).into()));
-    surface.send_configure();
 }
 
 fn spawn(
@@ -507,18 +504,19 @@ impl Luma {
             }
         }
         let surface_count = self.session_lock.surfaces.len();
-        let space = &self.space;
         self.session_lock
             .surfaces
-            .retain(|(output, surface)| surface.alive() && space.output_geometry(output).is_some());
+            .retain(|(_, panel)| panel.reserved());
         self.needs_redraw |= self.session_lock.surfaces.len() != surface_count;
         if !self.session_locked() {
             return;
         }
-        for (output, surface) in &self.session_lock.surfaces {
-            if let Some(geometry) = self.space.output_geometry(output) {
-                configure(surface, geometry.size);
-            }
+        for (output, panel) in &mut self.session_lock.surfaces {
+            let size = self
+                .space
+                .output_geometry(output)
+                .map(|geometry| geometry.size);
+            self.needs_redraw |= panel.refresh(size);
         }
     }
 
@@ -555,8 +553,8 @@ impl Luma {
         self.session_lock
             .surfaces
             .iter()
-            .find(|(candidate, lock)| candidate == output && lock.alive())
-            .map(|(_, lock)| lock.wl_surface())
+            .filter(|(candidate, _)| candidate == output)
+            .find_map(|(_, panel)| panel.surface())
     }
 
     pub(crate) fn lock_surface(&self, output: &Output) -> Option<&WlSurface> {
@@ -684,21 +682,9 @@ impl SessionLockHandler for Luma {
         self.needs_redraw = true;
     }
 
-    fn new_surface(&mut self, surface: LockSurface, output: WlOutput) {
-        let Some(output) = Output::from_resource(&output) else {
-            return;
-        };
-        if !self.session_locked() || self.session_lock.owner.is_none() {
-            return;
-        }
-        let Some(geometry) = self.space.output_geometry(&output) else {
-            return;
-        };
-        output.enter(surface.wl_surface());
-        configure(&surface, geometry.size);
-        self.session_lock.surfaces.push((output, surface));
-        self.needs_redraw = true;
-    }
+    // The manager still owns the confirmation. Its role constructor is never
+    // reached because Luma handles every GetLockSurface below.
+    fn new_surface(&mut self, _: LockSurface, _: WlOutput) {}
 }
 
 delegate_global_dispatch!(Luma: [ExtSessionLockManagerV1: SessionLockManagerGlobalData] => SessionLockManagerState);
@@ -724,13 +710,12 @@ impl Dispatch<ExtSessionLockV1, SessionLockState> for Luma {
                 );
                 return;
             }
-            Request::GetLockSurface { id, .. } if !owner => {
-                init.post_error(
-                    id,
-                    Error::InvalidUnlock,
-                    "Only the active locker can create a surface",
-                );
-                return;
+            Request::GetLockSurface {
+                id,
+                surface,
+                output,
+            } => {
+                return state.create_lock_panel(lock, id, surface, output, init);
             }
             _ => {}
         }
