@@ -202,12 +202,23 @@ class MatrixReport(unittest.TestCase):
                 records.append(dict(case=case, valid=True, browser=browser, tcp_loss_percent=loss, exit_code=0,
                                     latency_mode='hd', devbox_budget_met=True,
                                     report_sha256=hashlib.sha256(b'{}').hexdigest(),
-                                    observations=[dict(link='rtt20-50mbps', p95_ms=70)]))
+                                    observations=[dict(link='rtt20-50mbps', p95_ms=120.0)]))
         report = dict(bundle=self.bundle, devbox_budget_ms=120, devbox_budget_met=True,
                       latency_mode='hd', latency=records)
         replay = REPORT['replay_clicks']
         with patch.dict(REPORT['M4'], latency_result=lambda *_: (True, records[0]['observations'])):
             self.assertTrue(replay(self.root, report)['devbox_budget_met'])
+            # A displayed 120.0 is insufficient if the unrounded upper bound is above budget.
+            for record in records:
+                record['observations'][0]['p95_ms'] = 120.014517
+            with self.assertRaisesRegex(ValueError, 'budget mismatch'):
+                replay(self.root, report)
+            for record in records:
+                record['devbox_budget_met'] = False
+            self.assertFalse(replay(self.root, dict(report, devbox_budget_met=False))['devbox_budget_met'])
+            for record in records:
+                record['observations'][0]['p95_ms'] = 120.0
+                record['devbox_budget_met'] = True
             with self.assertRaises(ValueError):
                 replay(self.root, dict(report, latency=records[:2]*2))
             with self.assertRaises(ValueError):
