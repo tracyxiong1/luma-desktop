@@ -7,11 +7,12 @@ from pathlib import Path
 import runpy
 import subprocess
 import tempfile
+import traceback
 
 from control_client import ControlClient
 from profile_record import write_private_json
 from session_profile import SessionProfile
-from validation import path_identity, wait
+from validation import path_identity, record_bundle_seal, wait
 from validation_dock import activate_window_menu
 from validation_remote import RemoteInput
 from x11_test_client import X11Windows
@@ -247,10 +248,15 @@ def main():
                         if remote:
                             remote.close(control)
         assert [path_identity(path) for path in references] == before
-        assert SESSION['installed_launch'](*args.installed_bundle)[:2] == (product, manifest)
         result['passed'] = True
+    except Exception:
+        result['error'] = traceback.format_exc()
+        raise
     finally:
+        record_bundle_seal(result, *args.installed_bundle, product, manifest)
         (target / 'result.json').write_text(json.dumps(result, indent=2) + '\n')
+    if not result['passed']:
+        raise SystemExit(result.get('seal_error', 'The installed tile test bundle changed'))
 
 
 if __name__ == '__main__':

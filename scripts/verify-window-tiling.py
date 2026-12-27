@@ -14,7 +14,7 @@ import traceback
 from capture import capture
 from control_client import ControlClient
 from releasectl import Releases
-from validation import wait
+from validation import record_bundle_seal, wait
 from validation_dock import activate_window_menu
 from validation_remote import RemoteInput
 
@@ -42,7 +42,7 @@ def main():
         return hashlib.sha256(path.read_bytes()).hexdigest()
 
     result['sources'] = {str(path.relative_to(ROOT)): digest(path) for path in sources}
-    session = remote = process = None
+    session = remote = process = manifest = None
     try:
         product = ROOT
         launcher = [str(ROOT/'scripts/run-session.sh'),'--profile',args.profile]
@@ -50,7 +50,7 @@ def main():
             store, name = args.installed_bundle
             releases = Releases(Path(store))
             product, manifest = releases.validate(name)
-            result['bundle'] = {key:manifest[key] for key in ('name','commit','profile')}
+            result['bundle'] = {key: manifest[key] for key in ('name', 'commit', 'profile', 'payload')}
             launcher = ['/usr/bin/python3',str(ROOT/'scripts/releasectl.py'),'--store',str(releases.store),
                         'launch','--bundle',name,'--']
         flags = ['--with-remote'] if args.remote_input else ['--max-output-size', '3200x2400']
@@ -521,6 +521,8 @@ def main():
                 not Path(f'/proc/{pid}').exists() for pid in pids)
         result['sources_unchanged'] = all(digest(ROOT / p) == sha for p, sha in result['sources'].items())
         result['passed'] = result.get('passed', False) and result.get('cleanup', False) and result['sources_unchanged']
+        if manifest:
+            record_bundle_seal(result, *args.installed_bundle, product, manifest)
         run.mkdir(parents=True, exist_ok=True)
         (run / 'result.json').write_text(json.dumps(result, indent=2) + '\n')
         print(run, flush=True)

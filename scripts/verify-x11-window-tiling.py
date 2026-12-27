@@ -15,7 +15,7 @@ import traceback
 from capture import capture
 from control_client import ControlClient
 from releasectl import Releases
-from validation import wait
+from validation import record_bundle_seal, wait
 from validation_dock import activate_window_menu
 from validation_remote import RemoteInput
 
@@ -528,11 +528,7 @@ def main():
                 result['cleanup'] &= not Path(f'/tmp/.X{number}-lock').exists()
         result['sources_unchanged'] = all(digest(source_paths[p]) == sha for p, sha in result['source_sha256'].items())
         if manifest:
-            try:
-                result['sealed_after_run'] = releases.validate(bundle_name) == (product, manifest)
-            except (OSError, ValueError) as error:
-                result.update(sealed_after_run=False, seal_error=str(error))
-            result['passed'] = result.get('passed', False) and result['sealed_after_run']
+            record_bundle_seal(result, *args.installed_bundle, product, manifest)
         result['passed'] = result.get('passed', False) and result.get('cleanup', False) and result['sources_unchanged']
         run.mkdir(parents=True, exist_ok=True)
         (run / 'result.json').write_text(json.dumps(result, indent=2) + '\n')
