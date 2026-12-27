@@ -110,7 +110,8 @@ def hover_launcher(control, run, send, evidence):
     wait(hovered, 'the pointer enters the Launcher on the settled Dock')
 
 
-def launch_fifo_fixture(control,session,run,send_input,*,desktop_id,name,argv,app_ids,environment=None,data_home=None):
+def launch_fifo_fixture(control, session, run, send_input, *, desktop_id, name, argv, app_ids,
+                        environment=None, data_home=None, open_launcher=None):
     fifo=run/(desktop_id+'.stdin')
     os.mkfifo(fifo,0o600)
     command=['/usr/bin/env',*[key+'='+str(value)for key,value in(environment or{}).items()],
@@ -119,11 +120,14 @@ def launch_fifo_fixture(control,session,run,send_input,*,desktop_id,name,argv,ap
     def diagnostic():
         path=run/'shell-state.json'
         return json.loads(path.read_text())if path.exists()else{}
-    if session.get('remote')is None:
-        send_input('windowfocus','--sync',session['host_window'])
-        wait(lambda:control.request('metrics')['native_host_keys']['focused'],'actual native host focus')
-    hover_launcher(control, run, send_input, {})
-    send_input('click', 1)
+    if open_launcher is None:
+        if session.get('remote') is None:
+            send_input('windowfocus', '--sync', session['host_window'])
+            wait(lambda: control.request('metrics')['native_host_keys']['focused'], 'actual native host focus')
+        hover_launcher(control, run, send_input, {})
+        send_input('click', 1)
+    else:
+        open_launcher()
     wait(lambda: diagnostic().get('switcher_ui', {}).get('catalog_popup_native_focused'),
          'actual Launcher receives native focus')
     send_input('key','ctrl+a');send_input('type','--clearmodifiers',name)

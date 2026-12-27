@@ -242,7 +242,8 @@ class Desktop:
         with (self.run/'launcher-input.jsonl').open('a') as log:
             log.write(json.dumps(sample)+'\n')
 
-    def request_app(self, desktop_id, *, query=None):
+    def open_launcher(self):
+        """Open the settled Launcher without requiring Core diagnostics."""
         def shell():
             return read(self.run/'shell-state.json')
         last_point = None
@@ -277,7 +278,12 @@ class Desktop:
             ui = state.get('switcher_ui', {})
             if ui.get('catalog_popup_native_focused') and ui.get('catalog_actions', {}).get('search_focused'):
                 return state
-        current = wait(search_ready, 'Launcher search focus')
+        return wait(search_ready, 'Launcher search focus')
+
+    def request_app(self, desktop_id, *, query=None):
+        def shell():
+            return read(self.run/'shell-state.json')
+        current = self.open_launcher()
         text = desktop_id if query is None else query
         if current.get('catalog_query') != text:
             self.send('key', 'ctrl+a')

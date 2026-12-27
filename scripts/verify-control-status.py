@@ -29,11 +29,13 @@ def digest(path):
 
 def check_legacy_subscription(desktop, legacy, result):
     # Keep the original non-streaming subscription through growth and shrink.
-    # On the native path the general fixture launcher expects focus diagnostics.
+    # Both paths use the Settings launcher's geometry and hover checks. Core
+    # intentionally omits pointer, Shell registration and presentation probes.
     core, run = desktop.control, desktop.run
     fixture = launch_fifo_fixture(
         core, desktop.session, run, desktop.send, desktop_id='org.luma.SwitcherBudget.desktop',
-        name='Budget Probe', argv=[ROOT/'.local/venv/bin/python', ROOT/'tests/clients/switcher_budget.py'],
+        name='Budget Probe', open_launcher=desktop.open_launcher,
+        argv=[ROOT/'.local/venv/bin/python', ROOT/'tests/clients/switcher_budget.py'],
         app_ids=['org.luma.SwitcherBudget'], environment={
             'LUMA_SWITCHER_BUDGET_LOG': run/'fixture.json', 'LUMA_SWITCHER_BUDGET_WINDOWS': 22})
     with closing(fixture):
@@ -141,7 +143,8 @@ def exercise(base, binary, profile, remote, result):
             metrics = legacy.reply(3)
             assert metrics['status'] == 'accepted' and metrics['diagnostics_enabled'] is False
             assert metrics['remote_input']['enabled'] is remote and metrics['locker_retry_available'] is False
-            assert not {'shell_input', 'frame_trace', 'keyboard_modifiers', 'presented_windows'} & metrics.keys()
+            assert not {'shell_input', 'frame_trace', 'keyboard_modifiers', 'presented_windows',
+                        'native_host_keys', 'pointer_window', 'shell_registration'} & metrics.keys()
             assert any(item['value']['event'] == 'snapshot' for item in legacy.messages)
             result['legacy_snapshot_and_status'] = result['optional_diagnostics_off'] = True
             gateway = RemoteInput(session, run, core) if remote else None
@@ -163,8 +166,7 @@ def exercise(base, binary, profile, remote, result):
                 restored = wait(lambda: desktop.window('org.luma.Settings'), 'same Settings window after retry')
                 assert restored['id'] == original['id'] and restored['pid'] == original['pid']
                 result['settings_survived'] = True
-                if remote:
-                    check_legacy_subscription(desktop, legacy, result)
+                check_legacy_subscription(desktop, legacy, result)
             finally:
                 if gateway:
                     gateway.close(core)
