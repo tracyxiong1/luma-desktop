@@ -36,7 +36,6 @@ pub struct Workspaces {
     focused: HashMap<u64, u64>,
     // First-map active instance and desktop, awaiting the new window identity.
     pending_owner: HashMap<u64, Option<(u64, u64)>>,
-    resolved_owner: HashMap<u64, u64>,
     storage: Storage,
     topology_id_revision: Option<u64>,
     names: BTreeMap<u64, String>,
@@ -74,7 +73,6 @@ impl Default for Workspaces {
             members: HashMap::new(),
             focused: HashMap::new(),
             pending_owner: HashMap::new(),
-            resolved_owner: HashMap::new(),
             storage: Storage::Disabled,
             topology_id_revision: None,
             names: BTreeMap::new(),
@@ -250,7 +248,6 @@ impl Workspaces {
     }
     pub fn forget(&mut self, window: u64) {
         self.pending_owner.remove(&window);
-        self.resolved_owner.remove(&window);
         if self.members.remove(&window).is_some() {
             self.bump();
         }
@@ -495,10 +492,8 @@ impl Luma {
         }
     }
     pub(crate) fn workspace_owner_instance(&self, window: &Window) -> Option<u64> {
-        self.window_ids
-            .get(window)
-            .and_then(|id| self.workspaces.resolved_owner.get(id))
-            .copied()
+        self.window_store
+            .workspace_owner(window)
             .or_else(|| self.native_placement_instance(window))
             .or_else(|| self.launch_window_instance(window))
     }
@@ -511,10 +506,7 @@ impl Luma {
         {
             return false;
         }
-        if let Some(id) = self.window_ids.get(window).copied() {
-            self.workspaces.resolved_owner.insert(id, instance);
-        }
-        true
+        self.window_store.remember_workspace_owner(window, instance)
     }
     /// Resolve only placement from an independently proven owner and the held
     /// process ledger. This does not publish metadata or grant focus authority.
@@ -550,7 +542,6 @@ impl Luma {
         if let Some(desktop) = destination {
             self.workspaces.assign(id, desktop);
         }
-        self.workspaces.resolved_owner.insert(id, instance);
         // Descendants with proven parents inherit this exact scene; their own
         // owner still has to pass the presentation check independently.
         for member in self.window_group(window) {

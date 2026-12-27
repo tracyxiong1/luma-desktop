@@ -29,6 +29,9 @@ struct Record<W> {
     // Once a window has completed external launch feedback, it cannot
     // match another sequence by WM_CLASS. An explicit startup ID still can.
     x11_startup_matched: bool,
+    // The placement instance survives withdrawal and ledger retirement.
+    // It identifies which launch must still pass the live admission checks.
+    workspace_owner: Option<u64>,
     // The requested work-area offset while output geometry clamps the window.
     // It survives minimization but belongs only to the current mapping.
     floating_offset: Option<Origin>,
@@ -74,6 +77,7 @@ impl<W: Eq + Hash> WindowStore<W> {
                 parent: None,
                 children: Vec::new(),
                 x11_startup_matched: false,
+                workspace_owner: None,
                 floating_offset: None,
                 move_fit: None,
                 resize_output: None,
@@ -103,6 +107,18 @@ impl<W: Eq + Hash> WindowStore<W> {
         if let Some(record) = self.records.get_mut(window) {
             record.x11_startup_matched = true;
         }
+    }
+
+    pub(crate) fn workspace_owner(&self, window: &W) -> Option<u64> {
+        self.records.get(window)?.workspace_owner
+    }
+
+    // Only a conflict rejects the observation. Before registration the
+    // caller can still record placement on the connection, never on a new row.
+    pub(crate) fn remember_workspace_owner(&mut self, window: &W, instance: u64) -> bool {
+        self.records
+            .get_mut(window)
+            .is_none_or(|record| *record.workspace_owner.get_or_insert(instance) == instance)
     }
 
     pub(crate) fn parent(&self, window: &W) -> Option<&W> {
@@ -335,6 +351,47 @@ mod tests {
         assert!(!store.can_match_x11_startup_class(&1));
         store.register(1, None);
         assert!(store.can_match_x11_startup_class(&1));
+    }
+
+    #[test]
+    fn workspace_owner_survives_withdrawal_until_identity_removal() {
+        let mut store = WindowStore::default();
+        assert!(store.remember_workspace_owner(&1, 40));
+        assert_eq!(store.workspace_owner(&1), None);
+
+        store.register(1, Some((10, 20).into()));
+        assert_eq!(store.workspace_owner(&1), None);
+        assert!(store.remember_workspace_owner(&1, 41));
+        assert_eq!(store.take_unmapped(&1), Some((10, 20).into()));
+        store.withdraw_position(&1, Some((30, 40).into()));
+        assert_eq!(store.workspace_owner(&1), Some(41));
+        assert_eq!(store.take_unmapped(&1), Some((30, 40).into()));
+        assert!(store.remember_workspace_owner(&1, 41));
+        assert!(!store.remember_workspace_owner(&1, 42));
+        assert_eq!(store.workspace_owner(&1), Some(41));
+
+        store.remove(&1);
+        assert!(store.remember_workspace_owner(&1, 41));
+        assert_eq!(store.workspace_owner(&1), None);
+        store.register(1, None);
+        assert_eq!(store.workspace_owner(&1), None);
+        assert!(store.remember_workspace_owner(&1, 42));
+        assert_eq!(store.workspace_owner(&1), Some(42));
+    }
+
+    #[test]
+    fn workspace_owner_is_per_window_during_x11_restore() {
+        let mut store = WindowStore::default();
+        store.register(1, None);
+        store.register(2, None);
+        assert!(store.remember_workspace_owner(&1, 41));
+        assert!(store.remember_workspace_owner(&2, 42));
+        store.begin_restore(&1, (30, 40).into());
+        assert_eq!(store.workspace_owner(&1), Some(41));
+        store.remove(&2);
+        assert_eq!(store.workspace_owner(&2), None);
+        assert_eq!(store.take_restoring(&1), Some((30, 40).into()));
+        assert_eq!(store.workspace_owner(&1), Some(41));
     }
 
     #[test]
