@@ -15,7 +15,7 @@ import time
 from capture import capture
 from control_client import ControlClient
 from releasectl import Releases
-from validation import path_identity, pin_paths, wait, x11_display_paths
+from validation import path_identity, pin_paths, verifier_session_env, wait, x11_display_paths
 from validation_dock import activate_window
 from validation_remote import RemoteInput
 
@@ -120,7 +120,7 @@ elif args.gtk_paste_output_cycle:
 environment = os.environ.copy()
 if args.gtk_paste_trace:
     environment.update(LUMA_CHROMIUM_INPUT_TRACE='1', LUMA_CLIENT_WAYLAND_DEBUG='client')
-process = subprocess.Popen([*launcher, *flags, '--output-dir', str(run)], cwd=ROOT, env=environment,
+process = subprocess.Popen([*launcher, *flags, '--output-dir', str(run)], cwd=ROOT, env=verifier_session_env(environment),
                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
 session = None
 remote = None

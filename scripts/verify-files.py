@@ -25,7 +25,8 @@ from application_model import install_fixture_entry
 from capture import capture
 from control_client import ControlClient
 from desktop_catalog import read_entry
-from validation import path_identity, pin_paths, verification_path, verification_root, wait, x11_display_paths
+from validation import (path_identity, pin_paths, verification_path, verification_root,
+                        verifier_session_env, wait, x11_display_paths)
 from validation_dock import activate_window_menu
 from validation_files import invoke_file_action
 from validation_remote import RemoteInput, _transport
@@ -225,7 +226,7 @@ def main():
                        if args.orca_runtime or args.scan_stability or args.batch_status or args.breadcrumb_focus
                        or args.preview_keyboard or args.preview_animation or args.new_folder or args.context_menu
                        or args.tab_accessibility or args.folder_new_tab or args.favorites or args.properties else None)
-        process=subprocess.Popen([*launch,'--with-demo',*flags,'--output-dir',str(run)], env=environment,
+        process=subprocess.Popen([*launch,'--with-demo',*flags,'--output-dir',str(run)], env=verifier_session_env(environment),
             stdout=subprocess.PIPE,stderr=subprocess.PIPE,start_new_session=True)
         def ready():
             if process.poll()is not None:raise RuntimeError(process.communicate())

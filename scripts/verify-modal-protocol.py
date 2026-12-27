@@ -16,7 +16,7 @@ import traceback
 from capture import capture
 from control_client import ControlClient
 from releasectl import Releases
-from validation import path_identity, wait
+from validation import path_identity, verifier_session_env, wait
 from validation_dock import activate_window_menu, open_window_menu
 from validation_remote import RemoteInput
 from validation_launch import build_fixture
@@ -57,7 +57,7 @@ def main():
                         'launch', '--bundle', name, '--']
             result['bundle_commit'] = bundle['commit']
         process = subprocess.Popen([*launcher, '--with-demo', '--output-dir', str(run), *flags],
-                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=verifier_session_env(), start_new_session=True)
         def ready():
             if process.poll() is not None:
                 raise RuntimeError(process.communicate())

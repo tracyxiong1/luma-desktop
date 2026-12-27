@@ -18,7 +18,7 @@ from types import SimpleNamespace
 from capture import capture
 from control_client import ControlClient
 from releasectl import Releases
-from validation import path_identity, supervised_shell_entry, wait
+from validation import path_identity, supervised_shell_entry, verifier_session_env, wait
 from validation_dock import activate_window_menu
 from validation_remote import RemoteInput
 
@@ -156,7 +156,7 @@ if sys.argv[0].endswith({supervised_shell_entry(product)!r}):
         else:
             clients += ['--with-demo', '--with-x11']
         process = subprocess.Popen([*launch, *clients, *flags, '--output-dir', str(run)], cwd=product,
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True, env=env)
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True, env=verifier_session_env(env))
 
         def ready():
             if process.poll() is not None:

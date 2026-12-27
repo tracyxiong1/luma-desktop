@@ -16,7 +16,7 @@ import threading
 
 from capture import capture
 from control_client import ControlClient
-from validation import wait
+from validation import verifier_session_env, wait
 from validation_dock import activate_window_menu
 from application_model import install_fixture_entry
 from desktop_catalog import read_entry
@@ -119,7 +119,7 @@ def main():
     try:
         flags = ['--max-output-size','3200x2400']
         process = subprocess.Popen([*launcher, '--with-demo', *flags, '--output-dir', str(run)],
-            cwd=product, stdout=subprocess.PIPE,stderr=subprocess.PIPE,start_new_session=True)
+            cwd=product, stdout=subprocess.PIPE,stderr=subprocess.PIPE,env=verifier_session_env(), start_new_session=True)
         def ready():
             if process.poll() is not None: raise RuntimeError(process.communicate())
             return (run/'session.json').exists()

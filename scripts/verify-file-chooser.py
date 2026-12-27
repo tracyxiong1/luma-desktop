@@ -15,7 +15,7 @@ import traceback
 
 from capture import capture
 from control_client import ControlClient
-from validation import path_identity, pin_paths, verification_root, wait, x11_display_paths
+from validation import path_identity, pin_paths, verification_root, verifier_session_env, wait, x11_display_paths
 from validation_remote import RemoteInput,_transport
 
 ROOT=Path(__file__).resolve().parents[1]
@@ -232,7 +232,9 @@ def main():
             environment['PYTHONPATH'] = os.pathsep.join(filter(None, (str(layout_fixture), environment.get('PYTHONPATH'))))
         if args.accessibility:
             environment['QT_LINUX_ACCESSIBILITY_ALWAYS_ON'] = '1'
-        launcher=subprocess.Popen(command,env=environment,stdout=subprocess.PIPE,stderr=subprocess.PIPE,start_new_session=True)
+        launcher = subprocess.Popen(command,
+            env=environment if args.document_portal or args.flatpak_fixture else verifier_session_env(environment),
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
         def ready():
             if launcher.poll()is not None:raise RuntimeError(launcher.communicate())
             return (desktop/'session.json').exists()

@@ -18,8 +18,8 @@ from capture import capture
 from control_client import ControlClient
 from control_frames import FRAME_BYTES
 from releasectl import Releases
-from validation import (display_retired, path_identity, pin_paths, source_digests, verification_root, wait,
-                        x11_display_paths)
+from validation import (display_retired, path_identity, pin_paths, source_digests, verification_root,
+                        verifier_session_env, wait, x11_display_paths)
 from validation_dock import activate_window_menu
 from validation_launch import launch_fifo_fixture
 from validation_remote import RemoteInput
@@ -98,7 +98,7 @@ def main():
                       str(releases.store), 'launch', '--bundle', bundle_name, '--']
         result['source_sha256'] = inputs(product)
         process = subprocess.Popen([*launch, '--with-demo', *flags, '--output-dir', str(run)],
-            cwd=product, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+            cwd=product, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=verifier_session_env(), start_new_session=True)
         def ready():
             if process.poll() is not None: raise RuntimeError(process.communicate())
             return (run/'session.json').exists()

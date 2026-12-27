@@ -16,7 +16,7 @@ from capture import capture
 from control_client import ControlClient
 from gtk3_runtime import apply as apply_gtk3
 from releasectl import Releases
-from validation import path_identity, wait
+from validation import path_identity, verifier_session_env, wait
 from validation_dock import activate_window_menu
 from validation_remote import RemoteInput
 
@@ -61,7 +61,7 @@ def main():
         if args.gtk3:
             flags += ['--gtk3', args.gtk3]
         process = subprocess.Popen([*launch, '--with-demo', *flags,
-            '--output-dir', str(run)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+            '--output-dir', str(run)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=verifier_session_env(), start_new_session=True)
         def ready():
             if process.poll() is not None:
                 raise RuntimeError(process.communicate())

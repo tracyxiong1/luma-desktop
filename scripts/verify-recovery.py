@@ -17,7 +17,7 @@ import traceback
 
 from capture import capture
 from control_client import ControlClient
-from validation import display_retired, path_identity, pin_paths, wait, x11_display_paths
+from validation import display_retired, path_identity, pin_paths, verifier_session_env, wait, x11_display_paths
 from validation_dock import activate_window_menu, open_window_menu
 from validation_launch import launch_fifo_fixture
 from validation_recovery_viewer import RecoveryViewer, panel_colors, panel_points
@@ -192,7 +192,7 @@ def main():
     hashes = result['source_sha256'] = {name: digest(path) for name, path in source_files.items()}
     launch_env = os.environ | ({'LUMA_SHELL_STARTUP_TRACE': '1'} if args.startup_trace else {})
     process = subprocess.Popen([*launch, '--with-demo', *flags, '--output-dir', str(run)],
-                               cwd=product, env=launch_env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+                               cwd=product, env=verifier_session_env(launch_env), stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
     session = remote = fixture = None
     replaced = []
     held_switcher = False

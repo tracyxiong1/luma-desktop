@@ -13,7 +13,7 @@ from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 from control_client import ControlClient
-from validation import path_identity, wait
+from validation import path_identity, verifier_session_env, wait
 from validation_dock import activate_window_menu
 from validation_files import invoke_file_action
 from validation_remote import RemoteInput
@@ -82,7 +82,7 @@ def launch(run, home, profile, *, remote=False, restore_apps=False, restore_docu
     # Arbitrary launcher prefixes may fork, changing the session's parent.
     if (launcher is None or list(launcher[:2]) == [str(ROOT/'luma'), 'desktop']
             or (len(launcher) > 1 and launcher[1] == str(ROOT/'scripts/releasectl.py'))):
-        environment["LUMA_VERIFIER_PID"] = str(os.getpid())
+        environment = verifier_session_env(environment)
     launch_command = launcher or [str(session_root/'scripts/run-session.sh')]
     process = subprocess.Popen([*launch_command, *args, *extra_args],
                                cwd=session_root, env=environment,

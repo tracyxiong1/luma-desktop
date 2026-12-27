@@ -18,7 +18,7 @@ from PIL import Image
 from application_model import install_fixture_entry
 from desktop_catalog import read_entry
 from control_client import ControlClient
-from validation import paused_process, verification_path, verification_root, wait
+from validation import paused_process, verification_path, verification_root, verifier_session_env, wait
 from validation_dock import activate_window_menu
 from validation_remote import RemoteInput,_transport
 from validation_shell_supervision import presented_shell
@@ -214,7 +214,7 @@ builtins.__import__=importing
 '''.replace('CAPTURE',repr(str(hook/'actual-prepared.json'))))
             result.setdefault('private_sources',{})[verification_path(ROOT, module)]=sha(module)
             launch_env['PYTHONPATH']=str(hook)
-        process=subprocess.Popen([*launcher,'--output-dir',str(desktop),*flags],env=launch_env,stdout=subprocess.PIPE,stderr=subprocess.PIPE,start_new_session=True)
+        process=subprocess.Popen([*launcher,'--output-dir',str(desktop),*flags],env=verifier_session_env(launch_env),stdout=subprocess.PIPE,stderr=subprocess.PIPE,start_new_session=True)
         def ready():
             if process.poll()is not None:raise RuntimeError(process.communicate())
             return read(desktop/'session.json')

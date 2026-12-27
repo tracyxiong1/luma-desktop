@@ -20,7 +20,7 @@ import traceback
 from capture import capture
 from control_client import ControlClient
 from releasectl import Releases
-from validation import path_identity, pin_paths, wait, x11_display_paths
+from validation import path_identity, pin_paths, verifier_session_env, wait, x11_display_paths
 from validation_dock import activate_window_menu
 from validation_motion import verify_switcher_motion, verify_window_button_motion
 from validation_remote import RemoteInput
@@ -164,7 +164,7 @@ def main():
         environment=dict(os.environ,QT_LINUX_ACCESSIBILITY_ALWAYS_ON='1',GSETTINGS_BACKEND='memory')
         for key in ('DBUS_SESSION_BUS_ADDRESS','AT_SPI_BUS_ADDRESS','DBUS_STARTER_ADDRESS','DBUS_STARTER_BUS_TYPE','SESSION_MANAGER','NO_AT_BRIDGE'):environment.pop(key,None)
         process = subprocess.Popen([*launch, '--with-demo', *flags, '--output-dir', str(run)],
-            cwd=product, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True, env=environment)
+            cwd=product, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True, env=verifier_session_env(environment))
         def ready():
             if process.poll() is not None: raise RuntimeError(process.communicate())
             return (run/'session.json').exists()

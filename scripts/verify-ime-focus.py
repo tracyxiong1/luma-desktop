@@ -25,7 +25,7 @@ from control_client import ControlClient
 from measurement_window import browser_window_pid
 from remote_measurement import ViewerMeasurement, check_capture, launch_flags, link_mode
 from stock_ime_runtime import default_runtime as default_ime_runtime
-from validation import path_identity, verification_root, wait
+from validation import path_identity, verification_root, verifier_session_env, wait
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -167,7 +167,7 @@ def main():
     if args.ime_backports:
         flags.append('--ime-backports')
     process = subprocess.Popen([*command, *flags],
-                               cwd=product, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                               cwd=product, env=verifier_session_env(env), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                start_new_session=True)
     session = browser = None
     wire = []

@@ -12,7 +12,7 @@ import traceback
 
 from control_client import ControlClient
 from releasectl import Releases
-from validation import wait
+from validation import verifier_session_env, wait
 from validation_dock import activate_window
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -37,7 +37,7 @@ def main():
     paused = False
     process = subprocess.Popen([*launcher, '--with-demo', '--with-gtk',
         '--with-ime', '--max-output-size', '3200x2400', '--output-dir', str(run)], stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE, start_new_session=True, env=dict(os.environ, LUMA_GTK_SECOND_ENTRY='1'))
+        stderr=subprocess.PIPE, start_new_session=True, env=verifier_session_env(dict(os.environ, LUMA_GTK_SECOND_ENTRY='1')))
     try:
         wait(lambda: (run / 'session.json').exists(), 'session startup', 40)
         session = json.loads((run / 'session.json').read_text())

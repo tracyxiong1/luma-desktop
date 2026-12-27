@@ -20,7 +20,8 @@ import traceback
 from application_model import install_fixture_entry, process_start
 from capture import capture
 from control_client import ControlClient
-from validation import record_bundle_seal, source_digests, supervised_shell_entry, verification_root, wait
+from validation import (record_bundle_seal, source_digests, supervised_shell_entry, verification_root,
+                        verifier_session_env, wait)
 from validation_dock import activate_window
 from validation_orca import OrcaSpeech
 from validation_remote import RemoteInput
@@ -602,7 +603,7 @@ def main():
         result['host_packages'] = subprocess.check_output(['dpkg-query', '-W', '-f=${Package}\t${Version}\n',
             'at-spi2-core', 'libatspi2.0-0', 'gsettings-desktop-schemas', 'dbus', 'libglib2.0-0'], text=True)
         with (run/'supervisor.log').open('wb') as log:
-            supervisor = subprocess.Popen(command, cwd=product, env=environment, stdout=log,
+            supervisor = subprocess.Popen(command, cwd=product, env=verifier_session_env(environment), stdout=log,
                                           stderr=subprocess.STDOUT, start_new_session=True)
         own(supervisor.pid)
         wait(lambda: (session_dir/'session.json').exists() or supervisor.poll() is not None, 'session manifest', 40)

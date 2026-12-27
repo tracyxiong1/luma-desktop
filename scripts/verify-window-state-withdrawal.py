@@ -17,7 +17,7 @@ from capture import capture
 from application_model import install_fixture_entry
 from control_client import ControlClient
 from qt_runtime import PREFIX_ENV, prepare
-from validation import path_identity, pin_paths, wait, x11_display_paths
+from validation import path_identity, pin_paths, verifier_session_env, wait, x11_display_paths
 from validation_dock import activate_window_menu, hover_window_control, open_window_menu, window_control_point
 from validation_launch import hover_launcher
 from validation_remote import RemoteInput
@@ -74,7 +74,7 @@ def main():
             result['installed_bundle']['payload_sha256'] = bundle['payload']['sha256']
         flags = ['--with-remote'] if args.remote_input else ['--max-output-size','3200x2400']
         process = subprocess.Popen([*launch, '--with-demo', *flags, '--output-dir', str(run)],
-                                   cwd=product, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+                                   cwd=product, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=verifier_session_env(), start_new_session=True)
         def ready():
             if process.poll() is not None:
                 raise RuntimeError(process.communicate())

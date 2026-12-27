@@ -14,6 +14,13 @@ PRIVATE_BROWSER_IME_COMMAND = (
 )
 
 
+def verifier_session_env(environment=None):
+    """For a session exec'd directly by this verifier, with no intermediate parent."""
+    child = dict(os.environ if environment is None else environment)
+    child['LUMA_VERIFIER_PID'] = str(os.getpid())
+    return child
+
+
 def verification_root(repo_root):
     """Match the paths seen by apps even when a checkout shares .local.
 
