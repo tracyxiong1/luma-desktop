@@ -69,18 +69,89 @@ def verify_menu_palette(run, session, menu, scale, page, command):
     return samples
 
 
+def activate_while_binding(control, run, window_id, send, result):
+    """Let the worker join the original X11 window to its app between real Return edges."""
+    gate = run/'owner-gate/menu'
+    sample = result['menu_binding'] = dict(window=window_id)
+
+    def shell():
+        return json.loads((run/'shell-state.json').read_bytes())
+
+    def active_row(state):
+        return next((m['opening'] for m in state['switcher_ui']['window_menus']
+                     if m['visible'] and m['native_focused'] and any(
+                         row['window'] == str(window_id) and row['focused'] and row['in_view']
+                         for row in m['items'])), None)
+
+    def layout(state):
+        dock, = (w for w in state['state']['windows'] if w.get('shell_panel') == 'dock' and w['mapped'])
+        return dict(rows=len(state['dock_applications']), items=state['state']['dock_items'],
+                    x=dock['x'], width=dock['width'], pending=state['window_actions']['pending'])
+
+    def submit(*args):
+        if args != ('key', 'Return'):
+            return send(*args)
+        assert 'pressed' not in sample, 'only one Return may be sent'
+        send('keydown', 'Return')
+        try:
+            pressed = wait(lambda: s if (s := shell())['window_actions']['pending'] == 1 else None,
+                           'the original row owns Return before instance binding')
+            original = active_row(pressed)
+            assert original
+            sample['pressed'] = before = layout(pressed)
+            assert before['items'] == before['rows']
+            (gate/'release').touch()
+
+            def grouped():
+                state = shell()
+                apps = state['dock_applications']
+                if len(apps) + 1 == before['rows'] and any(
+                        window_id in a['mapped_window_ids'] and a['launch_instance_generation'] for a in apps):
+                    return state
+
+            after = wait(grouped, 'the same window joins its launched app while Return is held')
+            sample['grouped'] = layout(after)
+            assert active_row(after) == original and sample['grouped']['pending'] == 1
+            assert all(sample['grouped'][k] == before[k] for k in ('items', 'x', 'width'))
+            sample['core_items'] = control.state()['state']['dock_items']
+            assert sample['core_items'] == before['items'], 'Core recentered the Dock before Return release'
+        finally:
+            send('keyup', 'Return')
+
+    held = wait(lambda: json.loads((gate/'held.json').read_bytes()) if (gate/'held.json').exists() else None,
+                'the final instance binding is held before submission')
+    assert held['command'] == 'worker_bind_window' and held['values']['window'] == str(window_id)
+    assert held['values']['pid'] == result['closed_source_pid']
+    action = activate_window_menu(control, run, window_id, submit)
+    sample['action'] = action['window_action']
+    reply = json.loads((gate/'completed.json').read_bytes())['reply']
+    assert reply['status'] == 'accepted' and reply['bound'] and reply['window'] == str(window_id)
+    rows = sample['grouped']['rows']
+    sample['closed'] = wait(lambda: s if (s := layout(shell()))['items'] == rows and s['rows'] == rows
+                            and s['width'] < sample['pressed']['width'] else None,
+                            'the Dock shrinks after activation')
+    assert not sample['closed']['pending']
+
+
 def main():
     with ExitStack() as display_pins:
         return verify(display_pins)
 
 
 def verify(display_pins):
-    parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--remote-input',action='store_true');parser.add_argument('--child-admission','--wayland-child-admission',dest='wayland_child_admission',action='store_true');parser.add_argument('--native-owner-admission',action='store_true');parser.add_argument('--retired-instance-bind',action='store_true');parser.add_argument('--retirement-backend',choices=['wayland','x11'],default='wayland');parser.add_argument('--capacity',action='store_true');parser.add_argument('--pointer',action='store_true');parser.add_argument('--hidden-output',action='store_true');parser.add_argument('--atspi-actions',action='store_true');parser.add_argument('--toolkits',action='store_true');parser.add_argument('--top-panel',action='store_true');parser.add_argument('--top-menu',action='store_true');parser.add_argument('--menu-entry',action='store_true');parser.add_argument('--bar-navigation',action='store_true');parser.add_argument('--bar-atspi',action='store_true');parser.add_argument('--bar-pointer',action='store_true');parser.add_argument('--bar-state',action='store_true');parser.add_argument('--shell-recovery',action='store_true');parser.add_argument('--x11-launch',action='store_true');parser.add_argument('--owner-binding-race',action='store_true');parser.add_argument('--first-map-admission',action='store_true');parser.add_argument('--owner-proof-admission',action='store_true');parser.add_argument('--owner-binding-transition',choices=['switch','close'],default='switch');args=parser.parse_args()
+    parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--remote-input',action='store_true');parser.add_argument('--child-admission','--wayland-child-admission',dest='wayland_child_admission',action='store_true');parser.add_argument('--native-owner-admission',action='store_true');parser.add_argument('--retired-instance-bind',action='store_true');parser.add_argument('--retirement-backend',choices=['wayland','x11'],default='wayland');parser.add_argument('--capacity',action='store_true');parser.add_argument('--pointer',action='store_true');parser.add_argument('--hidden-output',action='store_true');parser.add_argument('--atspi-actions',action='store_true');parser.add_argument('--toolkits',action='store_true');parser.add_argument('--top-panel',action='store_true');parser.add_argument('--top-menu',action='store_true');parser.add_argument('--menu-entry',action='store_true');parser.add_argument('--bar-navigation',action='store_true');parser.add_argument('--bar-atspi',action='store_true');parser.add_argument('--bar-pointer',action='store_true');parser.add_argument('--bar-state',action='store_true');parser.add_argument('--shell-recovery',action='store_true');parser.add_argument('--x11-launch',action='store_true');parser.add_argument('--owner-binding-race',action='store_true');parser.add_argument('--first-map-admission',action='store_true');parser.add_argument('--owner-proof-admission',action='store_true');parser.add_argument('--owner-binding-transition',choices=['switch','close'],default='switch')
+    parser.add_argument('--bind-during-menu', action='store_true',
+                        help='complete X11 instance binding while Return is held on the migrated Dock row')
+    args = parser.parse_args()
+    if args.bind_during_menu and not (args.owner_proof_admission and args.owner_binding_transition == 'close'):
+        parser.error('--bind-during-menu requires --owner-proof-admission and --owner-binding-transition close')
     if args.bar_state:args.bar_navigation=True
     if args.bar_pointer:args.top_menu=True
     if args.bar_atspi and(not args.bar_navigation or args.remote_input):parser.error('bar accessibility scenario requires Native bar navigation')
     if args.bar_navigation:args.menu_entry=True
     if args.menu_entry:args.top_menu=True
+    if args.bind_during_menu and (args.top_panel or args.top_menu or args.toolkits or args.capacity):
+        parser.error('--bind-during-menu requires the X11 workspace migration scenario')
     if args.shell_recovery and not args.toolkits:parser.error('Shell recovery uses the actual four-toolkit workspace scenario')
     if args.atspi_actions and args.remote_input:parser.error('mutating native accessibility uses the native source')
     if args.owner_binding_race and not args.x11_launch:parser.error('owner binding scheduling requires the actual X11 launch fixture')
@@ -115,10 +186,16 @@ from pathlib import Path
 sys.path.insert(0, ROOT_SCRIPTS)
 from application_service import ApplicationService
 _original = ApplicationService.worker_request
-_gate = Path(GATE_PATH)
+_root = Path(GATE_PATH)
 def request(self, command, **values):
     held = False
-    if command == GATE_COMMAND and (command == 'worker_bind_window_owner' or 'owner_binding' in values or NATIVE_CHILD and 'client_generation' in values) and (_gate/'arm').exists():
+    _gate = _root
+    menu = _root/'menu'
+    if (command == 'worker_bind_window' and 'owner_binding' in values and (menu/'arm').exists()
+            and int((menu/'arm').read_text()) == values['pid']):
+        _gate = menu
+    target = command == GATE_COMMAND and (command == 'worker_bind_window_owner' or 'owner_binding' in values or NATIVE_CHILD and 'client_generation' in values)
+    if (_gate == menu or target) and (_gate/'arm').exists():
         held = True
         (_gate/'arm').unlink()
         (_gate/'held.json').write_text(json.dumps(dict(command=command, values=values, held_ns=time.monotonic_ns())))
@@ -1581,11 +1658,18 @@ runpy.run_path(RUN_SESSION, run_name='__main__')
                 closed_state=lambda:json.loads((closed/'probe.json').read_text())
                 assert not closed_state()['windows'];result['closed_source_pid']=closed_state()['pid']
                 menu();choose('Close current Desktop');wait(lambda:spaces()['active']=='1','source desktop closes before first window');action_reply('close')
+                if args.bind_during_menu:
+                    (run/'owner-gate/menu').mkdir()
+                    (run/'owner-gate/menu/arm').write_text(str(result['closed_source_pid']))
                 (closed/'command.json').write_text(json.dumps(dict(sequence=1,command='show')))
                 migrated=wait(lambda:next((w for w in state()['windows']if w['pid']==result['closed_source_pid']and w['mapped']),None),'accepted process maps after its original desktop closes')
                 wait(lambda:window(migrated['id'])['workspace']=='1','unmapped instance follows the closed desktop migration')
                 assert not window(migrated['id'])['active']
-                activate_window_menu(control,run,migrated['id'],ev);ev('type','--clearmodifiers','closed-source-live')
+                if args.bind_during_menu:
+                    activate_while_binding(control, run, migrated['id'], ev, result)
+                else:
+                    activate_window_menu(control,run,migrated['id'],ev)
+                ev('type','--clearmodifiers','closed-source-live')
                 wait(lambda:closed_state()['windows'][0]['text']=='closed-source-live','migrated original instance accepts user input')
                 ev('key','ctrl+q');wait(lambda:not any(w['pid']==result['closed_source_pid']for w in state()['windows']),'closed-source instance exits normally')
                 record('closing a desktop also migrates accepted applications whose first window has not yet mapped')
@@ -1610,7 +1694,9 @@ runpy.run_path(RUN_SESSION, run_name='__main__')
             try:capture(session['display'],session['xauthority'],run/'failure.png',session['host_window'])
             except Exception as e:result['observation_error']=str(e)
     finally:
-        if (args.owner_binding_race or args.wayland_child_admission)and(run/'owner-gate').exists():(run/'owner-gate/release').touch(exist_ok=True)
+        for gate in (run/'owner-gate', run/'owner-gate/menu'):
+            if gate.is_dir():
+                (gate/'release').touch(exist_ok=True)
         if unmanaged_process:
             if unmanaged_process.poll()is None:os.killpg(unmanaged_process.pid,signal.SIGTERM)
             unmanaged_process.wait(timeout=8);result['unmanaged_exit']=unmanaged_process.returncode

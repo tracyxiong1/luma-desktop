@@ -784,6 +784,7 @@ class Desktop(QObject):
         self._dock_layout = None
         self._initial_dock_request = None
         self._launcher_anchor_held = False
+        self._dock_menu_anchor = None
         self._dock_items = None
         self._popup_material = None
         self._application_blur = None
@@ -866,6 +867,7 @@ class Desktop(QObject):
         self._popups.pointerMoved.connect(self.popupPointerMoved, Qt.DirectConnection)
         self._popups.headerPressed.connect(self.popupPointerHeaderPressed, Qt.DirectConnection)
         self._popups.invalidated.connect(self._window_actions.cancel_opening)
+        self._popups.invalidated.connect(self.release_dock_menu_anchor)
         self._popups.invalidated.connect(self.launch_opening_invalidated)
         self._launch_owners = LaunchOwners(self)
         self._launch_owners.invalidated.connect(self.launch_item_invalidated)
@@ -1760,6 +1762,7 @@ class Desktop(QObject):
             self._control_retry.start()
 
     def clear_control_state(self):
+        self._dock_menu_anchor = None
         self.stop_dock_entry_observation()
         self._popups.cancel_all()
         self._pointer_arms.clear()
@@ -3008,13 +3011,25 @@ class Desktop(QObject):
         if not held:
             self.sync_dock_items()
 
+    @Slot(QObject)
+    def holdDockMenuAnchor(self, popup):
+        entry = self._popups.menu_opening(popup)
+        if entry is not None:
+            self._dock_menu_anchor = (entry.identity, str(entry.generation))
+
+    def release_dock_menu_anchor(self, popup, generation):
+        if self._dock_menu_anchor == (popup, generation):
+            self._dock_menu_anchor = None
+            self.sync_dock_items()
+
     def sync_dock_items(self):
         count = len(self._applications.rows) + len(self._minimized_dock_windows.rows)
-        # The process can exit after its last window is gone, between the
-        # user's press and release. Keep the launcher anchor stationary
-        # until dismissal. Rows still retire immediately and growth is live.
-        if ((self._launcher_anchor_held or self._directory.dock_launcher_visible) and self._dock_items is not None
-                and count < self._dock_items):
+        # A process can exit or a window can join its application between
+        # key edges. Retire rows immediately, but don't recenter the Dock
+        # under an open keyboard menu. Growth and output changes stay live.
+        anchored = (self._launcher_anchor_held or self._directory.dock_launcher_visible
+                    or self._dock_menu_anchor is not None)
+        if anchored and self._dock_items is not None and count < self._dock_items:
             return
         if self.ready and count != self._dock_items:
             self._dock_items = count

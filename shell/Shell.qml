@@ -6705,6 +6705,8 @@ ApplicationWindow {
                                     showingDesktopActions = !windowItems.count && applicationActions.length > 0
                                     refreshWindowInfo()
                                     openingKey = desktop.windowMenuOpening(windowsMenu)
+                                    if (keyboardOpener && !shellWindow.verticalDock && windowItems.count)
+                                        desktop.holdDockMenuAnchor(windowsMenu)
                                     Qt.callLater(refreshThumbnail)
                                     const original = openingKey
                                     Qt.callLater(function() {
