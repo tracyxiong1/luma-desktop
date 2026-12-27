@@ -252,6 +252,7 @@ def is_key_release(data):
             (len(data) == 12 and data[:4] == b'\xff\0\0\0'))
 
 
+INTERACTIVE_CHUNK = 16 * 1024
 INITIAL_WINDOW = 64 * 1024
 # At least one immediate browser receipt per full window, even while the
 # viewer's timer is throttled in the background.
@@ -623,7 +624,7 @@ def proxy(websocket, target, cancelled=lambda: False, *, receipts=False, interac
     adaptive = interactive and receipts
     images = ImageCache(image_cache) if adaptive and image_cache else None
     window = DesktopWindow() if adaptive else None
-    chunk = 16 * 1024 if adaptive else CHUNK
+    chunk = INTERACTIVE_CHUNK if adaptive else CHUNK
     block_size = 0
     capture = CaptureProtocol(LIMITS['input_bytes']) if capture_input is not None else None
     seat = SeatDelivery(capture_input, cancelled, delivery) if capture is not None else None
@@ -688,8 +689,15 @@ def proxy(websocket, target, cancelled=lambda: False, *, receipts=False, interac
         while True:
             now = time.monotonic()
             check_deadlines(now)
+            recording = receipts and microphone_active()
+            # Ordinary RFB also shares the downlink with microphone ACKs.
+            # Restore its fixed budget immediately after recording ends.
+            if not adaptive and recording != (window is not None):
+                window = DesktopWindow() if recording else None
             if window:
-                window.observe(now, websocket.received_bytes, microphone_active())
+                window.observe(now, websocket.received_bytes, recording)
+                if not adaptive:
+                    window.credit = min(window.credit, output_budget)
                 if images and images.version == 3:
                     images.compress = window.credit <= INITIAL_WINDOW
             if websocket.expected_pong is None and pending_ping is None and now >= next_ping:
@@ -710,6 +718,10 @@ def proxy(websocket, target, cancelled=lambda: False, *, receipts=False, interac
                     paced = window and window.paced
                     if paced:
                         block = block[:RECORDING_BLOCK]
+                    elif window and not adaptive and window.credit < output_budget:
+                        # A queued 64 KiB read cannot fit a 32 KiB window.
+                        # Never resize an already pending WebSocket write.
+                        block = block[:INTERACTIVE_CHUNK]
                     credit = window.credit if window else LIMITS['receipt_window_bytes']
                     if not receipts or websocket.sent_bytes - websocket.received_bytes + len(block) <= credit:
                         if paced and now < window.next_write:

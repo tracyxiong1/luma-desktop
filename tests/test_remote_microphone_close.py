@@ -79,6 +79,60 @@ class MicrophoneCloseTests(unittest.TestCase):
 
 @unittest.skipUnless(REMOTE_RUNTIME.is_file(), 'requires the prepared remote runtime')
 class DesktopWindowTests(unittest.TestCase):
+    def test_ordinary_rfb_keeps_partial_writes_and_waits_out_old_microphone_debt(self):
+        from unittest.mock import patch
+        import transport
+
+        source = bytes(range(256)) * 512
+        accepted, attempts = bytearray(), []
+        recording, now, offset = False, 0., 0
+        state = dict(setblocking=lambda *_: None, setsockopt=lambda *_: None)
+
+        def read(count):
+            nonlocal offset
+            data = source[offset:offset + count]
+            offset += len(data)
+            return data
+
+        def send(block):
+            nonlocal recording
+            attempts.append(block)
+            if len(attempts) in (1, 3):
+                recording = not recording
+                raise transport.WebSocketWantWriteError()
+            accepted.extend(block)
+
+        target = SimpleNamespace(**state, family=socket.AF_INET, recv=read)
+        ws = SimpleNamespace(**state, expected_pong=None, pongs=[], health_replies=[], last_pong=None,
+                             pending=lambda: False, sendmsg=send, ping=None, pong=None, send_health=None,
+                             message_started=None, last_receipt=0,
+                             sent_bytes=0, received_bytes=0, pong_count=0, health_reply_count=0,
+                             receipt_count=0, max_pong_rtt_ms=0)
+
+        polls = 0
+
+        def ready(reads, writes, _, timeout):
+            nonlocal now, polls
+            polls += 1
+            self.assertLess(polls, 32, 'recording transition stalled delivery')
+            if offset == len(source) and not writes:
+                # The previous 64 KiB write completed after recording started.
+                self.assertEqual(ws.sent_bytes - ws.received_bytes, 65536)
+                ws.received_bytes = ws.sent_bytes
+                now += .19
+            return ([target] if offset < len(source) else []), writes, []
+
+        with patch.object(transport, 'select', SimpleNamespace(select=ready)), \
+                patch.object(transport, 'time', SimpleNamespace(monotonic=lambda: now)):
+            stats = transport.proxy(ws, target, lambda: len(accepted) == len(source),
+                                    receipts=True, microphone_active=lambda: recording)
+        self.assertEqual(accepted, source)
+        self.assertEqual([len(b) for b in attempts], [65536, 65536, 4096, 4096, 61440])
+        self.assertEqual(attempts[0], attempts[1])
+        self.assertEqual(attempts[2], attempts[3])
+        self.assertEqual(stats['peak_unconfirmed_bytes'], 65536)
+        self.assertEqual(stats['discarded_output_bytes'], 0)
+
     def test_only_busy_desktops_with_an_active_microphone_reduce_the_credit_floor(self):
         from gateway import Connection
         from transport import next_credit

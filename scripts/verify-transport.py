@@ -142,6 +142,50 @@ def initialize_capture(client, backend, *, hold_name=False):
         return len(VERSION) + 2 + 4 + len(header) + len(name)
 
 
+def verify_recording(*, interactive):
+    recording = threading.Event()
+    recording.set()
+    with connection(receipts=True, interactive=interactive, microphone_active=recording.is_set) as (
+            client, backend, _, stats, thread):
+        # Fill the recording window and hold the receipt until pacing starts.
+        original = b''.join(struct.pack('>I', i) for i in range(32768))
+        backend.sendall(original)
+        received = bytearray()
+        while len(received) < 32768:
+            opcode, payload = read_frame(client)
+            assert opcode == 2 and len(payload) <= 16384
+            received.extend(payload)
+        time.sleep(.21)
+        client.sendall(frame(b'luma-received:0000000000008000', opcode=1))
+        opcode, payload = read_frame(client)
+        assert opcode == 2 and len(payload) <= 4096
+        received.extend(payload)
+        probe = b'luma-health:' + b'e' * 32
+        client.sendall(frame(probe, opcode=1) + frame(b'input'))
+        assert read_exact(backend, 5) == b'input'
+        while True:
+            opcode, payload = read_frame(client)
+            if opcode == 1:
+                assert payload == probe
+                break
+            assert opcode == 2 and len(payload) <= 4096
+            received.extend(payload)
+        assert len(received) <= 65536
+        recording.clear()
+        sizes = []
+        while len(received) < len(original):
+            client.sendall(frame(f'luma-received:{len(received):016x}'.encode(), opcode=1))
+            opcode, payload = read_frame(client)
+            assert opcode == 2
+            sizes.append(len(payload))
+            received.extend(payload)
+        assert received == original and max(sizes) > 4096, sizes
+        client.shutdown(socket.SHUT_RDWR)
+        finished(thread, stats, {'peer_closed', 'socket_error'})
+        assert stats['discarded_output_bytes'] == 0 and stats['browser_probe_count'] == 1, stats
+        path = 'interactive' if interactive else 'ordinary RFB'
+        record(f'{path} recording keeps input and probes live and restores exact desktop bytes after a paced split', stats)
+
 try:
     with connection() as (client, _, _, stats, thread):
         client.sendall(frame(struct.pack('>H', 1000) + b'fixture close text', opcode=8))
@@ -298,47 +342,8 @@ try:
         finished(thread, stats, {'peer_closed', 'socket_error'})
         record('interactive preview limits startup backlog without blocking probes', stats)
 
-    recording = threading.Event()
-    recording.set()
-    with connection(receipts=True, interactive=True, microphone_active=recording.is_set) as (
-            client, backend, _, stats, thread):
-        # Fill the recording window and hold the receipt until pacing starts.
-        original = b''.join(struct.pack('>I', i) for i in range(32768))
-        backend.sendall(original)
-        received = bytearray()
-        while len(received) < 32768:
-            opcode, payload = read_frame(client)
-            assert opcode == 2 and len(payload) <= 16384
-            received.extend(payload)
-        time.sleep(.21)
-        client.sendall(frame(b'luma-received:0000000000008000', opcode=1))
-        opcode, payload = read_frame(client)
-        assert opcode == 2 and len(payload) <= 4096
-        received.extend(payload)
-        probe = b'luma-health:' + b'e' * 32
-        client.sendall(frame(probe, opcode=1) + frame(b'input'))
-        assert read_exact(backend, 5) == b'input'
-        while True:
-            opcode, payload = read_frame(client)
-            if opcode == 1:
-                assert payload == probe
-                break
-            assert opcode == 2 and len(payload) <= 4096
-            received.extend(payload)
-        assert len(received) <= 65536
-        recording.clear()
-        sizes = []
-        while len(received) < len(original):
-            client.sendall(frame(f'luma-received:{len(received):016x}'.encode(), opcode=1))
-            opcode, payload = read_frame(client)
-            assert opcode == 2
-            sizes.append(len(payload))
-            received.extend(payload)
-        assert received == original and max(sizes) > 4096, sizes
-        client.shutdown(socket.SHUT_RDWR)
-        finished(thread, stats, {'peer_closed', 'socket_error'})
-        assert stats['discarded_output_bytes'] == 0 and stats['browser_probe_count'] == 1, stats
-        record('recording keeps input and probes live and restores exact desktop bytes after a paced split', stats)
+    verify_recording(interactive=True)
+    verify_recording(interactive=False)
 
     with connection(receipts=True) as (client, backend, _, stats, thread):
         window = LIMITS['receipt_window_bytes']
