@@ -11,7 +11,7 @@ import time
 from capture import capture
 from control_client import ControlClient
 from session_profile import SessionProfile
-from validation import wait
+from validation import record_bundle_seal, wait
 from validation_dock import activate_window_menu
 from validation_orca import OrcaSpeech
 from validation_remote import RemoteInput
@@ -70,6 +70,36 @@ def reveal_entry_state(desk):
     shell = desktop_items.shell(desk)
     return dict(content=shell.get('content_open'), actions=shell.get('launch_actions'),
                 chooser=desktop_items.presented_chooser(desk), files=desk.window('org.luma.Files'))
+
+
+def activation_sample(desk, trace):
+    started = time.monotonic_ns()
+    window = desk.window('org.luma.Files')
+    # ControlClient.state returns this exact snapshot to Desktop.window.
+    # No additional request or disk I/O in the polling loop.
+    received = time.monotonic_ns()
+    frame = desk.control.snapshot
+    state = frame['state']
+    intents = state['launch_intents']
+    recent = intents['recent']
+    newest = recent[0] if recent else {}
+    def flags(row):
+        return dict(mapped=row['mapped'], visible=row['visible'], active=row['active'],
+                    buffered=bool(row['buffer']), pending=row['layout_pending'],
+                    instance=row['launch_instance_generation'])
+    sample = dict(
+        accepted=intents['total_accepted'], choice=intents['focus_choice_generation'],
+        pending=intents['pending_foreground'], newest={key: newest.get(key) for key in
+            ('instance_generation', 'focus_choice_generation', 'foreground_state', 'execution_state')},
+        chooser=[flags(row) for row in state['windows'] if row['shell_panel'] == 'content_dialog'],
+        files=[flags(row) for row in state['windows'] if row['app_id'] == 'org.luma.Files'],
+        settings_active=any(row['active'] and row['app_id'] == 'org.luma.Settings' for row in state['windows']),
+        dock_active=state.get('dock_keyboard', {}).get('active'))
+    samples = trace['samples']
+    if not samples or sample != samples[-1]['state']:
+        samples.append(dict(first_ns=started, received_ns=received, revision=frame['revision'], state=sample))
+    samples[-1].update(last_received_ns=received, last_revision=frame['revision'])
+    return window and window['active']
 
 
 def exercise_reveal_entry(desk, actor, folder, document, record, result):
@@ -229,7 +259,9 @@ def exercise_reveal_entry(desk, actor, folder, document, record, result):
                 assert desk.window('org.luma.Files') is None
             finally:
                 desk.send('keyup', 'Return')
-            wait(lambda: (w := desk.window('org.luma.Files')) and w['active'],
+            trace = dict(samples=[])
+            result.setdefault('files_activation', []).append(trace)
+            wait(lambda: activation_sample(desk, trace),
                  'the fresh confirmed action activates Files')
             def selected():
                 state = helpers.read(desk.run/'files-state.json')
@@ -274,10 +306,10 @@ def exercise_reveal_entry(desk, actor, folder, document, record, result):
         raise
 
 
-def exercise_dual(desk, actor, base, profile, folder, document, record):
+def exercise_dual(desk, actor, base, profile, folder, document, record, product):
     dual = load('dual_desktop_output_validation', 'verify-dual-output.py')
     close_marker = base/'close-output-probe'
-    probe_report = dual.install_probe(base, profile, desk.run, close_marker=close_marker)
+    probe_report = dual.install_probe(base, profile, desk.run, close_marker=close_marker, session_root=product)
     primary, secondary = desk.state()['outputs']
     assert primary['primary'] and not secondary['primary'] and secondary['scale'] == 1.5
     seam = primary['physical_width']
@@ -437,6 +469,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
+    parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     parser.add_argument('--dual-output', action='store_true')
     parser.add_argument('--chinese', action='store_true', help='exercise localized desktop confirmations with --reveal-entry-only')
     parser.add_argument('--reveal-entry-only', action='store_true')
@@ -482,15 +515,28 @@ def main():
         environment['LC_ALL'] = 'zh_CN.UTF-8'
         SessionProfile(profile).close()
         (profile/'config/show-desktop-items').write_text('1\n')
+    product, bundle, launch = ROOT, None, helpers.launch
     try:
         run = base/'desktop'
-        flags = ['--profile', args.profile]
+        if args.installed_bundle:
+            product, bundle, launch = helpers.installed_launch(*args.installed_bundle)
+            result['installed_bundle'] = {key: bundle[key] for key in ('name', 'commit', 'profile')}
+            result['installed_sources'] = {
+                path: hashlib.sha256((product/path).read_bytes()).hexdigest()
+                for path in ('shell/DesktopItemsWindow.qml', 'shell/popup_authority.py', 'shell/content_open.py',
+                             'shell/launch_actions.py', 'files/main.py', 'scripts/application_service.py')
+            }
+        flags = ['--profile', bundle['profile'] if bundle else args.profile]
         if args.dual_output:
             flags += ['--with-virtual-dual-output', '--virtual-secondary-scale', '1.5']
-        with helpers.launch(run, home, profile, demo=not args.chinese, remote=args.remote_input, extra_env=environment,
-                            extra_args=flags) as (_, session):
+        with launch(run, home, profile, demo=not args.chinese, remote=args.remote_input, extra_env=environment,
+                    extra_args=flags) as (_, session):
+            if bundle:
+                assert Path('/proc', str(session['compositor_pid']), 'exe').resolve() == (
+                    product/'target'/bundle['profile']/'luma-compositor')
+                assert Path('/proc', str(session['shell_pid']), 'cwd').resolve() == product
             result['running_core_sha256'] = session['compositor_build']['sha256']
-            documents.install_reader(base, profile, 'wayland')
+            documents.install_reader(base, profile, 'wayland', product=product)
             with ControlClient(session['runtime']) as control:
                 client = RemoteInput(session, run, control) if args.remote_input else None
                 orca = actor = None
@@ -510,7 +556,7 @@ def main():
                     if args.dual_output:
                         actor = accessibility.Accessibility(session, run)
                         wait(lambda: actor.request('locate'), 'actual Shell accessibility bus')
-                        exercise_dual(desk, actor, base, profile, folder, document, record)
+                        exercise_dual(desk, actor, base, profile, folder, document, record, product)
                         result['passed'] = True
                         return
                     note_id = next(w['id'] for w in desk.state()['windows'] if w['pid'] == session['demo_pid'])
@@ -1117,7 +1163,7 @@ def main():
                     record('directory refresh retires the original pointer menu and its held activation')
 
                     overlap = load('desktop_menu_overlap', 'verify-dual-output.py')
-                    overlap.install_probe(base, profile, run)
+                    overlap.install_probe(base, profile, run, session_root=product)
                     probe = desk.open_app('Output Probe', overlap.APP)
                     x, y = icon_point()
                     desk.send('mousemove', probe['x'] + 30, probe['y'] + 15)
@@ -1382,8 +1428,13 @@ def main():
         result['passed'] = False
         raise
     finally:
+        passed = result['passed']
+        if bundle is not None:
+            record_bundle_seal(result, *args.installed_bundle, product, bundle)
         (base/'result.json').write_text(json.dumps(result, indent=2, ensure_ascii=False)+'\n')
         print(base, flush=True)
+        if passed and not result['passed']:
+            raise AssertionError('the installed bundle changed during verification')
 
 
 if __name__ == '__main__':
