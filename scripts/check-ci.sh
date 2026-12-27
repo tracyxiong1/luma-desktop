@@ -47,6 +47,8 @@ if [[ ${1:-} == --devbox ]]; then
     umask 077
     mkdir -p .local/verification
     (cd .local/remote-debs && sha256sum --check --quiet ../../dependencies/remote-packages.sha256)
+    LIBGL_ALWAYS_SOFTWARE=1 cargo test --locked -p luma-compositor --bin luma-compositor \
+        -- --ignored --exact render::shadow::pixels::compare_window_shadows --nocapture
     scripts/build.sh --release --offline
     /usr/bin/python3 scripts/build-headless-capture.py --check-scroll-copy
     python scripts/verify-image-cache.py

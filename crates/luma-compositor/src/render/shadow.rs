@@ -4,7 +4,15 @@ use crate::dock_visibility::DockEdge;
 use smithay::backend::renderer::gles::{
     element::PixelShaderElement, GlesPixelProgram, Uniform, UniformName, UniformType,
 };
-use std::cell::RefCell;
+use smithay::{
+    backend::renderer::{
+        element::{Element, RenderElement},
+        gles::GlesFrame,
+        utils::{DamageSet, OpaqueRegions},
+    },
+    utils::{user_data::UserDataMap, Buffer, Scale},
+};
+use std::{borrow::Cow, cell::RefCell};
 
 struct Program(Option<GlesPixelProgram>);
 // A Dock menu and its parent can both cast a shadow in the same frame.
@@ -20,6 +28,106 @@ struct Shadow {
     parameters: [f32; 4],
     profile: [f32; 4],
     contact: [f32; 3],
+}
+
+// One element per window. Clipping only draw damage leaves the original
+// geometry, z-order, per-output crop and commit history with the tracker.
+#[derive(Debug)]
+pub(super) struct WindowShadow {
+    element: PixelShaderElement,
+    interior: Rectangle<i32, Physical>,
+}
+
+impl Element for WindowShadow {
+    fn id(&self) -> &Id {
+        self.element.id()
+    }
+
+    fn current_commit(&self) -> CommitCounter {
+        self.element.current_commit()
+    }
+
+    fn src(&self) -> Rectangle<f64, Buffer> {
+        self.element.src()
+    }
+
+    fn geometry(&self, scale: Scale<f64>) -> Rectangle<i32, Physical> {
+        self.element.geometry(scale)
+    }
+
+    fn damage_since(
+        &self,
+        scale: Scale<f64>,
+        commit: Option<CommitCounter>,
+    ) -> DamageSet<i32, Physical> {
+        self.element.damage_since(scale, commit)
+    }
+
+    fn opaque_regions(&self, scale: Scale<f64>) -> OpaqueRegions<i32, Physical> {
+        self.element.opaque_regions(scale)
+    }
+
+    fn alpha(&self) -> f32 {
+        self.element.alpha()
+    }
+
+    fn kind(&self) -> Kind {
+        self.element.kind()
+    }
+}
+
+fn window_damage(
+    mut interior: Rectangle<i32, Physical>,
+    src: Rectangle<f64, Buffer>,
+    dst: Rectangle<i32, Physical>,
+    damage: &[Rectangle<i32, Physical>],
+) -> Cow<'_, [Rectangle<i32, Physical>]> {
+    // The source is in full shader pixels, even under nested backdrop crops.
+    // Damage starts at the clipped destination, before output transforms.
+    if src.size.w != f64::from(dst.size.w)
+        || src.size.h != f64::from(dst.size.h)
+        || src.loc.x.fract() != 0.0
+        || src.loc.y.fract() != 0.0
+    {
+        return Cow::Borrowed(damage);
+    }
+    interior.loc -= Point::from((src.loc.x as i32, src.loc.y as i32));
+    if damage.iter().all(|r| interior.contains_rect(*r)) {
+        return Cow::Borrowed(&[]);
+    }
+    // Bound rectangle expansion and avoid allocations on edge-only updates.
+    const LIMIT: usize = 8;
+    if damage.len() <= LIMIT && damage.iter().any(|r| interior.overlaps(*r)) {
+        let remaining = Rectangle::subtract_rects_many(damage.iter().copied(), [interior]);
+        if remaining.len() <= LIMIT {
+            return Cow::Owned(remaining);
+        }
+    }
+    Cow::Borrowed(damage)
+}
+
+impl RenderElement<SceneRenderer> for WindowShadow {
+    fn draw(
+        &self,
+        frame: &mut GlesFrame<'_, '_>,
+        src: Rectangle<f64, Buffer>,
+        dst: Rectangle<i32, Physical>,
+        damage: &[Rectangle<i32, Physical>],
+        opaque_regions: &[Rectangle<i32, Physical>],
+    ) -> Result<(), GlesError> {
+        let damage = window_damage(self.interior, src, dst, damage);
+        if damage.is_empty() {
+            return Ok(());
+        }
+        RenderElement::<SceneRenderer>::draw(
+            &self.element,
+            frame,
+            src,
+            dst,
+            &damage,
+            opaque_regions,
+        )
+    }
 }
 
 pub(super) enum Style {
@@ -38,6 +146,18 @@ pub(super) fn append(
     style: Style,
     elements: &mut Vec<CropRenderElement<DesktopElement>>,
 ) {
+    if let Some(shadow) = element(renderer, window.user_data(), bounds, scale, style) {
+        elements.extend(CropRenderElement::from_element(shadow, 1.0, clip));
+    }
+}
+
+fn element(
+    renderer: &mut SceneRenderer,
+    data: &UserDataMap,
+    bounds: Rectangle<i32, Physical>,
+    scale: f64,
+    style: Style,
+) -> Option<DesktopElement> {
     // Leave enough room for the diffuse lobe to fade below one alpha step.
     let extent = match style {
         Style::Window(..) => 48.0,
@@ -72,14 +192,11 @@ pub(super) fn append(
             .user_data()
             .insert_if_missing(|| Program(program));
     }
-    let Some(program) = renderer
+    let program = renderer
         .egl_context()
         .user_data()
         .get::<Program>()
-        .and_then(|p| p.0.as_ref())
-    else {
-        return;
-    };
+        .and_then(|p| p.0.as_ref())?;
     let (profile, strength, offset) = match style {
         Style::Window(true, radius) => ([radius, 0.0028, 0.0, 0.0], 0.225, 10.0),
         Style::Window(false, radius) => ([radius, 0.0042, 0.0, 0.0], 0.115, 4.0),
@@ -112,7 +229,7 @@ pub(super) fn append(
     };
     // Keep the element identity stable for the damage tracker. The window
     // owns its cache, so destroyed surfaces do not leave renderer entries.
-    let cache = window.user_data().get_or_insert(ShadowCache::default);
+    let cache = data.get_or_insert(ShadowCache::default);
     let mut slot = match style {
         Style::Dock(..) => cache.dock.borrow_mut(),
         _ => cache.normal.borrow_mut(),
@@ -137,9 +254,95 @@ pub(super) fn append(
         cached.parameters = parameters;
         cached.element.update_uniforms(uniforms());
     }
-    elements.extend(CropRenderElement::from_element(
-        DesktopElement::Shadow(cached.element.clone()),
-        1.0,
-        clip,
-    ));
+    let element = cached.element.clone();
+    let shadow = if let Style::Window(_, radius) = style {
+        // shadow.frag multiplies every lobe by the unshifted edge coverage.
+        // Keep the whole corner radius plus a physical pixel for the ramp.
+        let margin = (f64::from(radius) * scale).ceil() as i32 + 1;
+        if bounds.size.w > 2 * margin && bounds.size.h > 2 * margin {
+            let inset = padding + margin;
+            let interior = Rectangle::new(
+                (inset, inset).into(),
+                (bounds.size.w - 2 * margin, bounds.size.h - 2 * margin).into(),
+            );
+            DesktopElement::WindowShadow(WindowShadow { element, interior })
+        } else {
+            DesktopElement::Shadow(element)
+        }
+    } else {
+        DesktopElement::Shadow(element)
+    };
+    Some(shadow)
+}
+
+#[cfg(test)]
+mod pixels;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rect(x: i32, y: i32, w: i32, h: i32) -> Rectangle<i32, Physical> {
+        Rectangle::new((x, y).into(), (w, h).into())
+    }
+
+    fn source(x: f64, y: f64, w: f64, h: f64) -> Rectangle<f64, Buffer> {
+        Rectangle::new((x, y).into(), (w, h).into())
+    }
+
+    #[test]
+    fn files_scroll_keeps_the_right_shadow_edge() {
+        let interior = rect(137, 137, 1798, 1158);
+        let src = source(0.0, 0.0, 2072.0, 1432.0);
+        let dst = rect(175, 60, 2072, 1432);
+        let list = [rect(436, 256, 1540, 976)];
+        assert_eq!(
+            window_damage(interior, src, dst, &list).as_ref(),
+            &[rect(1935, 256, 41, 976)]
+        );
+        let inside = [rect(436, 256, 1460, 976)];
+        assert!(window_damage(interior, src, dst, &inside).is_empty());
+    }
+
+    #[test]
+    fn cropped_damage_uses_the_full_shader_origin() {
+        let interior = rect(137, 137, 1798, 1158);
+        let dst = rect(27, 35, 1052, 1432);
+        let src = source(1020.0, 0.0, 1052.0, 1432.0);
+        // Right window edge at x=1976 becomes x=956 after the output crop.
+        let edge = [rect(956, 716, 1, 1)];
+        assert_eq!(window_damage(interior, src, dst, &edge).as_ref(), &edge);
+        let inside = [rect(10, 716, 1, 1)];
+        assert!(window_damage(interior, src, dst, &inside).is_empty());
+        for unsupported in [
+            source(1020.5, 0.0, 1052.0, 1432.0),
+            source(1020.0, 0.0, 1051.0, 1432.0),
+        ] {
+            assert_eq!(
+                window_damage(interior, unsupported, dst, &inside).as_ref(),
+                &inside
+            );
+        }
+    }
+
+    #[test]
+    fn partition_is_disjoint_and_bounded() {
+        let interior = rect(20, 20, 60, 60);
+        let dst = rect(0, 0, 100, 100);
+        let src = source(0.0, 0.0, 100.0, 100.0);
+        let full = [dst];
+        let pieces = window_damage(interior, src, dst, &full);
+        let mut pixels = 0;
+        for (i, r) in pieces.iter().enumerate() {
+            assert!(dst.contains_rect(*r) && !interior.overlaps(*r));
+            assert!(pieces[..i].iter().all(|other| !other.overlaps(*r)));
+            pixels += r.size.w * r.size.h;
+        }
+        assert_eq!(pixels, 100 * 100 - 60 * 60);
+        // Five horizontal strips would produce ten rectangles.
+        let strips: Vec<_> = (0..9).map(|i| rect(0, 20 + i * 4, 100, 2)).collect();
+        for batch in [&strips[..5], &strips[..]] {
+            assert_eq!(window_damage(interior, src, dst, batch).as_ref(), batch);
+        }
+    }
 }

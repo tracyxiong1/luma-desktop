@@ -52,6 +52,7 @@ render_elements! {
     Surface=CanvasSurface,
     Tile=SolidColorRenderElement,
     Shadow=smithay::backend::renderer::gles::element::PixelShaderElement,
+    WindowShadow=shadow::WindowShadow,
     Output=TextureRenderElement<GlesTexture>,
     Material=smithay::backend::renderer::gles::element::TextureShaderElement,
 }
