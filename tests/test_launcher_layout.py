@@ -41,7 +41,8 @@ def probe():
     shell = (ROOT/'shell/Shell.qml').read_text()
     handlers = []
     for header in ('function beginCurrent(', 'function finishCurrent(', 'function cancelKeyboard(',
-                   'function cancelAttempt(', 'function allowLaunch(', 'onCatalogGeometryChanged:'):
+                   'function cancelAttempt(', 'function allowLaunch(', 'function matchesSearchRow(',
+                   'function sameFittedPress(', 'onCatalogGeometryChanged:'):
         block, = re.finditer(r'^( +)' + re.escape(header) + r'.*?^\1}$', shell, re.M | re.S)
         handlers.append(block.group())
     template = (ROOT/'tests/clients/launcher_layout.qml').read_text()
@@ -49,8 +50,12 @@ def probe():
     app = QGuiApplication([])
     assert app.platformName() == 'offscreen'
     desktop = Desktop()
-    for change, expected in (('none', 'pressed'), ('query', 'cancelled'),
-                             ('geometry', 'layout_changed'), ('hidden', 'press_rejected')):
+    cases = {'none': 'pressed', 'fit': 'pressed', 'query': 'cancelled', 'hidden': 'press_rejected'}
+    for change in ('geometry', 'fitThenMove', 'crop', 'widen', 'midHeight'):
+        cases[change] = 'layout_changed'
+    for change in ('resize', 'focus', 'opening', 'target', 'row', 'ambiguous'):
+        cases[change] = 'result_changed'
+    for change, expected in cases.items():
         engine = QQmlApplicationEngine()
         engine.rootContext().setContextProperty('owners', desktop)
         engine.loadData(source.encode())
@@ -65,8 +70,8 @@ def probe():
         assert stage == ('press_rejected' if change == 'hidden' else 'pressed'), (change, stage)
         stage = window.release(change)
         assert stage == expected, (change, stage)
-        assert window.property('finishes') == int(change == 'none')
-        assert window.property('cancellations') == int(change in ('query', 'geometry'))
+        assert window.property('finishes') == int(expected == 'pressed')
+        assert window.property('cancellations') == int(expected in ('cancelled', 'layout_changed', 'result_changed'))
         window.close()
 
 

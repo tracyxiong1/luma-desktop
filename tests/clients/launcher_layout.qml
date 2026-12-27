@@ -5,6 +5,8 @@ import QtQuick.Layouts
 // Isolate the real Shell confirmation handlers from the compositor. There are
 // no input receipts or launches here. Only a live delegate can own the press.
 Window {
+    id: shellWindow
+    readonly property int launcherPopupHeight: 484
     visible: true
     width: 800
     height: 700
@@ -22,6 +24,21 @@ Window {
     function release(change) {
         if (change === "query") applicationSearch.text = "Syz"
         if (change === "geometry") applicationDirectory.dockX += 1
+        if (change === "fit" || change === "fitThenMove") {
+            applicationDirectory.configuredHeight = launcherPopupHeight
+            applicationDirectory.configuredHeight = 244
+            applicationDirectory.configuredHeight = 184
+        }
+        if (change === "fitThenMove") applicationDirectory.dockX += 1
+        if (change === "midHeight") applicationDirectory.configuredHeight = 250
+        if (change === "crop") applicationDirectory.configuredHeight = 170
+        if (change === "widen") applicationDirectory.configuredWidth += 1
+        if (change === "resize") desktop.outputHeight += 1
+        if (change === "focus") desktop.focused = false
+        if (change === "opening") desktop.opening = "other"
+        if (change === "target") catalog.setProperty(0, "name", "Other")
+        if (change === "row") resultList.currentIndex = -1
+        if (change === "ambiguous") catalog.append({name: "Second"})
         applicationDirectory.finishCurrent(Qt.Key_Return)
         applicationDirectory.finishCurrent(Qt.Key_Return)
         return applicationDirectory.confirmationStage
@@ -39,7 +56,12 @@ Window {
     QtObject {
         id: desktop
         readonly property var directory: catalog
-        function launchMenuOpening(popup) { return "original" }
+        property int outputWidth: 800
+        property int outputHeight: 700
+        property bool focused: true
+        property string opening: "original"
+        function windowMenuFocused(popup) { return focused }
+        function launchMenuOpening(popup) { return opening }
         function captureInput() { return "" }
         function beginCatalogActivation(popup, item, target) {
             return item === resultList.itemAtIndex(0) && resultList.width > 0 && resultList.height > 0
@@ -52,7 +74,10 @@ Window {
         popupType: Popup.Window
         padding: 16
         width: 480
-        height: applicationSearch.length ? 124 + 60 * catalog.count : 620
+        readonly property bool fitAppResults: applicationSearch.length > 0
+        readonly property int searchWidth: 480
+        readonly property int searchHeight: fitAppResults ? 124 + 60 * catalog.count : shellWindow.launcherPopupHeight
+        height: searchHeight
         focus: true
         Component.onCompleted: open()
         onOpened: applicationSearch.forceActiveFocus()
@@ -63,11 +88,17 @@ Window {
         readonly property string openingKey: "original"
         readonly property string searchMode: "app"
         property int dockX: 0
-        readonly property rect catalogGeometry: Qt.rect(dockX, y, width, height)
+        // Drive the native configure notifications synchronously. Changing a
+        // Popup.Window request alone needs another event turn on Qt.
+        property int configuredHeight: height
+        property int configuredWidth: width
+        readonly property rect catalogGeometry: Qt.rect(dockX, y, configuredWidth, configuredHeight)
         property string confirmationStage: "idle"
         property string pendingAction: ""
         property string actionError: ""
         property string keyboardHandle: ""
+        property var fittedPress: null
+        readonly property int searchRowStep: 60
         property int keyboardKey: 0
         property bool gridMode: true
         readonly property bool wantsGrid: !applicationSearch.length

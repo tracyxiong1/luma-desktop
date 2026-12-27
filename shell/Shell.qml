@@ -2900,8 +2900,9 @@ ApplicationWindow {
                     readonly property bool fitAppResults: !fromPanel && !barMenu && !theme.highContrast
                         && shellWindow.launcherPopupHeight >= 420 && searchWidth >= 360
                         && !showingActions && searchMode === "app" && applicationSearch.length > 0
+                    readonly property int searchRowStep: 60
                     readonly property int searchHeight: fitAppResults
-                        ? Math.min(shellWindow.launcherPopupHeight, 124 + 60 * Math.max(1, desktop.directory.count))
+                        ? Math.min(shellWindow.launcherPopupHeight, 124 + searchRowStep * Math.max(1, desktop.directory.count))
                         : shellWindow.launcherPopupHeight
                     onSearchHeightChanged: if (opened && !fromPanel) Qt.callLater(fitLauncher)
                     // Float Search slightly above the work area center. Keep
@@ -2988,7 +2989,7 @@ ApplicationWindow {
                     }
                     onCatalogGeometryChanged: {
                         if (!opened || workspacePage) return
-                        cancelKeyboard("layout_changed")
+                        if (!sameFittedPress()) cancelKeyboard("layout_changed")
                         const row = applicationList.currentItem
                         if (row?.activationHandle.length && row.activationKey)
                             confirmationStage = "layout_changed"
@@ -3029,6 +3030,7 @@ ApplicationWindow {
                         Qt.callLater(clearUnavailableTarget)
                     property string keyboardHandle: ""
                     property int keyboardKey: 0
+                    property var fittedPress: null
                     // Do not log key values, launch handles or input receipts.
                     property string confirmationStage: "idle"
                     onConfirmationStageChanged: if (opened) Qt.callLater(shellWindow.recordSwitcherUi)
@@ -3190,7 +3192,36 @@ ApplicationWindow {
                         applicationList.focusResult(index)
                     }
                     closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+                    function matchesSearchRow(item, index) {
+                        const row = desktop.directory.applicationSearchRow(applicationSearch.text, index)
+                        return applicationSearch.activeFocus && !!row.id && !!item.catalogInfo
+                            && item.index === index && item.catalogInfo.id === row.id
+                            && item.launchTarget === row.desktop_id && item.launchFingerprint === row.entry_fingerprint
+                    }
+                    // A configure for an earlier filter can temporarily restore a taller
+                    // list below the only result. It must not retarget a held Return.
+                    function sameFittedPress() {
+                        const press = fittedPress
+                        if (!press || !opened || openingKey !== press.opening || !fitAppResults || workspacePage
+                                || switchingCatalogPage || gridMode || applicationSearch.inputMethodComposing
+                                || applicationSearch.text !== press.query || resultList.count !== 1
+                                || resultList.currentIndex !== 0 || !press.item || press.item !== resultList.currentItem
+                                || !press.item.visible || !press.item.enabled || press.item.launchOwnerKey !== press.owner
+                                || press.item.launchFingerprint !== press.fingerprint) return false
+                        const rect = catalogGeometry
+                        const extra = rect.height - searchHeight
+                        return rect.x === press.x && rect.y === press.y && rect.width === press.width
+                            && rect.width === searchWidth && searchHeight === press.height
+                            && shellWindow.launcherPopupHeight === press.fullHeight
+                            && desktop.outputWidth === press.outputWidth && desktop.outputHeight === press.outputHeight
+                            && (rect.height === press.fullHeight
+                                || (extra >= 0 && rect.height < press.fullHeight && extra % searchRowStep === 0))
+                            && desktop.windowMenuFocused(applicationDirectory)
+                            && desktop.launchMenuOpening(applicationDirectory) === openingKey
+                            && matchesSearchRow(press.item, 0)
+                    }
                     function cancelKeyboard(reason = "cancelled") {
+                        fittedPress = null
                         if (keyboardHandle.length) {
                             confirmationStage = reason
                             desktop.cancelLaunchAction(keyboardHandle)
@@ -3236,15 +3267,9 @@ ApplicationWindow {
                             confirmationStage = !item ? "no_result" : "opening_changed"
                             return
                         }
-                        if (typedApp) {
-                            const index = resultList.currentIndex
-                            const row = desktop.directory.applicationSearchRow(applicationSearch.text, index)
-                            if (!applicationSearch.activeFocus || !row.id || !item.catalogInfo
-                                    || item.index !== index || item.catalogInfo.id !== row.id
-                                    || item.launchTarget !== row.desktop_id || item.launchFingerprint !== row.entry_fingerprint) {
-                                confirmationStage = "result_changed"
-                                return
-                            }
+                        if (typedApp && !matchesSearchRow(item, resultList.currentIndex)) {
+                            confirmationStage = "result_changed"
+                            return
                         }
                         if (!allowLaunch(item)) {
                             confirmationStage = "unavailable"
@@ -3253,11 +3278,24 @@ ApplicationWindow {
                         keyboardKey = key
                         keyboardHandle = desktop.beginCatalogActivation(applicationDirectory,
                             item, item.launchTarget, desktop.captureInput())
+                        if (keyboardHandle.length && typedApp && fitAppResults && resultList.count === 1
+                                && desktop.windowMenuFocused(applicationDirectory)) {
+                            fittedPress = {item, opening: openingKey, query: applicationSearch.text,
+                                owner: item.launchOwnerKey, fingerprint: item.launchFingerprint,
+                                x: catalogGeometry.x, y: catalogGeometry.y, width: catalogGeometry.width,
+                                height: searchHeight, fullHeight: shellWindow.launcherPopupHeight,
+                                outputWidth: desktop.outputWidth, outputHeight: desktop.outputHeight}
+                        }
                         confirmationStage = keyboardHandle.length ? "pressed" : "press_rejected"
                         actionError = keyboardHandle.length ? "" : failureMessage()
                     }
                     function finishCurrent(key) {
                         if (keyboardKey !== key) return
+                        if (fittedPress && !sameFittedPress()) {
+                            cancelKeyboard("result_changed")
+                            return
+                        }
+                        fittedPress = null
                         const original = keyboardHandle
                         keyboardHandle = ""
                         keyboardKey = 0
@@ -3391,6 +3429,10 @@ ApplicationWindow {
                     }
                     Connections {
                         target: desktop
+                        function onNativeFocusChanged() {
+                            if (applicationDirectory.fittedPress && !desktop.windowMenuFocused(applicationDirectory))
+                                applicationDirectory.cancelKeyboard("focus_changed")
+                        }
                         function onSystemActionFinished(actionId, accepted) {
                             if (applicationDirectory.pendingAction !== actionId) return
                             applicationDirectory.pendingAction = ""
@@ -4053,6 +4095,8 @@ ApplicationWindow {
                                     applicationDirectory.confirmationStage = "idle"
                             }
                             onCountChanged: {
+                                if (applicationDirectory.fittedPress && count !== 1)
+                                    applicationDirectory.cancelKeyboard("result_changed")
                                 // Header changes explicitly focus the first result
                                 // once the entire menu has been published.
                                 if (applicationDirectory.systemMenu) return
@@ -4145,6 +4189,8 @@ ApplicationWindow {
                                 if (applicationDirectory.compactLayout) Qt.callLater(revealFocusedResult)
                             }
                             onCurrentItemChanged: {
+                                if (applicationDirectory.fittedPress && currentItem !== applicationDirectory.fittedPress.item)
+                                    applicationDirectory.cancelKeyboard("result_changed")
                                 if (activeFocus && currentItem && applicationDirectory.visible)
                                     currentItem.forceActiveFocus()
                                 if (applicationDirectory.showingActions)
