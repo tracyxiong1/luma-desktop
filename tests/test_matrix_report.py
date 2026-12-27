@@ -22,10 +22,35 @@ class MatrixReport(unittest.TestCase):
         self.local = self.root/'.local'
         self.sessions = self.local/'verification'
         self.sessions.mkdir(parents=True)
-        self.bundle = dict(name='build', commit='a'*40, profile='release', payload=dict(sha256='b'*64))
+        self.bundle = dict(name='build', commit='a'*40, profile='release', payload=dict(sha256='b'*64),
+                           terminal={}, ime={})
         self.first = dict(scope='M1 software matrix', bundle=self.bundle, passed=True, sealed_after_run=True,
                           complete_matrix=True, interaction_regressions=True, xwayland_drag_regressions=True,
-                          cases=[dict(case='one', log='one.log', verifier_sha256='c'*64, exit_code=0)])
+                          cases=self.cases('m1'))
+
+    def cases(self, stage):
+        return [dict(case=name, log=name+'.log', verifier_sha256='c'*64, exit_code=0,
+                     command=['python', '-B', '/scripts/'+verifier, '--installed-bundle', '/store', 'build'])
+                for name, verifier in REPORT['expected_drivers'](stage, self.bundle).items()]
+
+    def test_full_report_requires_actual_driver_coverage_even_when_flags_are_true(self):
+        checked = REPORT['checked_cases']
+        for stage, count in zip(REPORT['MILESTONES'], (34, 62, 43, 23, 19), strict=True):
+            cases = self.cases(stage)
+            report = dict(self.first, scope=stage.upper()+' software matrix', overview_regressions=True,
+                          complete_software_matrix=True, cases=cases)
+            self.assertEqual(len(checked(report, stage, self.bundle, full=True)), count)
+            cases.pop()
+            with self.assertRaisesRegex(ValueError, 'missing cases'):
+                checked(report, stage, self.bundle, full=True)
+            self.assertEqual(len(checked(report, stage, self.bundle, full=False)), count-1)
+
+    def test_replay_checks_verifiers_and_release_names_in_selected_cases(self):
+        for index, replacement in ((2, '/scripts/unrelated.py'), (-3, '--profile'), (-1, 'another')):
+            changed = deepcopy(self.first)
+            changed['cases'][0]['command'][index] = replacement
+            with self.assertRaisesRegex(ValueError, 'unexpected verifier or release'):
+                REPORT['checked_cases'](changed, 'm1', self.bundle, full=False)
 
     def test_hosts_follow_sessions_and_bundle_identity(self):
         run = self.sessions/'mixed-output'
@@ -56,22 +81,24 @@ class MatrixReport(unittest.TestCase):
         for stage in REPORT['MILESTONES']:
             report = deepcopy(self.first)
             report.update(scope=stage.upper()+' software matrix', overview_regressions=True,
-                          complete_software_matrix=True)
+                          complete_software_matrix=True, cases=self.cases(stage))
             if stage == 'm1':
                 report['cases'][0]['exit_code'] = 1
                 report['passed'] = False
             (self.root/stage).mkdir()
             (self.root/stage/'result.json').write_text(json.dumps(report))
-            (self.root/stage/'one.log').write_text('')
+            for case in report['cases']:
+                (self.root/stage/case['log']).write_text('')
         again = self.root/'m1-recheck'
         again.mkdir()
-        (again/'result.json').write_text(json.dumps(dict(self.first, complete_matrix=False)))
+        first = self.first['cases'][0]
+        (again/'result.json').write_text(json.dumps(dict(self.first, cases=[first], complete_matrix=False)))
         report = REPORT['summarize']
         with patch.dict(report.__globals__, replay_clicks=lambda *_: dict(devbox_budget_met=True)):
             result = report(self.root, self.local, [again])
         self.assertFalse(result['passed'])
         self.assertEqual(result['functional_failures'], 1)
-        self.assertEqual(result['stages']['m1']['failed'], ['one'])
+        self.assertEqual(result['stages']['m1']['failed'], [first['case']])
         self.assertEqual(result['stages']['m1']['without_passing_recheck'], [])
 
     def test_click_replay_checks_raw_report_and_coverage(self):

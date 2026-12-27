@@ -8,8 +8,31 @@ from pathlib import Path
 import runpy
 
 
-M4 = runpy.run_path(str(Path(__file__).with_name('verify-m4-software.py')))
 MILESTONES = ('m1', 'm2', 'm3', 'm4', 'm5')
+DRIVERS = {stage: runpy.run_path(str(Path(__file__).with_name(f'verify-{stage}-software.py')))
+           for stage in MILESTONES}
+M4 = DRIVERS['m4']
+
+
+def expected_drivers(stage, bundle):
+    """Rebuild case identities from this release's lanes, without opening any executables."""
+    driver = DRIVERS[stage]
+    if stage == 'm1':
+        lanes = driver['case_lanes'](bundle, chromium=None, electron=None, firefox=None, gesture_host=None,
+                                     interactions=True, xwayland_drag=True)
+    elif stage == 'm2':
+        lanes = (driver['IDLE_CASES'], *driver['case_lanes'](), driver['overview_cases']())
+    elif stage == 'm4':
+        lanes = driver['case_lanes']((), (), (), ())
+    else:
+        lanes = driver['case_lanes']()
+    expected = {}
+    for lane in lanes:
+        for key, verifier, _ in lane:
+            if key in expected:
+                raise ValueError(f'{stage} has a duplicate case in the driver: {key}')
+            expected[key] = verifier
+    return expected
 
 
 def checked_cases(report, stage, bundle, *, full):
@@ -23,15 +46,22 @@ def checked_cases(report, stage, bundle, *, full):
                   'm2': ('overview_regressions',)}
         if any(report.get(key) is not True for key in (flag, *extras.get(stage, ()))):
             raise ValueError(f'{stage} has incomplete devbox coverage')
+    expected = expected_drivers(stage, bundle)
     cases = {}
     for case in report['cases']:
         name = case['case']
         if (not name or Path(name).name != name or name in cases or case['log'] != name + '.log'
                 or type(case['exit_code']) is not int):
             raise ValueError(f'{stage} has an invalid or duplicate case')
+        command = case['command']
+        if (not isinstance(command, list) or len(command) < 6 or Path(command[2]).name != expected.get(name)
+                or command[-3] != '--installed-bundle' or command[-1] != bundle['name']):
+            raise ValueError(f'{stage}/{name} has an unexpected verifier or release')
         cases[name] = case
     if not cases:
         raise ValueError(f'{stage} has no functional cases')
+    if full and (missing := expected.keys() - cases.keys()):
+        raise ValueError(f'{stage} is missing cases: {", ".join(sorted(missing))}')
     return cases
 
 

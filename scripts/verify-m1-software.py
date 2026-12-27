@@ -92,6 +92,22 @@ def interaction_regressions(firefox, xwayland_drag):
     )
 
 
+def case_lanes(manifest, *, chromium, electron, firefox, gesture_host, interactions, xwayland_drag):
+    bundled = 'chromium' in manifest
+    paste = ('--bundled-browser',) if bundled else ('--desktop-browser', 'chromium.desktop', str(chromium))
+    inputs = dict(stock_terminal='terminal' in manifest, stock_ime='ime' in manifest)
+    lanes = (input_lane('native', electron, paste, **inputs),
+             input_lane('rfb', electron, paste, **inputs),
+             browser_lane(chromium, firefox, gesture_host, bundled=bundled))
+    direct = 'headless_capture_sha256' in manifest.get('remote', {})
+    for lane, cases in zip(lanes, display_regressions(direct=direct), strict=True):
+        lane.extend(cases)
+    if interactions:
+        for lane, cases in zip(lanes, interaction_regressions(firefox, xwayland_drag), strict=True):
+            lane.extend(cases)
+    return lanes
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'), required=True)
@@ -126,10 +142,8 @@ def main():
     store, name = args.installed_bundle
     releases = Releases(Path(store))
     with releases.use_bundle(name) as (_, product, manifest, _):
-        bundled = 'chromium' in manifest
-        if bundled:
+        if 'chromium' in manifest:
             chromium = product/'.local/chromium/chrome'
-            paste_browser = ('--bundled-browser',)
         else:
             if args.chromium_executable is None:
                 parser.error('a bundle without a browser requires --chromium-executable')
@@ -138,18 +152,8 @@ def main():
                 parser.error(f'system Chromium executable is unavailable: {chromium}')
             with chromium.open('rb') as file:
                 inputs['chromium'] = dict(path=str(chromium), sha256=hashlib.file_digest(file, 'sha256').hexdigest())
-            paste_browser = ('--desktop-browser', 'chromium.desktop', str(chromium))
-        stock_terminal = 'terminal' in manifest
-        stock_ime = 'ime' in manifest
-        lanes = (input_lane('native', electron, paste_browser, stock_terminal=stock_terminal, stock_ime=stock_ime),
-                 input_lane('rfb', electron, paste_browser, stock_terminal=stock_terminal, stock_ime=stock_ime),
-                 browser_lane(chromium, firefox, gesture_host, bundled=bundled))
-        direct = 'headless_capture_sha256' in manifest.get('remote', {})
-        for lane, cases in zip(lanes, display_regressions(direct=direct), strict=True):
-            lane.extend(cases)
-        if args.interaction_regressions:
-            for lane, cases in zip(lanes, interaction_regressions(firefox, args.xwayland_drag_regressions), strict=True):
-                lane.extend(cases)
+        lanes = case_lanes(manifest, chromium=chromium, electron=electron, firefox=firefox, gesture_host=gesture_host,
+                           interactions=args.interaction_regressions, xwayland_drag=args.xwayland_drag_regressions)
         names = {case[0] for lane in lanes for case in lane}
         selected = set(args.case) if args.case else names
         if unknown := sorted(selected - names):
