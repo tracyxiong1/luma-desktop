@@ -508,7 +508,7 @@ def queue_delay(trace):
 
 def impaired_link(desk, destination, proxy, log, firefox, result, record, *, expect_automatic=False,
                   expect_bandwidth=False, interact=False, dpr=1, resize_bits_per_second=None,
-                  restore=False, display_session=None):
+                  restore=False, display_session=None, recording_overview=False):
     page = desk.page
     if not firefox:
         page.context.grant_permissions(['microphone'], origin=desk.base)
@@ -537,11 +537,16 @@ def impaired_link(desk, destination, proxy, log, firefox, result, record, *, exp
     assert channel['channel'] == '/microphone'
     original_lease = desk.leases[-1]
     original_requests = page.evaluate('micRequests')
+    if recording_overview:
+        assert desk.control.state()['state'].get('overview') is None
+        page.locator('canvas').focus()
     if proxy.shared_clock is not None:
         channel.update(downlink_trace=deque(maxlen=512), uplink_queue_trace=deque(maxlen=512))
     before = channel['sent_up']
     previous = page.evaluate('micMeasure()')
     begin = time.monotonic()
+    if recording_overview:
+        page.keyboard.press('Meta+F9')
     def sampled():
         state = page.evaluate('({desktop: document.body.dataset.state, captured: micMeasure().captured})')
         assert state['desktop'] == 'connected', 'desktop stopped while sampling microphone frames'
@@ -573,6 +578,17 @@ def impaired_link(desk, destination, proxy, log, firefox, result, record, *, exp
                                    audio_clock=round(measured['time']-previous['time'], 3),
                                    median_ack_ms=round(median(rounds), 2), max_ack_ms=round(max(rounds), 2))
     print(result['impaired_link'], flush=True)
+    if recording_overview:
+        overview = desk.control.state()['state'].get('overview')
+        desktop_bytes = measured['desktopBytes'] - previous['desktopBytes']
+        result['recording_overview'] = dict(active=overview is not None, bytes=desktop_bytes)
+        print(result['recording_overview'], flush=True)
+        assert overview is not None and desktop_bytes > 0, 'expected a real overview and overlapping desktop traffic'
+        assert desk.owner()['browser_lease'] == original_lease and desk.leases[-1] == original_lease
+        assert page.evaluate('micRequests') == original_requests
+        page.keyboard.press('Escape')
+        wait(lambda: desk.control.state()['state'].get('overview') is None, 'dismiss overview while recording')
+        record('the original microphone session survives opening and closing the overview on a busy desktop')
     assert sent >= .95 * captured and wire_bytes >= .9 * captured * (frame_bytes + 8), 'microphone drops too many captured frames'
     assert measured['peak'] <= window, 'microphone send window exceeded its limit'
     expect(button).to_have_attribute('aria-pressed', 'true')
@@ -657,6 +673,8 @@ def parse_args(argv=None):
     parser.add_argument('--bits-per-second', type=int)
     parser.add_argument('--shape-desktop', action='store_true', help='apply the same impairment to desktop traffic')
     parser.add_argument('--shared-link', action='store_true', help='share the configured bit rate across all connections')
+    parser.add_argument('--recording-overview', action='store_true',
+                        help='open the window overview while sampling the microphone on a shared link')
     parser.add_argument('--restore-shared-link', action='store_true',
                         help='upgrade a shared HD link to 50 Mbps / 80 ms RTT during capture and trace four resizes')
     parser.add_argument('--bandwidth-saving', action='store_true', help='select lossless compression before connecting')
@@ -703,6 +721,8 @@ def parse_args(argv=None):
         parser.error('link delay must be nonnegative and the bit rate must be positive')
     if args.shared_link and (not args.shape_desktop or args.bits_per_second is None):
         parser.error('--shared-link requires --shape-desktop and --bits-per-second')
+    if args.recording_overview and not args.shared_link:
+        parser.error('--recording-overview requires --shared-link')
     if args.shared_link and args.degrade_desktop:
         parser.error('--shared-link starts with the impairment, while --degrade-desktop starts unshaped')
     if args.restore_shared_link and not (args.direct_desktop and args.shared_link and
@@ -891,7 +911,8 @@ def main():
                         };
                         const desktopWire = window.desktopWire = {bytes: 0, frames: 0, lastAt: null, encodings: []};
                         let captured = 0, written = 0, peak = 0, context;
-                        window.micMeasure = () => ({captured, sent: written, peak, time: context?.currentTime ?? 0});
+                        window.micMeasure = () => ({captured, sent: written, peak, time: context?.currentTime ?? 0,
+                                                    desktopBytes: desktopWire.bytes});
                         window.AudioWorkletNode = new Proxy(window.AudioWorkletNode, {
                             construct(target, args) {
                                 const node = new target(...args);
@@ -996,7 +1017,8 @@ def main():
                                               expect_bandwidth=args.expect_bandwidth,
                                               interact=args.shape_desktop, dpr=args.dpr,
                                               resize_bits_per_second=args.resize_bits_per_second,
-                                              restore=args.restore_shared_link, display_session=cdp)
+                                              restore=args.restore_shared_link, display_session=cdp,
+                                              recording_overview=args.recording_overview)
                         finally:
                             result['desktop'] = desk.status_snapshot()
                             result['desktop'].update(browser.page.evaluate('''() => ({

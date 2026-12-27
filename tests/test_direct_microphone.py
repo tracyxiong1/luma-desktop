@@ -115,6 +115,15 @@ class MicrophoneQueueTests(unittest.TestCase):
 
 
 class MicrophoneOptionsTests(unittest.TestCase):
+    def test_recording_overview_requires_shared_desktop_traffic(self):
+        overview = ['--recording-overview']
+        self.assertFalse(MIC['parse_args'](SHARED).recording_overview)
+        for options in (SHARED, [*DIRECT, *SHARED]):
+            self.assertTrue(MIC['parse_args']([*options, *overview]).recording_overview)
+        for options in ([], ['--bits-per-second', '2000000'], ['--shape-desktop', '--bits-per-second', '2000000']):
+            with self.subTest(options=options), redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                MIC['parse_args']([*options, *overview])
+
     def test_restore_requires_a_shared_slow_link_on_a_sealed_hd_desktop(self):
         restore = ['--restore-shared-link', '--one-way-delay-ms', '75']
         self.assertTrue(MIC['parse_args']([*DIRECT, *SHARED, *restore]).restore_shared_link)
