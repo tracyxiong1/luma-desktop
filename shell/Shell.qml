@@ -5777,7 +5777,7 @@ ApplicationWindow {
                                         anchors.horizontalCenter: parent.horizontalCenter
                                         // Follow the outside edge, leaving room for the pin and menu targets.
                                         anchors.horizontalCenterOffset: applicationButton.sideArtwork
-                                            ? (desktop.dockPosition === "left" ? -1 : 1) * (parent.width / 2 - Math.max(7, shellWindow.dockMetric(7)))
+                                            ? (desktop.dockPosition === "left" ? -1 : 1) * (parent.width / 2 - Math.max(7, Math.ceil(dockStatus.width / 2)))
                                             : applicationEntry.compactRow && dockStatus.visible
                                             ? (dockIcon.width + dockButtonContent.statusGap) / 2 : 0
                                         // Keep the indicator clear of the inner keyboard focus stroke.
