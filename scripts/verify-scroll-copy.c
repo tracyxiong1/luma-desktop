@@ -411,6 +411,95 @@ static void check_retired_pull(rfbScreenInfoPtr screen) {
     close(channel[1]);
 }
 
+// These single-rectangle replies carry either a CopyRect source or a
+// solid Tight fill. FramebufferUpdate byte 1 is padding.
+static void check_small_update(rfbClientPtr client, int peer, int x, int y, int size,
+                               int encoding, const unsigned char data[4]) {
+    const unsigned char rect[] = {0,1, 0,x,0,y, 0,size,0,size, 0,0,0,encoding};
+    unsigned char wire[128];
+    assert(rfbSendFramebufferUpdate(client, client->modifiedRegion));
+    assert(recv(peer, wire, sizeof(wire), MSG_DONTWAIT) == 20);
+    assert(wire[0] == rfbFramebufferUpdate);
+    assert(!memcmp(wire + 2, rect, sizeof(rect)) && !memcmp(wire + 16, data, 4));
+    assert(sraRgnEmpty(client->requestedRegion));
+}
+
+static void check_reverse_delivery(rfbClientPtr client, int peer, int channel[2],
+                                   const unsigned char full[10]) {
+    clear_refinement();
+    const unsigned char original[] = {0x80,0x33,0x22,0x11}, changed[] = {0x80,0xcc,0xbb,0xaa};
+    const unsigned char local[] = {3,1, 0,X,0,Y, 0,8,0,24};
+    uint32_t next[16][8];
+    for (int y = 0; y < 24; ++y) {
+        for (int x = 0; x < 8; ++x) {
+            backing[Y + y][X + x] = y < 8 ? 0x112233 : 0;
+            if (y < 16) next[y][x] = y < 8 ? 0x112233 : 0xaabbcc;
+        }
+    }
+    // Deliver the original source to the peer before reusing it twice.
+    int quality = client->turboQualityLevel;
+    int old_viewer = viewer;
+    viewer = client->sock;
+    client->tightQualityLevel = client->turboQualityLevel = -1;
+    rfbMarkRectAsModified(client->screen, X, Y, X + 8, Y + 8);
+    assert(send(peer, local, sizeof(local), 0) == sizeof(local));
+    rfbProcessClientMessage(client);
+    check_small_update(client, peer, X, Y, 8, rfbEncodingTight, original);
+    client->tightQualityLevel = 6;
+    client->turboQualityLevel = quality;
+
+    // A partial request drains the whole copy. Reverse direction with
+    // a full request before the first copy has been refined.
+    char byte;
+    for (int reverse = 0; reverse < 2; ++reverse) {
+        int src = reverse ? Y + 16 : Y, dst = reverse ? Y + 8 : Y + 16;
+        awaiting_copy = 1;
+        rfbDoCopyRect(client->screen, X, dst, X + 8, dst + 8, 0, dst - src);
+        assert(send(peer, reverse ? full : local, sizeof(local), 0) == sizeof(local));
+        rfbProcessClientMessage(client);
+        check_small_update(client, peer, X, dst, 8, rfbEncodingCopyRect, (unsigned char[]){0,X,0,src});
+        assert(sraRgnEmpty(client->modifiedRegion) && sraRgnEmpty(client->copyRegion));
+        assert(!resume_capture(channel[0], client) && !awaiting_copy);
+        assert(recv(channel[1], &byte, 1, MSG_DONTWAIT) == 1 && byte == 'N');
+        assert(!resume_capture(channel[0], client));
+        assert(recv(channel[1], &byte, 1, MSG_DONTWAIT) < 0 && errno == EAGAIN);
+    }
+
+    // Repaint the upper destination losslessly. While the lower half is
+    // requested, a sealed P changes the already delivered upper half.
+    sraRegion *upper = sraRgnCreateRect(X, Y + 8, X + 8, Y + 16);
+    sraRegion *lower = sraRgnCreateRect(X, Y + 16, X + 8, Y + 24);
+    sraRegion *both = sraRgnCreateRect(X, Y + 8, X + 8, Y + 24);
+    assert(refine);
+    check_region(refine, both);
+    client->tightQualityLevel = client->turboQualityLevel = -1;
+    refine_after_scroll(client);
+    assert(!refine);
+    for (int i = 0; i < 3; ++i) {
+        const int y = i == 1 ? Y + 16 : Y + 8;
+        const unsigned char pull[] = {3,1, 0,X,0,y, 0,8,0,8};
+        assert(send(peer, pull, sizeof(pull), 0) == sizeof(pull));
+        rfbProcessClientMessage(client);
+        if (i == 1) {
+            check_region(client->modifiedRegion, lower);
+            int waiting = -1;
+            send_partial(channel[1], next, 8, 16);
+            assert(!frame(channel[0], client->screen, &waiting));
+            assert(recv(channel[1], &byte, 1, MSG_DONTWAIT) == 1 && byte == 'N');
+        }
+        check_region(client->requestedRegion, i == 1 ? lower : upper);
+        check_region(client->modifiedRegion, i == 2 ? upper : both);
+        check_small_update(client, peer, X, y, 8, rfbEncodingTight, i == 2 ? changed : original);
+        assert(!refine && !resume_capture(channel[0], client));
+        assert(recv(channel[1], &byte, 1, MSG_DONTWAIT) < 0 && errno == EAGAIN);
+    }
+    assert(sraRgnEmpty(client->modifiedRegion) && sraRgnEmpty(client->copyRegion));
+    sraRgnDestroy(upper);
+    sraRgnDestroy(lower);
+    sraRgnDestroy(both);
+    viewer = old_viewer;
+}
+
 // Use the actual RFB sender. A one-pixel request can retire CopyRect even
 // though the probe does not cover any part of the scrolling pane.
 static void check_probe_delivery(rfbScreenInfoPtr screen) {
@@ -445,9 +534,8 @@ static void check_probe_delivery(rfbScreenInfoPtr screen) {
         }
         assert(send(sockets[1], probe, sizeof(probe), 0) == sizeof(probe));
         rfbProcessClientMessage(client);
-        assert(rfbSendFramebufferUpdate(client, client->modifiedRegion));
-        assert(recv(sockets[1], wire, sizeof(wire), MSG_DONTWAIT) == 20);
-        assert(!memcmp(wire, (unsigned char[]){0,0,0,1, 0,0,0,0, 0,1,0,1, 0,0,0,7}, 16));
+        check_small_update(client, sockets[1], 0, 0, 1, rfbEncodingTight,
+                           (unsigned char[]){0x80,0,0,0});
         assert(!resume_capture(channel[0], client) && awaiting_copy);
         assert(recv(channel[1], &byte, 1, MSG_DONTWAIT) < 0 && errno == EAGAIN);
         assert(client->copyDY == 8 && region_pixels(client->copyRegion) == (size_t)(64 - i));
@@ -478,8 +566,11 @@ static void check_probe_delivery(rfbScreenInfoPtr screen) {
         assert(recv(sockets[1], wire, sizeof(wire), MSG_DONTWAIT) == 20);
         assert(sraRgnEmpty(client->copyRegion));
         assert(region_pixels(client->modifiedRegion) == (size_t)(bottom ? 64 : 63));
+        assert(!resume_capture(channel[0], client) && !awaiting_copy);
+        assert(recv(channel[1], &byte, 1, MSG_DONTWAIT) == 1 && byte == 'N');
         sraRgnMakeEmpty(client->modifiedRegion);
     }
+    check_reverse_delivery(client, sockets[1], channel, pull);
     disconnected(client);
     rfbCloseClient(client);
     rfbClientConnectionGone(client);
