@@ -40,7 +40,24 @@ pub fn init(display: &DisplayHandle, authorized_pid: Arc<AtomicI32>) {
 }
 
 impl InputMethodHandler for Luma {
-    fn new_popup(&mut self, surface: PopupSurface) {
+    fn new_popup(&mut self, mut surface: PopupSurface) {
+        // A focused client can request a popup before enabling any field.
+        // Smithay holds its input-method lock here. Consult only text-input.
+        let (Some((owner, rect)), Some(parent), Some(handle)) = (
+            &self.ime_gate.popup_caret,
+            surface.get_parent(),
+            self.seat.user_data().get::<TextInputHandle>(),
+        ) else {
+            return;
+        };
+        let mut active = false;
+        handle.with_active_text_input(|input, focus| {
+            active = &input.id() == owner && focus == &parent.surface;
+        });
+        if !active || !surface.alive() {
+            return;
+        }
+        surface.set_text_input_rectangle(rect.loc.x, rect.loc.y, rect.size.w, rect.size.h);
         self.position_input_popup(&surface);
         if let Err(error) = self.popups.track_popup(PopupKind::from(surface)) {
             tracing::warn!(%error, "input method popup tracking failed");
@@ -289,11 +306,17 @@ impl Dispatch<ZwpTextInputV3, TextInputUserData> for Luma {
         let committing = matches!(request, Request::Commit);
         let updates = state.ime_gate.pending_text_input.remove(&id);
         let mut enabling = false;
-        if let Some(field) = updates.filter(|_| committing && focused) {
+        let mut previous_caret = None;
+        if let Some(mut field) = updates.filter(|_| committing && focused) {
             if field.changes_field() {
                 state.ime_gate.field_changed(&id);
             }
             enabling = field.enabling();
+            // new_popup can run synchronously inside Commit. Roll back if
+            // another text-input owns this field and the commit is ignored.
+            if let Some(rect) = field.prepare_popup() {
+                previous_caret = Some(state.ime_gate.popup_caret.replace((id.clone(), rect)));
+            }
             for update in field.into_updates() {
                 <TextInputManagerState as Dispatch<ZwpTextInputV3, TextInputUserData, Self>>::request(
                     state, client, resource, update, data, display, init,
@@ -304,10 +327,15 @@ impl Dispatch<ZwpTextInputV3, TextInputUserData> for Luma {
         <TextInputManagerState as Dispatch<ZwpTextInputV3, TextInputUserData, Self>>::request(
             state, client, resource, request, data, display, init,
         );
-        if committing && (observe || enabling) {
+        if committing && (observe || enabling || previous_caret.is_some()) {
             let mut active = false;
             if let Some(handle) = state.seat.user_data().get::<TextInputHandle>() {
                 handle.with_active_text_input(|input, _| active = input == resource);
+            }
+            if !active {
+                if let Some(previous) = previous_caret {
+                    state.ime_gate.popup_caret = previous;
+                }
             }
             if observe {
                 state.remote_text_input.finish_context(id, active);
@@ -363,7 +391,7 @@ impl Dispatch<ZwpInputMethodManagerV2, ()> for Luma {
             state.ime_gate.reset_click();
             state.ime_gate.ime_epoch += 1;
             state.ime_gate.required_grab_generation = state.ime_gate.grab_generation;
-            state.ime_gate.pending_text_input.clear();
+            state.ime_gate.clear_text_fields();
             state.input_method_connected = true;
         }
     }
@@ -438,7 +466,7 @@ impl Dispatch<ZwpInputMethodV2, InputMethodUserData<Luma>> for Luma {
         state.ime_gate.reset_click();
         state.ime_gate.ime_epoch += 1;
         state.ime_gate.required_grab_generation = state.ime_gate.grab_generation;
-        state.ime_gate.pending_text_input.clear();
+        state.ime_gate.clear_text_fields();
         state.clear_focused_preedit();
         <InputMethodManagerState as Dispatch<ZwpInputMethodV2, InputMethodUserData<Self>, Self>>::destroyed(
             state, client, resource, data);

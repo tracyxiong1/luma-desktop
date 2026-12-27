@@ -1,5 +1,6 @@
 //! Hold only the latest uncommitted values for one text-input-v3 object.
 use smithay::reexports::wayland_protocols::wp::text_input::zv3::server::zwp_text_input_v3::Request;
+use smithay::utils::{Logical, Rectangle};
 
 #[derive(Default)]
 pub(crate) struct PendingField {
@@ -32,6 +33,30 @@ impl PendingField {
 
     pub(crate) fn enabling(&self) -> bool {
         matches!(self.updates.first(), Some(Request::Enable))
+    }
+
+    /// Activation calls new_popup before the other field updates. Only that
+    /// callback should send the first rectangle. Later moves stay delegated.
+    pub(crate) fn prepare_popup(&mut self) -> Option<Rectangle<i32, Logical>> {
+        if matches!(self.updates.first(), Some(Request::Disable)) {
+            return None;
+        }
+        let enabling = self.enabling();
+        let mut caret = enabling.then(Rectangle::default);
+        self.updates.retain(|update| {
+            if let Request::SetCursorRectangle {
+                x,
+                y,
+                width,
+                height,
+            } = update
+            {
+                caret = Some(Rectangle::new((*x, *y).into(), (*width, *height).into()));
+                return !enabling;
+            }
+            true
+        });
+        caret
     }
 
     pub(crate) fn into_updates(self) -> Vec<Request> {
@@ -85,6 +110,68 @@ mod tests {
         update_all(&mut field, 3);
         field.update(Request::Enable);
         assert!(matches!(field.into_updates().as_slice(), [Request::Enable]));
+    }
+
+    #[test]
+    fn only_the_enable_batch_consumes_the_caret() {
+        let mut field = PendingField::default();
+        update_all(&mut field, 5);
+        field.update(Request::Enable);
+        update_all(&mut field, 6);
+        update_all(&mut field, 7);
+        let caret = Rectangle::new((7, 0).into(), (1, 16).into());
+        assert_eq!(field.prepare_popup(), Some(caret));
+        assert!(matches!(
+            field.into_updates().as_slice(),
+            [
+                Request::Enable,
+                Request::SetSurroundingText { .. },
+                Request::SetTextChangeCause { .. },
+                Request::SetContentType { .. }
+            ]
+        ));
+
+        let mut moved = PendingField::default();
+        update_all(&mut moved, 7);
+        assert_eq!(moved.prepare_popup(), Some(caret));
+        assert!(matches!(
+            moved.into_updates()[0],
+            Request::SetCursorRectangle { x: 7, .. }
+        ));
+    }
+
+    #[test]
+    fn missing_caret_resets_only_on_enable() {
+        let mut field = PendingField::default();
+        assert_eq!(field.prepare_popup(), None);
+        update_all(&mut field, 1);
+        field.update(Request::Enable);
+        assert_eq!(field.prepare_popup(), Some(Rectangle::default()));
+        field.update(Request::Disable);
+        update_all(&mut field, 2);
+        assert_eq!(field.prepare_popup(), None);
+    }
+
+    #[test]
+    fn caret_lifetime_ends_with_the_field_or_input_session() {
+        use super::super::{ImeGate, ObjectId};
+
+        let mut gate = ImeGate::default();
+        let id = ObjectId::null();
+        let caret = Rectangle::new((10, 20).into(), (2, 18).into());
+        gate.popup_caret = Some((id.clone(), caret));
+        gate.reset_click();
+        assert_eq!(gate.popup_caret, Some((id.clone(), caret)));
+        gate.field_changed(&id);
+        assert!(gate.popup_caret.is_none());
+
+        gate.popup_caret = Some((id.clone(), caret));
+        gate.pending_text_input
+            .entry(id)
+            .or_default()
+            .update(Request::Enable);
+        gate.quarantine();
+        assert!(gate.popup_caret.is_none() && gate.pending_text_input.is_empty());
     }
 
     #[test]

@@ -17,7 +17,7 @@ use smithay::{
         FilterResult, GrabStartData, KeyboardGrab, KeyboardInnerHandle, ModifiersState,
     },
     reexports::wayland_server::{backend::ObjectId, Resource},
-    utils::{IsAlive, Serial, SERIAL_COUNTER},
+    utils::{IsAlive, Logical, Rectangle, Serial, SERIAL_COUNTER},
     wayland::{
         compositor::with_states,
         input_method::{InputMethodKeyboardGrab, InputMethodSeat},
@@ -92,6 +92,7 @@ pub struct ImeGate {
     pub grab_generation: u64,
     pub ime_epoch: u64,
     pub(crate) pending_text_input: HashMap<ObjectId, field::PendingField>,
+    pub(crate) popup_caret: Option<(ObjectId, Rectangle<i32, Logical>)>,
     // The session's pinned Fcitx creates one grab for every activate/done.
     // Count all activations: the first reply may belong to an older context.
     pub required_grab_generation: u64,
@@ -100,9 +101,21 @@ pub struct ImeGate {
 
 impl ImeGate {
     pub(crate) fn field_changed(&mut self, id: &ObjectId) {
+        if self
+            .popup_caret
+            .as_ref()
+            .is_some_and(|(field, _)| field == id)
+        {
+            self.popup_caret = None;
+        }
         if self.click.as_ref().is_some_and(|(field, _)| field == id) {
             self.reset_click();
         }
+    }
+
+    pub(crate) fn clear_text_fields(&mut self) {
+        self.pending_text_input.clear();
+        self.popup_caret = None;
     }
 
     pub(crate) fn reset_click(&mut self) {
@@ -124,7 +137,7 @@ impl ImeGate {
         }
         self.suppressed.clear();
         self.blocked_pastes.clear();
-        self.pending_text_input.clear();
+        self.clear_text_fields();
         // Keep the outstanding activation count. The leave/enter callbacks
         // require a newer grab themselves; reserving another activation here
         // would double-count the next text-input enable and never become ready.

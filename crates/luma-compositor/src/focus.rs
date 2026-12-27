@@ -57,7 +57,7 @@ impl KeyboardFocus {
     fn leave_surface(&self, seat: &Seat<Luma>, data: &mut Luma, serial: Serial) {
         data.ime_gate.focus_changed();
         // A fresh enter, even into the same client, starts a new field.
-        data.ime_gate.pending_text_input.clear();
+        data.ime_gate.clear_text_fields();
         match self {
             Self::Wayland(surface) => {
                 if let Some(copy) = data.clipboard_copy.as_mut() {
