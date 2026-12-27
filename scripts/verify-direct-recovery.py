@@ -90,6 +90,70 @@ def kill_child(process, pid):
         return start
 
 
+# Browser timestamps use the first retry notice as their origin. Keep only
+# fixed labels and numbers. A resource URL can contain a live lease.
+RECOVERY_CLOCK = """() => {
+    const body = document.body, bandwidth = document.querySelector('#bandwidth-saving');
+    const started = performance.now(), phases = {}, loss = {};
+    let retry;
+    const offset = time => Math.round((time - retry) * 100) / 100;
+    const observer = new MutationObserver(records => {
+        const data = body.dataset, state = data.state, now = performance.now();
+        if (retry === undefined) {
+            if (state !== 'retrying') return;
+            retry = now;
+            const reasons = ['probe_timeout', 'graphics_timeout', 'send_timeout',
+                'connect_timeout', 'handshake_closed', 'transport_closed'];
+            loss.reason = reasons.includes(data.healthReason) ? data.healthReason : 'other';
+            let details;
+            try { details = JSON.parse(data.healthDetails || 'null'); } catch {}
+            for (const k of ['pendingFrameAgeMs', 'lastFrameProgressAgeMs', 'pendingProbeAgeMs', 'closeCode'])
+                if (Number.isFinite(details?.[k])) loss[k] = details[k];
+        }
+        if (['connecting', 'draining', 'resizing', 'connected'].includes(state))
+            phases[state] ??= offset(now);
+        if (records.some(r => r.attributeName === 'data-input-ready') && data.inputReady === 'true')
+            phases.input_ready_status ??= offset(now);
+        if (phases.connecting !== undefined && records.some(r => r.target === bandwidth)
+            && bandwidth.dataset.handshakeMs !== '') {
+            const duration = Number(bandwidth.dataset.handshakeMs);
+            if (Number.isFinite(duration)) {
+                phases.rfb_notice ??= offset(now);
+                phases.client_init_duration ??= duration;
+            }
+        }
+        if (state === 'connected') observer.disconnect();
+    });
+    observer.observe(body, {attributeFilter: ['data-state', 'data-input-ready']});
+    observer.observe(bandwidth, {attributeFilter: ['data-handshake-ms']});
+    return () => {
+        observer.disconnect();
+        const http = [];
+        let count = 0;
+        for (const e of performance.getEntriesByType('resource')) {
+            if (retry === undefined || phases.connected === undefined ||
+                e.startTime < started || offset(e.startTime) > phases.connected) continue;
+            const u = new URL(e.name);
+            if (u.origin !== location.origin || !['/disconnect', '/session', '/output'].includes(u.pathname)) continue;
+            if (++count <= 16) http.push({path: u.pathname, start: offset(e.startTime),
+                headers: e.responseStart ? offset(e.responseStart) : null,
+                end: e.responseEnd ? offset(e.responseEnd) : null});
+        }
+        return {loss, phases, http, http_count: count};
+    };
+}"""
+
+
+def retired_stream(last):
+    reasons = ('output_timeout', 'client_disconnect', 'pong_timeout', 'input_timeout',
+               'health_timeout', 'message_timeout', 'peer_closed', 'socket_error', 'target_closed')
+    reason = last.get('reason')
+    report = dict(reason=reason if reason in reasons else 'other')
+    if reason == 'output_timeout' and last.get('output_timeout_phase') in ('receipt', 'queue'):
+        report['output_timeout_phase'] = last['output_timeout_phase']
+    return report
+
+
 class Desktop:
     def __init__(self, stack, browser, process, run, commands, result, product, manifest):
         self.stack, self.process = stack, process
@@ -101,9 +165,17 @@ class Desktop:
         self.page.on('pageerror', lambda error: self.errors.append(type(error).__name__))
         self.viewer = stack.enter_context(closing(ViewerMeasurement(self.page)))
         self.page.on('response', self.response)
+        self.page.on('websocket', self.socket_created)
+
+    def socket_created(self, socket):
+        if 'handoff' in self.step and urlsplit(socket.url).path == '/websocket':
+            self.step['handoff'].setdefault('socket_observed_ms', elapsed(self.start))
 
     def response(self, response):
-        if urlsplit(response.url).path == '/session' and response.status == 200:
+        path = urlsplit(response.url).path
+        if path == '/disconnect' and 'handoff' in self.step and 'connected_ms' not in self.step:
+            self.step['handoff'].setdefault('retirement', dict(status=response.status, headers_ms=elapsed(self.start)))
+        if path == '/session' and response.status == 200:
             key = 'authorized_ms' if response.request.method == 'POST' else 'session_checked_ms'
             self.step.setdefault(key, elapsed(self.start))
 
@@ -237,6 +309,7 @@ class Desktop:
     def interrupt(self, *, lock):
         previous = self.lease()
         stream = self.proxy.latest()
+        clock = self.page.evaluate_handle(RECOVERY_CLOCK)
         origin = self.page.evaluate('performance.timeOrigin')
         if not lock:
             self.page.mouse.move(*self.point)
@@ -246,6 +319,7 @@ class Desktop:
                  'held modifier and button')
         self.start_viewer()
         self.begin('stalled_lock' if lock else 'original_page')
+        self.step['handoff'] = {}
         stream['blocked'].add('down')
         if lock:
             self.page.keyboard.press('Meta+l')
@@ -268,13 +342,17 @@ class Desktop:
         wait(lambda: stream['closed'], 'old connection drained')
         self.step.update(relay_queued_down_max=stream['peak_queued_down'], relay_queued_up_max=stream['peak_queued_up'],
                          late_write_bytes=stream['late_write_attempted'], original_page=True)
-        self.step['gateway_queues'] = check_queues(self.page.evaluate("""async () => {
+        transport = self.page.evaluate("""async () => {
             const {transport} = await (await fetch('/session')).json();
             return transport;
-        }"""))
+        }""")
+        self.step['gateway_queues'] = check_queues(transport)
+        self.step['handoff']['gateway'] = retired_stream(transport['last'])
         if lock:
             self.unlock()
         self.type_key('l' if lock else 'n')
+        self.step['handoff']['page_from_retry_ms'] = clock.evaluate('read => read()')
+        clock.dispose()
 
     def unlock(self):
         assert self.metrics()['session_lock'] == 'locked' and not self.metrics()['presented_windows']
