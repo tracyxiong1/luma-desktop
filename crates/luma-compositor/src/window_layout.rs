@@ -19,6 +19,7 @@ use smithay::{
 
 use crate::{
     grabs::resize_grab::ResizeEdge,
+    shell_panel::ShellPanel,
     tiling::{fit_wayland_size, maximize_wayland_size, size_refusal, DragLayout, LayoutDrag, Tile},
     window_placement::LayoutCheckpoint,
     Luma,
@@ -1861,51 +1862,50 @@ impl Luma {
         output: &Output,
         fullscreen: Option<&Window>,
     ) -> bool {
-        if self.is_screen_keyboard(window) {
-            return self.screen_keyboard_visible()
-                && self.space.outputs().next() == Some(output)
-                && self.mapped_windows.contains(window)
+        // The Shell registration and title are stable for this decision.
+        // Resolve them here, never from a role supplied by the caller.
+        let panel = self.shell_panel(window);
+        let on_primary = || self.space.outputs().next() == Some(output);
+        let mapped = || {
+            self.mapped_windows.contains(window)
                 && self.space.element_location(window).is_some()
-                && self.window_has_buffer(window);
+                && self.window_has_buffer(window)
+        };
+        match panel {
+            Some(ShellPanel::ScreenKeyboard) => {
+                return self.screen_keyboard_visible() && on_primary() && mapped()
+            }
+            Some(ShellPanel::Overview) => {
+                return self.overview.scene.is_some() && on_primary() && mapped()
+            }
+            Some(ShellPanel::Notification) => return on_primary() && mapped(),
+            Some(ShellPanel::ScreenSharing) => {
+                return self.screencast.shared_output() == Some(output) && mapped()
+            }
+            // Never present a stale preview while Qt withdraws the overlay.
+            Some(ShellPanel::SwitcherPreview) => {
+                return self.switcher.active
+                    && self.switcher.keyboard
+                    && self.switcher_output() == Some(output)
+                    && mapped()
+            }
+            Some(ShellPanel::WorkRailStatus) => {
+                return self.work_rail_status_visible_on(output) && mapped()
+            }
+            _ => (),
         }
-        if self.is_overview_status(window) || self.is_notification(window) {
-            return (self.overview.scene.is_some() || self.is_notification(window))
-                && self.space.outputs().next() == Some(output)
-                && self.space.element_location(window).is_some()
-                && self.mapped_windows.contains(window)
-                && self.window_has_buffer(window);
-        }
-        if self.is_screencast_indicator(window) {
-            return self.screencast.shared_output() == Some(output)
-                && self.space.element_location(window).is_some()
-                && self.mapped_windows.contains(window)
-                && self.window_has_buffer(window);
-        }
-        // Never present a stale preview while Qt withdraws the overlay.
-        if self.is_switcher_preview(window) {
-            return self.switcher.active
-                && self.switcher.keyboard
-                && self.switcher_output() == Some(output)
-                && self.space.element_location(window).is_some()
-                && self.mapped_windows.contains(window)
-                && self.window_has_buffer(window);
-        }
-        if self.is_work_rail_status(window) {
-            return self.work_rail_status_visible_on(output)
-                && self.space.element_location(window).is_some()
-                && self.mapped_windows.contains(window)
-                && self.window_has_buffer(window);
-        }
+        let dock = panel == Some(ShellPanel::Dock);
+        let wallpaper = panel == Some(ShellPanel::Wallpaper);
         let fit = self.presentation_fit(window);
-        let fullscreen_dock = self.is_dock(window)
+        let fullscreen_dock = dock
             && fullscreen.is_some_and(|full| self.fullscreen_dock_admitted(window, output, full));
-        let menu_bar = self.is_menu_bar(window);
+        let menu_bar = panel == Some(ShellPanel::MenuBar);
         let exposed_menu_bar = menu_bar && self.menu_bar_admitted(window, output, fullscreen);
         self.window_workspace_admitted(window)
             && self.window_on_desktop_scene(window)
             && (!menu_bar || exposed_menu_bar)
-            && (!self.dock_auto_hide || !self.is_dock(window) || fullscreen_dock || self.dock_admitted(window))
-            && (!self.is_wallpaper(window) || self.wallpaper_output(window) == Some(output))
+            && (!self.dock_auto_hide || !dock || fullscreen_dock || self.dock_admitted(window))
+            && (!wallpaper || self.wallpaper_output(window) == Some(output))
             // A client can attach a wider buffer than the fullscreen configure.
             // Use the assigned output for both scene composition and hit testing.
             && self
@@ -1917,10 +1917,8 @@ impl Luma {
             })
             && (!self.desktop_items_revealed_on(output)
                 || (self.is_shell(window)
-                    && (!self.is_content_dialog(window) || self.is_desktop_content_dialog(window))))
-            && self.mapped_windows.contains(window)
-            && self.space.element_location(window).is_some()
-            && self.window_has_buffer(window)
+                    && (!panel.is_some_and(ShellPanel::content_dialog) || panel == Some(ShellPanel::DesktopOpenWith))))
+            && mapped()
             && (self.space.outputs().nth(1).is_none()
                 || self
                     .space
@@ -1933,12 +1931,12 @@ impl Luma {
                 self.is_window_descendant(window, full)
                     || fullscreen_dock
                     || exposed_menu_bar
-                    || (self.overview.scene.is_some() && self.is_wallpaper(window))
-                    || self.is_content_dialog(window)
+                    || (self.overview.scene.is_some() && wallpaper)
+                    || panel.is_some_and(ShellPanel::content_dialog)
                     || self.is_trusted_portal_window(window)
                     || ((self.switcher.active || self.dock_keyboard_active())
                         && self.is_shell(window)
-                        && !self.is_desktop_background(window))
+                        && !panel.is_some_and(ShellPanel::background))
             })
     }
 

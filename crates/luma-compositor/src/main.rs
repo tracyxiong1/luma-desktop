@@ -59,6 +59,7 @@ mod shell_actions;
 mod shell_gestures;
 mod shell_identity;
 mod shell_input;
+mod shell_panel;
 mod shell_tap;
 mod shortcuts;
 mod startup_fit;

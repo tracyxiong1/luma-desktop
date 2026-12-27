@@ -22,7 +22,8 @@ use smithay::{
 };
 
 use crate::{
-    dock_visibility::DockOutputLayout, focus::KeyboardFocus, shell_gestures::GestureKind, Luma,
+    dock_visibility::DockOutputLayout, focus::KeyboardFocus, shell_gestures::GestureKind,
+    shell_panel::ShellPanel, Luma,
 };
 use smithay::wayland::input_method::InputMethodSeat;
 
@@ -31,9 +32,6 @@ mod contract_tests;
 mod diagnostics;
 mod frame_audio;
 mod protocol;
-mod shell_panel;
-
-use shell_panel::ShellPanel;
 
 /// These mutation RPCs carried no original input authority. Standard client
 /// protocols and the registered Shell action API are separate paths.

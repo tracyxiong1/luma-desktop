@@ -1,9 +1,14 @@
 //! Classify a panel from the current title of a verified Shell window.
 //! No identity or title survives a commit, remap or process replacement.
-use super::{with_states, Luma, Window, XdgToplevelSurfaceData};
+use smithay::{
+    desktop::Window,
+    wayland::{compositor::with_states, shell::xdg::XdgToplevelSurfaceData},
+};
+
+use crate::Luma;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum ShellPanel {
+pub(crate) enum ShellPanel {
     Wallpaper,
     DesktopItems,
     MenuBar,
@@ -41,18 +46,18 @@ impl ShellPanel {
         }
     }
 
-    pub(super) fn background(self) -> bool {
+    pub(crate) fn background(self) -> bool {
         matches!(self, Self::Wallpaper | Self::DesktopItems)
     }
 
-    pub(super) fn content_dialog(self) -> bool {
+    pub(crate) fn content_dialog(self) -> bool {
         matches!(
             self,
             Self::OpenWith | Self::DesktopOpenWith | Self::SearchOpenWith
         )
     }
 
-    pub(super) fn role(self) -> &'static str {
+    pub(crate) fn role(self) -> &'static str {
         match self {
             Self::Wallpaper | Self::DesktopItems => "background",
             Self::MenuBar => "panel",
@@ -60,7 +65,7 @@ impl ShellPanel {
         }
     }
 
-    pub(super) fn name(self) -> &'static str {
+    pub(crate) fn name(self) -> &'static str {
         match self {
             Self::Wallpaper => "wallpaper",
             Self::DesktopItems => "desktop_items",
@@ -97,7 +102,7 @@ impl Luma {
         }))
     }
 
-    pub(super) fn shell_panel(&self, window: &Window) -> Option<ShellPanel> {
+    pub(crate) fn shell_panel(&self, window: &Window) -> Option<ShellPanel> {
         self.read_shell_title(window, ShellPanel::from_title)
     }
 
