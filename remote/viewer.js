@@ -272,6 +272,38 @@ class ClearRFB extends RFB {
     this.previewFrame.append(this.previewContent);
     this._canvas.style.margin = '';
     this.previewContent.append(this._canvas);
+    this.trackMouseCapture();
+  }
+
+  // Keep subsequent physical button presses on the canvas. An emulated
+  // capture surface can otherwise take focus on the second mousedown.
+  trackMouseCapture() {
+    const canvas = this._canvas;
+    if (canvas.setCapture || !canvas.setPointerCapture) return;
+    canvas.addEventListener('pointerdown', event => {
+      if (!event.isTrusted || event.pointerType !== 'mouse' || !event.isPrimary ||
+          event.button < 0 || event.button > 2 || event.buttons !== mouseButtonBits[event.button] ||
+          this.touchInputInProgress || !this.inputConnected() || this !== rfb) return;
+      try {
+        canvas.setPointerCapture(event.pointerId);
+        this.capturedMouse = event.pointerId;
+      } catch {
+        // A detached canvas or an already retired pointer keeps the normal fallback.
+      }
+    });
+    canvas.addEventListener('lostpointercapture', event => {
+      if (!event.isTrusted || this.capturedMouse !== event.pointerId) return;
+      this.capturedMouse = null;
+      if (this !== rfb) return;
+      if (this._mouseButtonMask & heldMouseMask) this.releaseInput();
+      else releaseCapture();
+    });
+  }
+
+  releaseMouseCapture() {
+    const id = this.capturedMouse;
+    this.capturedMouse = null;
+    if (id != null && this._canvas.hasPointerCapture(id)) this._canvas.releasePointerCapture(id);
   }
 
   _connect() {
@@ -1883,7 +1915,10 @@ class ClearRFB extends RFB {
       }
     });
     if (pointerChanged) {
-      if (mask === 0) releaseCapture();
+      if (mask === 0) {
+        this.releaseMouseCapture();
+        releaseCapture();
+      }
       this.resumeViewportResize();
     }
   }
@@ -1912,6 +1947,7 @@ class ClearRFB extends RFB {
       try { release(); }
       finally { this._keyboard.onkeyevent = onkeyevent; }
     }
+    this.releaseMouseCapture();
     releaseCapture();
     this.resumeViewportResize();
   }
