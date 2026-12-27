@@ -57,9 +57,26 @@ ROOT = Path(__file__).resolve().parents[1]
 MAX_CHOICES = 128
 
 
-def chooser_entry(choice, content, file_identity, environment):
-    desktop_id = choice+'.desktop'
-    path = resolve_entry_path(desktop_id, environment)
+def choice_paths(choices, environment):
+    # Resolve the whole offer in one pass. desktop_paths yields the first
+    # path for each ID even when a hidden or broken override masks a valid one.
+    wanted = {choice+'.desktop' for choice in choices if '/' not in choice}
+    found = {}
+    if wanted:
+        try:
+            for name, path in desktop_paths(environment):
+                if name in wanted:
+                    found[name] = path
+                    wanted.remove(name)
+                    if not wanted:
+                        break
+        except (OSError, ValueError):
+            # A directory limit cannot qualify any of the remaining IDs.
+            pass
+    return found
+
+
+def chooser_entry(desktop_id, path, content, file_identity, environment):
     entry = read_entry(desktop_id, path, environment, for_handlers=True) if path else None
     if entry is None or (file_identity and entry.isolated):
         raise ValueError('Unavailable application choice')
@@ -69,9 +86,12 @@ def chooser_entry(choice, content, file_identity, environment):
 
 def chooser_entries(choices, content, file_identity, environment):
     rows, fingerprints = [], {}
-    for choice in dict.fromkeys(choices):
+    unique = dict.fromkeys(choices)
+    paths = choice_paths(unique, environment)
+    for choice in unique:
+        desktop_id = choice+'.desktop'
         try:
-            entry, fingerprint = chooser_entry(choice, content, file_identity, environment)
+            entry, fingerprint = chooser_entry(desktop_id, paths.get(desktop_id), content, file_identity, environment)
         except (OSError, ValueError, ConfigError):
             continue
         rows.append(dict(name=entry.name, choice=choice))
@@ -91,13 +111,7 @@ def watched_paths(environment, fingerprints):
     # Editing an existing desktop file need not change its parent directory.
     # Resolve the winning paths once per frontend offer, including nested IDs.
     paths = [config_path(environment), *(root/'applications' for root in data_roots(environment))]
-    wanted = {choice+'.desktop' for choice in fingerprints}
-    for name, path in desktop_paths(environment):
-        if name in wanted:
-            paths.append(path)
-            wanted.remove(name)
-            if not wanted:
-                break
+    paths.extend(choice_paths(fingerprints, environment).values())
     return paths
 
 
@@ -115,17 +129,9 @@ def remaining_choices(environment, mime, content, fingerprints):
     # Recheck only the displayed IDs. A local change can retire an offer,
     # never introduce a new ID or silently substitute a different executable.
     rejected = refused_handlers(environment, mime)
-    accepted = {}
-    for choice, fingerprint in fingerprints.items():
-        if choice+'.desktop' in rejected:
-            continue
-        try:
-            _, current = chooser_entry(choice, content, False, environment)
-        except (OSError, ValueError, ConfigError):
-            continue
-        if fingerprint == current:
-            accepted[choice] = fingerprint
-    return accepted
+    eligible = (choice for choice in fingerprints if choice+'.desktop' not in rejected)
+    _, current = chooser_entries(eligible, content, False, environment)
+    return {choice: fingerprint for choice, fingerprint in current.items() if fingerprint == fingerprints[choice]}
 
 
 def scheme_handlers(scheme, environment):
@@ -555,7 +561,9 @@ class OpenURI:
                 return 1, {}
             content = value['content']
             try:
-                entry, current = chooser_entry(choice, content, False, self.backend.environment)
+                desktop_id = choice+'.desktop'
+                path = resolve_entry_path(desktop_id, self.backend.environment)
+                entry, current = chooser_entry(desktop_id, path, content, False, self.backend.environment)
                 if current != fingerprint:
                     return 2, {}
                 if bound_file is not None:

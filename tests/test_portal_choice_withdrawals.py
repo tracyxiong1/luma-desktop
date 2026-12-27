@@ -42,6 +42,50 @@ class URIWithdrawalTests(unittest.IsolatedAsyncioTestCase):
                           offer=dict(generation=3, choices=rows), sender=':1.5', cancelled=False,
                           updates=SimpleNamespace(send=self.notify), file_identity=False, lock_reader=0)
 
+    def offered(self, choices):
+        return uri.chooser_entries(choices, self.value['content'], False, self.owner.environment)
+
+    def test_one_catalog_pass_preserves_first_choice_order_and_nested_ids(self):
+        nested = self.apps/'Tools'
+        nested.mkdir()
+        (self.apps/'First.desktop').rename(nested/'First.desktop')
+        with patch.object(uri, 'desktop_paths', wraps=uri.desktop_paths) as scan:
+            rows, ids = self.offered(['Second', 'Missing', 'Tools-First', 'Second', 'Tools/First', 'Other'])
+        scan.assert_called_once()
+        self.assertEqual([row['choice'] for row in rows], ['Second', 'Tools-First', 'Other'])
+        self.assertEqual(list(ids), ['Second', 'Tools-First', 'Other'])
+        self.assertEqual(rows[1]['name'], 'First')
+
+    def test_hidden_and_broken_overrides_still_mask_system_handlers(self):
+        other = self.root/'system'
+        self.owner.environment['XDG_DATA_DIRS'] = str(other)
+        (other/'applications').mkdir(parents=True)
+        for name, override in [('First.desktop', '[Desktop Entry]\nHidden=true\n'), ('Second.desktop', 'invalid')]:
+            path = self.apps/name
+            path.rename(other/'applications'/name)
+            path.write_text(override)
+        rows, ids = self.offered(['First', 'Second', 'Other'])
+        self.assertEqual(rows, [{'name': 'Other', 'choice': 'Other'}])
+        self.assertEqual(list(ids), ['Other'])
+
+    def test_overflow_does_not_expose_entries_past_the_catalog_limit(self):
+        # Scan order is First, Other, Second even when the frontend reverses it.
+        with patch('desktop_catalog.MAX_FILES', 2):
+            rows, ids = self.offered(['Second', 'Other', 'First'])
+        self.assertEqual([row['choice'] for row in rows], ['Other', 'First'])
+        self.assertEqual(list(ids), ['Other', 'First'])
+
+    async def test_confirm_resolves_again_after_a_higher_priority_override(self):
+        home = self.root/'user'
+        self.owner.environment.update(XDG_DATA_HOME=str(home))
+        rows, ids = self.offered(['Second'])
+        self.value.update(fingerprints=ids, offer=dict(generation=4, choices=rows))
+        (home/'applications').mkdir(parents=True)
+        program = self.apps/'Second.desktop'
+        (home/'applications'/program.name).write_text(program.read_text().replace('/usr/bin/true', '/usr/bin/false'))
+        self.assertEqual(await self.api.open_choice(None, self.value, 'Second', 4), (2, {}))
+        self.api.dispatch_launch.assert_not_awaited()
+
     def retire(self):
         self.config.write_text(f'[Removed Associations]\n{MIME}=Second.desktop;\n'
                                f'[Added Associations]\n{MIME}=Other.desktop;\n')
