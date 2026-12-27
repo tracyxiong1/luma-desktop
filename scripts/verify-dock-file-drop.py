@@ -876,17 +876,19 @@ def exercise(base, home, desk, record, x11_payload=None, *, xdnd_order=None, pin
 
         undo_target, undo_paths = result['batch'], paths
         if a11y is not None:
-            def notification_action(title, label):
-                def banner_controls():
+            def notification_action(title, label, *, after_close=None):
+                def banner_controls(nodes):
                     # Read all three controls from one accessibility snapshot.
-                    visible = {(node.get('name'), node.get('role')): node for node in a11y.snapshot()
+                    visible = {(node.get('name'), node.get('role')): node for node in nodes
                                if not node.get('error') and {'showing', 'visible'} <= set(node['states'])}
                     frame = visible.get(('Luma Notification', 'frame'))
                     action = visible.get((label, 'push button'))
                     if frame and action and (title, 'label') in visible:
                         return frame, action, visible[title, 'label']
 
-                frame, action, heading = wait(banner_controls, 'the requested banner and action are visible together')
+                controls = after_close and banner_controls(after_close)
+                frame, action, heading = controls or wait(lambda: banner_controls(a11y.snapshot()),
+                                                        'the requested banner and action are visible together')
                 banner = wait(lambda: next((w for w in desk.state()['windows']
                                            if w.get('shell_panel') == 'notification' and w['visible']), None),
                               'the actual Trash banner is visible')
@@ -916,14 +918,21 @@ def exercise(base, home, desk, record, x11_payload=None, *, xdnd_order=None, pin
                         'the original notification expired or changed before the click'
                     return live
 
+                if controls:
+                    assert current_control(frame)['rect'][:2] == frame['rect'][:2], 'notification frame moved'
                 current_control(heading)
                 button = current_control(action)
                 assert button['rect'] == action['rect'] and 'enabled' in button['states'], 'notification action moved or disabled'
                 desk.send('click', 1)
 
-            def dismiss_notification(title):
-                notification_action(title, 'Dismiss notification')
-                wait(lambda: not a11y.find(title, 'label'), 'the actual notification closes')
+            def dismiss_notification(*titles):
+                after_close = None
+                for title in titles:
+                    notification_action(title, 'Dismiss notification', after_close=after_close)
+                    wait(lambda: not a11y.find(title, 'label'), 'the actual notification closes')
+                    # The same full snapshot can already contain the next banner.
+                    # Only reuse it for consecutive dismissals. Recheck live nodes before clicking.
+                    after_close = a11y.last
 
             if x11_payload is None:
                 later = folder/'Later.txt'
@@ -948,7 +957,7 @@ def exercise(base, home, desk, record, x11_payload=None, *, xdnd_order=None, pin
                 assert any(w['id'] == files_id and w['active'] for w in desk.state()['windows'])
                 record('the first real Undo button restores only its batch after a newer drop and preserves focus',
                        restored=result['batch'], remaining=second_drop['batch'])
-                dismiss_notification('Item moved to Trash')
+                dismiss_notification('Item moved to Trash', 'Items restored from Trash')
                 undo_target, undo_paths = second_drop['batch'], [later]
                 paths.append(later)
             else:
@@ -982,7 +991,7 @@ def exercise(base, home, desk, record, x11_payload=None, *, xdnd_order=None, pin
                 assert not application.windows(control, application.FILES) and launches() == count
                 record('RFB Undo restores the new XWayland drop with Files still closed and the older batch in Trash',
                        restored=second_drop['batch'], remaining=result['batch'])
-            dismiss_notification('Items restored from Trash')
+                dismiss_notification('Items restored from Trash')
 
         files = activate_source() if x11_payload is None else desk.open_app('Files', application.FILES)
         files_id = files['id']
