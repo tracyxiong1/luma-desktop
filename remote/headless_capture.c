@@ -603,7 +603,12 @@ static void track_scroll_damage(rfbClientPtr client) {
             int sparse = limit > 0 && pieces <= (size_t)limit &&
                 region_pixels(bounds) > region_pixels(pending) * 3 / 2 &&
                 (sraRgnEmpty(client->copyRegion) || (constrained_scroll && count <= 8) ||
-                 (client->tightQualityLevel == 3 && count <= limit && single_pixel_or_full_pull(client)));
+                 (client->tightQualityLevel == 3 && count <= limit && single_pixel_or_full_pull(client)) ||
+                 // A full HD grid scroll can coincide with a small panel tick.
+                 // hd_grid_copy can persist beyond the last vertical copy.
+                 (client->tightQualityLevel == 6 && client->copyDY && hd_grid_copy && count <= limit &&
+                  region_pixels(client->requestedRegion) ==
+                      (size_t)client->screen->width * client->screen->height));
             if (trace_enabled && sparse)
                 fprintf(stderr, "sparse %zu %zu %zu\n", pieces, region_pixels(pending), region_pixels(bounds));
             sraRgnOr(refine, sparse ? pending : bounds);

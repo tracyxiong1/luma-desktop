@@ -1178,10 +1178,57 @@ static void check_panel_and_scroll(rfbClientPtr client) {
     sraRgnDestroy(left);
     sraRgnDestroy(right);
     sraRgnMakeEmpty(client->requestedRegion);
-    sraRgnDestroy(whole);
     sraRgnDestroy(tail);
     sraRgnMakeEmpty(client->copyRegion);
     sraRgnMakeEmpty(client->modifiedRegion);
+
+    // Keep the measured 1534x784 copy, 1528x192 exposure and 16x23
+    // panel tick, translating them to the fixture's 2240x1024 desktop.
+    int dy = client->copyDY;
+    sraRegion *tick = sraRgnCreateRect(2194, 0, 2210, 23);
+    sraRegion *single = sraRgnCreateRect(2194, 0, 2195, 1);
+    sraRegion *slices = sraRgnCreateRect(0, 0, 128, ROWS);
+    sraRegion *other = sraRgnCreateRect(800, 0, 928, ROWS);
+    sraRgnOr(slices, other);
+    const struct { int quality, shift, cap; sraRegion *pull; int sparse; } cases[] = {
+        {6, 192, 3, whole, 1}, {6, -192, 3, whole, 1},
+        {6, 192, 2, whole, 0}, {6, 192, 3, slices, 0},
+        {6, 192, 3, single, 0}, {4, 192, 3, whole, 0},
+    };
+    for (size_t i = 0; i < sizeof(cases)/sizeof(*cases); ++i) {
+        client->tightQualityLevel = cases[i].quality;
+        client->copyDY = cases[i].shift;
+        client->screen->maxRectsPerUpdate = cases[i].cap;
+        int start = client->copyDY > 0 ? 240 : 48;
+        int exposed = client->copyDY > 0 ? 48 : 832;
+        sraRegion *pane = sraRgnCreateRect(0, start, 1534, start + 784);
+        sraRegion *fresh = sraRgnCreateRect(0, exposed, 1528, exposed + 192);
+        sraRgnOr(client->modifiedRegion, tick);
+        sraRgnOr(client->modifiedRegion, fresh);
+        sraRgnOr(client->copyRegion, pane);
+        sraRgnOr(client->requestedRegion, cases[i].pull);
+        sraRgnOr(pane, client->modifiedRegion);
+        assert(region_pixels(pane) == 1496400);
+        sraRegion *target = cases[i].sparse ? sraRgnCreateRgn(pane) : sraRgnBBox(pane);
+        track_scroll_damage(client);
+        check_region(refine, target);
+        sraRgnMakeEmpty(client->modifiedRegion);
+        sraRgnMakeEmpty(client->copyRegion);
+        sraRgnMakeEmpty(client->requestedRegion);
+        client->tightQualityLevel = -1;
+        refine_after_scroll(client);
+        assert(!refine);
+        check_damage_and_clear(client, target);
+        sraRgnDestroy(target);
+        sraRgnDestroy(fresh);
+        sraRgnDestroy(pane);
+    }
+    client->copyDY = dy;
+    sraRgnDestroy(tick);
+    sraRgnDestroy(single);
+    sraRgnDestroy(slices);
+    sraRgnDestroy(other);
+    sraRgnDestroy(whole);
     sraRgnDestroy(copy);
     sraRgnDestroy(edge);
     sraRgnDestroy(panel);
