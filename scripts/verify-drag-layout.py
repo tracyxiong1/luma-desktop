@@ -284,6 +284,13 @@ def exercise(desk, client, preference, restart, record):
     desk.send('keydown', 'alt')
     preview(note_id, 'tile', lower, 'bottom')
     desk.send('keydown', 'Control_L')
+    # The remote input stream and the control socket can arrive out of order.
+    # Start the full no-preview interval only after both modifiers reach Core.
+    def both_modifiers_held():
+        current = metrics()
+        assert current['pointer_move_window'] == note_id
+        return current['system_keys']['physical_keys'] == 2
+    wait(both_modifiers_held, 'Control joins Alt during the original title drag')
     no_preview(note_id)
     desk.send('keyup', 'Control_L')
     preview(note_id, 'tile', lower, 'bottom')
