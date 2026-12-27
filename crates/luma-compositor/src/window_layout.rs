@@ -405,11 +405,10 @@ impl Luma {
     }
 
     pub(crate) fn window_output(&self, window: &Window) -> Option<&Output> {
-        if self.is_switcher_preview(window) {
-            return self.switcher_output();
-        }
-        if self.is_wallpaper(window) {
-            return self.wallpaper_output(window);
+        match self.shell_panel(window) {
+            Some(ShellPanel::SwitcherPreview) => return self.switcher_output(),
+            Some(ShellPanel::Wallpaper) => return self.wallpaper_output(window),
+            _ => {}
         }
         // Every remaining choice resolves to a mapped output. With just one,
         // skip the layout lookups and overlap calculation for this window.
@@ -621,9 +620,12 @@ impl Luma {
     }
 
     pub(crate) fn other_display(&self, window: &Window) -> Option<&Output> {
-        let source = self.window_output(window)?;
-        let mut outputs = self.space.outputs();
+        // On a single-output desktop no window can transfer. Keep the
+        // second output available for both the forward and wraparound cases.
+        let mut outputs = self.space.outputs().peekable();
         let first = outputs.next()?;
+        outputs.peek()?;
+        let source = self.window_output(window)?;
         let destination = if first == source {
             outputs.next()?
         } else {
