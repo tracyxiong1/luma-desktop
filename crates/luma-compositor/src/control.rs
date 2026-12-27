@@ -1797,16 +1797,16 @@ impl Luma {
                             .all(|key| !matches!(key.raw().saturating_sub(8), 28 | 57 | 96))
                 })
                 && self.launcher_has_keyboard();
-            let preserve = old.primary == layout.primary
+            let same_dock = old.primary == layout.primary
                 && old.geometry.loc == geometry.loc
-                && old.scale == layout.scale
                 && old.transform == layout.transform
                 && old.size == layout.size
                 && old.edge == layout.edge
-                && self.pressed_pointer_buttons.is_empty()
-                && (typing
-                    || held_confirmation.is_some()
-                    || pressed_keys.as_ref().is_some_and(|keys| keys.is_empty()))
+                && self.pressed_pointer_buttons.is_empty();
+            let idle_keyboard = pressed_keys.as_ref().is_some_and(|keys| keys.is_empty());
+            let preserve = same_dock
+                && old.scale == layout.scale
+                && (typing || held_confirmation.is_some() || idle_keyboard)
                 && self
                     .dock_resize_popup_root(old.single || layout.single, held_confirmation)
                     .is_some_and(|root| {
@@ -1837,6 +1837,14 @@ impl Luma {
                 }
             } else {
                 self.dock_thumbnail = None;
+                if same_dock
+                    && old.scale != layout.scale
+                    && old.single == layout.single
+                    && (idle_keyboard || matches!(held_confirmation, Some(28 | 96)))
+                {
+                    // Retire the focused menu before iterating the remaining popups.
+                    self.dismiss_scaled_dock_menu(held_confirmation);
+                }
                 for window in &shells {
                     if self.is_dock(window) {
                         self.cancel_window_interactions(window);

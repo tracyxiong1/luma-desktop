@@ -225,7 +225,13 @@ def exercise(desk, record, desktop_contexts, shell_recovery, minimized, resize_m
                      'the old popup closes and its pending confirmation is retired')
             finally:
                 desk.send('keyup', held_key)
-            wait(lambda: desk.control.request('metrics')['keyboard_pressed_count'] == 0, 'the old key release drains')
+
+            def drained():
+                metrics = desk.control.request('metrics')
+                return metrics if metrics['keyboard_pressed_count'] == 0 else None
+
+            released = wait(drained, 'the old key release drains')
+            assert released['keyboard_forwarded_pressed_count'] == 0
             assert not discard_visible() and shell()['window_actions']['last'] == previous
             record('changing scale closes the menu and the old release does not close either window',
                    retired_opening=opened['opening'], scale=scale, opener=app_key, held_key=held_key)
@@ -237,18 +243,20 @@ def exercise(desk, record, desktop_contexts, shell_recovery, minimized, resize_m
 
             try:
                 wait(returned, 'the closing menu restores focus to its original Dock opener')
+                assert desk.state()['dock_keyboard'] == navigation
+                record('the original Dock opener regains focus in the same navigation session',
+                       control=app_key, generation=navigation['generation'])
+                fresh_menu, fresh = focus_dock_close(first['id'], from_focused_app=True, via_chooser=via_chooser)
+                assert fresh['dock_id'] == opened['dock_id'] and fresh['opening'] != opened['opening']
             except AssertionError:
                 diagnostic = shell()
                 (desk.run/'dock-scale-return-failure.json').write_text(json.dumps(dict(
                     original=app_key, navigation=navigation, current=desk.state()['dock_keyboard'],
+                    root_focused=diagnostic.get('shell_root_focused'),
+                    live_focus=diagnostic.get('dock_keyboard_focus'),
                     dock_focus=diagnostic['switcher_ui'].get('dock_focus'),
                     controls=diagnostic['switcher_ui']['dock_controls']), indent=2)+'\n')
                 raise
-            assert desk.state()['dock_keyboard'] == navigation
-            record('the original Dock opener regains focus in the same navigation session',
-                   control=app_key, generation=navigation['generation'])
-            fresh_menu, fresh = focus_dock_close(first['id'], from_focused_app=True, via_chooser=via_chooser)
-            assert fresh['opening'] != opened['opening']
             desk.send('key', 'Return')
             wait(lambda: not fresh_menu() and discard_visible(), 'a real press in the new menu reaches the original Notes')
             reply = shell()['window_actions']['last']

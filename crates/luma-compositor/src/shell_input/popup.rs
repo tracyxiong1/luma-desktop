@@ -150,6 +150,36 @@ impl Luma {
         }) {
             return;
         }
+        self.dismiss_borrowed_dock_grab();
+    }
+
+    pub(crate) fn dismiss_scaled_dock_menu(&mut self, held: Option<u32>) {
+        let Some(context) = self.active_shell_popup_context() else {
+            return;
+        };
+        // Only a keyboard-opened window menu can return to the borrowed Dock.
+        if context.dock_popup != Some(DockPopup::Window)
+            || !matches!(context.binding.trigger, Trigger::Input { kind: 1 | 3, .. })
+        {
+            return;
+        }
+        let Some((root, popup)) =
+            self.focused_dock_preview_popup(context.id, context.binding.origin)
+        else {
+            return;
+        };
+        if !self.dock_keyboard_owns_popup(root.wl_surface(), popup.wl_surface()) {
+            return;
+        }
+        if let Some(key) = held {
+            self.shell_input.cancel_held(GestureKind::Key, key);
+        }
+        // A later keyboard leave after Qt restores the opener would clear
+        // that control again. End the grab in the same turn as popup_done.
+        self.dismiss_borrowed_dock_grab();
+    }
+
+    fn dismiss_borrowed_dock_grab(&mut self) {
         if let Some(grab) = self.popup_grab.as_mut() {
             grab.ungrab(PopupUngrabStrategy::All);
             // Smithay keeps the dismissed role in its grab until the client
