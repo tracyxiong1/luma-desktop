@@ -386,6 +386,10 @@ class PopupAuthority(QObject):
                         or window.position() != parent.position() + anchor.toPoint()):
                     continue
                 position = event.globalPosition()
+                # An Enter queued at (0, 0) can arrive after anchoring. Ignore
+                # that initial origin only when Qt now maps the popup elsewhere.
+                if position == event.position() and not window.mapToGlobal(QPointF()).isNull():
+                    continue
                 self.pointerMoved.emit(popup, position.x(), position.y(),
                                        bool(QGuiApplication.mouseButtons() & Qt.LeftButton))
                 continue

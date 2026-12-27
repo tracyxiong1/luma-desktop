@@ -250,7 +250,12 @@ Popup {
     }
     function openKey(root = null) {
         directRoot = root
-        if (bridge.beginPopupInput(menu, 1, bridge.capturePopupInput(), "")) open()
+        if (bridge.beginPopupInput(menu, 1, bridge.capturePopupInput(), "")) {
+            // The first hover can still carry coordinates from another Shell surface.
+            // Keep the root selection until native entry or motion, as on Left.
+            if (!root) keyboardReturn = true
+            open()
+        }
     }
     function openAccessible(root = null) {
         directRoot = root
