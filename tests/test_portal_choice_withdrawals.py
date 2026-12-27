@@ -229,3 +229,49 @@ class URIWithdrawalTests(unittest.IsolatedAsyncioTestCase):
         self.notify.assert_not_called()
         self.assertEqual(await self.api.open_choice(None, self.value, 'Second', 3), (2, {}))
         self.api.dispatch_launch.assert_not_awaited()
+
+    async def request_default(self, scheme='https'):
+        # A native OpenURI with a matching request hint and no stored policy
+        # takes the default path without creating a chooser or watch task.
+        reader, writer = os.pipe()
+        self.addCleanup(os.close, reader)
+        self.addCleanup(os.close, writer)
+        backend = self.owner
+        backend.active = {}
+        backend.record = Mock()
+        backend.chooser_hints = SimpleNamespace(default_requested=AsyncMock(return_value=True))
+        backend.screenshot = SimpleNamespace(begin_choice=AsyncMock(return_value=(1, reader)))
+        missing = SimpleNamespace(message_type=uri.MessageType.ERROR,
+                                  error_name='org.freedesktop.portal.Error.NotFound')
+        backend.bus = SimpleNamespace(call=AsyncMock(return_value=missing))
+        message = uri.Message(sender=':1.2', serial=1, path=portal_backend.OBJECT,
+            member='ChooseApplication', interface=uri.INTERFACE, signature='ossasa{sv}',
+            body=[portal_backend.OBJECT + '/request/1_3/native', '', '', ['Second'],
+                  {'uri': uri.Variant('s', scheme+'://example.invalid/change'),
+                   'content_type': uri.Variant('s', 'x-scheme-handler/'+scheme)}])
+        reply = await self.api.choose(message)
+        self.assertFalse(backend.active)
+        backend.authorized.assert_awaited_once_with(message)
+        return reply.body
+
+    async def test_default_sees_removal_during_authorization(self):
+        self.config.write_text(f'[Default Applications]\n{MIME}=Second.desktop;\n'
+                               f'[Added Associations]\n{MIME}=Second.desktop;\n')
+        def withdraw(_):
+            self.retire()
+            return True
+        self.owner.authorized.side_effect = withdraw
+        response = await self.request_default()
+        self.api.dispatch_launch.assert_not_awaited()
+        self.assertEqual(response, [2, {}])
+
+    async def test_default_checks_a_withdrawn_sole_frontend_choice(self):
+        self.config.write_text('[Removed Associations]\nx-scheme-handler/ftp=Second.desktop;\n')
+        response = await self.request_default('ftp')
+        self.api.dispatch_launch.assert_not_awaited()
+        self.assertEqual(response, [2, {}])
+
+    async def test_default_still_opens_the_unmodified_sole_frontend_choice(self):
+        self.assertEqual(await self.request_default('ftp'), [0, {}])
+        self.api.dispatch_launch.assert_awaited_once()
+        self.assertEqual(self.api.dispatch_launch.await_args.args[0], 'Second.desktop')

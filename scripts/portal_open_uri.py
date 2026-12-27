@@ -546,8 +546,8 @@ class OpenURI:
         if (not fingerprint or self.backend.stopping or self.lock.locked()
                 or not await self.backend.authorized(message) or value['cancelled']):
             return 2, {}
-        # The user can revoke a handler between pressing and releasing Open,
-        # before either a directory event or the next fallback observation.
+        # Check explicit withdrawals after authorization, even if the frontend
+        # has not seen the edit yet or this request needs no chooser.
         if mime := value.get('uri_mime'):
             try:
                 rejected = await asyncio.wait_for(asyncio.to_thread(
@@ -632,6 +632,12 @@ class OpenURI:
             if value['cancelled']:
                 return Message.new_method_return(message, 'ua{sv}', [1, {}])
             managed = local_path is None and backend.chooser_hints is not None
+            # A native default can be withdrawn while the frontend is being
+            # reauthorized, even when no chooser window is needed.
+            mime = options.get('content_type')
+            if (managed and not app_id and mime and mime.signature == 's'
+                    and mime.value == 'x-scheme-handler/'+canonical.partition(':')[0].lower()):
+                value['uri_mime'] = mime.value
             if managed:
                 default = await self.default_handler(message, uri.value, choices, options)
                 if default and value['offer'] is offer:
@@ -697,10 +703,7 @@ class OpenURI:
             backend.record()
             if not value['cancelled']:
                 watcher = None
-                mime = options.get('content_type')
-                if (managed and not app_id and mime and mime.signature == 's'
-                        and mime.value == 'x-scheme-handler/'+canonical.partition(':')[0].lower()):
-                    value['uri_mime'] = mime.value
+                if 'uri_mime' in value:
                     watcher = asyncio.create_task(self.watch_withdrawals(value))
                 try:
                     output, _ = await asyncio.wait_for(child.communicate(json.dumps(request).encode()+b'\n'), 90)
