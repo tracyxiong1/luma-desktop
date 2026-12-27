@@ -1249,7 +1249,10 @@ class ClearRFB extends RFB {
     const compact = this._fbWidth * this._fbHeight <= 2 * 1024 * 1024;
     if (compact && this.hdScrollQuality !== SLOW_SCROLL_QUALITY) return;
     const continuing = now - this.lastWheelAt < 120;
-    if (!continuing) this.copyScrollUntil = 0;
+    if (!continuing) {
+      this.copyScrollUntil = 0;
+      this.wheelStartAt = now;
+    }
     this.scrollTravel = continuing ? this.scrollTravel + magnitude : magnitude;
     // On very narrow links a sustained series of large pixel deltas can
     // expose as much content as wheel notches. Never change input units.
@@ -1362,7 +1365,14 @@ class ClearRFB extends RFB {
     // A brief pause resets travel before the HD preview expires. Once
     // small copies resume, avoid waiting another 180 px to overlap pulls.
     const resumed = continuing && smallCopy && this.scrollPreviewQuality === SLOW_SCROLL_QUALITY;
-    if ((sustained || resumed) && quality === SLOW_SCROLL_QUALITY && (reused || smallCopy || quickPair) &&
+    // On a long round trip the first copy can drain before the
+    // completion pull arrives. Give one wheel sample a 56 ms window
+    // to request the next frame without waiting for a cached strip.
+    const age = now - this.wheelStartAt;
+    const starting = !compact && !draining && sustained && age >= 40 && age < 96 &&
+      this.initRoundTripMs >= 60 && this.losslessBitsPerMs >= NARROW_PULL_BITS_PER_MS &&
+      this.losslessBitsPerMs <= 6000 && this.health?.limits?.recovery_quality === MEDIUM_SCROLL_QUALITY;
+    if ((sustained || resumed) && quality === SLOW_SCROLL_QUALITY && (reused || smallCopy || quickPair || starting) &&
         !this.continuousUpdatesSupported && !this.initialPullDeferred && !this.frameStart &&
         now >= (this.nextReusePull || 0) && this.requestInputFrame()) {
       this.nextReusePull = now + (reused ? 32 : 56);

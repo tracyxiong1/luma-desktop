@@ -2257,6 +2257,39 @@ assert.equal(timers.size, 0);
   now = saved.now;
   rfb = saved.rfb;
 }
+// Cover the initial round trip of a sustained large HD scroll. Old
+// links, first notches, unfinished frames and the steady state keep
+// their normal pull schedule. A second gesture gets its own budget.
+for (const [change, expected] of [
+    [{},true], [{initRoundTripMs:59},false], [{initRoundTripMs:60},true],
+    [{losslessBitsPerMs:2499},false], [{losslessBitsPerMs:2500},true],
+    [{losslessBitsPerMs:6000},true], [{losslessBitsPerMs:6001},false],
+    [{health:{limits}},false], [{initialPullDeferred:true},false],
+    [{frameStart:{}},false], [{continuousUpdatesSupported:true},false],
+    [{waitingForOutputBoundary:true},false], [{fullFrameReady:false},false],
+    [{_fbWidth:1280},false], [{hdScrollQuality:6},false],
+]) {
+  let at;
+  const sent = [];
+  const burst = {...narrow, health:{limits:{...limits, recovery_quality:6}},
+    initRoundTripMs:80, losslessBitsPerMs:4900, scrollPreviewQuality:0,
+    lastWheelAt:0, previewMotion(q) { this.scrollPreviewQuality = q; },
+    requestInputFrame() { sent.push(at); return true; }, ...change};
+  for (at of [1000, 1020, 1039, 1040, 1095, 1096, 1152, 1180, 1300, 1320, 1340])
+    burst.trackHDScroll(at,60);
+  assert.deepEqual(sent, expected ? [1040,1340] : []);
+  clearTimeout(burst.scrollTailPull);
+}
+for (const [step, at, expected] of [[60,95,1],[60,96,0],[59,80,0]]) {
+  let sent = 0;
+  const burst = {...narrow, health:{limits:{...limits, recovery_quality:6}},
+    initRoundTripMs:80, losslessBitsPerMs:4900, scrollPreviewQuality:0,
+    lastWheelAt:0, previewMotion(q) { this.scrollPreviewQuality = q; },
+    requestInputFrame() { sent++; return true; }};
+  for (const t of [0,70,at]) burst.trackHDScroll(1000+t,step);
+  assert.equal(sent,expected);
+  clearTimeout(burst.scrollTailPull);
+}
 // A cache hit during a slow transfer must not queue an extra frame.
 // Preserve the regular pull and resume speculation once the link drains.
 for (const [elapsed, age, expected, initRoundTripMs] of [
