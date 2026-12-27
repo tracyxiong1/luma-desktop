@@ -14,25 +14,80 @@ DRIVERS = {stage: runpy.run_path(str(Path(__file__).with_name(f'verify-{stage}-s
 M4 = DRIVERS['m4']
 
 
-def expected_drivers(stage, bundle):
-    """Rebuild case identities from this release's lanes, without opening any executables."""
+def expected_cases(stage, bundle, *, inputs=None, fixture=None, store=None):
+    """Rebuild the driver's plan offline. Selected reruns only need the names and scripts."""
     driver = DRIVERS[stage]
+
+    def input_path(name, digest='sha256'):
+        if inputs is None:
+            return ''
+        record = inputs.get(name)
+        if (not isinstance(record, dict) or not isinstance(record.get('path'), str)
+                or not Path(record['path']).is_absolute() or not valid_digest(record.get(digest))):
+            raise ValueError(f'{stage} has an invalid {name} input')
+        return record['path']
+
+    bundled = 'chromium' in bundle
+    if bundled and store is not None:
+        chromium = str(Path(store)/'versions'/bundle['name']/M4['CHROMIUM_RUNTIME']/'chrome')
+    else:
+        chromium = None
     if stage == 'm1':
-        lanes = driver['case_lanes'](bundle, chromium=None, electron=None, firefox=None, gesture_host=None,
-                                     interactions=True, xwayland_drag=True)
+        lanes = driver['case_lanes'](bundle, chromium=chromium if bundled else input_path('chromium'),
+                                     electron=input_path('electron'), firefox=input_path('firefox'),
+                                     gesture_host=input_path('gesture_host'), interactions=True, xwayland_drag=True)
     elif stage == 'm2':
-        lanes = (driver['IDLE_CASES'], *driver['case_lanes'](), driver['overview_cases']())
+        lanes = (driver['IDLE_CASES'], *driver['case_lanes'](fixture), driver['overview_cases']())
+    elif stage == 'm3':
+        lanes = driver['case_lanes'](fixture)
     elif stage == 'm4':
-        lanes = driver['case_lanes']((), (), (), ())
+        firefox = ('--firefox-executable', input_path('firefox'))
+        if inputs is not None and 'firefox_system' in inputs:
+            native = (*firefox, '--system-firefox-executable', input_path('firefox_system'))
+        else:
+            native = ('--firefox-executable', input_path('firefox_native'), '--native-tab-visibility')
+        orca = ('--bundled-orca',)
+        if inputs is not None:
+            path = input_path('orca', 'entry_sha256')
+            origin = inputs['orca']['source']
+            if origin == 'external':
+                orca = ('--orca-runtime', path)
+            elif origin != 'bundle':
+                raise ValueError('Unknown Orca runtime')
+        browser = ('--chromium-executable', chromium) if bundled else ()
+        lanes = driver['case_lanes'](firefox, native, browser, orca)
     else:
         lanes = driver['case_lanes']()
     expected = {}
     for lane in lanes:
-        for key, verifier, _ in lane:
+        for key, verifier, options in lane:
             if key in expected:
                 raise ValueError(f'{stage} has a duplicate case in the driver: {key}')
-            expected[key] = verifier
+            expected[key] = verifier, tuple(options)
     return expected
+
+
+def full_plan(stage, bundle, report):
+    # M2/M3 optionally repeat the same resolved fixture path across cases.
+    # Recreate the lane with that value so that even a single omitted flag fails.
+    fixture = None
+    commands = [row['command'] for row in report['cases']]
+    if any(not isinstance(cmd, list) or len(cmd) < 6 for cmd in commands):
+        raise ValueError(f'{stage} has an incomplete command')
+    if stage in ('m2', 'm3'):
+        for command in commands:
+            if '--flatpak-fixture' in command:
+                fixture = command[command.index('--flatpak-fixture') + 1]
+                if not Path(fixture).is_absolute():
+                    raise ValueError(f'{stage} has an invalid Flatpak fixture path')
+                break
+    inputs = None
+    if stage in ('m1', 'm4'):
+        inputs = report.get('inputs')
+        if not isinstance(inputs, dict):
+            raise ValueError(f'{stage} is missing executable inputs')
+    store = commands[0][-2] if commands else None
+    return expected_cases(stage, bundle, inputs=inputs, fixture=fixture, store=store)
 
 
 def valid_digest(value):
@@ -50,7 +105,7 @@ def checked_cases(report, stage, bundle, *, full):
                   'm2': ('overview_regressions',)}
         if any(report.get(key) is not True for key in (flag, *extras.get(stage, ()))):
             raise ValueError(f'{stage} has incomplete devbox coverage')
-    expected = expected_drivers(stage, bundle)
+    expected = full_plan(stage, bundle, report) if full else expected_cases(stage, bundle)
     cases = {}
     for case in report['cases']:
         name = case['case']
@@ -58,9 +113,12 @@ def checked_cases(report, stage, bundle, *, full):
                 or type(case['exit_code']) is not int):
             raise ValueError(f'{stage} has an invalid or duplicate case')
         command = case['command']
-        if (not isinstance(command, list) or len(command) < 6 or Path(command[2]).name != expected.get(name)
+        if (not isinstance(command, list) or len(command) < 6 or command[1] != '-B' or name not in expected
+                or Path(command[2]).name != expected[name][0]
                 or command[-3] != '--installed-bundle' or command[-1] != bundle['name']):
             raise ValueError(f'{stage}/{name} has an unexpected verifier or release')
+        if full and tuple(command[3:-3]) != expected[name][1]:
+            raise ValueError(f'{stage}/{name} does not match the required options')
         if not valid_digest(case.get('verifier_sha256')):
             raise ValueError(f'{stage}/{name} has an invalid verifier digest')
         cases[name] = case
