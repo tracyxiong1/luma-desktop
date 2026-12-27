@@ -101,6 +101,30 @@ class MatrixReport(unittest.TestCase):
         self.assertEqual(result['stages']['m1']['failed'], [first['case']])
         self.assertEqual(result['stages']['m1']['without_passing_recheck'], [])
 
+        # Moving the harness or the sealed installation is fine. A different
+        # input route or verifier cannot establish that the original case passed.
+        moved = deepcopy(first)
+        moved['command'][2] = '/moved/' + Path(first['command'][2]).name
+        moved['command'][-2] = '/another/store'
+        alternate = deepcopy(moved)
+        alternate['command'].insert(3, '--remote-input')
+        revised = dict(moved, verifier_sha256='e' * 64)
+        for case, changes in ((moved, []), (alternate, ['options']), (revised, ['verifier'])):
+            with self.subTest(changes=changes), patch.dict(
+                    report.__globals__, replay_clicks=lambda *_: dict(devbox_budget_met=True)):
+                (again/'result.json').write_text(json.dumps(dict(self.first, cases=[case], complete_matrix=False)))
+                result = report(self.root, self.local, [again])
+                stage = result['stages']['m1']
+                self.assertEqual(stage['without_passing_recheck'], [first['case']] if changes else [])
+                self.assertEqual(stage['rechecks'][first['case']][0].get('changes', []), changes)
+                self.assertFalse(result['passed'])
+
+    def test_missing_or_malformed_verifier_digest_is_not_comparable(self):
+        for digest in (None, '', 'a' * 63, 'g' * 64, 1):
+            case = dict(self.first['cases'][0], verifier_sha256=digest)
+            with self.subTest(digest=digest), self.assertRaisesRegex(ValueError, 'verifier digest'):
+                REPORT['checked_cases'](dict(self.first, cases=[case]), 'm1', self.bundle, full=False)
+
     def test_click_replay_checks_raw_report_and_coverage(self):
         records = []
         for browser in ('chromium', 'firefox'):

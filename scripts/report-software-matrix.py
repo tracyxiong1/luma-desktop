@@ -57,6 +57,9 @@ def checked_cases(report, stage, bundle, *, full):
         if (not isinstance(command, list) or len(command) < 6 or Path(command[2]).name != expected.get(name)
                 or command[-3] != '--installed-bundle' or command[-1] != bundle['name']):
             raise ValueError(f'{stage}/{name} has an unexpected verifier or release')
+        digest = case.get('verifier_sha256')
+        if not isinstance(digest, str) or len(digest) != 64 or any(c not in '0123456789abcdef' for c in digest):
+            raise ValueError(f'{stage}/{name} has an invalid verifier digest')
         cases[name] = case
     if not cases:
         raise ValueError(f'{stage} has no functional cases')
@@ -132,8 +135,10 @@ def summarize(directory, local, rechecks):
     bundle = original['m1']['bundle']
     summary = {key: bundle[key] for key in ('name', 'commit', 'profile', 'payload')}
     stages = summary['stages'] = {}
+    first_runs = {}
     for stage, report in original.items():
         cases = checked_cases(report, stage, bundle, full=True)
+        first_runs[stage] = cases
         failed = sorted(k for k, v in cases.items() if v['exit_code'])
         hosts = {k: observed_hosts(directory/stage/v['log'], local, bundle) for k, v in cases.items()}
         counts = Counter('+'.join(values) or 'unknown' for values in hosts.values())
@@ -146,11 +151,22 @@ def summarize(directory, local, rechecks):
         for name, case in checked_cases(report, stage, bundle, full=False).items():
             if name not in current['hosts']:
                 raise ValueError(f'Recheck outside original scope: {stage}/{name}')
-            current['rechecks'].setdefault(name, []).append(dict(
-                report=path.name, exit_code=case['exit_code'], verifier_sha256=case['verifier_sha256']))
+            first = first_runs[stage][name]
+            run = dict(report=path.name, exit_code=case['exit_code'], verifier_sha256=case['verifier_sha256'])
+            changes = []
+            if first['verifier_sha256'] != case['verifier_sha256']:
+                changes.append('verifier')
+            # Native and remote cases often share a script. Compare its options
+            # independently of interpreter, script and installation locations.
+            if first['command'][3:-3] != case['command'][3:-3]:
+                changes.append('options')
+            if changes:
+                run['changes'] = changes
+            current['rechecks'].setdefault(name, []).append(run)
     for group in stages.values():
         group['without_passing_recheck'] = [
-            key for key in group['failed'] if not any(item['exit_code'] == 0 for item in group['rechecks'].get(key, ()))]
+            key for key in group['failed'] if not any(
+                item['exit_code'] == 0 and not item.get('changes') for item in group['rechecks'].get(key, ()))]
     summary['clicks'] = replay_clicks(directory/'m4', original['m4'])
     summary['functional_cases'] = sum(s['total'] for s in stages.values())
     summary['functional_failures'] = sum(len(s['failed']) for s in stages.values())
