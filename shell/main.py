@@ -889,12 +889,26 @@ class Desktop(QObject):
         self._launch_timer = QTimer(self)
         self._launch_timer.setInterval(500)
         self._launch_timer.timeout.connect(self.expire_launches)
+        self.start_control()
+        QGuiApplication.instance().aboutToQuit.connect(self.write_state_log)
+
+    def start_control(self):
+        # A missing or refused local socket can fail before connected, without
+        # emitting disconnected. Retry only until a connection succeeds.
         self.socket = QLocalSocket(self)
+        self._control_retry = QTimer(self)
+        self._control_retry.setInterval(500)
+        self._control_retry.timeout.connect(self.connect_control)
+        self.socket.connected.connect(self._control_retry.stop)
         self.socket.connected.connect(self.hello)
         self.socket.readyRead.connect(self.receive)
         self.socket.disconnected.connect(self.disconnected)
-        self.socket.connectToServer(str(Path(os.environ["XDG_RUNTIME_DIR"]) / "control.sock"))
-        QGuiApplication.instance().aboutToQuit.connect(self.write_state_log)
+        self._control_retry.start()
+        self.connect_control()
+
+    def connect_control(self):
+        if not self._retiring and self.socket.state() == QLocalSocket.UnconnectedState:
+            self.socket.connectToServer(str(Path(os.environ["XDG_RUNTIME_DIR"]) / "control.sock"))
 
     @Property(QObject, constant=True)
     def contentOpen(self):return self._content_open
@@ -1723,6 +1737,11 @@ class Desktop(QObject):
             self.record_state()
 
     def disconnected(self):
+        self.clear_control_state()
+        if not self._retiring:
+            self._control_retry.start()
+
+    def clear_control_state(self):
         self.stop_dock_entry_observation()
         self._popups.cancel_all()
         self._pointer_arms.clear()
@@ -1757,8 +1776,6 @@ class Desktop(QObject):
             self._content_open.cancel()
         self.refresh_system_results()
         self.changed.emit()
-        if not self._retiring:
-            QTimer.singleShot(500, lambda: self.socket.connectToServer(str(Path(os.environ["XDG_RUNTIME_DIR"]) / "control.sock")))
 
     @Slot(result=str)
     def captureInput(self):
