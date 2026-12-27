@@ -197,6 +197,53 @@ class ScrollReport(unittest.TestCase):
             self.samples['r-'+slot] = sample(arm, (81+index*20)*1_000_000_000, tail)
         return 'r-{slot}-{browser}.log'
 
+    def ink_trace(self, slot, observations):
+        report = self.samples[slot]
+        report['initial_ink'] = 200
+        down, up = report['runs']
+        rows = [dict(ns=down['commands_ns'][0]-1, ink=200, difference=0)]
+        rows.extend(dict(ns=up['release_ns']+ms*1_000_000, ink=200, difference=diff)
+                    for ms, diff in observations)
+        path = self.root/('viewer-scroll-'+slot)/'pixels.jsonl'
+        path.write_text(''.join(json.dumps(row)+'\n' for row in rows))
+        return path
+
+    def test_exact_ink_return_ignores_temporary_matches_and_changes_beyond_settling(self):
+        reverse = self.reverse_block()
+        for slot, report in self.samples.items():
+            delay = 450 if report['bundle']['commit'].startswith('a') else 580
+            self.ink_trace(slot, [(-5, 80), (260, 0), (300, 2), (delay, 0), (970, 0), (1001, 30)])
+        data = self.report(reverse_pattern=reverse, ink_return=True)
+        self.assertTrue(data['complete'])
+        self.assertNotIn('ink_return_ms', data['forward']['samples'][0]['down'])
+        self.assertEqual(data['forward']['summary']['chromium']['up']['metrics']['ink_return_ms']['delta'], 130)
+        for arm, delay in zip('ab', [450, 580]):
+            metrics = data['medians']['chromium']['up'][arm]['metrics']
+            self.assertEqual(metrics['ink_return_ms'], delay)
+            self.assertNotEqual(metrics['tail_ms'], delay)
+
+    def test_residual_difference_excludes_both_sides_without_hiding_movement(self):
+        reverse = self.reverse_block()
+        for slot in self.samples:
+            self.ink_trace(slot, [(-50, 90), (-10, 0), (650, 0)])
+        self.ink_trace('b1', [(-50, 90), (200, 0), (650, 4)])
+        report = self.report(reverse_pattern=reverse, ink_return=True)
+        self.assertTrue(report['complete'])
+        metrics = report['forward']['summary']['chromium']['up']['metrics']
+        self.assertEqual(metrics['tail_ms']['n'], 2)
+        self.assertEqual(metrics['ink_return_ms']['differences'], {'2': 0})
+        for arm in 'ab':
+            self.assertNotIn('ink_return_ms', report['medians']['chromium']['up'][arm]['metrics'])
+
+    def test_requested_ink_check_rejects_unusable_traces_only_when_enabled(self):
+        self.ink_trace('a1', [(10, 80), (10, 0)])
+        self.ink_trace('a2', [(-20, 4), (-1, 0)])
+        self.ink_trace('b1', [(5, 800), (15, 0)])
+        self.assertTrue(self.report()['complete'])
+        checked = self.report(ink_return=True)
+        self.assertFalse(checked['complete'])
+        self.assertTrue(all(row['problems'] for row in checked['samples']))
+
     def test_reverse_uses_four_bursts_by_payload_and_preserves_local_paired_means(self):
         reverse = self.reverse_block()
         report = self.report(reverse_pattern=reverse, a='aaaa', b='bbbb')

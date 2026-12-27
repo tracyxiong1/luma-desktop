@@ -209,7 +209,43 @@ def inspect(report, browser, expected, path):
                 up=metrics(up, trace, report['notches'], report['input_method']))
 
 
-def read_sample(log, browser, slot, expected, *, settling=False):
+def ink_return_ms(path, report):
+    """First sample of the final exact match to the starting binary text mask."""
+    up = report['runs'][1]
+    start, stop, end = up['commands_ns'][0], up['release_ns'], up['settle_end_ns']
+    require(start < stop < end, 'invalid return interval')
+    initial = report['initial_ink']
+    require(type(initial) is int and initial >= 100, 'insufficient reference ink')
+    previous = match = None
+    changed = observed = False
+    with (path.parent/'pixels.jsonl').open('rb') as stream:
+        for line in stream:
+            if not line.endswith(b'\n'):  # Ignore a partial record at probe shutdown.
+                break
+            row = json.loads(line)
+            ns, ink, difference = row['ns'], row['ink'], row['difference']
+            require(type(ns) is int and (previous is None or ns > previous), 'unordered pixel trace')
+            require(type(ink) is int and type(difference) is int and ink >= 0 and
+                    abs(ink-initial) <= difference <= ink+initial, 'invalid ink difference')
+            if previous is None:
+                require(ns < report['runs'][0]['commands_ns'][0] and difference == 0,
+                        'missing initial text mask')
+            previous = ns
+            if not start <= ns <= end:
+                continue
+            observed |= ns >= stop
+            if difference:
+                changed = True
+                match = None
+            elif match is None:
+                match = ns
+    require(changed and observed, 'incomplete text return trace')
+    # A small residual difference can pass the movement check. Never
+    # substitute the last large movement or the timeout for an exact match.
+    return max(0, match-stop) / 1e6 if match is not None else None
+
+
+def read_sample(log, browser, slot, expected, *, settling=False, ink_return=False):
     sample = dict(slot=slot, browser=browser, log=str(log), passed=None, problems=[])
     try:
         if log.is_dir() or log.name == 'result.json':
@@ -231,6 +267,8 @@ def read_sample(log, browser, slot, expected, *, settling=False):
                 sample[key] = report[key]
         require(report.get('passed') is True, 'failed run: ' + str(report.get('failure', 'unknown')))
         sample.update(inspect(report, browser, expected, path))
+        if ink_return:
+            sample['up']['ink_return_ms'] = ink_return_ms(path, report)
         if settling:
             down, up = report['runs']
             for run in (down, up):
@@ -266,9 +304,9 @@ def paired(samples, direction):
     return dict(pairs=[i for i, _, _ in pairs], metrics=result)
 
 
-def block_report(directory, pattern, browsers, a, b, *, settling):
+def block_report(directory, pattern, browsers, a, b, *, settling, ink_return=False):
     samples = [read_sample(directory/pattern.format(slot=slot, browser=browser), browser, slot,
-                           a if slot.startswith('a') else b, settling=settling)
+                           a if slot.startswith('a') else b, settling=settling, ink_return=ink_return)
                for browser in browsers for slot in ORDER]
     paths = Counter(s.get('result') for s in samples)
     for s in samples:
@@ -322,18 +360,22 @@ def combined_medians(forward, reverse):
         medians[browser] = {}
         for direction in ('down', 'up'):
             table = medians[browser][direction] = {}
+            fields = VISIBLE
+            if all(s[direction].get('ink_return_ms') is not None for s in runs):
+                fields += ('ink_return_ms',)
             for arm, version in (('a', a), ('b', b)):
                 bursts = [s[direction] for s in runs if s['version'] == version]
                 require(len(bursts) == 4, 'expected four bursts per version')
-                table[arm] = dict(version=version, n=4, metrics={k: median(r[k] for r in bursts) for k in VISIBLE})
+                table[arm] = dict(version=version, n=4, metrics={k: median(r[k] for r in bursts) for k in fields})
     return medians
 
 
-def compare(directory, pattern, browsers=BROWSERS, a=None, b=None, reverse_pattern=None):
-    forward = block_report(directory, pattern, browsers, a, b, settling=reverse_pattern is not None)
+def compare(directory, pattern, browsers=BROWSERS, a=None, b=None, reverse_pattern=None, *, ink_return=False):
+    forward = block_report(directory, pattern, browsers, a, b, settling=reverse_pattern is not None,
+                           ink_return=ink_return)
     if reverse_pattern is None:
         return forward
-    reverse = block_report(directory, reverse_pattern, browsers, b, a, settling=True)
+    reverse = block_report(directory, reverse_pattern, browsers, b, a, settling=True, ink_return=ink_return)
     result = dict(complete=False, forward=forward, reverse=reverse, problems=[], medians={})
     try:
         result['medians'] = combined_medians(forward, reverse)
@@ -358,7 +400,7 @@ def show(report, details=False):
             a, b = table['a'], table['b']
             print(browser, direction, 'n=4', 'A', *a['version'], 'B', *b['version'])
             print(f"{'metric':<27} {'A':>11} {'B':>11}")
-            for name in VISIBLE:
+            for name in a['metrics']:
                 print(f"{name:<27} {a['metrics'][name]:11.3f} {b['metrics'][name]:11.3f}")
 
 
@@ -380,7 +422,7 @@ def show_block(report, details):
             print(f"{browser} {direction}   pairs={len(table['pairs'])}/2")
             print(f"{'metric':<27} n {'A':>11} {'B':>11} {'delta':>11} {'B1-A1':>11} {'B2-A2':>11}")
             for name, row in table['metrics'].items():
-                if not details and name not in VISIBLE:
+                if not details and name not in VISIBLE and name != 'ink_return_ms':
                     continue
                 values = [row['a'], row['b'], row['delta'], *(row['differences'].get(i) for i in ('1', '2'))]
                 print(f"{name:<27} {row['n']}", *(f'{v:11.3f}' if v is not None else f"{'-':>11}" for v in values))
@@ -397,11 +439,14 @@ def main():
     parser.add_argument('--a', help='expected sealed A commit prefix')
     parser.add_argument('--b', help='expected sealed B commit prefix')
     parser.add_argument('--details', action='store_true', help='include diagnostic stage metrics')
+    parser.add_argument('--ink-return', action='store_true',
+                        help='read pixels.jsonl to time the final exact return of the initial text mask on scroll up')
     parser.add_argument('--json', action='store_true', help='include raw per-sample measurements and metadata')
     options = parser.parse_args()
     browsers = [options.browser] if options.browser else BROWSERS
     try:
-        report = compare(options.directory, options.pattern, browsers, options.a, options.b, options.reverse_pattern)
+        report = compare(options.directory, options.pattern, browsers, options.a, options.b, options.reverse_pattern,
+                         ink_return=options.ink_return)
     except (KeyError, IndexError, ValueError) as exc:
         parser.error(str(exc))
     if options.json:
