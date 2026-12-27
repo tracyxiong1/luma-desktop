@@ -368,6 +368,9 @@ impl Luma {
         }
         let events = RemoteEvent::parse_batch(value)?;
         for event in events {
+            if !matches!(&event, RemoteEvent::Pointer { .. }) {
+                self.retain_held_click(None);
+            }
             let at = self.start_time.elapsed().as_micros() as u64;
             match event {
                 RemoteEvent::Key { keycode, pressed } => {
@@ -517,6 +520,7 @@ impl Luma {
                 .seat
                 .get_pointer()
                 .is_some_and(|p| Some(p.current_location()) == position);
+        self.retain_held_click(if stationary_release { position } else { None });
         // Wheel releases carry no Wayland axis or button event. Each press
         // still refreshes focus, including when a menu opened under the cursor.
         const WHEEL_BITS: u8 = 8 | 16 | 32 | 64;

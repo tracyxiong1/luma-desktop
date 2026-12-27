@@ -704,7 +704,7 @@ pub fn init_output(
         let source = state.remote_input.input_source();
         let key = state.remote_key_redraw.take_ready(source);
         let scroll = state.remote_pointer_redraw.scrolling();
-        let pointer = state.remote_pointer_redraw.take_ready(source);
+        let pointer = state.take_pointer_redraw(source);
         if key.is_none() && pointer.is_none() {
             return;
         }

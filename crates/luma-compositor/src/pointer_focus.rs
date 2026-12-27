@@ -221,6 +221,14 @@ impl PointerTarget<Luma> for PointerFocus {
                 data.remote_pointer_redraw.pressed(&surface, source);
             }
         }
+        if event.button == 0x110
+            && data.remote_pointer_redraw.enabled
+            && seat == &data.seat
+            && data.remote_input.uses_control_events()
+            && self.surface.alive()
+        {
+            data.note_primary_redraw(&self.surface, event);
+        }
     }
 
     fn axis(&self, seat: &Seat<Luma>, data: &mut Luma, mut frame: AxisFrame) {
