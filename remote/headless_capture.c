@@ -476,6 +476,13 @@ static void trace_pull(rfbClientPtr client, rfbFramebufferUpdateRequestMsg *requ
     fprintf(stderr, "pull_ms %lld %d\n", (long long)monotonic_ms(), request->incremental);
 }
 
+// A partial pull can split a copy into extra pieces and force a bounding
+// rectangle. A single-pixel reply cannot contain two such pieces.
+static int single_pixel_or_full_pull(rfbClientPtr client) {
+    size_t pixels = region_pixels(client->requestedRegion);
+    return pixels == 1 || pixels == (size_t)client->screen->width * client->screen->height;
+}
+
 static void track_scroll_damage(rfbClientPtr client) {
     if (trace_segments) {
         encode_initial_bytes = (unsigned)rfbStatGetSentBytes(client);
@@ -590,15 +597,13 @@ static void track_scroll_damage(rfbClientPtr client) {
             // input regions against the encoder limit before using it.
             size_t pieces = sraRgnCountRects(client->modifiedRegion) +
                             sraRgnCountRects(client->copyRegion);
-            // A partial request can split a copy into extra pieces. Only
-            // extend sparse tracking to level 3 for full desktop pulls.
+            // Keep the entire queued copy in the repaint without joining a
+            // one-pixel health probe to the distant scrolling pane.
             int limit = client->screen->maxRectsPerUpdate;
             int sparse = limit > 0 && pieces <= (size_t)limit &&
                 region_pixels(bounds) > region_pixels(pending) * 3 / 2 &&
                 (sraRgnEmpty(client->copyRegion) || (constrained_scroll && count <= 8) ||
-                 (client->tightQualityLevel == 3 && count <= limit &&
-                  region_pixels(client->requestedRegion) ==
-                      (size_t)client->screen->width * client->screen->height));
+                 (client->tightQualityLevel == 3 && count <= limit && single_pixel_or_full_pull(client)));
             if (trace_enabled && sparse)
                 fprintf(stderr, "sparse %zu %zu %zu\n", pieces, region_pixels(pending), region_pixels(bounds));
             sraRgnOr(refine, sparse ? pending : bounds);

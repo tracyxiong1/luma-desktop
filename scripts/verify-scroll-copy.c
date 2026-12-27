@@ -526,6 +526,10 @@ static void check_probe_delivery(rfbScreenInfoPtr screen) {
     awaiting_copy = 1;
     char byte;
     const unsigned char probe[] = {3, 0, 0, 0, 0, 0, 0, 1, 0, 1};
+    sraRegion *expected = sraRgnCreateRect(8, 8, 16, 16);
+    sraRegion *corner = sraRgnCreateRect(0, 0, 1, 1);
+    sraRgnOr(expected, corner);
+    sraRgnDestroy(corner);
     for (int i = 0; i < 2; ++i) {
         if (i) {
             // A new dirty pixel supersedes the queued destination.
@@ -540,6 +544,8 @@ static void check_probe_delivery(rfbScreenInfoPtr screen) {
         assert(recv(channel[1], &byte, 1, MSG_DONTWAIT) < 0 && errno == EAGAIN);
         assert(client->copyDY == 8 && region_pixels(client->copyRegion) == (size_t)(64 - i));
         assert(region_pixels(client->modifiedRegion) == (size_t)i);
+        assert(refine);
+        check_region(refine, expected);
     }
     const unsigned char pull[] = {3, 1, 0, 0, 0, 0, PITCH >> 8, PITCH & 255, ROWS >> 8, ROWS & 255};
     assert(send(sockets[1], pull, sizeof(pull), 0) == sizeof(pull));
@@ -549,7 +555,14 @@ static void check_probe_delivery(rfbScreenInfoPtr screen) {
     assert(rfbStatGetEncodingCountSent(client, rfbEncodingCopyRect) == 2);
     const unsigned char dirty[] = {0,8,0,8, 0,1,0,1, 0,0,0,7, 0x80,0x33,0x22,0x11};
     assert(!memcmp(wire + 36, dirty, sizeof(dirty)));
-    assert(refine && region_pixels(refine) >= 64);
+    assert(refine);
+    check_region(refine, expected);
+    client->tightQualityLevel = -1;
+    refine_after_scroll(client);
+    assert(!refine);
+    check_damage_and_clear(client, expected);
+    client->tightQualityLevel = 3;
+    sraRgnDestroy(expected);
     assert(!resume_capture(channel[0], client) && !awaiting_copy);
     assert(recv(channel[1], &byte, 1, MSG_DONTWAIT) == 1 && byte == 'N');
     assert(!resume_capture(channel[0], client));
@@ -1150,6 +1163,21 @@ static void check_panel_and_scroll(rfbClientPtr client) {
         sraRgnDestroy(wanted);
         sraRgnMakeEmpty(client->requestedRegion);
     }
+    // Two disjoint slices can split the copy even when the original
+    // regions fit the limit. Keep the conservative repaint in that case.
+    client->screen->maxRectsPerUpdate = 15;
+    sraRegion *left = sraRgnCreateRect(592, 0, 724, 1024);
+    sraRegion *right = sraRgnCreateRect(1612, 0, 1944, 1024);
+    sraRgnOr(client->requestedRegion, left);
+    sraRgnOr(client->requestedRegion, right);
+    track_scroll_damage(client);
+    sraRegion *bounds = sraRgnBBox(tail);
+    check_region(refine, bounds);
+    clear_refinement();
+    sraRgnDestroy(bounds);
+    sraRgnDestroy(left);
+    sraRgnDestroy(right);
+    sraRgnMakeEmpty(client->requestedRegion);
     sraRgnDestroy(whole);
     sraRgnDestroy(tail);
     sraRgnMakeEmpty(client->copyRegion);
