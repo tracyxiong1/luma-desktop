@@ -8,6 +8,25 @@ import time
 from validation import wait
 
 
+def move_to_verified_edge(desk, x, y):
+    """Check the receiving pointer for the active input route in canvas pixels."""
+    if desk.remote and desk.remote.active['delivery'] == 'control':
+        desk.send('mousemove', x, y)
+        wait(lambda: desk.control.request('metrics').get('remote_pointer_position') == [x, y],
+             f'the active remote seat reaches the secondary edge at {(x, y)}')
+        return
+
+    def point(*command):
+        report = subprocess.check_output(['xdotool', *command], env=desk.env, text=True, timeout=5)
+        fields = dict(line.split('=', 1) for line in report.splitlines() if '=' in line)
+        return int(fields['X']), int(fields['Y'])
+
+    origin = point('getwindowgeometry', '--shell', str(desk.session['host_window']))
+    desk.send('mousemove', x, y)
+    wait(lambda: point('getmouselocation', '--shell') == (origin[0] + x, origin[1] + y),
+         f'the isolated X11 pointer reaches the secondary edge at {(x, y)}')
+
+
 def dock_drop_timeout(desk, desktop_id, dock, requested, dock_button, previous, x11_state):
     """Snapshot the held offer before querying the private XWayland server."""
     details = dict(monotonic_ns=time.monotonic_ns(), desktop_id=desktop_id, dock=dock, requested=requested, x11=None)

@@ -4,7 +4,6 @@ import argparse
 import json
 from pathlib import Path
 import runpy
-import subprocess
 import sys
 import tempfile
 import time
@@ -15,7 +14,7 @@ from profile_record import write_private_json
 from releasectl import Releases
 from session_profile import SessionProfile
 from validation import wait
-from validation_dock import bottom_dock_width, side_dock_height, activate_window_menu
+from validation_dock import move_to_verified_edge, bottom_dock_width, side_dock_height, activate_window_menu
 from validation_remote import RemoteInput
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -150,23 +149,19 @@ def exercise(desk, profile, phase, record, *, chrome, dual_output, position):
         desk.send('key', 'Return')
         wait(lambda: ui()['section'] == 'appearance' and ui()['dock_auto_hide_control']['focused'],
              'Settings opens Appearance and focuses the actual preference')
-        for _ in range(15):
+        # Search reveals the focused row on the next Qt layout pass. A
+        # concurrent wheel step can move the checkbox away from the click.
+        def target():
             view = ui()
             box = view['dock_auto_hide_control']
             viewport = view['viewport']
-            if box['y'] >= viewport['y'] and box['y'] + box['height'] <= view['window_height']:
-                break
-            window = desk.window(SETTINGS)
-            move(window['x'] - window['geometry_offset']['x'] + viewport['x'] + viewport['width']/2,
-                 window['y'] - window['geometry_offset']['y'] + viewport['y'] + viewport['height']/2)
-            previous = view['content_y']
-            desk.send('click', 5)
-            wait(lambda: ui()['content_y'] != previous, 'scroll the actual Appearance page')
-            wait(lambda: not ui()['scrolling'], 'Appearance scrolling settles')
-        else:
-            raise AssertionError('Dock setting did not scroll into view')
-        assert ui()['dock_auto_hide'] is not desired
-        desk.click(desk.window(SETTINGS), box)
+            bottom = min(view['window_height'], viewport['y'] + viewport['height'])
+            if (view['section'] == 'appearance' and box['focused'] and not view['scrolling']
+                    and viewport['y'] <= box['y'] and box['y'] + box['height'] <= bottom):
+                assert view['dock_auto_hide'] is not desired
+                return box
+
+        desk.click_settled(SETTINGS, target, 'search reveals a stable Dock checkbox inside Appearance')
         wait(lambda: ui()['dock_auto_hide'] is desired and state()['dock_auto_hide'] is desired,
              'the saved preference is applied to the compositor')
         configuration = SESSION['read'](profile/'config/luma/appearance.json')
@@ -347,15 +342,7 @@ def exercise(desk, profile, phase, record, *, chrome, dual_output, position):
         assert secondary['scale'] == 1.5
         x = primary['physical_width'] + secondary['physical_width']//2
         y = secondary['physical_height'] - 2
-        def x11_point(command):
-            report = subprocess.check_output(['xdotool', *command], env=desk.env, text=True, timeout=5)
-            fields = dict(line.split('=', 1) for line in report.splitlines() if '=' in line)
-            return int(fields['X']), int(fields['Y'])
-
-        origin = x11_point(['getwindowgeometry', '--shell', str(desk.session['host_window'])])
-        desk.send('mousemove', x, y)
-        wait(lambda: x11_point(['getmouselocation', '--shell']) == (origin[0] + x, origin[1] + y),
-             'the actual Xvfb pointer reaches the secondary bottom edge')
+        move_to_verified_edge(desk, x, y)
         wait_dock(False)
         record('the secondary bottom edge leaves the primary Dock hidden')
         to_edge()

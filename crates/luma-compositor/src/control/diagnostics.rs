@@ -21,6 +21,20 @@ pub(super) fn append(state: &mut Luma, reply: &mut Value) {
         .unwrap_or(Value::Null);
     let pointer = state.seat.get_pointer();
     let location = pointer.as_ref().map(|pointer| pointer.current_location());
+    // Direct RFB events move the compositor seat, not the host X11 pointer.
+    // Only expose its current canvas position during an active, unlocked lease.
+    if state.remote_input.uses_control_events()
+        && matches!(
+            state.remote_input.input_source(),
+            Some(crate::remote_input::InputSource::Remote { .. })
+        )
+        && state.cursor.inside
+        && !state.session_locked()
+    {
+        if let Some(p) = state.pointer_host_position() {
+            reply["remote_pointer_position"] = json!([p.x, p.y]);
+        }
+    }
     reply["pointer_window"] = json!(location.and_then(|point| {
         state
             .window_under(point)

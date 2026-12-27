@@ -5,7 +5,6 @@ import hashlib
 import json
 from pathlib import Path
 import runpy
-import subprocess
 import sys
 import tempfile
 import time
@@ -19,7 +18,7 @@ from session_profile import SessionProfile
 from profile_record import write_private_json
 from validation import path_identity, wait
 from validation_remote import RemoteInput
-from validation_dock import activate_window_menu
+from validation_dock import move_to_verified_edge, activate_window_menu
 
 ROOT = Path(__file__).resolve().parents[1]
 SESSION = runpy.run_path(str(ROOT / 'scripts/verify-session-profile.py'))
@@ -130,15 +129,7 @@ def exercise(desk, dual_output, record, *, check_hover, contrast):
         primary, secondary = desk.state()['outputs']
         assert secondary['scale'] == 1.5
         x = primary['physical_width'] + secondary['physical_width'] // 2
-        def pointer_coords(*command):
-            response = subprocess.check_output(['xdotool', *command], env=desk.env, text=True, timeout=5)
-            values = dict(line.split('=', 1) for line in response.splitlines() if '=' in line)
-            return int(values['X']), int(values['Y'])
-
-        origin = pointer_coords('getwindowgeometry', '--shell', str(desk.session['host_window']))
-        desk.send('mousemove', x, 1)
-        wait(lambda: pointer_coords('getmouselocation', '--shell') == (origin[0] + x, origin[1] + 1),
-             'the actual isolated pointer is on the secondary top edge')
+        move_to_verified_edge(desk, x, 1)
         assert bar_id not in metrics()['presented_windows']
         record('the top edge of the mixed-scale secondary does not expose the primary menu bar')
 

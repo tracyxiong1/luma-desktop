@@ -7,7 +7,39 @@ import unittest
 from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]/'scripts'))
-from validation_dock import dock_drop_timeout, focus_dock, hover_window_control, open_window_menu, window_control_point
+from validation_dock import (dock_drop_timeout, focus_dock, hover_window_control, move_to_verified_edge,
+                             open_window_menu, window_control_point)
+
+
+class SecondaryEdgeTests(unittest.TestCase):
+    def test_control_delivery_requires_the_receiving_seat_to_reach_the_edge(self):
+        for y in (1, 478):
+            with self.subTest(y=y):
+                desk = SimpleNamespace(remote=SimpleNamespace(active={'delivery': 'control'}),
+                                       send=Mock(), control=Mock())
+                desk.control.request.side_effect = [
+                    {}, {'remote_pointer_position': [160, y]}, {'remote_pointer_position': [960, y]}]
+                with patch('validation_dock.subprocess.check_output') as host:
+                    move_to_verified_edge(desk, 960, y)
+                host.assert_not_called()
+                desk.send.assert_called_once_with('mousemove', 960, y)
+                self.assertEqual(desk.control.request.call_count, 3)
+                desk.control.request.assert_called_with('metrics')
+
+    def test_native_and_forwarded_host_motion_include_the_window_origin(self):
+        for remote in (None, SimpleNamespace(active={'delivery': 'host'})):
+            with self.subTest(remote=remote):
+                desk = SimpleNamespace(remote=remote, env={'DISPLAY': ':fixture'},
+                                       session={'host_window': 91}, send=Mock(), control=Mock())
+                with patch('validation_dock.subprocess.check_output',
+                           side_effect=['X=30\nY=12\n', 'X=960\nY=1\n', 'X=990\nY=13\n']) as host:
+                    move_to_verified_edge(desk, 960, 1)
+                desk.control.request.assert_not_called()
+                self.assertEqual(host.call_count, 3)
+                self.assertEqual(host.call_args_list[0].args[0], ['xdotool', 'getwindowgeometry', '--shell', '91'])
+                self.assertEqual(host.call_args.args[0], ['xdotool', 'getmouselocation', '--shell'])
+                self.assertEqual(host.call_args.kwargs['env'], desk.env)
+                desk.send.assert_called_once_with('mousemove', 960, 1)
 
 
 class DockDropTimeoutTests(unittest.TestCase):

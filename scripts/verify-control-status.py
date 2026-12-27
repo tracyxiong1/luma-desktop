@@ -144,12 +144,15 @@ def exercise(base, binary, profile, remote, result):
             assert metrics['status'] == 'accepted' and metrics['diagnostics_enabled'] is False
             assert metrics['remote_input']['enabled'] is remote and metrics['locker_retry_available'] is False
             assert not {'shell_input', 'frame_trace', 'keyboard_modifiers', 'presented_windows',
-                        'native_host_keys', 'pointer_window', 'shell_registration'} & metrics.keys()
+                        'native_host_keys', 'pointer_window', 'remote_pointer_position', 'shell_registration'} & metrics.keys()
             assert any(item['value']['event'] == 'snapshot' for item in legacy.messages)
             result['legacy_snapshot_and_status'] = result['optional_diagnostics_off'] = True
             gateway = RemoteInput(session, run, core) if remote else None
             try:
                 desktop = SESSION['Desktop'](run, session, core, gateway)
+                if gateway:
+                    desktop.send('mousemove', 24, 28)
+                    assert 'remote_pointer_position' not in core.request('metrics')
                 original = desktop.open_app('System Settings', 'org.luma.Settings')
 
                 def ready():
