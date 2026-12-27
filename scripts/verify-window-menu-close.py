@@ -259,10 +259,21 @@ def exercise(desk, record, desktop_contexts, shell_recovery, minimized, resize_m
                 raise
             desk.send('key', 'Return')
             wait(lambda: not fresh_menu() and discard_visible(), 'a real press in the new menu reaches the original Notes')
-            reply = shell()['window_actions']['last']
-            assert (reply['window'], reply['opening'], reply['operation'], reply['action_state']) == (
-                str(first['id']), fresh['opening'].split(':')[-1], 'close', 'submitted'), reply
-            assert reply['consumed'], reply
+            # Notes can draw the prompt before the Shell publishes the Core
+            # reply. The interim submitted event has no outcome fields.
+            popup, *_, opening = fresh['opening'].split(':')
+
+            def fresh_reply():
+                last = shell()['window_actions']['last'] or {}
+                if (last.get('event') == 'reply' and last.get('popup') == popup
+                        and last.get('opening') == opening
+                        and last.get('action_id') != (previous or {}).get('action_id')):
+                    return last
+
+            reply = wait(fresh_reply, 'the new Dock menu receives its own close reply')
+            assert (reply['window'], reply['operation'], reply['status'], reply['action_state']) == (
+                str(first['id']), 'close', 'accepted', 'submitted'), reply
+            assert reply['consumed'] and not reply['replayed'], reply
             desk.send('key', 'Escape')
             wait(lambda: not discard_visible() and find_window(first['id'])['active'],
                  'Escape returns to the original Note')
