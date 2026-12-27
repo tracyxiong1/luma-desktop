@@ -2874,6 +2874,7 @@ ApplicationWindow {
         onClicked: browser.sortByColumn(sortField)
         contentItem: Label {
             text: columnButton.text
+            Accessible.ignored: true
             // Keep the text edge aligned with its cells when the sort changes.
             leftPadding: columnButton.sorted && columnButton.alignRight ? 16 : 0
             rightPadding: columnButton.sorted && !columnButton.alignRight ? 16 : 0
@@ -4139,21 +4140,21 @@ ApplicationWindow {
                     CompactMenuItem {
                         objectName: "filesViewMode"
                         included: root.compactWidth
-                        enabled: root.canChangeView
+                        enabled: included && root.canChangeView
                         text: fileWindows.iconView ? qsTr("Show as List") : qsTr("Show as Icons")
                         onTriggered: root.changeView(!fileWindows.iconView)
                     }
                     CompactMenuItem {
                         objectName: "filesSmallerIcons"
                         included: root.compactWidth && listing.iconView
-                        enabled: root.canChangeView && fileWindows.iconSize > 0
+                        enabled: included && root.canChangeView && fileWindows.iconSize > 0
                         text: qsTr("Smaller Icons")
                         onTriggered: root.changeIconSize(fileWindows.iconSize - 1)
                     }
                     CompactMenuItem {
                         objectName: "filesLargerIcons"
                         included: root.compactWidth && listing.iconView
-                        enabled: root.canChangeView && fileWindows.iconSize < 2
+                        enabled: included && root.canChangeView && fileWindows.iconSize < 2
                         text: qsTr("Larger Icons")
                         onTriggered: root.changeIconSize(fileWindows.iconSize + 1)
                     }
@@ -4949,7 +4950,7 @@ ApplicationWindow {
                         labelWidth: 136
                         sizePicker: true
                         visible: listing.iconView && !root.compactWidth
-                        enabled: root.canChangeView
+                        enabled: visible && root.canChangeView
                         Accessible.name: qsTr("Icon size")
                         model: [qsTr("Small Icons"), qsTr("Medium Icons"), qsTr("Large Icons")]
                         currentIndex: fileWindows.iconSize
