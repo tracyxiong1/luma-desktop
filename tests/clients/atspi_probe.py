@@ -198,6 +198,15 @@ class Probe:
             return self.snapshot()
         if command == 'snapshot_after':
             return self.snapshot_after
+        if command == 'focus_candidate':
+            # The event identifies a path to query, never its current state.
+            # Only inspect the currently registered application after retarget.
+            for event in reversed(self.events):
+                if (self.service and event['sender'] == self.service
+                        and event['member'] == 'StateChanged' and tuple(event['args'][:2]) == ('focused', 1)
+                        and event['path'] in self.paths):
+                    return self.node(event['path'])
+            return None
         if command == 'node':
             return self.node(request['path'])
         if command == 'events':

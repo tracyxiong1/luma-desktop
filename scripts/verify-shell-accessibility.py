@@ -175,6 +175,15 @@ class Accessibility:
     def node(self, name, role=None, **states):
         return wait(lambda: self.find(name, role, **states), f'AT-SPI {name} {states}')
 
+    def focused_node(self, name, role):
+        # A full tree walk can consume a significant part of a short test
+        # window. Read the live node first and fall back for missing events.
+        node = self.request('focus_candidate')
+        if (node and not node.get('error') and node.get('name') == name and node.get('role') == role
+                and {'showing', 'visible', 'focused'} <= set(node['states'])):
+            return node
+        return self.node(name, role, focused=True)
+
     def press(self, name, role=None):
         node = self.node(name, role)
         assert self.request('press', path=node['path']) is True
