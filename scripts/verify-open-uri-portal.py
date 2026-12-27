@@ -301,7 +301,8 @@ def clear_link_defaults(settings, base, opened, record):
 
 
 async def exercise(desk, base, record, sandbox, web_default, compact_geometry=None, *,
-                   scheme_lookup=False, upstream_evidence=None, live_choices=False, dispatch_policy=False, product=ROOT,
+                   scheme_lookup=False, upstream_evidence=None, live_choices=False, withdrawn_choice=None,
+                   dispatch_policy=False, product=ROOT,
                    chooser_mappings=None, qt_libraries=None, order=None, late_lock=None, commands=None):
     frontend, object_path, backend = (PORTAL[key] for key in ('FRONTEND', 'OBJECT', 'BACKEND'))
     bus = await PORTAL['MessageBus'](bus_address=desk.session['dbus_address'], negotiate_unix_fd=True).connect()
@@ -438,6 +439,62 @@ async def exercise(desk, base, record, sandbox, web_default, compact_geometry=No
             yield dict(before=bounds, point=point, idle=idle, pressed=pressed)
         finally:
             desk.send('mouseup', 1)
+
+    async def withdraw_association():
+        # The program itself remains installed. Its desktop file and launch
+        # fingerprint must not suffice once the user withdraws this handler.
+        uri = 'https://example.invalid/association-removed'
+        profile = base/'profile'
+        entry = profile/'data/applications'/(APP_B+'.desktop')
+        config_path = profile/'config/mimeapps.list'
+        original = entry.read_bytes()
+        identity = path_identity(entry)
+        handle = await open_uri(uri, ask=True)
+        window = wait(lambda: desk.window(CHOOSER), 'original chooser mapped')
+        access = accessibility()
+        proof = upstream_evidence['withdrawn_choice'] = dict(mode=withdrawn_choice)
+        try:
+            pid = chooser_pid(handle)
+            access.request('retarget', pid=pid)
+            access.press('URI Handler B', 'list item')
+            access.node('URI Handler B', 'list item', selected=True)
+            assert not opened()
+            proof['monitor'] = config_monitor(desk.session['portal_frontend_pid'], profile/'config')
+            with held_open(access, window):
+                after = ConfigParser(interpolation=None)
+                after.optionxform = str
+                after.read(config_path)
+                after['Added Associations'][HTTPS] = APP_A+'.desktop;'
+                after['Removed Associations'] = {HTTPS: APP_B+'.desktop;'}
+                temp = config_path.with_suffix('.new')
+                with temp.open('w') as stream:
+                    after.write(stream, space_around_delimiters=False)
+                temp.replace(config_path)
+                if withdrawn_choice == 'held':
+                    wait(lambda: not access.find('URI Handler B', 'list item'), 'retired handler withdrawn')
+                    access.node('Cancel', 'push button', focused=True)
+            assert path_identity(entry) == identity and entry.read_bytes() == original
+            await asyncio.sleep(.35)
+            current = desk.window(CHOOSER)
+            if current:
+                assert current['id'] == window['id'] and chooser_pid(handle) == pid
+                wait(lambda: not access.find('URI Handler B', 'list item'), 'retired handler removed')
+                access.node('Cancel', 'push button', focused=True)
+                assert 'enabled' not in access.node('Open', 'push button')['states']
+                access.node('URI Handler A', 'list item')
+                desk.send('key', 'Escape')
+                proof['cancel'] = await response(handle)
+                assert proof['cancel'] == [1, {}]
+            else:
+                assert withdrawn_choice == 'immediate'
+                proof['rejection'] = await response(handle)
+                if proof['rejection'] == [0, {}]:
+                    proof['unexpected_delivery'] = wait(opened, 'recipient of the retired choice')
+                assert proof['rejection'] in ([1, {}], [2, {}])
+            assert not opened()
+            record('removing an association with Open pressed prevents launch without uninstalling the handler')
+        finally:
+            access.close()
 
     async def refresh_choices():
         profile = base/'profile'
@@ -697,6 +754,9 @@ async def exercise(desk, base, record, sandbox, web_default, compact_geometry=No
         record('Space on the initially focused Cancel button closes the compact chooser without opening the link')
 
     try:
+        if withdrawn_choice:
+            await withdraw_association()
+            return
         if live_choices:
             await unavailable_handler()
             await refresh_choices()
@@ -939,6 +999,8 @@ def main():
                        help='check keyboard cancellation followed by a queued Open click over RFB')
     scope.add_argument('--dispatch-policy', action='store_true',
                        help='check explicit policy, kernel exec errors and worker expiry with the stock Portal')
+    scope.add_argument('--withdrawn-choice', choices=('held', 'immediate'),
+                       help='remove the chosen URI association without deleting its desktop file')
     scope.add_argument('--live-choices', action='store_true',
                        help='check live handler registration with the stock Portal 1.22.1')
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
@@ -963,6 +1025,8 @@ def main():
         store, bundle_name = args.installed_bundle
         product, bundle, launch = HELPERS['installed_launch'](store, bundle_name)
         portal_version = bundle.get('portal', {}).get('version')
+    if args.withdrawn_choice and (portal_version != '1.22.1' or args.sandbox):
+        parser.error('--withdrawn-choice requires Portal 1.22.1 and the native application fixture')
     if args.live_choices and portal_version != '1.22.1':
         parser.error('--live-choices requires Portal 1.22.1')
     if args.dispatch_policy and (portal_version != '1.22.1' or args.sandbox):
@@ -997,7 +1061,9 @@ def main():
         names += tuple(name for name in ('scripts/portal_permission_bridge.py', 'scripts/portal_chooser_hints.py')
                        if (product/name).is_file())
     inputs = [Path(__file__), PROBE, ROOT/'scripts/validation.py']
-    if args.chooser_order or args.late_lock:
+    if args.withdrawn_choice:
+        names += ('scripts/mime_preferences.py', 'scripts/session_bus_services.py')
+    if args.chooser_order or args.late_lock or args.withdrawn_choice:
         inputs.extend(ROOT/name for name in ('scripts/validation_portal_order.py', 'scripts/validation_remote.py',
                                             'scripts/verify-shell-accessibility.py', 'tests/clients/atspi_probe.py'))
     if not portal_version:
@@ -1080,6 +1146,7 @@ def main():
                                              args.web_default, compact_geometry,
                                              scheme_lookup=upstream is None and (product/SCHEME_HANDLER_PATCH).is_file(),
                                              upstream_evidence=upstream, live_choices=args.live_choices,
+                                             withdrawn_choice=args.withdrawn_choice,
                                              dispatch_policy=args.dispatch_policy, product=product,
                                              chooser_mappings=chooser_mappings, qt_libraries=qt_libraries,
                                              late_lock=late_lock, commands=commands,
@@ -1096,7 +1163,7 @@ def main():
             result['adopted_children_reaped'] = reap_adopted()
         assert before == [path_identity(path) for path in reference]
         record('the private application runtime retired without changing the reference display')
-        if upstream is None or args.live_choices or args.compact or args.late_lock:
+        if upstream is None or args.live_choices or args.withdrawn_choice or args.compact or args.late_lock:
             result['passed'] = True
         else:
             upstream['behavior_checks_completed'] = True
