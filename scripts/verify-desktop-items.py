@@ -6,6 +6,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import subprocess
 import time
 
 from application_content import FOLDER_HANDLER
@@ -82,6 +83,49 @@ def directory_watcher(session, product=ROOT):
         except FileNotFoundError:
             continue
     return None
+
+
+def exercise_polling(desk, product, directory, folder, document, record):
+    """Exercise the installed retry path on a host without usable inotify watches."""
+    def check_reader():
+        # A working watch waits for events and exits 0. Require the packaged
+        # scanner to publish the exact snapshot and signal polling instead.
+        command = [product/'.local/venv/bin/python', '-B', product/'scripts/desktop_items_scan.py',
+                   str(os.getpid()), directory, 'name']
+        scan = subprocess.run(command, cwd=product, capture_output=True, timeout=6)
+        assert scan.returncode == 2, ('expected unavailable directory and parent watches', scan.returncode)
+        reply = json.loads(scan.stdout)
+        assert not reply['message'] and [r['name'] for r in reply['rows']] == [folder.name, document.name]
+        assert not directory_watcher(desk.session, product)
+
+    check_reader()
+    elapsed = {}
+    def observed(label, action, ready):
+        start = time.monotonic()
+        action()
+        wait(ready, label+' reaches the desktop through the retry path')
+        elapsed[label] = round((time.monotonic()-start)*1000, 2)
+        assert not directory_watcher(desk.session, product)
+
+    event = directory/'Polling event.txt'
+    renamed = directory/'Renamed event.txt'
+    observed('created', lambda: event.write_text('event'), lambda: row(desk, event.name))
+    observed('renamed', lambda: event.rename(renamed),
+             lambda: row(desk, renamed.name) and not row(desk, event.name))
+    observed('deleted', renamed.unlink, lambda: not row(desk, renamed.name))
+    saved = directory.with_name('Displaced desktop')
+    observed('withdrawn', lambda: directory.rename(saved), lambda: not panel(desk, 'desktop_items'))
+    observed('restored', lambda: saved.rename(directory),
+             lambda: panel(desk, 'desktop_items') and row(desk, document.name) and row(desk, folder.name))
+    check_reader()
+    record('the polling fallback follows file changes and the return of the desktop directory',
+           reader_status=2, elapsed_ms=elapsed)
+    click_item(desk, document.name)
+    dialog, ui = chooser(desk, document, documents.DESKTOP)
+    desk.click(dialog, ui['cancel'])
+    wait(lambda: not presented_chooser(desk), 'Cancel closes the chooser on the restored desktop')
+    assert desk.window(documents.APP) is None
+    record('the restored desktop opens the selected file chooser and honors Cancel')
 
 
 def grid_order(desk):
@@ -443,7 +487,11 @@ def main():
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     parser.add_argument('--item-order', action='store_true', help='verify live and persisted Desktop sort preferences')
     parser.add_argument('--captions-only', action='store_true', help='exercise wrapping and paging with a fixed directory')
+    parser.add_argument('--polling-fallback', action='store_true',
+                        help='verify installed polling separately when both inotify watches are unavailable')
     args = parser.parse_args()
+    if args.polling_fallback and (not args.installed_bundle or args.captions_only or args.item_order):
+        parser.error('--polling-fallback requires an installed bundle and default desktop options')
     if args.captions_only and (args.installed_bundle or args.item_order):
         parser.error('--captions-only requires the worktree and default sort')
     base = ROOT/'.local/verification'/f'desktop-items-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
@@ -526,6 +574,12 @@ def main():
                         record('short and wrapped desktop labels fit inside their separate click targets')
                     capture(session['display'], session['xauthority'], run/'desktop-items.png', session['host_window'])
                     record('the actual checkbox displays the configured folder items on Show Desktop')
+
+                    if args.polling_fallback:
+                        result['polling_fallback'] = True
+                        exercise_polling(desk, product, directory, folder, document, record)
+                        result['passed'] = True
+                        return
 
                     if args.item_order:
                         sort_prefix = exercise_sort(desk, directory, folder, document, appearance, record)
