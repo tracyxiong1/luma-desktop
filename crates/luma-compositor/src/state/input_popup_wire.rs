@@ -319,3 +319,125 @@ fn second_input_method_is_inert_and_leaves_the_active_field_untouched() {
         [(SECOND, 0, vec![]), (SECOND, 5, vec![])]
     );
 }
+
+#[test]
+fn destroying_input_method_retires_its_popup_and_keyboard() {
+    destroy_with_children(false);
+}
+
+#[test]
+fn destroying_input_method_cannot_retire_the_replacement_grab() {
+    destroy_with_children(true);
+}
+
+fn deleted_ids(events: Vec<Event>) -> Vec<u32> {
+    let mut deleted: Vec<_> = events
+        .into_iter()
+        .filter(|(id, op, _)| (*id, *op) == (1, 1))
+        .map(|(_, _, args)| args[0])
+        .collect();
+    deleted.sort_unstable();
+    deleted
+}
+
+fn destroy_with_children(rebind: bool) {
+    use smithay::{
+        backend::input::KeyState, input::keyboard::FilterResult,
+        reexports::wayland_server::Resource, wayland::input_method::InputMethodSeat,
+    };
+    let mut event_loop = EventLoop::try_new().unwrap();
+    let mut state =
+        Luma::new(&mut event_loop, Display::new().unwrap(), Default::default()).unwrap();
+    state
+        .input_method_pid
+        .store(std::process::id() as i32, Ordering::Relaxed);
+    let (mut editor, parent) = Peer::connect(&mut state, false);
+    let (mut ime, original) = Peer::connect(&mut state, true);
+    let keyboard = state.seat.get_keyboard().unwrap();
+    keyboard.set_focus(
+        &mut state,
+        Some(KeyboardFocus::Wayland(parent.clone())),
+        SERIAL_COUNTER.next_serial(),
+    );
+    editor.events(&mut state);
+    ime.events(&mut state);
+    editor.request(TEXT, 1, &[]);
+    editor.request(TEXT, 6, &A);
+    editor.request(TEXT, 7, &[]);
+    assert_eq!(ime.events(&mut state), [(IM, 0, vec![]), (IM, 5, vec![])]);
+    ime.request(IM, 4, &[8, SURFACE]); // popup
+    ime.request(IM, 5, &[9]); // grab
+    let events = ime.events(&mut state);
+    assert!(events.iter().any(|(id, op, _)| (*id, *op) == (9, 0)));
+    assert_eq!(tracked(&parent), Some((original.clone(), A)));
+    assert!(state.seat.input_method().keyboard_grabbed());
+    state.refresh_keyboard_grab();
+    assert!(state.ime_keyboard_grab.is_some());
+
+    // Another, refused, method can have inert objects on the same client.
+    ime.request(5, 0, &[4, 10]);
+    ime.request(3, 0, &[11]);
+    ime.request(10, 4, &[12, 11]);
+    ime.request(10, 5, &[13]);
+    assert_eq!(ime.events(&mut state), [(10, 6, vec![])]);
+
+    if !rebind {
+        // The manager itself owns no active keyboard or popup.
+        ime.request(5, 1, &[]);
+        assert_eq!(ime.events(&mut state), [(1, 1, vec![5])]);
+        assert!(state.input_method_connected);
+        assert!(state.seat.input_method().keyboard_grabbed());
+        assert_eq!(tracked(&parent), Some((original.clone(), A)));
+    }
+
+    // Keep both child objects live. Destroy the parent and, optionally,
+    // bind its replacement before any deferred cleanup can run.
+    ime.request(IM, 6, &[]);
+    if rebind {
+        ime.request(5, 0, &[4, 14]);
+        ime.request(3, 0, &[15]);
+        ime.request(14, 4, &[16, 15]);
+        ime.request(14, 5, &[17]);
+    }
+    assert_eq!(deleted_ids(ime.events(&mut state)), [IM, 8, 9]);
+    assert!(state.ime_gate.retired_children.is_empty());
+    assert!(original.is_alive());
+    assert_eq!(tracked(&parent), None);
+    // Retiring the refused parent must only clean up its own children.
+    ime.request(10, 6, &[]);
+    assert_eq!(deleted_ids(ime.events(&mut state)), [10, 12, 13]);
+    state.refresh_keyboard_grab();
+    assert_eq!(state.input_method_connected, rebind);
+    assert_eq!(state.seat.input_method().keyboard_grabbed(), rebind);
+    assert_eq!(keyboard.is_grabbed(), rebind);
+    assert_eq!(state.ime_keyboard_grab.is_some(), rebind);
+    if !rebind {
+        return;
+    }
+    editor.events(&mut state);
+    editor.request(TEXT, 1, &[]);
+    editor.request(TEXT, 6, &B);
+    editor.request(TEXT, 7, &[]);
+    assert_eq!(
+        ime.events(&mut state),
+        [(14, 0, vec![]), (16, 0, B.to_vec()), (14, 5, vec![])]
+    );
+    assert_eq!(tracked(&parent).unwrap().1, B);
+    for key in [KeyState::Pressed, KeyState::Released] {
+        keyboard.input::<(), _>(
+            &mut state,
+            38u32.into(),
+            key,
+            SERIAL_COUNTER.next_serial(),
+            7,
+            |_, _, _| FilterResult::Forward,
+        );
+    }
+    let keys: Vec<_> = ime
+        .events(&mut state)
+        .into_iter()
+        .filter(|(_, op, _)| *op == 1)
+        .map(|(id, _, args)| (id, args[2], args[3]))
+        .collect();
+    assert_eq!(keys, [(17, 30, 1), (17, 30, 0)]);
+}

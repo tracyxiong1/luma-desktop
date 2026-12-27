@@ -92,6 +92,8 @@ pub struct ImeGate {
     focus_grab_generation: u64,
     pub grab_generation: u64,
     pub ime_epoch: u64,
+    // Full Wayland identity, including the client and object generation.
+    pub(crate) retired_children: HashSet<ObjectId>,
     pub(crate) pending_text_input: HashMap<ObjectId, field::PendingField>,
     pub(crate) popup_caret: Option<(ObjectId, Rectangle<i32, Logical>)>,
     // The session's pinned Fcitx creates one grab for every activate/done.

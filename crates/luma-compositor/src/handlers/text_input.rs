@@ -366,32 +366,34 @@ impl Dispatch<ZwpTextInputV3, TextInputUserData> for Luma {
 }
 
 delegate_global_dispatch!(Luma: [ZwpInputMethodManagerV2: InputMethodManagerGlobalData] => InputMethodManagerState);
-delegate_dispatch!(Luma: [ZwpInputMethodKeyboardGrabV2: InputMethodKeyboardUserData<Self>] => InputMethodManagerState);
-delegate_dispatch!(Luma: [ZwpInputPopupSurfaceV2: InputMethodPopupSurfaceUserData] => InputMethodManagerState);
+mod children;
+delegate_dispatch!(Luma: [ZwpInputMethodKeyboardGrabV2: InputMethodKeyboardUserData<Self>] => children::MethodChild);
+delegate_dispatch!(Luma: [ZwpInputPopupSurfaceV2: InputMethodPopupSurfaceUserData] => children::MethodChild);
 
 // An unavailable method can already have requests in flight. Initialize
 // their object IDs, but never assign a surface role or install a grab.
 struct UnavailableMethod;
-struct InertChild;
+struct InertChild(smithay::reexports::wayland_server::backend::ObjectId);
 
 impl Dispatch<ZwpInputMethodV2, UnavailableMethod> for Luma {
     fn request(
-        _: &mut Self,
-        _: &Client,
-        _: &ZwpInputMethodV2,
+        state: &mut Self,
+        client: &Client,
+        method: &ZwpInputMethodV2,
         request: zwp_input_method_v2::Request,
         _: &UnavailableMethod,
-        _: &DisplayHandle,
+        display: &DisplayHandle,
         init: &mut DataInit<'_, Self>,
     ) {
         use zwp_input_method_v2::Request;
         match request {
             Request::GetInputPopupSurface { id, .. } => {
-                init.init(id, InertChild);
+                init.init(id, InertChild(method.id()));
             }
             Request::GrabKeyboard { keyboard } => {
-                init.init(keyboard, InertChild);
+                init.init(keyboard, InertChild(method.id()));
             }
+            Request::Destroy => children::retire_children(state, client, method, display),
             _ => {}
         }
     }
@@ -459,6 +461,9 @@ impl Dispatch<ZwpInputMethodV2, InputMethodUserData<Luma>> for Luma {
         display: &DisplayHandle,
         init: &mut DataInit<'_, Self>,
     ) {
+        if matches!(&request, zwp_input_method_v2::Request::Destroy) {
+            children::retire_children(state, client, resource, display);
+        }
         let grabbed = matches!(&request, zwp_input_method_v2::Request::GrabKeyboard { .. });
         if matches!(
             &request,
