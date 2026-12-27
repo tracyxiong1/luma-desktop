@@ -17,6 +17,10 @@ export class RemoteAudio {
     this.handoff = false;
     this.playback = null;
     this.render();
+    window.addEventListener('pagehide', () => {
+      if (this.playback) this.stop();
+      this.releaseOutput?.();
+    });
     voice.addEventListener('change', () => {
       this.voicePreference = voice.checked;
       this.renderVoice();
@@ -67,9 +71,26 @@ export class RemoteAudio {
       clearTimeout(previous.timer);
       // Drop queued audio before closing the browser context asynchronously.
       previous.output.disconnect();
-      void previous.context.close().catch(() => {});
+      this.closeOutput(previous);
     }
     this.render(message, retry);
+  }
+
+  closeOutput({context, next}) {
+    const close = () => void context.close().catch(() => {});
+    if (!next || context.state !== 'running') return close();
+    // A browser may pause and reuse its output stream, including the
+    // resampler's last samples. Leave the disconnected graph silent
+    // for three 20 ms frames without delaying a new playback gesture.
+    this.releaseOutput?.();
+    const release = () => {
+      if (this.releaseOutput !== release) return;
+      this.releaseOutput = null;
+      clearTimeout(timer);
+      close();
+    };
+    const timer = setTimeout(release, 60);
+    this.releaseOutput = release;
   }
 
   async start() {

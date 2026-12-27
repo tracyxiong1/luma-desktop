@@ -38,7 +38,17 @@ function playback() {
     },
   };
   return {controller:new AbortController(), context, output, scheduled, next:0,
-    get closed(){return disconnected && closing;}};
+    get disconnected(){return disconnected;}, get closed(){return disconnected && closing;}};
+}
+
+function timers(t) {
+  const pending = new Map();
+  t.mock.method(globalThis, 'setTimeout', (callback, ms) => {
+    pending.set(callback, ms);
+    return callback;
+  });
+  t.mock.method(globalThis, 'clearTimeout', id => pending.delete(id));
+  return pending;
 }
 
 function response(read) {
@@ -69,16 +79,104 @@ test('a late read cannot enqueue old samples after stop or seed the next partial
   assert.deepEqual(fresh.scheduled,[{peak:0,when:1.06,disconnected:false}]);
 });
 
-test('queued stereo stays on its disconnected output, late replacement does not open a reader', async () => {
+test('queued stereo stays on its disconnected output, late replacement does not open a reader', async t => {
+  const pending = timers(t);
   const client = player();
   const old = client.playback = playback();
   old.draining = new AbortController();
   for (let i=0;i<12;i++) client.playFrame(old,loud,48000,2,960);
   assert.ok(old.scheduled.length > 0 && old.scheduled.every(s=>s.peak>0 && s.when+0.02<=1.18));
   client.stop();
-  assert.ok(old.controller.signal.aborted && old.draining.signal.aborted && old.closed);
+  assert.ok(old.controller.signal.aborted && old.draining.signal.aborted && old.disconnected);
+  assert.ok(!old.closed);
+  assert.deepEqual([...pending.values()], [60]);
   const fresh = client.playback = playback();
   const reply = {get body(){throw Error('retired response was used');}};
   assert.equal(await client.stream(old,'first',null,reply),null);
   assert.deepEqual(fresh.scheduled,[]);
+  const [release] = pending.keys();
+  release();
+  assert.ok(old.closed && !fresh.disconnected && !pending.size);
+});
+
+test('rapid restarts leave at most one disconnected output waiting to close', t => {
+  const pending = timers(t);
+  const client = player();
+  let previous, stale;
+  for (let i = 0; i < 10; i++) {
+    const current = client.playback = playback();
+    client.playFrame(current, loud, 48000, 2, 960);
+    client.stop();
+    stale?.();
+    assert.ok(!previous || previous.closed);
+    assert.ok(current.disconnected && !current.closed && current.controller.signal.aborted);
+    assert.equal(pending.size, 1);
+    [stale] = pending.keys();
+    previous = current;
+  }
+  stale();
+  assert.ok(previous.closed && !pending.size);
+});
+
+test('empty or suspended output closes immediately, without resuming the device', t => {
+  const pending = timers(t);
+  const client = player();
+  for (const state of ['running','suspended','interrupted']) {
+    const current = client.playback = playback();
+    if (state !== 'running') client.playFrame(current, loud, 48000, 2, 960);
+    current.context.state = state;
+    current.context.resume = () => assert.fail('retired output resumed');
+    client.stop();
+    assert.ok(current.closed && !pending.size);
+  }
+});
+
+test('a pending or denied browser activation cannot start playback after cancellation', async t => {
+  const pending = timers(t);
+  const client = Object.assign(player(), {voice:{checked:false}, lease:'one'});
+  const oldContext = globalThis.AudioContext;
+  t.after(() => {
+    if (oldContext === undefined) delete globalThis.AudioContext;
+    else globalThis.AudioContext = oldContext;
+  });
+  const requests = t.mock.method(globalThis, 'fetch', () => assert.fail('no grant'));
+  for (const denied of [false, true]) {
+    let resolve;
+    const graph = playback();
+    graph.output.connect = () => {};
+    graph.context.createGain = () => graph.output;
+    graph.context.resume = () => denied ? Promise.reject(new Error('denied')) :
+      new Promise(done => {resolve = done;});
+    globalThis.AudioContext = function() {return graph.context;};
+    const opening = client.start();
+    if (!denied) {
+      client.stop();
+      resolve();
+    }
+    await opening;
+    assert.ok(graph.closed && !pending.size);
+    assert.equal(client.playback, null);
+  }
+  assert.equal(requests.mock.callCount(), 0);
+});
+
+test('leaving the page closes live and timer-delayed outputs before the document can freeze', t => {
+  const pending = timers(t);
+  const original = globalThis.window;
+  globalThis.window = new EventTarget();
+  t.after(() => {
+    if (original === undefined) delete globalThis.window;
+    else globalThis.window = original;
+  });
+  const button = Object.assign(new EventTarget(), {setAttribute(){}});
+  const voice = Object.assign(new EventTarget(), {dataset:{}, parentElement:{}});
+  const client = new RemoteAudio(button, {}, voice, false);
+  for (const alreadyStopped of [false, true]) {
+    const old = client.playback = playback();
+    client.playFrame(old, loud, 48000, 2, 960);
+    if (alreadyStopped) client.stop();
+    window.dispatchEvent(new Event('pagehide'));
+    assert.ok(old.closed && old.controller.signal.aborted && !pending.size);
+    assert.equal(client.playback, null);
+  }
 });
