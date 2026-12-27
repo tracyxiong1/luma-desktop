@@ -276,8 +276,12 @@ Popup {
         Qt.callLater(reposition)
         if (dockMenu) Qt.callLater(identifyDockLayout)
     }
-    onOpened: if (workspacePage) startWorkspace()
+    onOpened: {
+        storageNotice.rememberHeight()
+        if (workspacePage) startWorkspace()
+    }
     onClosed: {
+        storageNotice.reservedHeight = 0
         openingRevision = ""
         openingOverviewRevision = ""
         openingWindow = ""
@@ -508,12 +512,24 @@ Popup {
                 onVisibleChanged: if (visible) menu.preparePageFocus()
                 spacing: 2
                 Label {
+                    id: storageNotice
+                    // A successful background retry must not slide "Send window
+                    // here" under a pointer resting on "Switch to Desktop".
+                    property real reservedHeight: 0
+                    function rememberHeight() {
+                        if (menu.visible && menu.storageError && height > 0)
+                            reservedHeight = height
+                    }
+                    onHeightChanged: rememberHeight()
                     Layout.fillWidth: true
-                    visible: menu.storageError.length > 0
+                    Layout.minimumHeight: menu.storageError ? 0 : reservedHeight
+                    visible: menu.storageError.length > 0 || reservedHeight > 0
                     wrapMode: Text.WordWrap
-                    text: menu.storageError
-                    color: theme.tokens.colors.error
-                    Accessible.role: Accessible.AlertMessage
+                    text: menu.storageError || ((menu.bridge.workspaces.storage?.status === "saving"
+                        || menu.bridge.workspaces.name_storage?.status === "saving")
+                        ? qsTr("Saving…") : qsTr("Changes saved"))
+                    color: menu.storageError ? theme.tokens.colors.error : theme.tokens.colors.text
+                    Accessible.role: menu.storageError ? Accessible.AlertMessage : Accessible.StaticText
                 }
                 DesktopAction {
                     id: newDesktop
