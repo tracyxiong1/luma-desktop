@@ -14,7 +14,7 @@ from application_model import install_fixture_entry
 from capture import capture
 from control_client import ControlClient
 from validation import path_identity, wait
-from validation_dock import activate_window_menu, open_window_menu
+from validation_dock import activate_window_menu, open_window_menu, window_control_point
 from validation_remote import RemoteInput
 from validation_wallpaper import dim_overview_wallpaper, filled, near
 from x11_test_client import X11Windows
@@ -124,6 +124,63 @@ def create_workspace(desk, *, after_activation=None, indicator=None):
             raise
     wait(lambda: not panel()['menu']['visible'] and desk.state()['workspaces']['active'] == '2',
          'new Desktop 2 becomes active')
+
+
+def exercise_dock_action_hover(desk, backend, record):
+    """Cross Close without clicking it, then confirm the final action by keyboard."""
+    if desk.remote:
+        desk.remote.configure_output(960, 600, 1.25)
+        wait(lambda: desk.state()['outputs'][0]['scale'] == 1.25, 'fractional output applied')
+    first, second = (w['id'] for w in launch_probe(desk, backend))
+    activate_window_menu(desk.control, desk.run, second, desk.send, operation='minimize')
+    activate_window_menu(desk.control, desk.run, first, desk.send)
+    path = []
+
+    def cross_actions(chosen):
+        def menu():
+            menus = helpers.read(desk.run/'shell-state.json')['switcher_ui']['window_menus']
+            return next((m for m in menus if m['visible'] and m['native_focused']
+                         and any(i['window'] == str(second) for i in m['items'])), None)
+
+        assert chosen['window'] == str(second) and chosen['focused']
+        opening = wait(menu, 'the same application menu is focused')['opening']
+
+        def action(name):
+            current = menu()
+            if not current:
+                return None
+            assert current['opening'] == opening
+            if name == 'pin':
+                return current['pin_action']
+            return next((c for c in current['state_controls']
+                         if c['window'] == str(second) and c['operation'] == name), None)
+
+        def target(name):
+            item = action(name)
+            if not item or not item['in_view'] or not item['popup_geometry']['enabled']:
+                return None
+            popup = desk.control.request('metrics').get('shell_popup_geometry')
+            if not popup or popup['height'] != round(menu()['desktop_action_toggle']['pageHeight']):
+                return None
+            return window_control_point(item, None, popup, desk.state()['outputs'][0]['scale'])
+
+        for name in ('pin', 'close', 'application_overview'):
+            position = wait(lambda: target(name), f'visible {name} in the presented menu')
+            desk.send('mousemove', *position)
+            wait(lambda: (c := action(name)) and c['focused'] and c.get('hovered', True),
+                 f'pointer moves the focus to {name}')
+            path.append(dict(action=name, position=position))
+
+    reply = activate_window_menu(desk.control, desk.run, second, desk.send,
+                                 operation='application_overview', inspect_action=cross_actions)
+    assert reply['window_action']['action_state'] == 'applied'
+    model = wait(lambda: desk.control.request('metrics')['overview'], 'Return opens application overview')
+    assert model['scope'] == 'application' and {row['window'] for row in model['slots']} == {first, second}
+    assert model['slots'][model['selected_slot']]['window'] == second
+    desk.send('key', 'Return')
+    wait(lambda: any(w['id'] == second and w['active'] and not w['minimized'] for w in desk.state()['windows']),
+         'the selected window restores')
+    record('Return follows the last hover across Pin and Close, keeping both original windows', path=path)
 
 
 def exercise(desk, backend, record):
@@ -1499,6 +1556,7 @@ def main():
     scope.add_argument('--drag-create-workspace', action='store_true')
     scope.add_argument('--keyboard-create-workspace', action='store_true')
     scope.add_argument('--keyboard-close', action='store_true')
+    scope.add_argument('--dock-action-hover', action='store_true')
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
@@ -1517,6 +1575,7 @@ def main():
                   drag_create_workspace=args.drag_create_workspace,
                   keyboard_create_workspace=args.keyboard_create_workspace,
                   keyboard_close=args.keyboard_close,
+                  dock_action_hover=args.dock_action_hover,
                   source_sha256={str(path.relative_to(ROOT)): hashlib.sha256(path.read_bytes()).hexdigest()
                                  for path in sources})
 
@@ -1556,6 +1615,8 @@ def main():
                         exercise_workspace_keyboard_creation(desk, result['window_backend'], record)
                     elif args.keyboard_close:
                         exercise_keyboard_close(desk, result['window_backend'], record)
+                    elif args.dock_action_hover:
+                        exercise_dock_action_hover(desk, result['window_backend'], record)
                     else:
                         exercise(desk, result['window_backend'], record)
                 finally:
