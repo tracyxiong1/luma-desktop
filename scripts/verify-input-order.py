@@ -11,7 +11,7 @@ import time
 from capture import capture
 from control_client import ControlClient
 from qt_runtime import PREFIX, PREFIX_ENV, digest, runtime_libraries
-from validation import wait
+from validation import verifier_session_env, wait
 from validation_dock import activate_window_menu
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -27,7 +27,7 @@ assert 1 <= args.cycles <= 100
 run = ROOT / '.local/verification' / f"input-order-{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"
 process = subprocess.Popen([str(ROOT / 'scripts/run-session.sh'), '--with-demo', '--with-ime', '--profile', args.profile,
                             '--qt-wayland', args.qt_wayland, '--output-dir', str(run)], cwd=ROOT,
-                           env=dict(os.environ, LUMA_IME_WAYLAND_DEBUG='1'),
+                           env=verifier_session_env(dict(os.environ, LUMA_IME_WAYLAND_DEBUG='1')),
                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
 result = {'scope': 'Qt Quick + native Wayland text-input-v3 + Fcitx Pinyin, software output',
           'qt_wayland': args.qt_wayland, 'gpu_validation': False, 'checks': []}

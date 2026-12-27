@@ -13,7 +13,7 @@ from capture import capture
 from session_profile import SessionProfile
 from profile_record import write_private_json
 from control_client import ControlClient
-from validation import wait
+from validation import verifier_session_env, wait
 from validation_dock import activate_window
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -43,7 +43,7 @@ def main():
         write_private_json(profile/'config/luma/appearance.json', dict(version=1, scheme='light', dock_size='large'))
         process = subprocess.Popen([str(ROOT/'scripts/run-session.sh'), '--profile', args.profile, '--with-demo', '--with-gtk',
             '--with-chromium', '--with-x11', '--session-profile', str(profile), '--max-output-size', '3200x2400', '--output-dir', str(run)],
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+            env=verifier_session_env(), stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
         def ready():
             if process.poll() is not None:
                 raise RuntimeError(process.communicate())

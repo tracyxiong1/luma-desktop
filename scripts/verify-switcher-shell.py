@@ -15,7 +15,7 @@ import traceback
 from validation_launch import launch_fifo_fixture
 from capture import capture
 from control_client import ControlClient
-from validation import wait
+from validation import verifier_session_env, wait
 from validation_dock import bottom_dock_width
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -62,7 +62,8 @@ def main():
         command = [str(ROOT/'scripts/run-session.sh'), '--profile', args.profile, '--with-demo', '--with-gtk', '--with-ime', '--max-output-size', '3200x2400',
                    '--output-dir', str(run)]
         result['session_command'] = command
-        process = subprocess.Popen(command, env=dict(os.environ, WAYLAND_DEBUG='client'),
+        process = subprocess.Popen(command,
+                                   env=verifier_session_env(dict(os.environ, WAYLAND_DEBUG='client')),
                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
 
         def ready():

@@ -23,7 +23,7 @@ import traceback
 from capture import capture
 from control_client import ControlClient
 from releasectl import Releases
-from validation import wait
+from validation import verifier_session_env, wait
 from validation_dock import activate_window_menu
 from validation_launch import build_fixture, launch_fifo_fixture
 from validation_remote import _transport
@@ -127,7 +127,8 @@ def main():
         with (build/'launcher.log').open('wb') as log:
             process = subprocess.Popen([*launcher, '--with-demo', '--with-gtk', '--with-ime',
                                         '--output-dir', str(run)], cwd=ROOT,
-                                       stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+                                       env=verifier_session_env(), stdout=log,
+                                       stderr=subprocess.STDOUT, start_new_session=True)
         def ready():
             if process.poll() is not None:
                 raise RuntimeError('Private session exited before readiness; see '+str(build/'launcher.log'))

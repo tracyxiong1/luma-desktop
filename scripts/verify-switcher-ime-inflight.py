@@ -19,7 +19,7 @@ import traceback
 from application_model import process_start
 from capture import capture
 from control_client import ControlClient
-from validation import unix_socket_inode, wait
+from validation import unix_socket_inode, verifier_session_env, wait
 from validation_dock import activate_window_menu
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -111,7 +111,7 @@ def main():
     try:
         environment = dict(os.environ, WAYLAND_DEBUG='server', LUMA_IME_WAYLAND_DEBUG='client')
         process = subprocess.Popen([str(ROOT/'scripts/run-session.sh'), '--with-demo', '--with-ime',
-                                    '--output-dir', str(run)], cwd=ROOT, env=environment,
+                                    '--output-dir', str(run)], cwd=ROOT, env=verifier_session_env(environment),
                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
 
         def session_ready():
