@@ -884,9 +884,9 @@ def exercise(base, home, desk, record, x11_payload=None, *, xdnd_order=None, pin
                     frame = visible.get(('Luma Notification', 'frame'))
                     action = visible.get((label, 'push button'))
                     if frame and action and (title, 'label') in visible:
-                        return frame, action
+                        return frame, action, visible[title, 'label']
 
-                frame, action = wait(banner_controls, 'the requested banner and action are visible together')
+                frame, action, heading = wait(banner_controls, 'the requested banner and action are visible together')
                 banner = wait(lambda: next((w for w in desk.state()['windows']
                                            if w.get('shell_panel') == 'notification' and w['visible']), None),
                               'the actual Trash banner is visible')
@@ -907,7 +907,18 @@ def exercise(base, home, desk, record, x11_payload=None, *, xdnd_order=None, pin
                     wait(files_badge, 'the Dock Files icon appears on its Undo banner').save(base/'files-notice.png')
                 desk.send('mousemove', round((banner['x']+x-fx+width/2)*scale),
                           round((banner['y']+y-fy+height/2)*scale))
-                assert a11y.find(title, 'label'), 'the original notification expired before the click'
+                # A second full tree traversal can outlive the banner. Resolve
+                # the exact original controls again after moving the pointer.
+                def current_control(original):
+                    live = a11y.request('node', path=original['path'])
+                    assert (not live.get('error') and {'showing', 'visible'} <= set(live['states'])
+                            and all(live[key] == original[key] for key in ('service', 'path', 'name', 'role', 'parent'))), \
+                        'the original notification expired or changed before the click'
+                    return live
+
+                current_control(heading)
+                button = current_control(action)
+                assert button['rect'] == action['rect'] and 'enabled' in button['states'], 'notification action moved or disabled'
                 desk.send('click', 1)
 
             def dismiss_notification(title):
@@ -2011,7 +2022,7 @@ def main():
         *(('scripts/control_client.py', 'scripts/control_frames.py') if check_reflow else ()),
         *(('tests/clients/frame_probe.py', 'tests/clients/RenderProbe.qml', 'tests/clients/qt_bootstrap.py',
            'scripts/qt_runtime.py') if args.check_dock_client_reflow else ()),
-        'scripts/verify-shell-accessibility.py', 'scripts/verify-document-recovery.py',
+        'scripts/verify-shell-accessibility.py', 'tests/clients/atspi_probe.py', 'scripts/verify-document-recovery.py',
         *(('scripts/xdnd_order.py', 'scripts/x11_test_client.py')
           if args.trace_xdnd_order or args.retire_on_crossing or args.release_on_crossing
           or (args.lock_on_crossing and args.xwayland_source) else ()),
