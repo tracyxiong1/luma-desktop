@@ -18,7 +18,8 @@ ORDER = ('a1', 'b1', 'b2', 'a2')
 BROWSERS = ('chromium', 'firefox')
 VISIBLE = ('visible_changes_per_second', 'p95_ms', 'longest_ms', 'tail_ms', 'first_ms',
            'last_active_to_release_ms', 'gaps_over_50ms', 'input_duration_ms', 'visible_changes', 'bytes_down')
-OPTIONAL = ('ink_return_ms', 'input_payload_bytes', 'settling_payload_bytes')
+OPTIONAL = ('ink_return_ms', 'input_payload_bytes', 'settling_payload_bytes',
+            'opening_gaps_over_80ms', 'later_gaps_over_80ms')
 CONTEXT = ('browser_version', 'browser_sha256', 'link', 'propagation_rtt_ms', 'bits_per_second_each_direction',
            'viewer', 'pixel_region', 'endpoint', 'input_method', 'interval_ns', 'notches')
 FIXTURES = ('scripts/measure-viewer-scroll.py', 'scripts/network_fault.py', 'tests/clients/x11_scroll_pixels.c')
@@ -231,8 +232,26 @@ def inspect(report, browser, expected, path, *, payload=False):
     return result
 
 
-def ink_return_ms(path, report):
-    """First sample of the final exact match to the starting binary text mask."""
+def verify_movement(run, movements):
+    """Recompute the observed movement statistics, including the two input boundaries."""
+    start, stop, end = run['commands_ns'][0], run['release_ns'], run['settle_end_ns']
+    active = [ns for ns in movements if start <= ns <= stop]
+    require(len(active) >= 2, 'insufficient visible changes in pixel trace')
+    gaps = [(b-a)/1e6 for a, b in zip(active, active[1:])]
+    last = max((ns for ns in movements if stop < ns <= end), default=stop)
+    expected = dict(visible_changes=len(active), first_ms=(active[0]-start)/1e6,
+                    last_active_to_release_ms=(stop-active[-1])/1e6, tail_ms=(last-stop)/1e6,
+                    p95_ms=p95(gaps), longest_ms=max(gaps), gaps_over_50ms=sum(g > 50 for g in gaps))
+    for key, value in expected.items():
+        require(run[key] == value, f'pixel trace disagrees with {key}')
+    # A gap crossing 600 ms belongs to the phase in which it started.
+    long_starts = [ns-start for ns, gap in zip(active, gaps) if gap > 80]
+    opening = sum(offset < 600_000_000 for offset in long_starts)
+    return dict(opening_gaps_over_80ms=opening, later_gaps_over_80ms=len(long_starts)-opening)
+
+
+def pixel_timing(path, report, sample, motion):
+    """Time the final exact text match and optionally replay both directions."""
     up = report['runs'][1]
     start, stop, end = up['commands_ns'][0], up['release_ns'], up['settle_end_ns']
     require(start < stop < end, 'invalid return interval')
@@ -240,6 +259,7 @@ def ink_return_ms(path, report):
     require(type(initial) is int and initial >= 100, 'insufficient reference ink')
     previous = match = None
     changed = observed = False
+    movements = []
     with (path.parent/'pixels.jsonl').open('rb') as stream:
         for line in stream:
             if not line.endswith(b'\n'):  # Ignore a partial record at probe shutdown.
@@ -252,6 +272,11 @@ def ink_return_ms(path, report):
             if previous is None:
                 require(ns < report['runs'][0]['commands_ns'][0] and difference == 0,
                         'missing initial text mask')
+            if motion:
+                require(type(row['moved']) is bool and (previous is not None or not row['moved']),
+                        'invalid movement marker')
+                if row['moved']:
+                    movements.append(ns)
             previous = ns
             if not start <= ns <= end:
                 continue
@@ -264,10 +289,14 @@ def ink_return_ms(path, report):
     require(changed and observed, 'incomplete text return trace')
     # A small residual difference can pass the movement check. Never
     # substitute the last large movement or the timeout for an exact match.
-    return max(0, match-stop) / 1e6 if match is not None else None
+    sample['up']['ink_return_ms'] = max(0, match-stop) / 1e6 if match is not None else None
+    if motion:
+        require(report['final_text_difference'] == difference / initial, 'final text difference mismatch')
+        for direction, run in zip(('down', 'up'), report['runs']):
+            sample[direction].update(verify_movement(run, movements))
 
 
-def read_sample(log, browser, slot, expected, *, settling=False, ink_return=False, payload=False):
+def read_sample(log, browser, slot, expected, *, settling=False, ink_return=False, payload=False, motion=False):
     sample = dict(slot=slot, browser=browser, log=str(log), passed=None, problems=[])
     try:
         if log.is_dir() or log.name == 'result.json':
@@ -289,9 +318,7 @@ def read_sample(log, browser, slot, expected, *, settling=False, ink_return=Fals
                 sample[key] = report[key]
         require(report.get('passed') is True, 'failed run: ' + str(report.get('failure', 'unknown')))
         sample.update(inspect(report, browser, expected, path, payload=payload))
-        if ink_return:
-            sample['up']['ink_return_ms'] = ink_return_ms(path, report)
-        if settling or payload:
+        if settling or payload or motion:
             down, up = report['runs']
             for run in (down, up):
                 commands = run['commands_ns']
@@ -302,6 +329,8 @@ def read_sample(log, browser, slot, expected, *, settling=False, ink_return=Fals
                         'invalid input or settling interval')
             require(down['settle_end_ns'] < up['commands_ns'][0], 'overlapping settling intervals')
             sample['settle_end_ns'] = up['settle_end_ns']
+        if ink_return or motion:
+            pixel_timing(path, report, sample, motion)
     except (OSError, ValueError, TypeError, KeyError, IndexError, AttributeError) as exc:
         sample['problems'].append(str(exc))
     return sample
@@ -326,9 +355,10 @@ def paired(samples, direction):
     return dict(pairs=[i for i, _, _ in pairs], metrics=result)
 
 
-def block_report(directory, pattern, browsers, a, b, *, settling, ink_return=False, payload=False):
+def block_report(directory, pattern, browsers, a, b, *, settling, ink_return=False, payload=False, motion=False):
     samples = [read_sample(directory/pattern.format(slot=slot, browser=browser), browser, slot,
-                           a if slot.startswith('a') else b, settling=settling, ink_return=ink_return, payload=payload)
+                           a if slot.startswith('a') else b, settling=settling, ink_return=ink_return,
+                           payload=payload, motion=motion)
                for browser in browsers for slot in ORDER]
     paths = Counter(s.get('result') for s in samples)
     for s in samples:
@@ -391,13 +421,13 @@ def combined_medians(forward, reverse):
 
 
 def compare(directory, pattern, browsers=BROWSERS, a=None, b=None, reverse_pattern=None, *,
-            ink_return=False, payload=False):
+            ink_return=False, payload=False, motion=False):
+    checks = dict(ink_return=ink_return, payload=payload, motion=motion)
     forward = block_report(directory, pattern, browsers, a, b, settling=reverse_pattern is not None,
-                           ink_return=ink_return, payload=payload)
+                           **checks)
     if reverse_pattern is None:
         return forward
-    reverse = block_report(directory, reverse_pattern, browsers, b, a, settling=True, ink_return=ink_return,
-                           payload=payload)
+    reverse = block_report(directory, reverse_pattern, browsers, b, a, settling=True, **checks)
     result = dict(complete=False, forward=forward, reverse=reverse, problems=[], medians={})
     try:
         result['medians'] = combined_medians(forward, reverse)
@@ -463,6 +493,8 @@ def main():
     parser.add_argument('--details', action='store_true', help='include diagnostic stage metrics')
     parser.add_argument('--ink-return', action='store_true',
                         help='read pixels.jsonl to time the final exact return of the initial text mask on scroll up')
+    parser.add_argument('--verify-motion', action='store_true',
+                        help='include --ink-return, replay visible movement and split gaps over 80 ms at 600 ms')
     parser.add_argument('--payload-timing', action='store_true',
                         help='split gateway WebSocket payload at wheel release using successful write times')
     parser.add_argument('--json', action='store_true', help='include raw per-sample measurements and metadata')
@@ -470,7 +502,7 @@ def main():
     browsers = [options.browser] if options.browser else BROWSERS
     try:
         report = compare(options.directory, options.pattern, browsers, options.a, options.b, options.reverse_pattern,
-                         ink_return=options.ink_return, payload=options.payload_timing)
+                         ink_return=options.ink_return, payload=options.payload_timing, motion=options.verify_motion)
     except (KeyError, IndexError, ValueError) as exc:
         parser.error(str(exc))
     if options.json:

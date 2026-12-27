@@ -241,6 +241,68 @@ class ScrollReport(unittest.TestCase):
                          [['no gateway writes in scroll interval'], ['overlapping settling intervals'],
                           ['missing gateway writes'], []])
 
+    def movement_trace(self, slot):
+        report = self.samples[slot]
+        report['initial_ink'] = 200
+        rows = []
+
+        def mark(ns, moved, diff):
+            rows.append(dict(ns=ns, moved=moved, ink=200, difference=diff))
+
+        for run in report['runs']:
+            start, stop = run['commands_ns'][0], run['release_ns']
+            mark(start-1, False, 0 if run['direction'] == 1 else 80)
+            # At 50 and 80 ms equality does not count. A gap starting at
+            # exactly 600 ms belongs to the second phase.
+            for ms in (0, 50, 130, 211, 600, 681, 761, 811):
+                mark(start+ms*1_000_000, True, 80)
+            mark(stop, True, 80)
+            run.update(visible_changes=9, visible_changes_per_second=4.45, first_ms=0,
+                       p95_ms=1212.1, longest_ms=1212.1, gaps_over_50ms=6, last_active_to_release_ms=0)
+            if run['tail_ms']:
+                mark(stop+run['tail_ms']*1_000_000, True, 60)
+            mark(stop+900_000_000, False, 0 if run['direction'] == -1 else 60)
+            mark(run['settle_end_ns']+1, True, 0)
+        path = self.root/('viewer-scroll-'+slot)/'pixels.jsonl'
+        path.write_text(''.join(json.dumps(row)+'\n' for row in rows)+'{"ns":')
+        return path
+
+    def test_motion_replay_splits_gaps_by_start_and_checks_tails_in_both_blocks(self):
+        reverse = self.reverse_block()
+        for slot in self.samples:
+            self.movement_trace(slot)
+        result = self.report(reverse_pattern=reverse, motion=True)
+        self.assertTrue(result['complete'], result['problems'])
+        for direction, versions in result['medians']['chromium'].items():
+            for group in versions.values():
+                metrics = group['metrics']
+                self.assertEqual(metrics['opening_gaps_over_80ms'], 2)
+                self.assertEqual(metrics['later_gaps_over_80ms'], 2)
+                if direction == 'up':
+                    self.assertEqual(metrics['ink_return_ms'], 900)
+        self.samples['r-b1']['runs'][0]['tail_ms'] += 1
+        self.samples['b2']['runs'][1]['p95_ms'] -= 1
+        self.assertTrue(self.report(reverse_pattern=reverse, ink_return=True)['complete'])
+        invalid = self.report(reverse_pattern=reverse, motion=True)
+        self.assertFalse(invalid['medians'])
+        for label, field in [('forward', 'p95_ms'), ('reverse', 'tail_ms')]:
+            self.assertEqual([p for row in invalid[label]['samples'] for p in row['problems']],
+                             ['pixel trace disagrees with '+field])
+
+    def test_motion_replay_rejects_bad_markers_missing_movements_and_stale_final_mask(self):
+        files = {slot: self.movement_trace(slot) for slot in self.samples}
+        for slot, marker in [('a1', '1'), ('b1', 'false')]:
+            path = files[slot]
+            path.write_text(path.read_text().replace('"moved": true', '"moved": '+marker))
+        self.samples['a2']['final_text_difference'] = .01
+        path = files['b2']
+        path.write_text(path.read_text().replace('"moved": false', '"moved": true', 1))
+        self.assertTrue(self.report(ink_return=True)['complete'])
+        result = self.report(motion=True)
+        self.assertFalse(result['complete'])
+        self.assertTrue(all(s['problems'] for s in result['samples']))
+        self.assertFalse(result['summary']['chromium']['down']['pairs'])
+
     def ink_trace(self, slot, observations):
         report = self.samples[slot]
         report['initial_ink'] = 200
