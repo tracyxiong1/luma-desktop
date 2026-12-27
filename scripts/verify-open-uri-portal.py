@@ -36,6 +36,7 @@ INTERFACE = 'org.freedesktop.portal.OpenURI'
 CHOOSER = 'org.luma.OpenLink'
 MAILTO = 'x-scheme-handler/mailto'
 HTTPS = 'x-scheme-handler/https'
+SINGLE = 'x-scheme-handler/luma-retire'
 
 
 def portal_presentation(desk, desktop_id, window):
@@ -69,7 +70,7 @@ def install_handler(profile, base, app_id, supported, product=ROOT):
     return entry
 
 
-def install(profile, base, web_default=False, *, product=ROOT):
+def install(profile, base, web_default=False, *, product=ROOT, single_default=False):
     SessionProfile(profile).close()
     data = profile/'data'
     members = (APP_A, APP_B, APP_C) if web_default else (APP_A, APP_B)
@@ -78,6 +79,8 @@ def install(profile, base, web_default=False, *, product=ROOT):
     schemes = (http, https) if web_default else (https,)
     for app_id in members:
         supported = (*schemes, MAILTO) if web_default and app_id != APP_B else schemes
+        if single_default and app_id == APP_B:
+            supported += (SINGLE,)
         install_handler(profile, base, app_id, supported, product)
     broken = base/'broken-handler'
     broken.write_text('#!/no-such-interpreter\n')
@@ -89,6 +92,8 @@ def install(profile, base, web_default=False, *, product=ROOT):
     common = ''.join(f'{app}.desktop;' for app in members)
     added = {https: common, 'x-scheme-handler/luma-fail': 'org.luma.PortalUriFail.desktop;'}
     defaults = {https: APP_A+'.desktop;'}
+    if single_default:
+        defaults[SINGLE] = added[SINGLE] = APP_B+'.desktop;'
     if web_default:
         defaults[http] = APP_B+'.desktop;'
         defaults['text/plain'] = 'org.luma.Notes.desktop;'
@@ -440,6 +445,52 @@ async def exercise(desk, base, record, sandbox, web_default, compact_geometry=No
         finally:
             desk.send('mouseup', 1)
 
+    async def withdraw_default():
+        profile = base/'profile'
+        entry = profile/'data/applications'/(APP_B+'.desktop')
+        original = path_identity(entry), entry.read_bytes()
+        proof = upstream_evidence['withdrawn_choice'] = dict(mode='default')
+        # Verify the actual offer and Qt runtime, then cancel without changing it.
+        handle = await open_uri('luma-retire:cancel', ask=True)
+        wait(lambda: desk.window(CHOOSER), 'single-handler chooser')
+        access = accessibility()
+        try:
+            access.request('retarget', pid=chooser_pid(handle))
+            access.node('URI Handler B', 'list item')
+            access.node('Cancel', 'push button', focused=True)
+            desk.send('key', 'Escape')
+            assert await response(handle) == [1, {}] and not opened()
+        finally:
+            access.close()
+        first = 'luma-retire:before'
+        assert await response(await open_uri(first)) == [0, {}]
+        recipient(APP_B, first)
+        assert upstream_evidence['deliveries'][-1]['launch_instance_generation']
+        delivered = opened()
+        assert len(delivered) == 1 and not desk.window(CHOOSER)
+        record('the sole app opens a native URI through the application worker after explicit cancellation')
+
+        config = profile/'config/mimeapps.list'
+        proof['monitor'] = config_monitor(desk.session['portal_frontend_pid'], config.parent)
+        after = ConfigParser(interpolation=None)
+        after.optionxform = str
+        after.read(config)
+        for section in ('Default Applications', 'Added Associations'):
+            assert after[section].pop(SINGLE) == APP_B+'.desktop;'
+        after['Removed Associations'] = {SINGLE: APP_B+'.desktop;'}
+        temp = config.with_suffix('.new')
+        with temp.open('w') as stream:
+            after.write(stream, space_around_delimiters=False)
+        temp.replace(config)
+        uri = 'luma-retire:withdrawn'
+        proof['rejection'] = await response(await open_uri(uri))
+        if proof['rejection'] == [0, {}]:
+            proof['unexpected_delivery'] = wait(lambda: next((item for item in opened() if item['uri'] == uri), None),
+                                                 'recipient of the withdrawn default')
+        assert (path_identity(entry), entry.read_bytes()) == original
+        assert proof['rejection'] == [2, {}] and opened() == delivered and not desk.window(CHOOSER)
+        record('explicit withdrawal prevents a second silent launch of the still-installed default')
+
     async def withdraw_association():
         # The program itself remains installed. Its desktop file and launch
         # fingerprint must not suffice once the user withdraws this handler.
@@ -754,6 +805,9 @@ async def exercise(desk, base, record, sandbox, web_default, compact_geometry=No
         record('Space on the initially focused Cancel button closes the compact chooser without opening the link')
 
     try:
+        if withdrawn_choice == 'default':
+            await withdraw_default()
+            return
         if withdrawn_choice:
             await withdraw_association()
             return
@@ -999,7 +1053,7 @@ def main():
                        help='check keyboard cancellation followed by a queued Open click over RFB')
     scope.add_argument('--dispatch-policy', action='store_true',
                        help='check explicit policy, kernel exec errors and worker expiry with the stock Portal')
-    scope.add_argument('--withdrawn-choice', choices=('held', 'immediate'),
+    scope.add_argument('--withdrawn-choice', choices=('held', 'immediate', 'default'),
                        help='remove the chosen URI association without deleting its desktop file')
     scope.add_argument('--live-choices', action='store_true',
                        help='check live handler registration with the stock Portal 1.22.1')
@@ -1118,7 +1172,7 @@ def main():
             extra_args.extend(('--upstream-portal-version', args.upstream_portal_version))
         elif args.upstream_portal:
             extra_args.append('--with-upstream-portal')
-        install(profile, base, args.web_default, product=product)
+        install(profile, base, args.web_default, product=product, single_default=args.withdrawn_choice == 'default')
         with launch(run, home, profile, demo=False, remote=args.remote_input, extra_args=extra_args,
                     extra_env={'QT_LINUX_ACCESSIBILITY_ALWAYS_ON': '1'}) as (_, session):
             result['core'] = session['compositor_build']
@@ -1159,6 +1213,15 @@ def main():
                 finally:
                     if remote:
                         remote.close(control)
+        if args.withdrawn_choice == 'default':
+            # A fresh frontend may already omit B. That cannot prove the backend rejected a stale offer.
+            log = (run/'portal-frontend.log').read_text()
+            _, marker, block = log.partition('Content type for luma-retire:withdrawn uri ')
+            lines = block.partition('XDP: Content type for ')[0].splitlines()
+            assert marker and f'XDP: Recommended handlers for luma-retire, {SINGLE}: {APP_B}' in lines, (
+                'the frontend did not offer the withdrawn default to the backend')
+            assert 'XDP: Refusing to skip app chooser: always-ask enabled' in lines and 'XDP: Opening app chooser' in lines
+            record('the stock Portal still offered the withdrawn application to the backend')
         if args.sandbox:
             result['adopted_children_reaped'] = reap_adopted()
         assert before == [path_identity(path) for path in reference]
