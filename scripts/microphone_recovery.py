@@ -72,7 +72,7 @@ def _clock_offset_us():
 
 
 @contextmanager
-def _trace_resize(control, report):
+def trace_frames(control, report):
     previous = control.request('metrics')['frame_trace']
     generation = previous['generation'] + int(not previous['enabled'])
     baseline = previous['total'] if previous['enabled'] else 0
@@ -101,7 +101,7 @@ def _trace_resize(control, report):
 
 def restore_shared_link(desk, proxy, channel, display_session, frame_bytes, window, report):
     page = desk.page
-    with _trace_resize(desk.control, report):
+    with trace_frames(desk.control, report):
         desktop = _resize(desk, proxy, channel, display_session, frame_bytes, report)
     stable = _sample(page, desktop, channel)
     wait(lambda: page.evaluate('micMeasure().captured') >= stable['captured'] + 60,

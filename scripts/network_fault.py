@@ -63,9 +63,49 @@ class _StreamingRequest:
         return None
 
 
+class _SharedQueueTrace:
+    """Bounded metadata only. FIFO reservations and actual TCP writes use one clock."""
+
+    LIMIT = 4096
+
+    def __init__(self):
+        self.reservations = []
+        self.writes = []
+        self.marks = {}
+        self.truncated = False
+
+    def mark(self, name):
+        self.marks[name] = time.monotonic_ns() // 1000
+
+    def reserve(self, index, direction, arrival, previous, end, delay, size):
+        # Called with the shared clock lock held, once per recv, even before the microphone opens.
+        if len(self.reservations) >= self.LIMIT:
+            self.truncated = True
+            return
+        self.reservations.append([index, direction, round(arrival * 1e6), round(previous * 1e6),
+                                  round(end * 1e6), round(delay * 1e6), size, time.monotonic_ns() // 1000])
+
+    def sent(self, index, direction, due, sent_at, size):
+        if len(self.writes) >= self.LIMIT:
+            self.truncated = True
+            return
+        self.writes.append([index, direction, round(due * 1e6), sent_at, size])
+
+    def snapshot(self, connections):
+        channels = []
+        for state in connections:
+            name = state['channel']
+            channels.append(name if state['websocket'] and name in ('/microphone', '/websocket') else 'other')
+        return dict(clock='monotonic_us', marks=self.marks.copy(), channels=channels,
+                    reservation_fields=['connection', 'direction', 'arrival', 'prior_end', 'end', 'delay', 'bytes', 'reserved'],
+                    reservations=self.reservations.copy(),
+                    write_fields=['connection', 'direction', 'due', 'sent', 'bytes'],
+                    writes=self.writes.copy(), truncated=self.truncated)
+
+
 class FaultProxy:
     def __init__(self, target_port, *, delay=0, bits_per_second=None, path=None, shared_rate=False,
-                 watch_stream=None, observe_viewer=False, observe_stream=None):
+                 watch_stream=None, observe_viewer=False, observe_stream=None, trace_shared=False):
         if shared_rate and not (bits_per_second and bits_per_second > 0):
             raise ValueError('a shared relay requires a positive bit rate')
         self.target_port = target_port
@@ -76,6 +116,9 @@ class FaultProxy:
         self.path = path.encode('ascii') if path else None
         self.watch_stream = watch_stream.encode('ascii') if watch_stream else None
         self.shared_clock = {'up': 0, 'down': 0} if shared_rate else None
+        if trace_shared and not shared_rate:
+            raise ValueError('queue timing requires a shared relay')
+        self.shared_trace = _SharedQueueTrace() if trace_shared else None
         self.block_http = False
         self.reject_websocket = False
         self.listener = socket.socket()
@@ -89,6 +132,10 @@ class FaultProxy:
         self.stopped = threading.Event()
         self.acceptor = threading.Thread(target=self.accept, daemon=True)
         self.acceptor.start()
+
+    def queue_snapshot(self):
+        with self.lock:
+            return self.shared_trace.snapshot(self.connections) if self.shared_trace else None
 
     def url(self, link):
         url = urlsplit(link)
@@ -158,7 +205,9 @@ class FaultProxy:
             with self.lock:
                 if self.shared_clock is not None and state['bits_per_second']:
                     state['delay'] = self.delay
+                index = len(self.connections)
                 self.connections.append(state)
+            shared_trace = self.shared_trace if state['bits_per_second'] else None
             if state['websocket'] and self.reject_websocket:
                 state['rejected'] = True
                 client.sendall(b'HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n')
@@ -201,7 +250,7 @@ class FaultProxy:
                 if state[queued] > 4 * 1024 * 1024:
                     raise RuntimeError('test relay buffer limit')
                 trace = state.get('downlink_trace' if direction == 'down' else 'uplink_queue_trace')
-                if trace is not None:
+                if trace is not None or shared_trace is not None:
                     arrival = time.monotonic()
                 if not state['bits_per_second']:
                     if trace is not None:
@@ -214,12 +263,17 @@ class FaultProxy:
                     rate = self.bits_per_second if self.shared_clock is not None else state['bits_per_second']
                     if trace is not None:
                         ahead = max(0, available_at[direction] - arrival)
+                    if shared_trace is not None:
+                        previous = available_at[direction]
                     for offset in range(0, len(data), 4096):
                         part = data[offset:offset + 4096]
                         available_at[direction] = max(time.monotonic(), available_at[direction]) + len(part) * 8 / rate
                         queues[direction].append((part, available_at[direction] + state['delay']))
                     if trace is not None:
                         trace.append((arrival, len(data), ahead, available_at[direction] - arrival))
+                    if shared_trace is not None:
+                        shared_trace.reserve(index, direction, arrival, previous, available_at[direction],
+                                             state['delay'], len(data))
 
             if self.shared_clock is not None and state['bits_per_second']:
                 enqueue('up', request)
@@ -279,6 +333,10 @@ class FaultProxy:
                     if remaining <= 0:
                         continue
                     sent = destination.send(data[:remaining])
+                    if shared_trace is not None:
+                        sent_at = time.monotonic_ns() // 1000
+                        with self.lock:
+                            shared_trace.sent(index, direction, due, sent_at, sent)
                     writes_log = state.get('delivery_trace' if direction == 'down' else 'uplink_trace')
                     if writes_log is not None:
                         writes_log.append((time.time_ns() // 1000, sent))

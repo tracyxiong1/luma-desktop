@@ -26,7 +26,7 @@ from playwright.sync_api import expect, sync_playwright
 
 from browser_fixture import BrowserFixture
 from control_client import ControlClient
-from microphone_recovery import check_trace, restore_shared_link
+from microphone_recovery import check_trace, restore_shared_link, trace_frames
 from network_fault import FaultProxy
 from releasectl import Releases
 from remote_audio import MICROPHONE_FORMAT, MICROPHONE_SINK, MICROPHONE_SOURCE, SINK, AudioRuntime
@@ -513,8 +513,13 @@ def impaired_link(desk, destination, proxy, log, firefox, result, record, *, exp
     if not firefox:
         page.context.grant_permissions(['microphone'], origin=desk.base)
     button = page.locator('#microphone')
+    trace = proxy.shared_trace
+    if trace is not None:
+        trace.mark('before_click')
     button.click()
     expect(button).to_have_attribute('aria-pressed', 'true')
+    if trace is not None:
+        trace.mark('pressed')
     if expect_automatic or expect_bandwidth:
         bandwidth = page.locator('#bandwidth-saving')
         expect(bandwidth).to_be_checked()
@@ -545,6 +550,8 @@ def impaired_link(desk, destination, proxy, log, firefox, result, record, *, exp
     before = channel['sent_up']
     previous = page.evaluate('micMeasure()')
     begin = time.monotonic()
+    if trace is not None:
+        trace.mark('wire_start')
     if recording_overview:
         page.keyboard.press('Meta+F9')
     def sampled():
@@ -555,6 +562,8 @@ def impaired_link(desk, destination, proxy, log, firefox, result, record, *, exp
          'isolated browser produces sixty audio frames', 10)
     duration = time.monotonic() - begin
     wire_bytes = channel['sent_up'] - before
+    if trace is not None:
+        trace.mark('wire_end')
     measured = page.evaluate('micMeasure()')
     if proxy.shared_clock is not None:
         with proxy.lock:
@@ -673,6 +682,8 @@ def parse_args(argv=None):
     parser.add_argument('--bits-per-second', type=int)
     parser.add_argument('--shape-desktop', action='store_true', help='apply the same impairment to desktop traffic')
     parser.add_argument('--shared-link', action='store_true', help='share the configured bit rate across all connections')
+    parser.add_argument('--trace-microphone-queue', action='store_true',
+                        help='include shared relay timings, frame samples and local gateway timings')
     parser.add_argument('--recording-overview', action='store_true',
                         help='open the window overview while sampling the microphone on a shared link')
     parser.add_argument('--restore-shared-link', action='store_true',
@@ -721,6 +732,8 @@ def parse_args(argv=None):
         parser.error('link delay must be nonnegative and the bit rate must be positive')
     if args.shared_link and (not args.shape_desktop or args.bits_per_second is None):
         parser.error('--shared-link requires --shape-desktop and --bits-per-second')
+    if args.trace_microphone_queue and not args.shared_link:
+        parser.error('--trace-microphone-queue requires --shared-link')
     if args.recording_overview and not args.shared_link:
         parser.error('--recording-overview requires --shared-link')
     if args.shared_link and args.degrade_desktop:
@@ -809,7 +822,8 @@ def main():
     locker.write_text('#!/bin/sh\nexec '+shlex.join([str(fixture), str(commands)])+'\n')
     locker.chmod(0o700)
     flags = session_flags(args, profile, locker, session_root)
-    trace = dict(LUMA_TRACE_DELIVERY='segments') if args.restore_shared_link else None
+    trace = (dict(LUMA_TRACE_DELIVERY='segments')
+             if args.restore_shared_link or args.trace_microphone_queue else None)
     refs = [Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock')]
     before = [path_identity(path) for path in refs]
     try:
@@ -843,7 +857,8 @@ def main():
             elif args.one_way_delay_ms or args.bits_per_second:
                 port = urlsplit(session['remote']['url']).port
                 proxy = FaultProxy(port, delay=args.one_way_delay_ms/1000, bits_per_second=args.bits_per_second,
-                                   path=None if args.shape_desktop else '/microphone', shared_rate=args.shared_link)
+                                   path=None if args.shape_desktop else '/microphone', shared_rate=args.shared_link,
+                                   trace_shared=args.trace_microphone_queue)
                 cleanup.callback(proxy.close)
                 link = proxy.url((run/'remote-url').read_text().strip())
                 result['relay_sha256'] = hashlib.sha256((ROOT/'scripts/network_fault.py').read_bytes()).hexdigest()
@@ -1012,14 +1027,19 @@ def main():
                             if args.degrade_desktop:
                                 degraded_desktop(desk, proxy, record)
                             else:
-                                impaired_link(desk, destination, proxy, log, firefox, result, record,
-                                              expect_automatic=args.expect_automatic,
-                                              expect_bandwidth=args.expect_bandwidth,
-                                              interact=args.shape_desktop, dpr=args.dpr,
-                                              resize_bits_per_second=args.resize_bits_per_second,
-                                              restore=args.restore_shared_link, display_session=cdp,
-                                              recording_overview=args.recording_overview)
+                                # Restoration already traces the resize in a separate report.
+                                frames = args.trace_microphone_queue and not args.restore_shared_link
+                                with trace_frames(desk.control, result) if frames else nullcontext():
+                                    impaired_link(desk, destination, proxy, log, firefox, result, record,
+                                                  expect_automatic=args.expect_automatic,
+                                                  expect_bandwidth=args.expect_bandwidth,
+                                                  interact=args.shape_desktop, dpr=args.dpr,
+                                                  resize_bits_per_second=args.resize_bits_per_second,
+                                                  restore=args.restore_shared_link, display_session=cdp,
+                                                  recording_overview=args.recording_overview)
                         finally:
+                            if args.trace_microphone_queue:
+                                result['shared_queue'] = proxy.queue_snapshot()
                             result['desktop'] = desk.status_snapshot()
                             result['desktop'].update(browser.page.evaluate('''() => ({
                                 wire: window.desktopWire,

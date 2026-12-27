@@ -48,6 +48,70 @@ class ViewerRelayTests(unittest.TestCase):
 
 
 class SharedRelayTests(unittest.TestCase):
+    def test_shared_queue_trace_is_opt_in_bounded_and_only_labels_known_channels(self):
+        with self.assertRaises(ValueError):
+            FaultProxy(1, trace_shared=True)
+        with closing(FaultProxy(1, shared_rate=True, bits_per_second=2000000)) as proxy:
+            self.assertIsNone(proxy.queue_snapshot())
+        with closing(FaultProxy(1, shared_rate=True, bits_per_second=2000000, trace_shared=True)) as proxy:
+            events = proxy.shared_trace
+            events.LIMIT = 2
+            events.mark('wire_start')
+            for i in range(2):
+                events.reserve(i, 'down', 10, 11, 12, .075, 40)
+                events.sent(i, 'down', 12.075, 12076000, 40)
+            first = proxy.queue_snapshot()
+            self.assertFalse(first['truncated'])
+            self.assertEqual(first['reservations'][1][:-1], [1, 'down', 10000000, 11000000, 12000000, 75000, 40])
+            self.assertEqual(first['writes'][1], [1, 'down', 12075000, 12076000, 40])
+            events.mark('wire_end')
+            events.reserve(2, 'down', 12, 12, 13, .075, 50)
+            events.sent(2, 'down', 13.075, 13076000, 50)
+            after = proxy.queue_snapshot()
+            self.assertTrue(after['truncated'])
+            self.assertEqual(len(after['writes']), 2)
+            self.assertEqual(len(after['reservations']), 2)
+            self.assertEqual(list(first['marks']), ['wire_start'])
+            self.assertEqual(list(after['marks']), ['wire_start', 'wire_end'])
+            states = [dict(channel=name, websocket=ws) for name, ws in (
+                ('/microphone', True), ('/websocket', True), ('/websocket', False), ('/private-example', True))]
+            self.assertEqual(events.snapshot(states)['channels'], ['/microphone', '/websocket', 'other', 'other'])
+
+    def test_queue_trace_records_the_shaped_stream_without_its_contents(self):
+        payload = b'unlogged-test-content' * 250
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                self.send_response(200)
+                self.send_header('Content-Length', str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+
+        with ThreadingHTTPServer(('127.0.0.1', 0), Handler) as server:
+            worker = Thread(target=server.serve_forever)
+            worker.start()
+            try:
+                with closing(FaultProxy(server.server_port, shared_rate=True, bits_per_second=2000000,
+                                        trace_shared=True)) as proxy:
+                    with urlopen(f'http://127.0.0.1:{proxy.port}/unlogged-example', timeout=5) as response:
+                        self.assertEqual(response.read(), payload)
+                trace = proxy.queue_snapshot()
+            finally:
+                server.shutdown()
+                worker.join()
+        self.assertNotIn('unlogged', repr(trace))
+        self.assertEqual(trace['channels'], ['other'])
+        self.assertFalse(trace['truncated'])
+        for direction in ('up', 'down'):
+            queued = [r[6] for r in trace['reservations'] if r[1] == direction]
+            sent = [r[4] for r in trace['writes'] if r[1] == direction]
+            self.assertTrue(queued)
+            self.assertEqual(sum(queued), sum(sent))
+            self.assertLessEqual(max(sent), 4096)
+
     def test_stream_bytes_on_a_reused_http_connection(self):
         control_body = b'C' * 4096
         audio_body = b'A' * 256

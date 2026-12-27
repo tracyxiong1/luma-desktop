@@ -19,7 +19,7 @@ SCRIPTS = Path(__file__).resolve().parents[1]/'scripts'
 with patch.object(sys, 'path', [str(SCRIPTS), *sys.path]):
     MIC = runpy.run_path(str(SCRIPTS/'verify-remote-microphone.py'))
     import validation_duplex as duplex
-    from microphone_recovery import _gateway_interval, _trace_resize, check_windows
+    from microphone_recovery import _gateway_interval, trace_frames, check_windows
 AUDIO = MIC['AUDIO']
 BUNDLE = ['--installed-bundle', 'store', 'sealed']
 DIRECT = [*BUNDLE, '--direct-desktop']
@@ -36,7 +36,7 @@ class ResizeTraceTests(unittest.TestCase):
         report = {}
         with patch('microphone_recovery._clock_offset_us', side_effect=[190, 200]), \
                 self.assertRaisesRegex(RuntimeError, 'resize'):
-            with _trace_resize(control, report):
+            with trace_frames(control, report):
                 raise RuntimeError('resize')
         self.assertEqual(control.request.call_args_list, [call('metrics'), call('trace_frames', enabled=True),
                                                          call('metrics'), call('trace_frames', enabled=False)])
@@ -53,7 +53,7 @@ class ResizeTraceTests(unittest.TestCase):
                     dict(frame_trace=dict(enabled=True, generation=3, session_epoch_us=100, total=6,
                                           samples=[dict(index=i) for i in indices]))]
                 report = {}
-                with _trace_resize(control, report):
+                with trace_frames(control, report):
                     pass
                 self.assertEqual(control.request.call_args_list, [call('metrics'), call('metrics')])
                 self.assertEqual(report['frame_trace']['complete'], complete)
@@ -65,7 +65,7 @@ class ResizeTraceTests(unittest.TestCase):
             dict(frame_trace=dict(enabled=False, generation=1)), dict(status='accepted'),
             dict(frame_trace=dict(enabled=True, generation=3))]
         report = {}
-        with _trace_resize(control, report):
+        with trace_frames(control, report):
             pass
         self.assertEqual(control.request.call_count, 3)
         self.assertFalse(report['frame_trace']['complete'])
@@ -115,6 +115,14 @@ class MicrophoneQueueTests(unittest.TestCase):
 
 
 class MicrophoneOptionsTests(unittest.TestCase):
+    def test_queue_tracing_is_opt_in_and_requires_a_shared_link(self):
+        trace = '--trace-microphone-queue'
+        self.assertFalse(MIC['parse_args'](SHARED).trace_microphone_queue)
+        for options in (SHARED, [*DIRECT, *SHARED, '--recording-overview']):
+            self.assertTrue(MIC['parse_args']([*options, trace]).trace_microphone_queue)
+        with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            MIC['parse_args'](['--shape-desktop', '--bits-per-second', '2000000', trace])
+
     def test_recording_overview_requires_shared_desktop_traffic(self):
         overview = ['--recording-overview']
         self.assertFalse(MIC['parse_args'](SHARED).recording_overview)
