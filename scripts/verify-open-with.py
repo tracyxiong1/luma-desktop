@@ -616,17 +616,18 @@ builtins.__import__=importing
                 ev('key','ctrl+a')
                 wait(lambda: len(files()['selected_rows']) == len(files()['rows']), 'all original file rows are selected')
 
-        def focus_selection(all_files=False, *, read_default=False):
+        def focus_selection(all_files=False, *, read_default=False, ready=chooser_ready):
             select_files(all_files)
             if read_default:
                 checkpoint = speech.checkpoint()
             ev('key','ctrl+o')
-            view = wait(chooser_ready,'next actual content confirmation',15)
+            view = wait(ready,'next actual content confirmation',15)
             if read_default:
                 hear_default_choice(checkpoint, 'reopen')
             return view
-        def click_dialog(name):
-            c=chooser();d=dialog();b=c['ui'][name]
+        def click_dialog(name, *, snapshot=None):
+            c, d = snapshot or (chooser(), dialog())
+            b = c['ui'][name]
             ev('mousemove',round(d['x']+b['x']+b['width']/2),round(d['y']+b['y']+b['height']/2),'click',1)
         def launches():return [row for row in read(desktop/'application-service-state.json').get('launches',[])if row['desktop_id']=='org.luma.OpenProbe.desktop']
         if args.chooser_keyboard:
@@ -1025,9 +1026,42 @@ builtins.__import__=importing
         result['replacement_ready'] = dict(pid=new_shell, generation=generation, ready_ns=ready_session['shell_ready_ns'],
                                           dock=roots['dock']['id'], menu_bar=roots['menu_bar']['id'])
         assert _transport.identity(new_shell)and _transport.identity(original_files['pid'])['start_ticks']==original_files['start_ticks']
-        c=focus_selection(True)
+
+        def replacement_chooser():
+            view = chooser_ready()
+            window = dialog() if view else None
+            if not window or window['pid'] != new_shell or not window['active'] or not window['mapped'] or not window['buffer']:
+                return None
+            # Open can be enabled before the list is laid out. The keyboard fixture
+            # fits on the restored output. Other runs can include more installed handlers.
+            ui = view['ui']
+            rows = sorted((row for row in ui['handlers'] if row['in_view']), key=lambda row: row['index'])
+            if (not ui['visible'] or not ui['list_focused']
+                    or (args.chooser_keyboard and [row['index'] for row in rows] != list(range(len(view['handlers']))))
+                    or not any(row['index'] == view['selected'] and row['focused'] for row in rows)):
+                return None
+            bottom = 0
+            for row in rows:
+                if not (0 <= row['x'] < row['x'] + row['width'] <= window['width']
+                        and bottom <= row['y'] < row['y'] + row['height']):
+                    return None
+                bottom = row['y'] + row['height']
+            cancel, button = ui['cancel'], ui['open']
+            if not all(0 <= box['x'] < box['x'] + box['width'] <= window['width']
+                       and bottom <= box['y'] < box['y'] + box['height'] <= window['height']
+                       for box in (cancel, button)):
+                return None
+            # The same form margin anchors the action row at the right and bottom.
+            margin = window['width'] - button['x'] - button['width']
+            if (abs(window['height'] - cancel['y'] - cancel['height'] - margin) > 1
+                    or window['id'] not in control.request('metrics')['presented_windows']):
+                return None
+            return view, window
+
+        c, window = focus_selection(True, ready=replacement_chooser)
         if args.default_applications:assert c['handlers'][c['selected']]['desktop_id']=='org.luma.AlternateProbe.desktop'and c['handlers'][c['selected']]['default']
-        click_dialog('cancel');wait(lambda:not chooser().get('request'),'new Shell chooser can cancel')
+        click_dialog('cancel', snapshot=(c, window))
+        wait(lambda:not chooser().get('request'),'new Shell chooser can cancel')
         check('actual Shell SIGKILL withdraws the original request and its replacement reclaims the stale endpoint while the original Files stays alive',old_shell=old_shell,new_shell=new_shell)
         w=next(w for w in state()['windows']if w['app_id']=='org.luma.Files'and w['visible'])
         activate_window_menu(control, desktop, w['id'], ev)
