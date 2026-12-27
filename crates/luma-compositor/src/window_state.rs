@@ -340,7 +340,10 @@ impl Luma {
                 }
             }
         }
-        if was_minimized && !self.minimized_windows.contains_key(&root) {
+        if was_minimized
+            && !self.minimized_windows.contains_key(&root)
+            && self.window_store.restoring(&root).is_none()
+        {
             self.save_window_minimization(&root);
             self.restore_reopened_secondary_window(&root);
         }
@@ -357,6 +360,9 @@ impl Luma {
             if let Some(surface) = window.wl_surface() {
                 self.send_scale(&surface);
             }
+            // An iconified X11 document had no buffer when restore was requested.
+            // Persist the actual remap independently of any pending focus request.
+            self.save_window_minimization(window);
             self.restore_reopened_secondary_window(window);
             self.complete_pending_activation();
             if let Some(active) = self.active_window.clone() {

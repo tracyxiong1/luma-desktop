@@ -461,6 +461,33 @@ mod tests {
     }
 
     #[test]
+    fn dialog_remap_does_not_consume_the_root_restore() {
+        let mut store = WindowStore::default();
+        store.register(1, None);
+        store.register(2, None);
+        assert!(store.set_parent(&2, Some(1)));
+        let root = (200, 170).into();
+        let dialog = (260, 200).into();
+        store.begin_restore(&1, root);
+        store.begin_restore(&2, dialog);
+
+        assert_eq!(store.take_restoring(&2), Some(dialog));
+        assert_eq!(store.restoring(&1), Some(&root));
+        assert_eq!(store.take_restoring(&1), Some(root));
+        assert_eq!(store.take_restoring(&1), None);
+
+        // The root is destroyed before its next buffer. A late dialog
+        // commit cannot finish the old restore against a reused key.
+        store.begin_restore(&1, root);
+        store.begin_restore(&2, dialog);
+        assert_eq!(store.take_parent(&2), Some(1));
+        store.remove(&1);
+        store.register(1, None);
+        assert_eq!(store.take_restoring(&2), Some(dialog));
+        assert_eq!(store.take_restoring(&1), None);
+    }
+
+    #[test]
     fn output_reflow_includes_both_retained_kinds_and_skips_destroyed_roles() {
         let mut store = WindowStore::default();
         store.register(1, Some((20, 30).into()));
