@@ -7,8 +7,10 @@ import json
 import math
 import os
 from pathlib import Path
+import random
 import tempfile
 
+from measurement_clock import CLOCK_ANCHOR_BATCH, CLOCK_ANCHOR_BATCHES, CLOCK_GUARD_NS, CLOCK_MAX_WIDTH_NS, clock_bounds
 from orca_runtime import ORCA_RUNTIME
 from releasectl import CHROMIUM_RUNTIME, Releases
 from remote_measurement import MODES, check_viewer
@@ -19,6 +21,7 @@ from validation import run_bundle_cases
 ROOT = Path(__file__).resolve().parents[1]
 LATENCY_SAMPLES = 100
 LATENCY_BUDGET_MS = 120
+LATENCY_SPACING = (350, 650)
 LATENCY_LINKS = {'rtt20-50mbps': (20, 50_000_000), 'rtt80-5mbps': (80, 5_000_000)}
 
 
@@ -65,6 +68,79 @@ def case_lanes(firefox, native_firefox, chromium, orca):
 
 def latency_path(mode):
     return ('x11', 'rfb') if mode == 'x11-rfb' else ('headless', mode)
+
+
+def pointer_clock(case):
+    anchors = case['clock_anchors']
+    before, after = case['clock_anchors_before'], case['clock_anchors_after']
+    batches = {n * CLOCK_ANCHOR_BATCH for n in range(1, CLOCK_ANCHOR_BATCHES + 1)}
+    if (any(type(n) is not int or n not in batches for n in (before, after))
+            or len(anchors) != before + after):
+        raise ValueError('Missing pointer clock anchors')
+    last = last_browser = 0
+    for anchor in anchors:
+        if (not all(type(anchor[k]) is int for k in ('before_ns', 'browser_ns', 'after_ns'))
+                or not last <= anchor['before_ns'] <= anchor['after_ns'] or anchor['browser_ns'] < last_browser):
+            raise ValueError('Out-of-order pointer clock anchors')
+        last, last_browser = anchor['after_ns'], anchor['browser_ns']
+    try:
+        lower, upper = clock_bounds(anchors)
+    except AssertionError as error:
+        raise ValueError('Disjoint pointer clock anchors') from error
+    if not 0 < upper - lower < CLOCK_MAX_WIDTH_NS or [lower, upper] != case['clock_offset_bounds_ns']:
+        raise ValueError('Pointer clock calibration mismatch')
+    return lower, upper
+
+
+def check_pointer_timing(observed, *, hold_ms=None):
+    """Replay the original calibration and intervals, including excluded warmups."""
+    release = hold_ms is not None
+    if (observed['input_kind'] != ('pointer-release' if release else 'pointer')
+            or observed.get('requested_hold_ms') != hold_ms or observed['warmup_count'] != 10
+            or observed['spacing_seed'] != 20261106 or observed['spacing_range_ms'] != list(LATENCY_SPACING)
+            or observed['clock_guard_ns'] != CLOCK_GUARD_NS or observed['clock_max_width_ns'] != CLOCK_MAX_WIDTH_NS):
+        raise ValueError('Unexpected pointer measurement settings')
+    # The generator and sequence continue across links. Each link has its own
+    # calibration and ten warmups, excluded from that link's percentiles.
+    rng = random.Random(observed['spacing_seed'])
+    sequence = 0
+    for case in observed['cases']:
+        lower, upper = pointer_clock(case)
+        if len(case['warmup']) != observed['warmup_count'] or len(case['samples']) != LATENCY_SAMPLES:
+            raise ValueError('Unexpected pointer sample count')
+        anchors, split = case['clock_anchors'], case['clock_anchors_before']
+        previous = anchors[split - 1]['after_ns']
+        previous_start = anchors[split - 1]['browser_ns']
+        for sample in [*case['warmup'], *case['samples']]:
+            sequence += 1
+            start = sample['start_ms']
+            if (type(sample['sequence']) is not int or sample['sequence'] != sequence or sample['trusted'] is not True
+                    or type(start) not in (int, float) or not math.isfinite(start)
+                    or sample['requested_idle_before_pointer_ms'] != rng.uniform(*LATENCY_SPACING)):
+                raise ValueError(f'Unexpected pointer sample {sequence}')
+            start_ns = round(start * 1_000_000)
+            if not previous_start < start_ns <= anchors[split]['browser_ns']:
+                raise ValueError(f'Out-of-order browser input at {sequence}')
+            marks = sample['qt_marks']
+            pointer, swap = marks['pointer_ns'], marks['frame_swapped_ns']
+            pixel = sample['browser_window_observed_ns']
+            if (not all(type(t) is int for t in (pointer, swap, pixel))
+                    or not previous < pointer <= pixel <= anchors[split]['before_ns'] or swap < pointer
+                    or sample['qt_pointer_to_swap_ms'] != (swap - pointer) / 1_000_000):
+                raise ValueError(f'Inconsistent pointer or pixel time at {sequence}')
+            for key, ts in [('dom_to_browser_window_ms', pixel), ('dom_to_qt_pointer_ms', pointer)]:
+                bounds = [(ts - start_ns - offset) / 1_000_000 for offset in (upper, lower)]
+                if bounds[1] < 0 or sample[key] != bounds:
+                    raise ValueError(f'Inconsistent {key} at {sequence}')
+            if release:
+                held = sample['browser_hold_ms']
+                if (type(held) not in (int, float) or not math.isfinite(held) or held < 0
+                        or type(marks['pressed_ns']) is not int or not previous < marks['pressed_ns'] <= pointer
+                        or sample['qt_hold_ms'] != (pointer - marks['pressed_ns']) / 1_000_000):
+                    raise ValueError(f'Inconsistent release timing at {sequence}')
+            elif 'pressed_ns' in marks or 'browser_hold_ms' in sample or 'qt_hold_ms' in sample:
+                raise ValueError('Release timing on a pointer press')
+            previous, previous_start = pixel, start_ns
 
 
 def valid_clicks(case, mode):
@@ -120,6 +196,8 @@ def latency_result(observed, manifest, loss, browser, selected_mode):
              and observed.get('tcp_loss_percent') == loss
              and (loss is None or bool(observed.get('network_namespace')))
              and len(cases) == len(LATENCY_LINKS) and {case['name'] for case in cases} == set(LATENCY_LINKS))
+    if valid:
+        check_pointer_timing(observed)
     for case in cases:
         link = case['name']
         summary = case['summary']
@@ -153,7 +231,7 @@ def measure_links(report, bundle, firefox, manifest, selected_mode, loss=None):
     backend, mode = latency_path(selected_mode)
     common = ('--backend', backend, '--viewer-mode', mode,
               '--input-kind', 'pointer', '--samples', str(LATENCY_SAMPLES), '--scales', '2',
-              '--spacing-ms', '350', '650', '--background-load', '--window-pixels-only',
+              '--spacing-ms', *map(str, LATENCY_SPACING), '--background-load', '--window-pixels-only',
               '--links', *LATENCY_LINKS, '--expect-framebuffer-updates', 'pull')
     measurements = []
     chromium = ('--bundled-viewer',) if 'chromium' in manifest else ()

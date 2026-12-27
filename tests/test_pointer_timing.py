@@ -1,0 +1,114 @@
+from pathlib import Path
+import random
+import runpy
+import sys
+import unittest
+
+
+SCRIPTS = Path(__file__).resolve().parents[1] / 'scripts'
+sys.path.insert(0, str(SCRIPTS))
+M4 = runpy.run_path(str(SCRIPTS / 'verify-m4-software.py'))
+check_timing = M4['check_pointer_timing']
+
+
+def measurement(hold=None):
+    rng = random.Random(20261106)
+    result = dict(input_kind='pointer', spacing_seed=20261106, spacing_range_ms=[350, 650],
+                  clock_guard_ns=1_000_000, clock_max_width_ns=6_000_000, cases=[], warmup_count=10)
+    if hold is not None:
+        result.update(input_kind='pointer-release', requested_hold_ms=hold)
+    ms = 1_000_000
+    offset = 50_000 * ms
+    for link in range(2):
+        base = 140_000 * link
+        anchors = [dict(browser_ns=t, before_ns=t+offset-ms, after_ns=t+offset+ms)
+                   for batch in (base, base+120_000) for t in (ms*(batch+3*i) for i in range(12))]
+        samples = []
+        for i in range(110):
+            start = base + 1000 * (i+1)
+            pointer = start*ms + offset + 15*ms
+            marks = dict(pointer_ns=pointer, frame_swapped_ns=pointer+2*ms)
+            sample = dict(sequence=110*link+i+1, start_ms=start, trusted=True, qt_marks=marks,
+                          dom_to_qt_pointer_ms=[13, 17], qt_pointer_to_swap_ms=2,
+                          dom_to_browser_window_ms=[53, 57], browser_window_observed_ns=pointer+40*ms,
+                          requested_idle_before_pointer_ms=rng.uniform(350, 650))
+            if hold is not None:
+                marks.update(pressed_ns=pointer-(hold+1)*ms)
+                sample.update(qt_hold_ms=hold+1, browser_hold_ms=hold+2)
+            samples.append(sample)
+        result['cases'].append(dict(clock_anchors_before=12, clock_anchors_after=12, clock_anchors=anchors,
+                                    clock_offset_bounds_ns=[offset-2*ms, offset+2*ms],
+                                    warmup=samples[:10], samples=samples[10:]))
+    return result
+
+
+class PointerTiming(unittest.TestCase):
+    def test_replay_across_links_with_and_without_hold(self):
+        for hold in (None, 0, 128):
+            check_timing(measurement(hold), hold_ms=hold)
+
+    def test_calibration_must_be_complete_ordered_and_consistent(self):
+        for field in ('missing', 'split', 'reordered', 'disjoint', 'bounds', 'settings'):
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                result = measurement()
+                case = result['cases'][1]
+                anchors = case['clock_anchors']
+                if field == 'missing':
+                    anchors.pop()
+                elif field == 'split':
+                    case.update(clock_anchors_before=13, clock_anchors_after=11)
+                elif field == 'reordered':
+                    anchors.reverse()
+                elif field == 'disjoint':
+                    anchors[-1]['browser_ns'] += 10_000_000
+                elif field == 'bounds':
+                    case['clock_offset_bounds_ns'][0] += 1
+                else:
+                    result['clock_guard_ns'] = 0
+                check_timing(result)
+
+    def test_warmups_and_continuous_input_sequence(self):
+        for field in ('shift', 'gap', 'untrusted', 'delay', 'warmup', 'links'):
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                result = measurement()
+                case = result['cases'][1]
+                if field == 'shift':
+                    for sample in case['warmup'] + case['samples']:
+                        sample['sequence'] -= 110
+                elif field == 'gap':
+                    case['samples'][0]['sequence'] -= 1
+                elif field == 'untrusted':
+                    case['warmup'][-1]['trusted'] = False
+                elif field == 'delay':
+                    case['warmup'][1]['requested_idle_before_pointer_ms'] = 500
+                elif field == 'warmup':
+                    case['warmup'].pop()
+                else:
+                    result['cases'].reverse()
+                check_timing(result)
+
+    def test_replay_rejects_inconsistent_observations(self):
+        for field, value in [('dom_to_qt_pointer_ms', [12, 17]), ('qt_pointer_to_swap_ms', 1),
+                             ('dom_to_browser_window_ms', [53, 55]), ('browser_window_observed_ns', 1),
+                             ('start_ms', float('nan')), ('start_ms', 1000), ('browser_hold_ms', 0)]:
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                result = measurement()
+                result['cases'][0]['samples'][23][field] = value
+                check_timing(result)
+
+    def test_hold_diagnostics_cannot_mix_inputs_or_invent_pressed_time(self):
+        with self.assertRaises(ValueError):
+            check_timing(measurement(128))
+        with self.assertRaises(ValueError):
+            check_timing(measurement(128), hold_ms=0)
+        for field, value in [('qt_hold_ms', 100), ('browser_hold_ms', -1), ('browser_hold_ms', float('inf'))]:
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                result = measurement(128)
+                result['cases'][1]['samples'][0][field] = value
+                check_timing(result, hold_ms=128)
+        result = measurement(0)
+        sample = result['cases'][0]['samples'][0]
+        sample['qt_marks']['pressed_ns'] = sample['qt_marks']['pointer_ns'] - 2_000_000_000
+        sample['qt_hold_ms'] = 2000
+        with self.assertRaises(ValueError):
+            check_timing(result, hold_ms=0)
