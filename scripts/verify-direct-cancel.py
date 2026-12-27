@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify browser blur on one live HD lease, without a host keyboard or an X11 desktop."""
+"""Verify mouse chords and browser blur on one live HD lease without a host desktop."""
 import argparse
 from contextlib import closing, ExitStack
 import hashlib
@@ -30,12 +30,24 @@ def input_event(packet):
     # Observe only the relevant standard RFB messages. Never log the WebSocket URL or raw traffic.
     if isinstance(packet, bytes):
         if len(packet) == 6 and packet[0] == 5:
-            return 'left' if packet[1] & 1 else 'up'
+            return {0: 'up', 1: 'left', 4: 'right', 5: 'left+right'}.get(packet[1], 'other-buttons')
         if len(packet) == 8 and packet[0] == 4:
             key = {0xffd3: 'F22', 0xffd5: 'F24', 0xffeb: 'Super', 0xffec: 'Super'}.get(
                 int.from_bytes(packet[4:], 'big'))
             if key:
                 return key + ('+' if packet[1] else '-')
+
+
+def check_chord(events):
+    # Moves may repeat a mask, but no intermediate release, cancellation or
+    # spurious click may be hidden by the next button transition.
+    transitions = []
+    for event in events:
+        if not transitions or transitions[-1] != event:
+            transitions.append(event)
+    if transitions[:1] == ['up']:
+        transitions.pop(0)
+    assert transitions == ['left', 'left+right', 'left', 'up']
 
 
 def check_release(events, drag):
@@ -241,6 +253,27 @@ def exercise(run, session, browser, control, measurement, result, *, toolbar):
          'browser and Notes editor focus')
     page.keyboard.press('a')
     wait(lambda: qt().get('focused') and qt()['text'] == 'a' and neutral(), 'exact initial Notes input')
+    # A second physical press may hit a capture overlay and blur the canvas
+    # even when the browser window stays focused. Check both ends of the link.
+    start = len(events)
+    chord = result['chord'] = dict(buttons=[])
+    try:
+        for action, button, held in [(page.mouse.down, 'left', 1), (page.mouse.down, 'right', 2),
+                                     (page.mouse.up, 'right', 1), (page.mouse.up, 'left', 0)]:
+            action(button=button)
+            assert canvas.evaluate('e => document.hasFocus() && document.activeElement === e')
+            wait(lambda: metrics()['pointer_buttons_pressed'] == held, f'{held} held buttons in the mouse chord')
+            chord['buttons'].append(held)
+        wait(neutral, 'seat after mouse chord')
+        assert connection() == result['connection'] and notes()['active'] and qt()['text'] == 'a'
+    finally:
+        chord['events'] = events[start:]
+    check_chord(chord['events'])
+    # The Notes text area can open a context menu on the secondary press.
+    # Return to the editor before exercising unrelated focus transitions.
+    page.keyboard.press('Escape')
+    wait(lambda: qt()['focused'] and notes()['active'] and neutral(), 'original Notes editor after chord')
+    assert qt()['text'] == 'a' and not qt()['preedit']
     before = wait(retired, 'initial switcher idle')
     start = len(events)
     page.keyboard.down('Meta')

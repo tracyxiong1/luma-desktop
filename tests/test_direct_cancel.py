@@ -58,6 +58,19 @@ class DirectCancelTests(unittest.TestCase):
             with self.assertRaises(AssertionError):
                 driver['identify_browser'](browser, expected)
 
+    def test_chord_preserves_both_buttons_and_rejects_partial_cleanup(self):
+        check = driver['check_chord']
+        def observe(mask):
+            return driver['input_event'](bytes([5, mask, 0, 0, 0, 0]))
+
+        check([observe(mask) for mask in (0, 1, 1, 5, 5, 1, 0)])
+        for masks in ((1, 0), (1, 5, 4, 0), (1, 5, 0), (1, 3, 1, 0),
+                      (1, 5, 1), (1, 0, 1, 5, 1, 0), (1, 5, 1, 0, 1, 0)):
+            with self.subTest(masks=masks), self.assertRaises(AssertionError):
+                check([observe(mask) for mask in masks])
+        with self.assertRaises(AssertionError):
+            check(['left', 'left+right', 'F24+', 'left', 'up', 'F24-'])
+
     def test_both_cancellations_require_the_first_release_inside_markers(self):
         check = driver['check_release']
         for drag, events in [(False, ['Super+', 'F24+', 'Super-', 'F24-']),
