@@ -411,6 +411,85 @@ static void check_retired_pull(rfbScreenInfoPtr screen) {
     close(channel[1]);
 }
 
+// Use the actual RFB sender. A one-pixel request can retire CopyRect even
+// though the probe does not cover any part of the scrolling pane.
+static void check_probe_delivery(rfbScreenInfoPtr screen) {
+    int sockets[2], channel[2];
+    assert(!socketpair(AF_UNIX, SOCK_STREAM, 0, sockets));
+    assert(!socketpair(AF_UNIX, SOCK_SEQPACKET, 0, channel));
+    screen->displayHook = track_scroll_damage;
+    screen->displayFinishedHook = finish_delivery;
+    rfbClientPtr client = rfbNewClient(screen, sockets[0]);
+    unsigned char wire[128];
+    assert(client && recv(sockets[1], wire, sizeof(wire), MSG_DONTWAIT) == 12);
+    client->state = RFB_NORMAL;
+    client->format = screen->serverFormat;
+    client->format.depth = 24;
+    assert(rfbSetTranslateFunction(client));
+    client->enableCursorShapeUpdates = client->useCopyRect = TRUE;
+    client->cursorWasChanged = FALSE;
+    client->preferredEncoding = rfbEncodingTight;
+    client->tightQualityLevel = 3;
+    client->turboQualityLevel = 39;
+    sraRgnMakeEmpty(client->modifiedRegion);
+    memset(backing, 0, sizeof(backing));
+    rfbScheduleCopyRect(screen, 8, 8, 16, 16, 0, 8);
+    awaiting_copy = 1;
+    char byte;
+    const unsigned char probe[] = {3, 0, 0, 0, 0, 0, 0, 1, 0, 1};
+    for (int i = 0; i < 2; ++i) {
+        if (i) {
+            // A new dirty pixel supersedes the queued destination.
+            backing[8][8] = 0x112233;
+            rfbMarkRectAsModified(screen, 8, 8, 9, 9);
+        }
+        assert(send(sockets[1], probe, sizeof(probe), 0) == sizeof(probe));
+        rfbProcessClientMessage(client);
+        assert(rfbSendFramebufferUpdate(client, client->modifiedRegion));
+        assert(recv(sockets[1], wire, sizeof(wire), MSG_DONTWAIT) == 20);
+        assert(!memcmp(wire, (unsigned char[]){0,0,0,1, 0,0,0,0, 0,1,0,1, 0,0,0,7}, 16));
+        assert(!resume_capture(channel[0], client) && awaiting_copy);
+        assert(recv(channel[1], &byte, 1, MSG_DONTWAIT) < 0 && errno == EAGAIN);
+        assert(client->copyDY == 8 && region_pixels(client->copyRegion) == (size_t)(64 - i));
+        assert(region_pixels(client->modifiedRegion) == (size_t)i);
+    }
+    const unsigned char pull[] = {3, 1, 0, 0, 0, 0, PITCH >> 8, PITCH & 255, ROWS >> 8, ROWS & 255};
+    assert(send(sockets[1], pull, sizeof(pull), 0) == sizeof(pull));
+    rfbProcessClientMessage(client);
+    assert(rfbSendFramebufferUpdate(client, client->modifiedRegion));
+    assert(recv(sockets[1], wire, sizeof(wire), MSG_DONTWAIT) == 52);
+    assert(rfbStatGetEncodingCountSent(client, rfbEncodingCopyRect) == 2);
+    const unsigned char dirty[] = {0,8,0,8, 0,1,0,1, 0,0,0,7, 0x80,0x33,0x22,0x11};
+    assert(!memcmp(wire + 36, dirty, sizeof(dirty)));
+    assert(refine && region_pixels(refine) >= 64);
+    assert(!resume_capture(channel[0], client) && !awaiting_copy);
+    assert(recv(channel[1], &byte, 1, MSG_DONTWAIT) == 1 && byte == 'N');
+    assert(!resume_capture(channel[0], client));
+    assert(recv(channel[1], &byte, 1, MSG_DONTWAIT) < 0 && errno == EAGAIN);
+    // A probe can also arrive first. Neither a source nor a destination
+    // containing its pixel may survive as a queued copy.
+    for (int bottom = 0; bottom <= 8; bottom += 8) {
+        assert(send(sockets[1], probe, sizeof(probe), 0) == sizeof(probe));
+        rfbProcessClientMessage(client);
+        rfbScheduleCopyRect(screen, 0, bottom, 8, bottom + 8, 0, bottom ? 8 : -8);
+        assert(region_pixels(client->copyRegion) == 64);
+        awaiting_copy = 1;
+        assert(rfbSendFramebufferUpdate(client, client->modifiedRegion));
+        assert(recv(sockets[1], wire, sizeof(wire), MSG_DONTWAIT) == 20);
+        assert(sraRgnEmpty(client->copyRegion));
+        assert(region_pixels(client->modifiedRegion) == (size_t)(bottom ? 64 : 63));
+        sraRgnMakeEmpty(client->modifiedRegion);
+    }
+    disconnected(client);
+    rfbCloseClient(client);
+    rfbClientConnectionGone(client);
+    close(sockets[1]);
+    close(channel[0]);
+    close(channel[1]);
+    screen->displayHook = NULL;
+    screen->displayFinishedHook = NULL;
+}
+
 // Send the same sealed partial frame as the compositor while the viewer
 // has requested only its one-pixel connection probe.
 static void check_probe_pacing(rfbScreenInfoPtr screen, rfbClientPtr client,
@@ -2307,6 +2386,7 @@ int main(int argc, char **argv) {
             }
         }
     }
+    check_probe_delivery(screen);
     check_damage(screen);
     rfbScreenCleanup(screen);
     puts("scroll copy margins and damage bounds passed");

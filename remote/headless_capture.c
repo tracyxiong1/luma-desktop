@@ -183,7 +183,49 @@ static int flat_scroll_strips(rfbClientPtr client) {
     return edges <= 8192 && 3 * edges <= pixels;
 }
 
+// LibVNCServer converts unsent CopyRects to modified pixels on every
+// update. A one-pixel probe must not retire a queued scroll. This exporter
+// serves one client synchronously, including both display callbacks.
+static sraRegion *probe_copy;
+static int probe_dx, probe_dy;
+
+static void hold_probe_copy(rfbClientPtr client) {
+    if (!awaiting_copy || client->tightQualityLevel != 3 || !client->useCopyRect ||
+        sraRgnEmpty(client->copyRegion) || region_pixels(client->requestedRegion) != 1) return;
+    sraRegion *probe = sraRgnCreateRect(0, 0, 1, 1);
+    sraRgnAnd(probe, client->requestedRegion);
+    sraRgnAnd(probe, client->modifiedRegion);
+    if (sraRgnEmpty(probe)) {
+        sraRgnDestroy(probe);
+        return;
+    }
+    // A probe touching either a source or a destination invalidates
+    // the copy. Map the source test into destination coordinates.
+    sraRgnOffset(probe, client->copyDX, client->copyDY);
+    sraRgnOr(probe, client->requestedRegion);
+    sraRgnAnd(probe, client->copyRegion);
+    if (sraRgnEmpty(probe)) {
+        probe_dx = client->copyDX;
+        probe_dy = client->copyDY;
+        probe_copy = sraRgnCreateRgn(client->copyRegion);
+        sraRgnSubtract(probe_copy, client->modifiedRegion);
+        sraRgnMakeEmpty(client->copyRegion);
+    }
+    sraRgnDestroy(probe);
+}
+
 static void finish_delivery(rfbClientPtr client, int result) {
+    if (probe_copy) {
+        if (result && !sraRgnEmpty(probe_copy)) {
+            client->copyDX = probe_dx;
+            client->copyDY = probe_dy;
+            sraRgnOr(client->copyRegion, probe_copy);
+        } else {
+            sraRgnOr(client->modifiedRegion, probe_copy);
+        }
+        sraRgnDestroy(probe_copy);
+        probe_copy = NULL;
+    }
     if (lossless_popup) {
         // The encoder consumes requestedRegion before this callback.
         // Keep failed deliveries and any unrequested pixels in the repaint.
@@ -574,6 +616,7 @@ static void track_scroll_damage(rfbClientPtr client) {
         }
     }
     sraRgnDestroy(pending);
+    hold_probe_copy(client);
 }
 
 // On narrow links a column of photographs can delay every text row.
@@ -1185,6 +1228,8 @@ static void send_cursor(rfbClientPtr client) {
 }
 
 static void disconnected(rfbClientPtr client) {
+    if (probe_copy) sraRgnDestroy(probe_copy);
+    probe_copy = NULL;
     cursor_enabled = 0;
     cursor_dirty = memcmp(cursor_name, "default", 8) != 0;
     (void) client;
