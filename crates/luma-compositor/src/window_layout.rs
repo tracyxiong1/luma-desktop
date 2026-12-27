@@ -1056,17 +1056,10 @@ impl Luma {
         )
     }
 
-    pub(crate) fn fullscreen_ancestor<'a>(&'a self, mut window: &'a Window) -> Option<&'a Window> {
-        let mut visited = Vec::new();
-        while !self.window_is_fullscreen(window) {
-            let parent = self.window_store.parent(window)?;
-            if visited.contains(&parent) || parent == window {
-                return None;
-            }
-            visited.push(window);
-            window = parent;
-        }
-        Some(window)
+    pub(crate) fn fullscreen_ancestor<'a>(&'a self, window: &'a Window) -> Option<&'a Window> {
+        self.window_store
+            .ancestors_inclusive(window)
+            .find(|candidate| self.window_is_fullscreen(candidate))
     }
 
     pub fn window_is_constrained(&self, window: &Window) -> bool {
@@ -1810,21 +1803,9 @@ impl Luma {
     }
 
     pub fn is_window_descendant(&self, window: &Window, ancestor: &Window) -> bool {
-        let mut current = window;
-        let mut visited = Vec::new();
-        loop {
-            if current == ancestor {
-                return true;
-            }
-            if visited.contains(&current) {
-                return false;
-            }
-            visited.push(current);
-            let Some(parent) = self.window_store.parent(current) else {
-                return false;
-            };
-            current = parent;
-        }
+        self.window_store
+            .ancestors_inclusive(window)
+            .any(|candidate| candidate == ancestor)
     }
 
     fn desktop_items_revealed_on(&self, output: &Output) -> bool {

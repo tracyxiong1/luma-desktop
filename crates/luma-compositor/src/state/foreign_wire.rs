@@ -324,8 +324,16 @@ fn window_group_keeps_id_order_across_parent_replacement() {
         [leaf.clone(), parent.clone(), root.clone()]
     );
 
+    assert_eq!(s.window_group_root(&leaf), root);
+    assert!(s.is_window_descendant(&leaf, &leaf));
+    assert!(s.is_window_descendant(&leaf, &parent));
+    assert!(s.is_window_descendant(&leaf, &root));
+    assert!(!s.is_window_descendant(&root, &leaf));
+
     // Isolate membership filtering from the effects of unmap_window.
     assert!(s.mapped_windows.remove(&parent));
+    assert_eq!(s.window_group_root(&leaf), root);
+    assert!(s.is_window_descendant(&leaf, &root));
     assert_eq!(s.window_group(&root), [leaf.clone(), root.clone()]);
     assert!(s.mapped_windows.insert(parent.clone()));
 
@@ -333,7 +341,11 @@ fn window_group_keeps_id_order_across_parent_replacement() {
     app.events(&mut s);
     relation(&s, &leaf, Some(&root));
     assert!(s.window_group(&parent).is_empty());
+    assert_eq!(s.window_group_root(&leaf), root);
+    assert!(!s.is_window_descendant(&leaf, &parent));
     let replacement = app.role(&mut s, &client, 10);
+    assert!(!s.is_window_descendant(&leaf, &replacement));
+    assert_eq!(s.window_group_root(&replacement), replacement);
     assert_eq!(
         s.window_group(&replacement),
         std::slice::from_ref(&replacement)

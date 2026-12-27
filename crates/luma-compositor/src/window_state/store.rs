@@ -125,6 +125,19 @@ impl<W: Eq + Hash> WindowStore<W> {
         self.records.get(window)?.parent.as_ref()
     }
 
+    // set_parent admits only acyclic links between registered roles. Include
+    // the starting window even before registration, then follow at most N-1
+    // links. A match on the current window needs no parent lookup.
+    pub(crate) fn ancestors_inclusive<'a>(
+        &'a self,
+        mut window: &'a W,
+    ) -> impl Iterator<Item = &'a W> + 'a {
+        std::iter::once(window).chain((1..self.records.len()).map_while(move |_| {
+            window = self.parent(window)?;
+            Some(window)
+        }))
+    }
+
     pub(crate) fn take_parent(&mut self, window: &W) -> Option<W> {
         let parent = self.records.get_mut(window)?.parent.take()?;
         if let Some(record) = self.records.get_mut(&parent) {
@@ -580,6 +593,29 @@ mod tests {
         assert_eq!(store.take_restoring(&2), Some((60, 50).into()));
         assert_eq!(store.take_unmapped(&1), Some((40, 30).into()));
         assert_eq!(store.retained_positions().count(), 0);
+    }
+
+    #[test]
+    fn ancestor_walk_includes_unregistered_keys_and_the_entire_chain() {
+        let mut store = WindowStore::<u32>::default();
+        assert!(store.ancestors_inclusive(&99).copied().eq([99]));
+        for id in 0..26 {
+            store.register(id, None);
+            if id > 0 {
+                assert!(store.set_parent(&id, Some(id - 1)));
+            }
+        }
+        assert!(store.ancestors_inclusive(&99).copied().eq([99]));
+        assert!(store.ancestors_inclusive(&25).copied().eq((0..26).rev()));
+        let mut seen = Vec::new();
+        let found = store.ancestors_inclusive(&25).find(|&&id| {
+            seen.push(id);
+            id == 23 || id == 12
+        });
+        assert_eq!(found, Some(&23));
+        assert_eq!(seen, [25, 24, 23]);
+        assert!(!store.set_parent(&23, Some(25)));
+        assert!(store.ancestors_inclusive(&25).copied().eq([25, 24, 23]));
     }
 
     #[test]

@@ -30,16 +30,11 @@ pub(crate) fn fit_window_origin(
 
 impl Luma {
     pub(crate) fn window_group_root(&self, window: &Window) -> Window {
-        let mut root = window.clone();
-        let mut visited = vec![root.clone()];
-        while let Some(parent) = self.window_store.parent(&root) {
-            if visited.contains(parent) {
-                break;
-            }
-            root = parent.clone();
-            visited.push(root.clone());
-        }
-        root
+        self.window_store
+            .ancestors_inclusive(window)
+            .last()
+            .unwrap_or(window)
+            .clone()
     }
 
     pub(crate) fn window_group(&self, window: &Window) -> Vec<Window> {
