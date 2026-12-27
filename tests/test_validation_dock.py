@@ -154,6 +154,20 @@ class DockWindowMenuTests(unittest.TestCase):
             self.assertEqual(observed, opened)
             self.assertEqual(menu(), opened)
 
+    def test_preview_must_not_cover_the_original_window_rows(self):
+        dock = dict(x=16, y=418, geometry_offset=dict(x=0, y=0))
+        popup = dict(x=12, y=28, width=280, height=382)
+        preview = dict(y=41, height=62)
+        button = dict(geometry=dict(x=4, y=-354, width=264, height=28))
+        self.assertEqual(window_control_point(button, dock, popup, 1), (152, 78))
+        self.assertIsNone(window_control_point(button, dock, popup, 1, below_preview=preview))
+        button['geometry']['y'] += 76
+        self.assertEqual(window_control_point(button, dock, popup, 2, below_preview=preview), (304, 308))
+        button['popup_geometry'] = dict(x=8, y=73, width=264, height=28)
+        self.assertIsNone(window_control_point(button, dock, popup, 1, below_preview=preview))
+        button['popup_geometry'].update(y=112, height=0)
+        self.assertIsNone(window_control_point(button, dock, popup, 1))
+
     def test_position_uses_popup_origin_and_checks_the_complete_button(self):
         dock = dict(x=200, y=700, geometry_offset=dict(x=4, y=5))
         popup = dict(x=200, y=400, width=300, height=300)

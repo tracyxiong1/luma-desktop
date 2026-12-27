@@ -834,8 +834,11 @@ def exercise_compact(base, desk, record, result):
         opened = wait(lambda: row if (row := menu()) and row['items'][0]['focused'] else None,
                       'the native Dock window menu focuses its first actual row')
 
-        # A focused list can still have a padding-only native surface.
-        # Check both visible targets before measuring pages or moving the pointer.
+        # This 16-window fixture has room for the preview at both sizes.
+        # Check its actual location before using the first two row positions.
+        observation = dict(opening=opened['opening'])
+        result.setdefault('initial_rows', []).append(observation)
+
         def presented_rows():
             row, box, tray = menu(), popup(), dock()
             if not row or row['opening'] != opened['opening'] or not box or not tray:
@@ -843,12 +846,19 @@ def exercise_compact(base, desk, record, result):
             page = row['desktop_action_toggle'].get('pageHeight')
             if page is not None and round(page) != box['height']:
                 return None
-            if row['items'][0]['focused'] and all(
-                    item['in_view'] and window_control_point(item, tray, box, 1)
-                    for item in row['items'][:2]):
+            preview = desk.state().get('dock_thumbnail')
+            first, second = row['items'][:2]
+            observation.update(popup=box, preview=preview, windows=[first['window'], second['window']])
+            if (not first['focused'] or not row['thumbnail_enabled'] or not preview
+                    or str(preview['window']) != first['window']):
+                return None
+            points = [window_control_point(item, tray, box, 1, below_preview=preview)
+                      if item['in_view'] else None for item in (first, second)]
+            observation['points'] = points
+            if all(points) and points[0][1] < points[1][1]:
                 return row
 
-        return wait(presented_rows, 'the original window menu presents both initial rows')
+        return wait(presented_rows, 'the original window menu presents both initial rows below its preview')
 
     def bounds(label, width):
         def fitted():
@@ -931,11 +941,20 @@ def exercise_compact(base, desk, record, result):
     record('the native Dock window menu fits above the Dock on the primary', **result['compact_bounds']['compact'])
 
     second = opened['items'][1]
-    x, y = window_control_point(second, tray, compact, 1)
+    x, y = result['initial_rows'][-1]['points'][1]
+    assert result['initial_rows'][-1]['popup'] == compact
     desk.send('mousemove', x-8, y, 'mousemove', x, y)
-    wait(lambda: (row := menu()) and row['opening'] == opened['opening']
-         and row['items'][1]['window'] == second['window'] and row['items'][1]['focused'],
-         'real native motion selects the actual row')
+
+    def selected_row():
+        row = menu()
+        if not row:
+            return False
+        result['motion_selection'] = dict(point=[x, y], opening=row['opening'], index=row['current_index'],
+                                          target=second['window'], focused=[r['window'] for r in row['items'] if r['focused']])
+        return (row['opening'] == opened['opening'] and row['items'][1]['window'] == second['window']
+                and row['items'][1]['focused'])
+
+    wait(selected_row, 'real native motion selects the actual row')
     desk.send('key', 'Up')
     wait(lambda: (row := menu()) and row['items'][0]['focused'],
          'keyboard control returns to the first row with the pointer still in the list')
@@ -1122,7 +1141,7 @@ def main():
     home.mkdir(parents=True, mode=0o700)
     harness = [Path(__file__), ROOT/'tests/clients/dock_thumbnail_probe.py', ROOT/'tests/clients/launcher_probe.py',
                ROOT/'scripts/validation_dock.py', ROOT/'scripts/capture.py']
-    sources = [product/'shell'/name for name in ('Shell.qml', 'main.py', 'popup_authority.py')]
+    sources = [product/'shell'/name for name in ('Shell.qml', 'WorkspaceMenu.qml', 'main.py', 'popup_authority.py')]
     sources.extend(sorted((product/'crates/luma-compositor/src').rglob('*.rs')))
     result = dict(passed=False, checks=[], source_sha256={
         **{str(path.relative_to(ROOT)): hashlib.sha256(path.read_bytes()).hexdigest() for path in harness},

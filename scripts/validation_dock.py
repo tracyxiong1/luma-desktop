@@ -395,7 +395,7 @@ def _action_target(control):
     return control['operation'], control.get('workspace') or None
 
 
-def window_control_point(button, shell, popup, scale):
+def window_control_point(button, shell, popup, scale, *, below_preview=None):
     """Return physical coordinates inside the presented popup, including older Dock-relative UI."""
     if not popup:
         return None
@@ -406,8 +406,13 @@ def window_control_point(button, shell, popup, scale):
         offset = shell['geometry_offset']
         x = shell['x'] - offset['x'] + rect['x']
         y = shell['y'] - offset['y'] + rect['y']
-    if not (popup['x'] <= x <= popup['x'] + popup['width'] - rect['width']
+    if not (rect['width'] > 0 and rect['height'] > 0
+            and popup['x'] <= x <= popup['x'] + popup['width'] - rect['width']
             and popup['y'] <= y <= popup['y'] + popup['height'] - rect['height']):
+        return None
+    # Before the thumbnail occupies its slot, both rows can fit the
+    # final popup but still point into the preview instead of the list.
+    if below_preview is not None and y < below_preview['y'] + below_preview['height']:
         return None
     return round((x + rect['width']/2)*scale), round((y + rect['height']/2)*scale)
 
