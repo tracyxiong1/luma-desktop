@@ -94,7 +94,9 @@ PDF 快速预览支持 Ctrl+F 文内查找。输入词句后按 Enter，预览�
 
 应用也可通过 **PickColor** 请求单个像素的 RGB。选择 **Choose Color** 后，可在同一帧快照中通过放大镜或方向键定位，再选择 **Use Color** 交付颜色。[取色验证](docs/verification/2026-11-20-m1-portal-pick-color.md)
 
-System Settings 的 **Default Apps** 页面可按类型搜索、选择并保存默认应用，随后 Files 使用该选择打开文件。选择 **Web links (HTTP and HTTPS)** 可一次为两个协议设置默认应用，启用门户的会话随后通过 OpenURI 使用新选择。[设置说明](settings/README.md#default-apps) · [实际验证](docs/verification/2026-11-17-m2-default-applications-settings.md#网页链接默认应用)
+在 **System Settings → Default Apps** 搜索并选中文件或链接类型，查看 **Current default**。要更改默认应用，从下拉列表中选择应用，再点 **Set as Default**。Files 会按保存的设置打开文件。**Web links (HTTP and HTTPS)** 只列出同时支持两种协议的应用，保存时会一起设置两项。[设置说明](settings/README.md#default-apps) · [实际验证](docs/verification/2026-11-17-m2-default-applications-settings.md#网页链接默认应用)
+
+**Open Link With** 没有列出新应用时，点 **Cancel**，确认安装完成后到 **Default Apps** 点 **Reload**。例如，要核对 HTTPS 链接，请搜索并选中 `x-scheme-handler/https`，再查看应用列表。**Reload** 只刷新设置页。若从原应用重新打开链接仍找不到新应用，可在下次使用同一持久配置启动 Luma 后再试。[已知限制](docs/verification/2026-12-27-portal-withdrawn-choice.md)
 
 按 `Super+F6` 后按 `Space` 可打开应用启动器。搜索支持本地化名称和关键词，中文应用名称及译名可以用全拼或首字母查询。安装、修改或删除 `.desktop` 条目后，当前查询会自动更新。[搜索与失败恢复](docs/verification/2026-11-19-m1-launcher-search.md) · [拼音验证](docs/verification/2026-11-19-m1-launcher-pinyin.md) · [实时更新验证](docs/verification/2026-11-19-m1-launcher-catalog-live.md)
 
