@@ -498,13 +498,25 @@ def exercise(desk, fixture, result, record):
                 moved = layout(0, True)
                 assert moved['id'] == identity and rect(moved) == rect(destination)
                 assert card(overview(), identity) == before and card(overview(), neighbor) == unchanged
-                desk.send('mousemove', *point(unchanged))
+                # A drop on the old output can now move the committed window back.
+                # Release on the destination grid, with no second display or workspace move.
+                desk.send('mousemove', *point(dict(destination, output=destination['name'])))
+                held = wait(lambda: model if (model := overview()) and (drag := model['drag'])
+                            and drag['window'] == identity and drag['output'] == destination['name'] else None,
+                            'the original card is dragged over the already committed output')
+                drag = held['drag']
+                result.setdefault('overview_drops', []).append(drag)
+                assert drag['target'] is None and not drag['create_workspace'] and not drag['display_target'], drag
+                assert card(held, identity) == before and card(held, neighbor) == unchanged
             finally:
                 desk.send('mouseup', 1)
             view = wait(lambda: model if (model := overview())
                         and card(model, identity)['output'] == destination['name'] else None,
                         'the original overview card follows the committed fullscreen to its destination')
             assert card(view, neighbor) == unchanged
+            assert view['drag'] is None
+            current = layout(0, True)
+            assert current['id'] == identity and rect(current) == rect(destination)
             if slots_after_move is None:
                 slots_after_move = len(view['slots'])
             else:
