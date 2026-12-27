@@ -74,14 +74,25 @@ def main():
         return desk.state()['shortcuts']
 
     def show_page(desk):
-        desk.open_app('System Settings', APP)
+        settings = desk.open_app('System Settings', APP)
+        # Mapping can precede both presentation and the Qt focus event.
+        wait(lambda: (w := desk.window(APP)) and w['id'] == settings['id'] and w['active']
+             and not w['layout_pending'] and w['id'] in desk.control.request('metrics')['presented_windows']
+             and (ui := view(desk)).get('native_focused')
+             and ui.get('finder', {}).get('field', {}).get('enabled'),
+             'Settings is presented and has native keyboard focus')
         desk.send('key','ctrl+f')
         wait(lambda: view(desk).get('finder',{}).get('field',{}).get('focused'), 'Settings search focus')
         desk.send('type','--clearmodifiers','--','keyboard shortcuts')
         wait(lambda: view(desk)['finder']['names']==['Keyboard shortcuts'], 'shortcut search result')
         desk.send('key','Return')
-        wait(lambda: view(desk)['section']=='keyboard' and panel(desk)['show_desktop']['focused'],
-             'search focuses the first shortcut control')
+        # Search can focus the first choice while the hidden page still has
+        # zero width and a provisional height larger than the window.
+        wait(lambda: (ui := view(desk))['section'] == 'keyboard'
+             and ui['keyboard']['shortcuts']['show_desktop']['focused']
+             and (area := ui['viewport'])['width'] > 0
+             and 0 < area['height'] <= ui['window_height'] - area['y'],
+             'search focuses the first shortcut control on the laid-out keyboard page')
 
     def click(desk, action):
         window = desk.window(APP)
@@ -91,7 +102,7 @@ def main():
             center = item['y'] + item['height']/2
             if viewport['y'] <= center < viewport['y']+viewport['height']:
                 assert item['enabled'], (action,item)
-                desk.click(window,item)
+                desk.click_settled(APP, lambda: panel(desk).get(action), action + ' shortcut control settles')
                 return
             scale = desk.state()['outputs'][0]['scale']
             offset = window['geometry_offset']
@@ -233,7 +244,11 @@ def main():
             verify_actions(desk)
             show_page(desk)
             click(desk,'defaults')
-            wait(lambda: panel(desk)['draft']==DEFAULTS,'default choices are staged')
+            # A focus change can publish the new draft before the buttons
+            # have processed the same QML binding update.
+            wait(lambda: (current := panel(desk))['draft'] == DEFAULTS
+                 and current['active'] == CUSTOM and current['apply']['enabled']
+                 and not current['defaults']['enabled'], 'default choices are staged and ready to apply')
             assert state(desk)['bindings']==CUSTOM
             click(desk,'apply')
             wait(lambda: panel(desk)['storage']=='saved' and state(desk)['bindings']==DEFAULTS,
