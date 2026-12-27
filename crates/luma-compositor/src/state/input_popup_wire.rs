@@ -11,6 +11,8 @@ use std::{
     sync::{atomic::Ordering, Arc},
 };
 
+mod virtual_modifiers;
+
 // IDs are local to each connection. Both use 2=registry, 3=compositor,
 // 4=seat, 5=manager, 6=text_input or input_method, 7=initial wl_surface.
 const TEXT: u32 = 6;
@@ -24,6 +26,10 @@ pub(super) struct Peer(pub(super) UnixStream);
 
 impl Peer {
     fn connect(state: &mut Luma, ime: bool) -> (Self, WlSurface) {
+        Self::connect_with(state, ime, &[])
+    }
+
+    fn connect_with(state: &mut Luma, ime: bool, extra: &[(u32, &str)]) -> (Self, WlSurface) {
         let (server, stream) = UnixStream::pair().unwrap();
         let client = state
             .display_handle
@@ -52,12 +58,15 @@ impl Peer {
         let im = "zwp_input_method_manager_v2";
         assert_eq!(lookup(im).is_some(), ime);
         let manager = if ime { im } else { "zwp_text_input_manager_v3" };
-        for (id, name) in [(3, "wl_compositor"), (4, "wl_seat"), (5, manager)] {
+        let bind = |peer: &mut Self, id, name: &str| {
             // registry.global and registry.bind share the name + string prefix.
             let mut args = lookup(name).unwrap().clone();
             *args.last_mut().unwrap() = 1;
             args.push(id);
             peer.request(2, 0, &args);
+        };
+        for (id, name) in [(3, "wl_compositor"), (4, "wl_seat"), (5, manager)] {
+            bind(&mut peer, id, name);
         }
         if ime {
             peer.request(5, 0, &[4, IM]); // get_input_method
@@ -65,6 +74,9 @@ impl Peer {
             peer.request(5, 1, &[TEXT, 4]); // get_text_input
         }
         peer.request(3, 0, &[SURFACE]);
+        for &(id, name) in extra {
+            bind(&mut peer, id, name);
+        }
         assert!(matches!(peer.events(state).as_slice(), [(4, 0, _)])); // seat.capabilities
         let surface = client
             .object_from_protocol_id(&state.display_handle, SURFACE)
