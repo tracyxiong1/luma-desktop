@@ -12,7 +12,7 @@ use std::{
 
 use serde_json::{json, Value};
 use smithay::reexports::calloop::{
-    generic::Generic, Interest, Mode, PostAction, RegistrationToken,
+    generic::Generic, Interest, LoopHandle, Mode, PostAction, RegistrationToken,
 };
 use smithay::{
     backend::renderer::{buffer_dimensions, utils::with_renderer_surface_state},
@@ -256,6 +256,19 @@ impl Peer {
         }
     }
 
+    // The readiness callback never reads the socket. All framing, fairness
+    // limits and authority checks stay in the normal bounded control pump.
+    fn wake_on_request(&mut self, handle: &LoopHandle<'static, Luma>) {
+        if self.input_wake.is_none() {
+            self.input_wake = self.stream.try_clone().ok().and_then(|stream| {
+                let source = Generic::new(stream, Interest::READ, Mode::Edge);
+                handle
+                    .insert_source(source, |_, _, _| Ok(PostAction::Continue))
+                    .ok()
+            });
+        }
+    }
+
     fn answer_snapshot(
         &mut self,
         request: &Value,
@@ -385,7 +398,9 @@ impl Peer {
         messages
     }
 
-    fn flush(&mut self) {
+    // Ask for another bounded turn only if the last write made progress
+    // and left work. A stalled reader must never keep the loop awake.
+    fn flush(&mut self) -> bool {
         let prefix = self
             .snapshot_write
             .as_ref()
@@ -395,7 +410,7 @@ impl Peer {
         } else if let Some(snapshot) = &self.snapshot_write {
             snapshot.write(&mut self.stream, &self.output)
         } else {
-            return;
+            return false;
         };
         match written {
             Ok(0) => self.closed = true,
@@ -415,10 +430,12 @@ impl Peer {
                         self.snapshot_write = None;
                     }
                 }
+                return self.snapshot_write.is_some() || !self.output.is_empty();
             }
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
             Err(_) => self.closed = true,
         }
+        false
     }
 }
 
@@ -570,6 +587,7 @@ impl Control {
         } else {
             AfterIo::Idle
         };
+        let mut continue_output = false;
         for peer in &mut self.peers {
             for request in peer.read() {
                 if peer.closed {
@@ -614,6 +632,9 @@ impl Control {
                     if let Some(hello) = protocol::Hello::authenticate(&request, &self.token) {
                         peer.authenticated = true;
                         peer.snapshot_streams = hello.snapshot_streams;
+                        if !hello.periodic_poll {
+                            peer.wake_on_request(&state.loop_handle);
+                        }
                         reply["status"] = json!("accepted");
                     } else {
                         peer.closed = true;
@@ -651,20 +672,11 @@ impl Control {
                                 .remote_input
                                 .command(peer.id, peer.pid, command, &request);
                             state.apply_remote_input_effect(effect);
-                            // Wake on input instead of waiting for the periodic frame tick.
-                            // The normal bounded pump still owns all reads and lease checks.
                             if result.is_ok()
                                 && command == "register_remote_owner"
-                                && peer.input_wake.is_none()
                                 && state.remote_input.uses_control_events()
                             {
-                                peer.input_wake = peer.stream.try_clone().ok().and_then(|stream| {
-                                    let source = Generic::new(stream, Interest::READ, Mode::Edge);
-                                    state
-                                        .loop_handle
-                                        .insert_source(source, |_, _, _| Ok(PostAction::Continue))
-                                        .ok()
-                                });
+                                peer.wake_on_request(&state.loop_handle);
                             }
                             match result {
                                 Ok(()) => reply["status"] = json!("accepted"),
@@ -1336,7 +1348,7 @@ impl Control {
                 after_io.observe(command, &reply);
                 peer.queue(&reply);
             }
-            peer.flush();
+            continue_output |= peer.flush() && !peer.closed;
             // Release an EOF we have already observed before processing a
             // later connection's one-shot Shell registration in this turn.
             if peer.closed && peer.shell {
@@ -1437,6 +1449,9 @@ impl Control {
             }
             AfterIo::Publish => self.publish(state.session_locked()),
             AfterIo::Idle => {}
+        }
+        if continue_output {
+            state.loop_signal.wakeup();
         }
     }
 }

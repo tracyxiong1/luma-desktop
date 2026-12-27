@@ -9,6 +9,7 @@ pub(super) const VERSION: u32 = 1;
 
 pub(super) struct Hello {
     pub snapshot_streams: bool,
+    pub periodic_poll: bool,
 }
 
 impl Hello {
@@ -22,6 +23,8 @@ impl Hello {
         // Old clients omit this capability. Only a literal true opts in.
         Some(Self {
             snapshot_streams: request["snapshot_streams"].as_bool() == Some(true),
+            // Dedicated background samplers can wait for regular maintenance.
+            periodic_poll: request["periodic_poll"].as_bool() == Some(true),
         })
     }
 }

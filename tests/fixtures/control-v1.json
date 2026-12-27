@@ -46,6 +46,10 @@
     "id": 1, "command": "hello", "version": 1, "epoch": null, "snapshot_streams": true,
     "token": "0123456789abcdef0123456789abcdef"
   },
+  "poll_hello": {
+    "id": 1, "command": "hello", "version": 1, "epoch": null, "snapshot_streams": true,
+    "token": "0123456789abcdef0123456789abcdef", "periodic_poll": true
+  },
   "hello_reply": {"event": "reply", "id": 1, "epoch": "core-1", "revision": 4, "status": "accepted"},
   "subscribe": {"id": 2, "command": "subscribe", "epoch": "core-1"},
   "snapshot": {

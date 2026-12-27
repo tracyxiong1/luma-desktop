@@ -9,7 +9,7 @@ from control_frames import ControlFrames
 
 
 class ControlClient:
-    def __init__(self, runtime):
+    def __init__(self, runtime, *, periodic_poll=False):
         self.socket = socket.socket(socket.AF_UNIX)
         self.socket.settimeout(3)
         self.socket.connect(str(Path(runtime) / "control.sock"))
@@ -18,7 +18,8 @@ class ControlClient:
         self.epoch = None
         self.snapshot = None
         reply = self.request("hello", version=1, snapshot_streams=True,
-                             token=(Path(runtime) / "control.token").read_text())
+                             token=(Path(runtime) / "control.token").read_text(),
+                             **({"periodic_poll": True} if periodic_poll else {}))
         if reply["status"] != "accepted":
             raise RuntimeError("Control authentication failed")
         self.epoch = reply["epoch"]
@@ -72,6 +73,9 @@ class ControlClient:
 
 class SnapshotPoller(ControlClient):
     """A dedicated polling connection. Callers must treat its snapshots as read-only."""
+
+    def __init__(self, runtime):
+        super().__init__(runtime, periodic_poll=True)
 
     def state(self):
         previous = self.snapshot

@@ -136,7 +136,7 @@ def main():
                     pruned = today
                 if collector.read_consent():
                     if client is None:
-                        client = ControlClient(runtime)
+                        client = ControlClient(runtime, periodic_poll=True)
                     app = foreground(client)
                     flushed = collector.sample(app, time.monotonic_ns() // 1_000_000, time.time_ns() // 1_000_000)
                     if flushed and app is not None:

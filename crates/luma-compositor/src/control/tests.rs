@@ -228,11 +228,16 @@ fn streamed_snapshot_keeps_complete_state_between_ordered_replies() {
     peer.queue(&before);
     peer.queue_snapshot(Some(&wire)).unwrap();
     peer.queue(&after);
-    for _ in 0..4 {
-        peer.flush();
-    }
+    assert!(peer.flush(), "the prefix left a stream pending");
+    assert!(peer.flush(), "the first part of the stream fit");
+    // A full send buffer must fall back to normal maintenance. Neither a
+    // queued stream nor a reply behind it should cause a busy loop.
+    assert!((0..16).any(|_| !peer.flush()));
     let pending = peer.snapshot_write.as_ref().unwrap();
     assert!(pending.sent > 0 && pending.sent < wire.body.len());
+    let sent = pending.sent;
+    assert!(!peer.flush());
+    assert_eq!(peer.snapshot_write.as_ref().unwrap().sent, sent);
     assert!(!peer.wants_snapshot(6));
     assert_eq!(peer.queue_snapshot(Some(&wire)), Err("snapshot_pending"));
 
@@ -348,8 +353,10 @@ fn streamed_snapshot_shares_its_last_write_budget_with_queued_replies() {
 
         // A short reply fits in the second write. A long reply straddles
         // that boundary and must resume at exactly the first unsent byte.
-        for chunk in expected.chunks(MAX_QUEUE) {
-            peer.flush();
+        let chunks = expected.chunks(MAX_QUEUE);
+        let count = chunks.len();
+        for (index, chunk) in chunks.enumerate() {
+            assert_eq!(peer.flush(), index + 1 < count);
             let mut received = vec![0; chunk.len()];
             reader.read_exact(&mut received).unwrap();
             assert_eq!(received, chunk);
@@ -359,6 +366,7 @@ fn streamed_snapshot_shares_its_last_write_budget_with_queued_replies() {
             );
         }
         assert!(peer.wants_snapshot(6));
+        assert!(!peer.flush());
     }
 }
 

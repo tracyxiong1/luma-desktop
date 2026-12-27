@@ -40,6 +40,27 @@ fn hello_negotiates_streams_without_requiring_them() {
 }
 
 #[test]
+fn only_explicit_background_polls_can_defer_their_read_wakeup() {
+    let sample = samples();
+    let mut request = sample["hello"].clone();
+    let token = sample["hello"]["token"].as_str().unwrap();
+    let periodic = |request: &Value| {
+        protocol::Hello::authenticate(request, token)
+            .unwrap()
+            .periodic_poll
+    };
+    assert!(!periodic(&request));
+    for invalid in [json!("true"), json!(1), Value::Null, json!(false)] {
+        request["periodic_poll"] = invalid;
+        assert!(!periodic(&request));
+    }
+    request["periodic_poll"] = json!(true);
+    assert_eq!(request, sample["poll_hello"]);
+    assert!(periodic(&request));
+    assert!(protocol::Hello::authenticate(&request, "wrong").is_none());
+}
+
+#[test]
 fn streamed_snapshot_counts_the_delimiter_and_keeps_the_same_envelope() {
     let mut sample = samples();
     sample["snapshot"]["state"]["windows"] = json!([{"title":"x".repeat(MAX_QUEUE)}]);

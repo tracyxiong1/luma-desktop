@@ -66,6 +66,7 @@ class ControlContractTests(unittest.TestCase):
                 self.assertIsNot(core.state(), snapshot)
                 self.assertEqual(core.state(), updated)
             requests = [json.loads(item.args[0]) for item in connection.sendall.call_args_list]
+            self.assertEqual(requests[0], SAMPLES['poll_hello'])
             self.assertNotIn('if_revision', requests[1])
             self.assertEqual(requests[2], SAMPLES['conditional'])
             self.assertEqual([item['if_revision'] for item in requests[2:]], [4, 4, 4])
