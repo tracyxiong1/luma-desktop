@@ -191,6 +191,46 @@ def focus_wide_batch_results(desk, original, trace):
     assert current['active'] and current['item'] == 'batch-item-results', trace
 
 
+def seek_batch_anchor(desk, steps):
+    """Wait for each real key to move the same page before choosing the resize anchor."""
+    def sample():
+        ui = STATE(desk.run)['ui']
+        point = ui['batchDetailsReadingPosition']
+        if (not point or ui['focusItem'] != 'batch-item-results'
+                or ui['batchDetailsNavigation']['page'] != 1):
+            return None
+        return dict(y=ui['batchDetailsScroll']['y'], point=point)
+
+    def advance(key, previous):
+        step = dict(key=key, before=previous)
+        steps.append(step)
+        start = time.monotonic_ns()
+        desk.send('key', key)
+
+        def moved():
+            current = step['observed'] = sample()
+            if current and current['y'] > previous['y']:
+                before, after = previous['point'], current['point']
+                if (after['position'], after['inset']) > (before['position'], before['inset']):
+                    return current
+
+        current = wait(moved, f'{key} advances the focused batch results on page two')
+        step['elapsed_ms'] = (time.monotonic_ns() - start) / 1e6
+        return current
+
+    current = wait(sample, 'the expanded results show a reading position')
+    for _ in range(8):
+        current = advance('Page_Down', current)
+        if current['point']['position'] >= PAGE + 3:
+            break
+    for _ in range(28):
+        point = current['point']
+        if .42 <= point['inset'] / point['height'] <= .65:
+            break
+        current = advance('Down', current)
+    return current['point']
+
+
 def verify_task_list_reflow(desk, original, result, pane, label):
     def ui():
         return STATE(desk.run)['ui']
@@ -445,18 +485,7 @@ def exercise(desk, batch_id, database, record, result, compact):
         def reading_position():
             return STATE(run)['ui']['batchDetailsReadingPosition']
 
-        for _ in range(8):
-            desk.send('key', 'Page_Down')
-            time.sleep(.12)
-            if reading_position()['position'] >= PAGE + 3:
-                break
-        anchor = reading_position()
-        for _ in range(28):
-            if .42 <= anchor['inset'] / anchor['height'] <= .65:
-                break
-            desk.send('key', 'Down')
-            anchor = wait(lambda: point if (point := reading_position()) != anchor else None,
-                          'the view advances within a result')
+        anchor = seek_batch_anchor(desk, result.setdefault('reading_steps', []))
         assert PAGE + 3 <= anchor['position'] < 2*PAGE, anchor
         assert .42 <= anchor['inset'] / anchor['height'] <= .65, anchor
         reflow = result['reading_position'] = dict(before=anchor)
@@ -698,8 +727,9 @@ def main():
     home.mkdir(mode=0o700, parents=True)
     refs = (Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock'))
     original_refs = [path_identity(path) for path in refs]
-    sources = ('files/file_queue.py', 'files/task_worker.py', 'files/tasks.py', 'files/Files.qml',
-               'scripts/verify-files-queue-pages.py', 'scripts/verify-files-queue-reopen.py',
+    app_sources = ('files/file_queue.py', 'files/task_worker.py', 'files/tasks.py', 'files/Files.qml',
+                   'files/TaskResultsView.qml')
+    sources = (*app_sources, 'scripts/verify-files-queue-pages.py', 'scripts/verify-files-queue-reopen.py',
                'scripts/verify-shell-accessibility.py', 'tests/clients/atspi_probe.py')
     result = dict(passed=False, remote_input=args.remote_input, compact_primary=args.compact_primary,
                   short_output=args.short_output,
@@ -720,7 +750,7 @@ def main():
             product, bundle, launch = HELPERS.installed_launch(store, name)
             result['bundle'] = {key: bundle[key] for key in ('name', 'commit', 'profile', 'payload')}
             release_checks = runpy.run_path(str(ROOT/'scripts/verify-release-bundle.py'))
-            for source in ('files/file_queue.py', 'files/task_worker.py', 'files/tasks.py', 'files/Files.qml'):
+            for source in app_sources:
                 result['source_sha256'][source] = hashlib.sha256((product/source).read_bytes()).hexdigest()
         profile = SessionProfile(base/'profile')
         try:
