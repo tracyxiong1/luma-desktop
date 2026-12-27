@@ -169,6 +169,17 @@ class ConnectionTests(unittest.TestCase):
 
 
 class IdleWindowTests(unittest.TestCase):
+    def test_control_latency_keeps_snapshot_and_metrics_tails_separate(self):
+        rows = [dict(snapshot_ns=i*1_000_000, metrics_ns=500_000) for i in range(20, 0, -1)]
+        summary = WINDOWS['control_latency'](rows)
+        self.assertEqual(summary['snapshot'], dict(median_ms=10.5, p95_ms=19, max_ms=20))
+        self.assertEqual(summary['metrics'], dict(median_ms=.5, p95_ms=.5, max_ms=.5))
+        self.assertEqual(rows[0]['snapshot_ns'], 20_000_000)
+        self.assertEqual(WINDOWS['control_latency'](rows[:1])['snapshot']['p95_ms'], 20)
+        for invalid in ([], [dict(rows[0], metrics_ns=-1)], [dict(rows[0], snapshot_ns=True)]):
+            with self.assertRaises(ValueError):
+                WINDOWS['control_latency'](invalid)
+
     def test_control_sampling_requires_a_fresh_reply_of_the_right_size_and_identity(self):
         state = dict(windows=[dict(role='application', pid=100, mapped=True, buffer=True, id=42)])
         remote = dict(phase='fenced', allows_input=False, lease_generation=2, terminal_count=2)
@@ -179,11 +190,13 @@ class IdleWindowTests(unittest.TestCase):
         sample = WINDOWS['control_round_trips']
         sample(control, 100, None, result, 2)
         self.assertEqual(len(result['control_round_trips']), 2)
+        self.assertEqual(result['control_latency']['count'], 2)
         self.assertTrue(all(r['snapshot_bytes'] < 65536 for r in result['control_round_trips']))
         control.snapshot = control.state()
         control.state = lambda: control.snapshot
         with self.assertRaisesRegex(ValueError, 'fresh snapshot'):
             sample(control, 100, None, result, 1)
+        self.assertNotIn('control_latency', result)
         control.state = lambda: dict(state=state, padding='x'*65536)
         with self.assertRaisesRegex(ValueError, 'budget'):
             sample(control, 100, None, result, 1)

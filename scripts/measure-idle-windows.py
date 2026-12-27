@@ -3,9 +3,11 @@
 import argparse
 from contextlib import contextmanager
 import json
+import math
 import os
 from pathlib import Path
 import runpy
+import statistics
 import tempfile
 import time
 
@@ -45,8 +47,25 @@ def counters(metrics):
                 trace=trace['generation'], exports=frames, pixels=pixels)
 
 
+def control_latency(records):
+    """Summarize complete client round trips, including reply decoding."""
+    if not records:
+        raise ValueError('Missing control samples')
+    summary = dict(count=len(records), percentile_method='nearest rank')
+    for name in ('snapshot', 'metrics'):
+        durations = [row[name+'_ns'] for row in records]
+        if any(type(ns) is not int or ns < 0 for ns in durations):
+            raise ValueError('Invalid control duration')
+        durations.sort()
+        summary[name] = dict(median_ms=statistics.median(durations)/1e6,
+                             p95_ms=durations[math.ceil(.95*len(durations))-1]/1e6,
+                             max_ms=durations[-1]/1e6)
+    return summary
+
+
 def control_round_trips(control, demo_pid, fixture_pid, result, count):
     """Time complete decoded replies, separately from the idle accounting interval."""
+    result.pop('control_latency', None)
     records = result['control_round_trips'] = []
     for _ in range(count):
         previous = control.snapshot
@@ -64,6 +83,7 @@ def control_round_trips(control, demo_pid, fixture_pid, result, count):
             raise ValueError('Input ownership or frame delivery changed during control sampling')
         records.append(dict(start_ns=start, snapshot_ns=decoded-start, metrics_ns=finished-decoded,
                             snapshot_bytes=size))
+    result['control_latency'] = control_latency(records)
 
 
 def measure(control, roots, seconds, result, fixture_pid=None, *, control_samples=0):
