@@ -174,6 +174,7 @@ def main():
     runtime_sources = [*sorted((product/'shell').glob('*.py')), *sorted((product/'shell').glob('*.qml')),
                        product/'ui/tokens.json', product/'dependencies/fonts/source.json',
                        product/'scripts/run-session.py', product/'scripts/run-session.sh',
+                       product/'scripts/desktop_catalog.py',
                        *[product/'remote'/name for name in ('gateway.py', 'input_owner.py', 'transport.py')],
                        *sorted((product/'crates/luma-compositor/src').rglob('*.rs'))]
     verifier_sources = [Path(__file__), ROOT/'tests/clients/switcher_budget.py', ROOT/'tests/clients/stdin_fixture.py',
