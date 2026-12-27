@@ -7,7 +7,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]/'scripts'))
-from validation_dock import dock_drop_timeout, hover_window_control, open_window_menu, window_control_point
+from validation_dock import dock_drop_timeout, focus_dock, hover_window_control, open_window_menu, window_control_point
 
 
 class DockDropTimeoutTests(unittest.TestCase):
@@ -50,6 +50,59 @@ class DockDropTimeoutTests(unittest.TestCase):
 
 
 class DockWindowMenuTests(unittest.TestCase):
+    def test_each_right_waits_for_navigation_of_the_same_live_entry(self):
+        generation = '7'
+        keyboard = dict(active=True, generation=generation, panel='dock')
+        control = Mock()
+        control.state.return_value = dict(state=dict(dock_keyboard=keyboard))
+
+        def snapshot(key, navigation, entry=generation):
+            return dict(state=dict(dock_keyboard=keyboard), shell_root_focused=True,
+                        dock_entry=dict(last=dict(entry_generation=generation)),
+                        dock_keyboard_focus=dict(key=key, navigation=navigation, entry_generation=entry),
+                        switcher_ui=dict(dock_focus='launcher'))
+
+        first = snapshot('application:1', 11)
+        target = snapshot('desktops', 12)
+        shell = Mock(side_effect=[first, first, first, snapshot('desktops', 12, '6'),
+                                  snapshot('desktops', 11), target, target])
+        sent = []
+
+        def poll(check, description):
+            for _ in range(5):
+                value = check()
+                if value:
+                    return value
+            self.fail(description)
+
+        with patch('validation_dock.wait', side_effect=poll):
+            focus, visited = focus_dock(control, shell, lambda *keys: sent.append(keys),
+                                        lambda: 'desktops', reuse_entry=True)
+        self.assertEqual(sent, [('key', 'Right')])
+        self.assertEqual(focus, target['dock_keyboard_focus'])
+        self.assertEqual(visited, ['application:1'])
+        self.assertEqual(shell.call_count, 7)
+
+    def test_panel_focus_is_not_a_reusable_dock_entry(self):
+        panel = dict(active=True, generation='5', panel='top')
+        dock = dict(active=True, generation='6', panel='dock')
+        control = Mock()
+        control.state.side_effect = [dict(state=dict(dock_keyboard=value)) for value in (panel, dock)]
+
+        def snapshot(value):
+            # The previous bundle only publishes the layout's focused key.
+            return dict(state=dict(dock_keyboard=value), shell_root_focused=True,
+                        dock_entry=dict(last=dict(entry_generation=value['generation'])),
+                        switcher_ui=dict(dock_focus='launcher'))
+
+        shell = Mock(side_effect=[snapshot(panel), snapshot(dock), snapshot(dock)])
+        sent = []
+        focus, visited = focus_dock(control, shell, lambda *keys: sent.append(keys),
+                                    lambda: 'launcher', reuse_entry=True)
+        self.assertEqual(sent, [('keydown', 'Super_L', 'key', 'F6', 'keyup', 'Super_L')])
+        self.assertEqual(focus, dict(key='launcher', navigation=None))
+        self.assertEqual(visited, [])
+
     def test_window_keeps_its_identity_when_application_is_reassigned(self):
         generation = '1'
         dock_keyboard = {'active': True, 'generation': generation}

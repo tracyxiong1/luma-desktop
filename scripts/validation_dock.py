@@ -267,6 +267,59 @@ def activate_window(control, run, window_id, send_input, *, overflow='drag', set
                 method='pointer', input='native XTEST')
 
 
+def focus_dock(control, shell_state, send_input, target_key, *, reuse_entry=False, limit=128):
+    """Walk actual Qt focus one handled key at a time within one Dock entry."""
+    def dock_focus(diagnostic, generation):
+        observed = diagnostic.get('state', {}).get('dock_keyboard', {})
+        if (not diagnostic.get('shell_root_focused') or not observed.get('active')
+                or observed.get('panel', 'dock') != 'dock' or observed.get('generation') != generation):
+            return None
+        focus = diagnostic.get('dock_keyboard_focus')
+        if focus is None:
+            # Older installed bundles only publish focus with the UI snapshot.
+            key = diagnostic.get('switcher_ui', {}).get('dock_focus')
+            return dict(key=key, navigation=None) if key else None
+        if focus['entry_generation'] == generation and focus['key']:
+            return focus
+
+    def entered():
+        diagnostic = shell_state()
+        current = control.state()['state']['dock_keyboard']
+        notice = diagnostic.get('dock_entry', {}).get('last') or {}
+        # An unchanged focused control need not render another frame. Use the
+        # live Qt focus and the subscribed Core state, not a previous layout.
+        generation = current['generation']
+        if (current['active'] and current.get('panel', 'dock') == 'dock'
+                and notice.get('entry_generation') == generation and dock_focus(diagnostic, generation)):
+            return generation
+
+    # A headless launch can leave the original Dock entry active. In that
+    # case another Super+F6 need not generate a new entry notice.
+    generation = entered() if reuse_entry else None
+    if generation is None:
+        send_input('keydown', 'Super_L', 'key', 'F6', 'keyup', 'Super_L')
+        generation = wait(entered, 'actual current Dock entry consumed and focused')
+    visited = []
+    for _ in range(limit):
+        key = target_key()
+        focus = wait(lambda: dock_focus(shell_state(), generation), 'live Dock control has focus')
+        if focus['key'] == key:
+            return focus, visited
+        visited.append(focus['key'])
+        send_input('key', 'Right')
+
+        def advanced():
+            current = dock_focus(shell_state(), generation)
+            if not current:
+                return False
+            if focus['navigation'] is None:
+                return current['key'] != focus['key']
+            return current['navigation'] > focus['navigation']
+
+        wait(advanced, 'Qt handles the actual Dock navigation key')
+    raise AssertionError('Dock control is not reachable: ' + key)
+
+
 def open_window_menu(control, run, window_id, send_input, *, via_chooser=False):
     """Open the live window's original Dock menu using keyboard navigation."""
     def shell_state():
@@ -274,18 +327,6 @@ def open_window_menu(control, run, window_id, send_input, *, via_chooser=False):
 
     def ui():
         return shell_state()['switcher_ui']
-
-    def dock_focus(diagnostic, generation):
-        observed = diagnostic['state']['dock_keyboard']
-        if (not diagnostic.get('shell_root_focused') or not observed['active']
-                or observed['generation']!=generation):
-            return None
-        focus = diagnostic.get('dock_keyboard_focus')
-        if focus is None:
-            # Older installed bundles only publish focus with the UI snapshot.
-            return dict(key=diagnostic['switcher_ui']['dock_focus'], navigation=None)
-        if focus['entry_generation']==generation and focus['key']:
-            return focus
 
     def current_row():
         # Startup metadata can replace an application's catalog association.
@@ -303,43 +344,16 @@ def open_window_menu(control, run, window_id, send_input, *, via_chooser=False):
 
     # A restored fullscreen window can keep the Dock unpainted until entry.
     wait(can_open_dock, 'original Dock surface is mapped')
-    send_input('keydown', 'Super_L', 'key', 'F6', 'keyup', 'Super_L')
-    def entered():
-        diagnostic = shell_state()
-        current = control.state()['state']['dock_keyboard']
-        notice = diagnostic.get('dock_entry',{}).get('last') or {}
-        observed = diagnostic['state']['dock_keyboard']
-        # An unchanged focused control need not render another frame. The
-        # last frame's UI snapshot can legitimately retain the prior entry;
-        # use the live Qt focus and subscribed Core state for entry readiness.
-        generation = current['generation']
-        if (current['active'] and diagnostic.get('shell_root_focused')
-                and observed.get('active') and observed.get('generation')==generation
-                and notice.get('entry_generation')==generation and dock_focus(diagnostic, generation)):
-            return generation
-    generation = wait(entered, 'actual current Dock entry consumed and focused')
-    visited = []
-    for _ in range(128):
+    application = None
+
+    def target_key():
+        nonlocal application
         row = wait(current_row, 'current original window application Dock entry')
         application = row['application']
-        key = 'chooser:' + row['key'].split(':', 1)[1] if via_chooser else row['key']
-        focus = wait(lambda: dock_focus(shell_state(), generation), 'live Dock control has focus')
-        if focus['key']==key:
-            break
-        visited.append(focus['key'])
-        send_input('key', 'Right')
+        return 'chooser:' + row['key'].split(':', 1)[1] if via_chooser else row['key']
 
-        def advanced():
-            current = dock_focus(shell_state(), generation)
-            if not current:
-                return False
-            if focus['navigation'] is None:
-                return current['key']!=focus['key']
-            return current['navigation']>focus['navigation']
-
-        wait(advanced, 'Qt handles the actual Dock navigation key')
-    else:
-        raise AssertionError('Original application is not reachable in the Dock')
+    focus, visited = focus_dock(control, shell_state, send_input, target_key)
+    key = focus['key']
     previous_openings = {m['opening'] for m in ui().get('window_menus', []) if m['opening']}
     position = shell_state()['state'].get('dock_position', 'bottom')
     send_input('key', 'space' if via_chooser else ('Down' if position == 'bottom' else 'Menu'))

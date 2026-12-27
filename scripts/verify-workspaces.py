@@ -6,7 +6,7 @@ from capture import capture
 from profile_record import write_private_json
 from control_client import ControlClient
 from validation import wait
-from validation_dock import activate_window_menu
+from validation_dock import activate_window_menu, focus_dock
 from validation_remote import RemoteInput
 from validation_wallpaper import ASSET, PIXEL_TOLERANCE, crop_delta
 from application_model import install_fixture_entry
@@ -180,26 +180,8 @@ runpy.run_path(RUN_SESSION, run_name='__main__')
             else:ev('windowfocus','--sync',session['host_window'])
             wait(lambda:read('shell-state.json').get('application_service_ready'),'actual Shell directory ready')
             actor=module.Accessibility(session,run);result['atspi_registration']=wait(lambda:actor.request('locate'),'actual Shell accessibility bus')
-            def dock_focus():
-                diagnostic = read('shell-state.json')
-                current = state()['dock_keyboard']
-                observed = diagnostic.get('state', {}).get('dock_keyboard', {})
-                notice = diagnostic.get('dock_entry', {}).get('last') or {}
-                if (current['active'] and current['panel'] == 'dock' and diagnostic.get('shell_root_focused')
-                        and observed.get('active') and observed.get('generation') == current['generation']
-                        and notice.get('entry_generation') == current['generation']):
-                    return diagnostic.get('switcher_ui', {}).get('dock_focus')
-                return None
             def dock(key):
-                # After a headless launch the existing Dock borrow can still
-                # be current. Repeating Super+F6 then issues no new notice.
-                if not dock_focus():
-                    ev('keydown','Super_L','key','F6','keyup','Super_L')
-                    wait(dock_focus, 'actual current Dock focus and entry notice')
-                for _ in range(40):
-                    if dock_focus() == key:return
-                    ev('key','Right');time.sleep(.04)
-                raise AssertionError('Dock key not found: '+key)
+                focus_dock(control, lambda: read('shell-state.json'), ev, lambda: key, reuse_entry=True, limit=40)
             def launch(name):
                 dock('launcher');ev('key','space');actor.node('Search applications','text',focused=True)
                 ev('key','ctrl+a')
@@ -234,8 +216,10 @@ runpy.run_path(RUN_SESSION, run_name='__main__')
                 install_fixture_entry(run/'data',identity,name,fixture_argv(source,env,arguments),visible=True,app_ids=['org.luma.LauncherProbe'if source=='launcher_probe.py'else'org.luma.ModalProbe'])
             def action_reply(operation):
                 reply=wait(lambda:(value if (value:=(read('shell-state.json').get('workspace_actions',{}).get('last')or{})).get('event')=='reply'and value.get('action',{}).get('operation')==operation else None),'original workspace action reply')
-                assert reply['status']=='accepted'and reply['consumed']is True and reply['action_state']=='applied',reply
-                result.setdefault('accepted_actions',[]).append(reply)
+                record_workspace_reply(reply)
+            def record_workspace_reply(reply):
+                assert reply['status'] == 'accepted' and reply['consumed'] is True and reply['action_state'] == 'applied', reply
+                result.setdefault('accepted_actions', []).append(reply)
             def menu(at_limit=False):
                 dock('desktops')
                 if args.pointer:
@@ -244,7 +228,37 @@ runpy.run_path(RUN_SESSION, run_name='__main__')
                     ev('mousemove',round((root['x']+box['x']+box['width']/2)*scale),round((root['y']+box['y']+box['height']/2)*scale),'click',1)
                 else:ev('key','space')
                 wait(lambda:read('shell-state.json')['switcher_ui']['workspace_menu']['native_focused'],'actual desktop popup keyboard focus')
-                if not at_limit:actor.node('New Desktop','push button',focused=True)
+                if not at_limit:actor.focused_node('New Desktop', 'push button')
+            def change_before_dock(operation, destination, label):
+                # Core can publish the new desktop before Shell has consumed
+                # the reply and retired the menu. Send the next shortcut once.
+                menu()
+                before = state()
+                original = next(w for w in before['windows'] if w['shell_panel'] == 'dock')
+                assert original['popup_count'] > 0, 'Missing original Dock workspace menu'
+                revision = before['workspaces']['revision']
+                choose({'create': 'New Desktop', 'close': 'Close current Desktop'}[operation])
+                observation = dict(operation=operation, desktop=destination, revision=revision)
+                result.setdefault('workspace_transitions', []).append(observation)
+
+                def ready_for_dock():
+                    current = state()
+                    if current['workspaces']['active'] != destination:
+                        return False
+                    root = next((w for w in current['windows'] if w['id'] == original['id']), None)
+                    assert root, 'Original Dock withdrawn during desktop change'
+                    shell = read('shell-state.json')
+                    popup = shell['popup_authority']
+                    reply = shell['workspace_actions']['last'] or {}
+                    action = reply.get('action') or {}
+                    answered = (reply.get('event') == 'reply' and action.get('operation') == operation
+                                and action.get('revision') == revision)
+                    observation.setdefault('first', dict(popups=root['popup_count'], openings=popup['openings'],
+                                                          bound=popup['bound_windows'], replied=answered))
+                    if answered and not (root['popup_count'] or popup['openings'] or popup['bound_windows']):
+                        return reply
+
+                record_workspace_reply(wait(ready_for_dock, label + ' and original Dock menu closed'))
             def choose(name):
                 if args.atspi_actions:
                     node=actor.node(name,'push button')
@@ -261,7 +275,7 @@ runpy.run_path(RUN_SESSION, run_name='__main__')
                     ui=read('shell-state.json')['switcher_ui']['workspace_menu']
                     if ui.get('focused_action')==name:
                         wait(lambda:read('shell-state.json')['switcher_ui']['workspace_menu'].get('focused_visible'),'focused desktop control is fully visible')
-                        node=actor.node(name,'push button',focused=True)
+                        node=actor.focused_node(name, 'push button')
                         assert 'enabled'in node['states'];ev('key','space');return
                     ev('key','Tab');time.sleep(.06)
                 raise AssertionError('Desktop action not keyboard reachable: '+name)
@@ -1461,7 +1475,7 @@ runpy.run_path(RUN_SESSION, run_name='__main__')
                 menu();choose('Close current Desktop');wait(lambda:spaces()['active']=='1','final close restores remaining desktop');action_reply('close')
                 activate_window_menu(control,run,late['id'],ev);ev('type','--clearmodifiers','late-live')
                 wait(lambda:delay_state()['windows'][0]['text']=='late-live','original late app accepts input after actual Dock activation')
-                menu();choose('New Desktop');wait(lambda:spaces()['active']=='4','target desktop for active application root creation')
+                change_before_dock('create', '4', 'target desktop for active application root creation')
                 activate_window_menu(control,run,late['id'],ev)
                 ev('keydown','Super_L','keydown','shift','key','Right','keyup','shift','keyup','Super_L')
                 wait(lambda:window(late['id'])['workspace']=='4','existing application root moves away from its launch desktop')
@@ -1497,7 +1511,7 @@ runpy.run_path(RUN_SESSION, run_name='__main__')
                 activate_window_menu(control,run,additional['id'],ev);ev('type','--clearmodifiers','new-root-live')
                 wait(lambda:delay_state()['windows'][1]['text']=='new-root-live','actual independent root input on moved application desktop')
                 if not(args.owner_binding_race and args.owner_binding_transition=='close'):
-                    menu();choose('Close current Desktop');wait(lambda:spaces()['active']=='1','multi-root application desktop closes')
+                    change_before_dock('close', '1', 'multi-root application desktop closes')
                 assert all(window(id)['workspace']=='1'for id in [late['id'],additional['id']])
                 activate_window_menu(control,run,additional['id'],ev)
                 record('new root of an active moved application follows that desktop and survives multi-root migration')
@@ -1524,7 +1538,7 @@ runpy.run_path(RUN_SESSION, run_name='__main__')
                 wait(lambda:window(parent_id)['fullscreen']and not window(parent_id)['layout_pending'],'original modal root commits actual fullscreen buffer')
                 group=[parent_id,child['id'],grand['id']]
                 assert all(window(id)['workspace']=='1'for id in group)
-                menu();choose('New Desktop');wait(lambda:spaces()['active']=='5','separate target desktop for modal tree')
+                change_before_dock('create', '5', 'separate target desktop for modal tree')
                 activate_window_menu(control,run,parent_id,ev,expected_window_id=grand['id'])
                 wait(lambda:spaces()['active']=='1'and window(grand['id'])['active'],'actual Dock activation resolves original modal tree')
                 ev('keydown','Super_L','keydown','shift','key','Right','keyup','shift','keyup','Super_L')
@@ -1539,7 +1553,7 @@ runpy.run_path(RUN_SESSION, run_name='__main__')
                 activate_window_menu(control,run,parent_id,ev,expected_window_id=grand['id'])
                 wait(lambda:spaces()['active']=='5'and window(grand['id'])['active'],'cross-desktop activation restores deepest modal focus')
                 ev('type','--clearmodifiers','modal-live');wait(lambda:read('modal.json')['windows']['grandchild']['text']=='modal-live','original modal editor input')
-                menu();choose('Close current Desktop');wait(lambda:spaces()['active']=='1','closing desktop containing live modal tree');action_reply('close')
+                change_before_dock('close', '1', 'closing desktop containing live modal tree')
                 assert all(window(id)['workspace']=='1'and window(id)['pid']==result['modal_pid']for id in group+[background['id']])
                 activate_window_menu(control,run,parent_id,ev,expected_window_id=grand['id'])
                 assert read('modal.json')['windows']['grandchild']['text']=='modal-live'
@@ -1548,7 +1562,7 @@ runpy.run_path(RUN_SESSION, run_name='__main__')
                 closed=run/'closed-source-client';closed.mkdir()
                 fixture_entry('org.luma.WorkspaceClosed.desktop','Workspace Closed Source Probe','launcher_probe.py',
                     {'LUMA_APPLICATION_STATE_DIR':closed},['--no-window'])
-                menu();choose('New Desktop');wait(lambda:spaces()['active']=='6','actual source desktop for unmapped application')
+                change_before_dock('create', '6', 'actual source desktop for unmapped application')
                 launch('Workspace Closed Source Probe')
                 wait(lambda:(closed/'probe.json').exists(),'actual no-window process before source desktop closes')
                 closed_state=lambda:json.loads((closed/'probe.json').read_text())
