@@ -35,6 +35,10 @@ def expected_drivers(stage, bundle):
     return expected
 
 
+def valid_digest(value):
+    return isinstance(value, str) and len(value) == 64 and all(c in '0123456789abcdef' for c in value)
+
+
 def checked_cases(report, stage, bundle, *, full):
     if not report['scope'].startswith(stage.upper() + ' ') or report['bundle'] != bundle:
         raise ValueError(f'{stage} report belongs to another milestone or bundle')
@@ -57,8 +61,7 @@ def checked_cases(report, stage, bundle, *, full):
         if (not isinstance(command, list) or len(command) < 6 or Path(command[2]).name != expected.get(name)
                 or command[-3] != '--installed-bundle' or command[-1] != bundle['name']):
             raise ValueError(f'{stage}/{name} has an unexpected verifier or release')
-        digest = case.get('verifier_sha256')
-        if not isinstance(digest, str) or len(digest) != 64 or any(c not in '0123456789abcdef' for c in digest):
+        if not valid_digest(case.get('verifier_sha256')):
             raise ValueError(f'{stage}/{name} has an invalid verifier digest')
         cases[name] = case
     if not cases:
@@ -130,6 +133,50 @@ def replay_clicks(directory, report):
     return dict(devbox_budget_met=budget, p95_ms=result)
 
 
+def case_changes(first, case):
+    # Native and remote cases often share a script. Compare their options
+    # independently of interpreter, script and installation locations.
+    changes = []
+    if first['verifier_sha256'] != case['verifier_sha256']:
+        changes.append('verifier')
+    if first['command'][3:-3] != case['command'][3:-3]:
+        changes.append('options')
+    return changes
+
+
+def measurement_identity(record, bundle):
+    """Ignore only the interpreter, tree, report and installation locations."""
+    command = record['command']
+    if (not valid_digest(record.get('verifier_sha256')) or not isinstance(command, list) or len(command) < 8
+            or Path(command[2]).name != 'measure-latency.py'
+            or command[-5] != '--report-dir' or Path(command[-4]).name != record['case']
+            or command[-3] != '--installed-bundle' or command[-1] != bundle['name']):
+        raise ValueError('Unexpected M4 measurement command')
+    return record['verifier_sha256'], command[3:-5]
+
+
+def m4_repeat(path, original, report, cases):
+    """The HD gate requires a full, passing M4 run and its own click samples."""
+    if (not valid_digest(report.get('matrix_sha256')) or report['matrix_sha256'] != original['matrix_sha256']
+            or report['inputs'] != original['inputs']):
+        raise ValueError('M4 repeat used a different driver or browser and accessibility inputs')
+    clicks = replay_clicks(path, report)
+    for row in original['cases']:
+        other = cases[row['case']]
+        if case_changes(row, other):
+            raise ValueError(f"M4 repeat changed {row['case']}")
+
+    def measurements(run):
+        return {row['case']: measurement_identity(row, run['bundle']) for row in run['latency']}
+
+    if measurements(original) != measurements(report):
+        raise ValueError('M4 repeat changed its latency verifier or measurement options')
+    failed = sorted(name for name, row in cases.items() if row['exit_code'])
+    passed = report['passed'] is True and not failed
+    return dict(report=path.name, total=len(cases), failed=failed, passed=passed, clicks=clicks,
+                gate_met=passed and clicks['devbox_budget_met'])
+
+
 def summarize(directory, local, rechecks):
     original = {stage: json.loads((directory/stage/'result.json').read_bytes()) for stage in MILESTONES}
     bundle = original['m1']['bundle']
@@ -144,22 +191,26 @@ def summarize(directory, local, rechecks):
         counts = Counter('+'.join(values) or 'unknown' for values in hosts.values())
         stages[stage] = dict(passed=report['passed'] is True and not failed, total=len(cases),
                              failed=failed, host_counts=counts, hosts=hosts, rechecks={})
+    seen = {(directory/stage/'result.json').resolve() for stage in MILESTONES}
     for path in rechecks:
-        report = json.loads((path/'result.json').read_bytes())
+        evidence = (path/'result.json').resolve()
+        if evidence in seen:
+            raise ValueError(f'Repeated report directory: {path}')
+        seen.add(evidence)
+        report = json.loads(evidence.read_bytes())
         stage = report['scope'].split()[0].lower()
         current = stages[stage]
-        for name, case in checked_cases(report, stage, bundle, full=False).items():
+        full_m4 = stage == 'm4' and report.get('complete_software_matrix') is True
+        cases = checked_cases(report, stage, bundle, full=full_m4)
+        if full_m4:
+            repeat = m4_repeat(path, original[stage], report, cases)
+            current.setdefault('full_repeats', []).append(repeat)
+        for name, case in cases.items():
             if name not in current['hosts']:
                 raise ValueError(f'Recheck outside original scope: {stage}/{name}')
             first = first_runs[stage][name]
             run = dict(report=path.name, exit_code=case['exit_code'], verifier_sha256=case['verifier_sha256'])
-            changes = []
-            if first['verifier_sha256'] != case['verifier_sha256']:
-                changes.append('verifier')
-            # Native and remote cases often share a script. Compare its options
-            # independently of interpreter, script and installation locations.
-            if first['command'][3:-3] != case['command'][3:-3]:
-                changes.append('options')
+            changes = case_changes(first, case)
             if changes:
                 run['changes'] = changes
             current['rechecks'].setdefault(name, []).append(run)
@@ -168,6 +219,8 @@ def summarize(directory, local, rechecks):
             key for key in group['failed'] if not any(
                 item['exit_code'] == 0 and not item.get('changes') for item in group['rechecks'].get(key, ()))]
     summary['clicks'] = replay_clicks(directory/'m4', original['m4'])
+    if 'full_repeats' in stages['m4']:
+        summary['first_m4_gate_met'] = stages['m4']['passed'] and summary['clicks']['devbox_budget_met']
     summary['functional_cases'] = sum(s['total'] for s in stages.values())
     summary['functional_failures'] = sum(len(s['failed']) for s in stages.values())
     summary['passed'] = all(s['passed'] for s in stages.values()) and summary['clicks']['devbox_budget_met']
@@ -179,7 +232,8 @@ def main():
     parser.add_argument('directory', type=Path, help='parent of the m1 through m5 report directories')
     parser.add_argument('--local', type=Path, default=Path(__file__).resolve().parents[1]/'.local',
                         help='harness .local directory containing the original session records')
-    parser.add_argument('--recheck', type=Path, action='append', default=[], help='selected case report directory')
+    parser.add_argument('--recheck', type=Path, action='append', default=[],
+                        help='selected case or complete M4 repeat directory (kept separate from the first run)')
     args = parser.parse_args()
     try:
         report = summarize(args.directory, args.local.resolve(), args.recheck)

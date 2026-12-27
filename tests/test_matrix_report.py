@@ -77,18 +77,21 @@ class MatrixReport(unittest.TestCase):
             with self.subTest(change=change), self.assertRaises(ValueError):
                 REPORT['checked_cases'](dict(self.first, **change), 'm1', self.bundle, full=True)
 
-    def test_selected_pass_is_reported_separately(self):
+    def write_matrix(self, failed_stage):
         for stage in REPORT['MILESTONES']:
             report = deepcopy(self.first)
             report.update(scope=stage.upper()+' software matrix', overview_regressions=True,
                           complete_software_matrix=True, cases=self.cases(stage))
-            if stage == 'm1':
+            if stage == failed_stage:
                 report['cases'][0]['exit_code'] = 1
                 report['passed'] = False
             (self.root/stage).mkdir()
             (self.root/stage/'result.json').write_text(json.dumps(report))
             for case in report['cases']:
                 (self.root/stage/case['log']).write_text('')
+
+    def test_selected_pass_is_reported_separately(self):
+        self.write_matrix('m1')
         again = self.root/'m1-recheck'
         again.mkdir()
         first = self.first['cases'][0]
@@ -118,6 +121,70 @@ class MatrixReport(unittest.TestCase):
                 self.assertEqual(stage['without_passing_recheck'], [first['case']] if changes else [])
                 self.assertEqual(stage['rechecks'][first['case']][0].get('changes', []), changes)
                 self.assertFalse(result['passed'])
+
+    def test_full_m4_repeat_has_its_own_gate_and_preserves_first_failure(self):
+        self.write_matrix('m4')
+        original = self.root/'m4'/'result.json'
+        first = json.loads(original.read_bytes())
+        case = 'chromium-latency-loss-0'
+        measurement = dict(case=case, verifier_sha256='a'*64, command=[
+            'python', '-B', 'measure-latency.py', '--samples', '100', '--report-dir', '/first/'+case,
+            '--installed-bundle', '/store', self.bundle['name']])
+        first.update(matrix_sha256='d'*64, inputs={'firefox': 'pinned'}, latency=[measurement])
+        original.write_text(json.dumps(first))
+        again = self.root/'repeat'
+        again.mkdir()
+        second = deepcopy(first)
+        second['passed'] = True
+        second['cases'][0]['exit_code'] = 0
+        second['latency'][0]['command'][-4] = '/again/'+case
+        report = REPORT['summarize']
+
+        def run(record, budget=True):
+            (again/'result.json').write_text(json.dumps(record))
+            with patch.dict(report.__globals__, replay_clicks=lambda path, _: dict(
+                    devbox_budget_met=budget if path == again else True)):
+                return report(self.root, self.local, [again])
+
+        result = run(second)
+        self.assertFalse(result['passed'])
+        self.assertFalse(result['first_m4_gate_met'])
+        self.assertTrue(result['clicks']['devbox_budget_met'])
+        self.assertEqual(result['functional_failures'], 1)
+        with self.assertRaisesRegex(ValueError, 'Repeated report'):
+            report(self.root, self.local, [original.parent])
+        with self.assertRaisesRegex(ValueError, 'Repeated report'), patch.dict(
+                report.__globals__, replay_clicks=lambda *_: dict(devbox_budget_met=True)):
+            report(self.root, self.local, [again, again])
+        self.assertTrue(result['stages']['m4']['full_repeats'][0]['gate_met'])
+        self.assertFalse(run(second, False)['stages']['m4']['full_repeats'][0]['gate_met'])
+        for bad in (dict(second, passed=False), dict(second, cases=first['cases'])):
+            self.assertFalse(run(bad)['stages']['m4']['full_repeats'][0]['gate_met'])
+
+        one = dict(second, cases=second['cases'][:1], complete_software_matrix=False, latency=[])
+        selected = run(one)
+        self.assertNotIn('full_repeats', selected['stages']['m4'])
+        self.assertFalse(selected['passed'])
+        for change in ('inputs', 'matrix', 'incomplete', 'verifier', 'options', 'latency', 'samples', 'command'):
+            bad = deepcopy(second)
+            if change == 'inputs':
+                bad['inputs']['firefox'] = 'another'
+            elif change == 'matrix':
+                bad['matrix_sha256'] = 'b'*64
+            elif change == 'incomplete':
+                bad['cases'].pop()
+            elif change == 'verifier':
+                bad['cases'][0]['verifier_sha256'] = 'b'*64
+            elif change == 'options':
+                bad['cases'][0]['command'].insert(3, '--remote-input')
+            elif change == 'latency':
+                bad['latency'][0]['verifier_sha256'] = 'b'*64
+            elif change == 'samples':
+                bad['latency'][0]['command'][4] = '1'
+            else:
+                bad['latency'][0]['command'][-5] = '--other'
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                run(bad)
 
     def test_missing_or_malformed_verifier_digest_is_not_comparable(self):
         for digest in (None, '', 'a' * 63, 'g' * 64, 1):
