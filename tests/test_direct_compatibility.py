@@ -82,11 +82,61 @@ class CompatibilityTests(unittest.TestCase):
                 with self.assertRaises((AssertionError, ValueError)):
                     observe()
 
+    def recovery(self):
+        notes = dict(pid=100, id=1, window_generation='1')
+        checks = {}
+        for phase, owner, lease in [('initial', 1, 1), ('original_page', 1, 2), ('gateway', 2, 3),
+                                    ('stalled_lock', 2, 4), ('core', 1, 1)]:
+            step = checks[phase] = dict(notes=notes.copy(), viewer=dict(self.viewer, dpr=2), encoding='tight',
+                                        connected_ms=1, notes_frame_ms=5, notes_input_ms=6,
+                                        lease=dict(owner_generation=owner, lease_generation=lease,
+                                                   terminal_count=lease-1))
+            if phase in ('initial', 'core'):
+                step.update(core_sha256='core', backend=dict(kind='headless'), capture=self.raw['capture'].copy())
+            if phase in ('gateway', 'core'):
+                step.update(old_token_status=403, old_cookie_status=401)
+            if phase in ('original_page', 'stalled_lock'):
+                step.update(original_page=True)
+            if phase in ('stalled_lock', 'core'):
+                step.update(protected_frame_ms=2, locker_frame_ms=3, unlocked_ms=4)
+        checks['core']['notes']['pid'] = 101
+        checks['shell'] = dict(notes=notes.copy(), detected_ms=1, ready_ms=2, notes_frame_ms=3, notes_input_ms=4)
+        checks['exporter_blocked'] = dict(status='source_blocked', blocked_ms=1, restart_refused_ms=2)
+        return dict(self.raw, mode='hd', cases=[dict(passed=True, dpr=2, browser='chromium',
+                    version='151', browser_sha256='browser', checks=checks)])
+
+    def test_recovery_requires_all_faults_and_valid_observations_after_replacement(self):
+        raw = self.recovery()
+        checks = raw['cases'][0]['checks']
+
+        def observe():
+            return suite['observation']('chromium-recovery', raw, self.bundle, 'driver', 'browser')
+
+        self.assertEqual(observe()['viewer_records'], 5)
+        for name in list(checks):
+            with self.subTest(missing=name), patch.dict(checks):
+                del checks[name]
+                with self.assertRaises(AssertionError):
+                    observe()
+        changes = [('core.capture', 'sha256', 'different'), ('core', 'core_sha256', 'other'),
+                   ('core.backend', 'kind', 'x11'), ('core.viewer', 'dpr', 1),
+                   ('core', 'old_token_status', 200), ('core', 'notes_frame_ms', float('nan')),
+                   ('core', 'unlocked_ms', 1), ('gateway', 'old_cookie_status', 200),
+                   ('gateway.lease', 'owner_generation', 1), ('gateway', 'encoding', 'raw'),
+                   ('stalled_lock.lease', 'lease_generation', 3), ('stalled_lock', 'protected_frame_ms', 4),
+                   ('original_page.lease', 'terminal_count', 0), ('original_page', 'original_page', False),
+                   ('shell.notes', 'pid', 101), ('shell', 'notes_input_ms', 2),
+                   ('exporter_blocked', 'status', 'running'), ('exporter_blocked', 'restart_refused_ms', True)]
+        for path, key, value in changes:
+            target = checks
+            for field in path.split('.'):
+                target = target[field]
+            with self.subTest(path=path, key=key), patch.dict(target, {key: value}):
+                with self.assertRaises(AssertionError):
+                    observe()
+
     def test_recovery_and_blur_must_match_the_running_browser(self):
-        initial = dict(core_sha256='core', host_backend='headless', capture=self.raw['capture'],
-                       viewer=self.viewer)
-        recovery = dict(self.raw, mode='hd', cases=[dict(passed=True, dpr=2, browser='chromium',
-                        version='151', browser_sha256='browser', checks=dict(initial=initial))])
+        recovery = self.recovery()
         blur = dict(self.raw, browser=dict(name='chromium', version='151', sha256='browser'),
                     final_connection=self.raw['connection'])
         for key, raw in [('chromium-recovery', recovery), ('chromium-cancel', blur)]:

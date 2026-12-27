@@ -62,6 +62,61 @@ def result_path(log, task, seen):
     return run/'result.json'
 
 
+def recovery_viewers(case):
+    """Replay the complete recovery path, including the second compositor generation."""
+    checks = case['checks']
+    steps = ('initial', 'original_page', 'gateway', 'shell', 'stalled_lock', 'core')
+    assert set(checks) == {*steps, 'exporter_blocked'}
+    initial = checks['initial']
+    assert initial['core_sha256'] == checks['core']['core_sha256']
+    assert initial['capture'] == checks['core']['capture']
+    assert initial['backend']['kind'] == checks['core']['backend']['kind'] == 'headless'
+
+    def ordered(step, *keys):
+        previous = 0
+        for key in keys:
+            value = step[key + '_ms']
+            assert type(value) in (int, float) and previous <= value < float('inf')
+            previous = value
+
+    viewers = []
+    prior = None
+    for name in steps:
+        step = checks[name]
+        assert {'pid', 'id', 'window_generation'} <= step['notes'].keys()
+        if name != 'core':
+            assert step['notes'] == initial['notes']
+        if name == 'shell':
+            # The Shell restarts inside the same viewer connection.
+            ordered(step, 'detected', 'ready', 'notes_frame', 'notes_input')
+            continue
+        assert step['viewer']['dpr'] == case['dpr'] and step['encoding'] == 'tight'
+        viewers.append(step['viewer'])
+        lease = step['lease']
+        for key in ('owner_generation', 'lease_generation', 'terminal_count'):
+            assert type(lease[key]) is int and lease[key] >= (0 if key == 'terminal_count' else 1)
+        if name in ('original_page', 'stalled_lock'):
+            assert step['original_page'] is True
+        if name in ('gateway', 'core'):
+            assert step['old_token_status'] == 403 and step['old_cookie_status'] == 401
+        # A fresh compositor owns a new counter sequence.
+        if prior and name != 'core':
+            assert lease['lease_generation'] > prior['lease_generation']
+            assert lease['terminal_count'] == prior['terminal_count'] + 1
+            if name == 'gateway':
+                assert lease['owner_generation'] > prior['owner_generation']
+            else:
+                assert lease['owner_generation'] == prior['owner_generation']
+        prior = lease
+        locked = ('protected_frame', 'locker_frame', 'unlocked') if name in ('stalled_lock', 'core') else ()
+        ordered(step, 'connected', *locked, 'notes_frame', 'notes_input')
+
+    blocked = checks['exporter_blocked']
+    assert blocked['status'] == 'source_blocked'
+    ordered(blocked, 'blocked', 'restart_refused')
+    return viewers
+
+
 def observation(key, raw, bundle, driver_sha, browser_sha):
     browser, task = CASES[key]
     script = SCENARIOS[task][0]
@@ -81,8 +136,8 @@ def observation(key, raw, bundle, driver_sha, browser_sha):
         case, = raw['cases']
         assert case['passed'] is True and case['dpr'] == 2 and raw['mode'] == 'hd'
         kind, version, binary = case['browser'], case['version'], case['browser_sha256']
+        viewers = recovery_viewers(case)
         data = case['checks']['initial']
-        viewers = [step['viewer'] for step in case['checks'].values() if 'viewer' in step]
     elif task == 'ime':
         assert raw['mode'] == 'hd' and raw['reconnect_preedit'] is True
         assert len(raw['cycles']) == 32
