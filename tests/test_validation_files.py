@@ -6,7 +6,7 @@ from unittest.mock import MagicMock, call, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]/'scripts'))
 from validation_files import (collect_drag_frames, confirmed_x11_copy, gtk_drag_finished, pause_files_for_drag,
-                              reveal_drop_tab)
+                              press_gtk_source, reveal_drop_tab)
 
 
 class DropTab(unittest.TestCase):
@@ -67,6 +67,30 @@ def sample(started, finished, reads):
 
 
 class GtkDragTests(unittest.TestCase):
+    def test_gtk_source_requires_a_new_press_before_motion(self):
+        send = MagicMock()
+        probe = MagicMock(side_effect=[dict(file_drag_presses=n) for n in (3, 3, 4)])
+        with patch('validation.time.sleep') as pause:
+            press_gtk_source(send, (10, 15), probe)
+        send.assert_called_once_with('mousemove', 10, 15, 'mousedown', 1)
+        pause.assert_called_once()
+        self.assertEqual(probe.call_count, 3)
+
+    def test_gtk_source_rejects_a_skipped_or_lost_press(self):
+        for count in (2, 5):
+            send = MagicMock()
+            probe = MagicMock(side_effect=[dict(file_drag_presses=3), dict(file_drag_presses=count)])
+            with self.subTest(count=count), self.assertRaises(AssertionError):
+                press_gtk_source(send, (10, 15), probe)
+            send.assert_called_once_with('mousemove', 10, 15, 'mousedown', 1)
+
+    def test_older_gtk_probe_keeps_its_original_gesture(self):
+        send = MagicMock()
+        probe = MagicMock(return_value={})
+        press_gtk_source(send, (10, 15), probe)
+        send.assert_called_once_with('mousemove', 10, 15, 'mousedown', 1)
+        probe.assert_called_once_with()
+
     def test_late_drag_end_cannot_finish_the_next_gesture(self):
         previous = sample(1, 0, 1)
         late = sample(2, 1, 1)

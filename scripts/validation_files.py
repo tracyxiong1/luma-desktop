@@ -74,6 +74,22 @@ def collect_drag_frames(report, trace):
     report['through'] = through
 
 
+def press_gtk_source(send, source, probe):
+    # If GTK receives the button and threshold motion in one batch it may
+    # never start a drag. Keep the single real motion after its button event.
+    previous = probe().get('file_drag_presses')
+    send('mousemove', *source, 'mousedown', 1)
+    if previous is None:  # Sealed versions before the source event counter.
+        return
+
+    def pressed():
+        count = probe()['file_drag_presses']
+        assert previous <= count <= previous + 1, (previous, count)
+        return count == previous + 1
+
+    wait(pressed, 'the GTK drag source handles this left press')
+
+
 def gtk_drag_finished(previous, current, *, delivered):
     """Match the source's drag-end to the drag-begin after the initial sample."""
     # A queued Files copy can finish before GTK dispatches drag-end. A delta

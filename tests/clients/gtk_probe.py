@@ -169,6 +169,9 @@ class Probe(Gtk.Application):
             box.pack_start(area, False, False, 0)
             setattr(self, attribute, area)
         self.file_drag_source.drag_source_set(Gdk.ModifierType.BUTTON1_MASK, targets, Gdk.DragAction.COPY)
+        if os.environ.get('LUMA_GTK_REPORT_FILE_PRESSES') == '1':
+            self.file_drag_presses = 0
+            self.file_drag_source.connect('event-after', self.file_source_event)
         self.file_drag_source.connect('drag-begin', self.start_file_drag)
         self.file_drag_source.connect('drag-data-get', self.send_files)
         self.file_drag_source.connect('drag-end', self.finish_file_drag)
@@ -176,6 +179,11 @@ class Probe(Gtk.Application):
         self.file_drop_target.connect('drag-motion', self.file_drag_motion)
         self.file_drop_target.connect('drag-leave', self.file_drag_leave)
         self.file_drop_target.connect('drag-data-received', self.receive_files)
+
+    def file_source_event(self, _widget, event):
+        if event.type == Gdk.EventType.BUTTON_PRESS and event.get_button() == (True, 1):
+            self.file_drag_presses += 1
+            self.record()
 
     def start_file_drag(self, _widget, context):
         path = os.environ.get('LUMA_GTK_FILE_DRAG_PATH')
@@ -293,6 +301,8 @@ class Probe(Gtk.Application):
                         file_drop_data=self.file_drop_data)
         if getattr(self, 'x11_status', None) is not None:
             data['x11_status'] = self.x11_status
+        if hasattr(self, 'file_drag_presses'):
+            data['file_drag_presses'] = self.file_drag_presses
         if hasattr(self, 'file_drag_icon'):
             data['file_drag_icon'] = self.file_drag_icon
         return data

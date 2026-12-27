@@ -15,7 +15,7 @@ from control_client import ControlClient
 from validation import path_identity, verification_root, wait
 from validation_dock import activate_window_menu
 from validation_files import (collect_drag_frames, confirmed_x11_copy, gtk_drag_finished, pause_files_for_drag,
-                              reveal_drop_tab)
+                              press_gtk_source, reveal_drop_tab)
 from validation_remote import RemoteInput
 
 
@@ -96,7 +96,7 @@ def exercise(desk, source, external, record, xwayland=False, xwayland_source=Fal
         probe = gtk_state()
         snapshot = dict(
             monotonic_ns=observed, origin=src, source_window=gtk_id, starts_before=start_count,
-            source={k: probe.get(k) for k in ('file_drags_started', 'file_drags_finished',
+            source={k: probe.get(k) for k in ('file_drag_presses', 'file_drags_started', 'file_drags_finished',
                                              'file_drag_reads', 'file_drag_accepted')},
             initial_box=gtk_geometry.get('file_drag_source'))
         try:
@@ -153,7 +153,9 @@ def exercise(desk, source, external, record, xwayland=False, xwayland_source=Fal
         if mode in ('active', 'both'):
             wait(lambda: not files()['ui']['fileDragActive'], 'Files reports no active previous drag')
             step['inactive_ns'] = time.monotonic_ns()
-        if mode in ('entry', 'both'):
+        if start_count is not None and not xwayland:
+            press_gtk_source(desk.send, src, gtk_state)
+        elif mode in ('entry', 'both'):
             desk.send('mousemove', *src)
             wait(lambda: control.request('metrics')['pointer_window'] == files_id, 'pointer reaches Files before pressing')
             step['entered_ns'] = time.monotonic_ns()
@@ -1874,6 +1876,8 @@ def main():
     x11_incremental = base/'xdnd-uri-list' if args.xwayland_incremental else None
     file_drag_env = ({'LUMA_GTK_FILE_DRAG_PATH': str(x11_incremental)} if x11_incremental
                      else {'LUMA_GTK_FILE_DRAG': payload})
+    if not xwayland:
+        file_drag_env['LUMA_GTK_REPORT_FILE_PRESSES'] = '1'
     if args.xwayland_source:
         file_drag_env['LUMA_COMPOSITOR_LOG'] = os.environ.get(
             'LUMA_COMPOSITOR_LOG', 'info,smithay::xwayland::xwm::xdnd_import=debug')
