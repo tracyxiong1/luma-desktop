@@ -41,6 +41,12 @@ def inspect(trace, product, pid, app, module, legacy):
               and path.suffix in ('.qml', '.qmlc')]
     assert shared, 'missing shared QML'
     evidence = dict(pid=pid, qml=str(qml.relative_to(product)), shared_qml_count=len(shared))
+    menu = product/'shell/DockMenuControls.qml'
+    if app == 'shell' and menu.is_file():
+        if menu.with_suffix('.qmlc') in opened:
+            menu = menu.with_suffix('.qmlc')
+        assert menu in opened, 'missing installed Dock menu controls'
+        evidence['dock_menu_controls'] = str(menu.relative_to(product))
     if app == 'shell' and supervised_shell_entry(product) == 'shell/launch.py':
         # Checked-hash caches still require a read of the sibling source.
         main = product/'shell/main.py'
