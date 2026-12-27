@@ -201,6 +201,84 @@ fn unmapping_a_foreign_parent_detaches_without_retiring_its_role() {
 }
 
 #[test]
+fn initial_workspace_keeps_the_captured_client_across_a_later_switch() {
+    let mut event_loop = EventLoop::try_new().unwrap();
+    let mut s = Luma::new(&mut event_loop, Display::new().unwrap(), Default::default()).unwrap();
+    let first = s.workspaces.active;
+    let second = s.workspaces.create_in_background().unwrap();
+    let (mut owner, client) = connect(&mut s, 1);
+    // Supply only the instance ID for placement. No presentation grant.
+    client
+        .get_data::<ClientState>()
+        .unwrap()
+        .launch_instance
+        .store(41, std::sync::atomic::Ordering::Relaxed);
+    let active = owner.top(&mut s, &client, 7);
+    s.assign_window_workspace(&active, None);
+    s.active_window = Some(active);
+
+    let (mut guest, other) = connect(&mut s, 2);
+    let waiting = guest.top(&mut s, &other, 7);
+    assert!(s.mapped_windows.remove(&waiting));
+    s.assign_window_workspace(&waiting, None);
+    assert_eq!(s.window_workspace(&waiting), Some(first));
+    s.active_window = None;
+    assert!(s.workspaces.select(second));
+    assert!(s.mapped_windows.insert(waiting.clone()));
+    s.assign_window_workspace(&waiting, None);
+    // Mirror the passive first-map placement write, with no user claim.
+    s.workspaces.assign(s.window_ids[&waiting], second);
+    s.assign_window_workspace(&waiting, None);
+    assert_eq!(s.window_workspace(&waiting), Some(second));
+    s.resolve_owner_workspace(&waiting, 41, Some(second));
+    assert_eq!(s.window_workspace(&waiting), Some(first));
+    assert!(!s.window_workspace_admitted(&waiting));
+
+    // A new independent root of the active client already has a destination.
+    assert!(s.workspaces.select(first));
+    s.active_window = Some(waiting);
+    let sibling = guest.top(&mut s, &other, 10);
+    s.assign_window_workspace(&sibling, None);
+    s.resolve_owner_workspace(&sibling, 41, Some(second));
+    assert_eq!(s.window_workspace(&sibling), Some(first));
+}
+
+#[test]
+fn initial_workspace_distinguishes_a_parent_without_membership_from_a_new_root() {
+    let mut event_loop = EventLoop::try_new().unwrap();
+    let mut s = Luma::new(&mut event_loop, Display::new().unwrap(), Default::default()).unwrap();
+    let first = s.workspaces.active;
+    let second = s.workspaces.create_in_background().unwrap();
+    let (mut app, client) = connect(&mut s, 1);
+    let parent = app.top(&mut s, &client, 7);
+    let child = app.top(&mut s, &client, 10);
+    let old_id = s.window_ids[&parent];
+    assert_eq!(s.window_workspace(&parent), None);
+    app.request(12, 1, &[9]);
+    app.events(&mut s);
+    relation(&s, &child, Some(&parent));
+    assert_eq!(s.window_workspace(&child), Some(first));
+
+    app.request(9, 0, &[]);
+    app.events(&mut s);
+    relation(&s, &child, None);
+    assert_eq!(s.workspaces.window(old_id), None);
+    s.resolve_owner_workspace(&child, 42, Some(second));
+    assert_eq!(s.window_workspace(&child), Some(first));
+
+    let replacement = app.role(&mut s, &client, 7);
+    assert_ne!(s.window_ids[&replacement], old_id);
+    assert_eq!(s.window_workspace(&replacement), None);
+    s.assign_window_workspace(&replacement, None);
+    s.resolve_owner_workspace(&replacement, 42, Some(second));
+    assert_eq!(s.window_workspace(&replacement), Some(second));
+    app.request(12, 1, &[9]);
+    app.events(&mut s);
+    relation(&s, &child, Some(&replacement));
+    assert_eq!(s.window_workspace(&child), Some(second));
+}
+
+#[test]
 fn window_group_keeps_id_order_across_parent_replacement() {
     let mut event_loop = EventLoop::try_new().unwrap();
     let mut s = Luma::new(&mut event_loop, Display::new().unwrap(), Default::default()).unwrap();

@@ -428,15 +428,31 @@ impl Luma {
                 || (self.is_shell(window)
                     && (!self.is_content_dialog(window) || self.content_dialog_on_desktop(window))))
     }
-    fn active_client_workspace(&self, window: &Window) -> Option<u64> {
-        self.active_window
-            .as_ref()
-            .filter(|active| {
-                self.on_current_workspace(active)
-                    && self.window_group_root(active) != self.window_group_root(window)
-                    && self.launch_same_client(active, window)
-            })
-            .and_then(|active| self.window_workspace(active))
+    // Only a window without an inherited or existing desktop needs the
+    // current client. A later proof must see the same initial active group.
+    fn initial_client_workspace(
+        &mut self,
+        window: &Window,
+        id: u64,
+        independent: bool,
+    ) -> Option<u64> {
+        let active = self.active_window.as_ref().filter(|active| {
+            self.on_current_workspace(active)
+                && self.window_group_root(active) != self.window_group_root(window)
+        });
+        let desktop = active
+            .filter(|active| self.launch_same_client(active, window))
+            .and_then(|active| self.window_workspace(active));
+        if independent && desktop.is_none() && self.launch_window_instance(window).is_none() {
+            // A pending entry with no active instance still allows the
+            // original launch home to arrive after the first assignment.
+            let original_active = active.and_then(|active| {
+                self.launch_window_instance(active)
+                    .zip(self.window_workspace(active))
+            });
+            self.workspaces.pending_owner.insert(id, original_active);
+        }
+        desktop
     }
     pub(crate) fn assign_window_workspace(&mut self, window: &Window, parent: Option<&Window>) {
         if self.is_shell(window) {
@@ -448,30 +464,10 @@ impl Luma {
         if let Some(instance) = self.workspace_owner_instance(window) {
             self.remember_workspace_owner(window, instance);
         }
-        // A new independent root of the currently active client follows that
-        // client's desktop. A dormant accepted launch still uses its retained
-        // instance home; existing window membership always takes precedence.
-        let active_client_workspace = self.active_client_workspace(window);
-        if parent.is_none()
-            && self.workspaces.window(id).is_none()
-            && active_client_workspace.is_none()
-            && self.launch_window_instance(window).is_none()
-        {
-            let original_active = self.active_window.as_ref().and_then(|active| {
-                if !self.on_current_workspace(active)
-                    || self.window_group_root(active) == self.window_group_root(window)
-                {
-                    return None;
-                }
-                self.launch_window_instance(active)
-                    .zip(self.window_workspace(active))
-            });
-            self.workspaces.pending_owner.insert(id, original_active);
-        }
         let destination = parent
             .and_then(|parent| self.window_workspace(parent))
             .or_else(|| self.workspaces.window(id))
-            .or(active_client_workspace)
+            .or_else(|| self.initial_client_workspace(window, id, parent.is_none()))
             .or_else(|| self.launch_workspace(window))
             .unwrap_or(self.workspaces.active);
         let group = self.window_group(window);
