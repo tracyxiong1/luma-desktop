@@ -22,19 +22,46 @@ from validation_remote import RemoteInput
 SCRIPTS = Path(__file__).resolve().parent
 IDLE = runpy.run_path(str(SCRIPTS/'measure-idle-resources.py'))
 FIXTURE_WINDOWS = 22
+GROUPED_WINDOWS = 25
 
 
-def window_ids(state, notes_pid, fixture_pid):
+def window_ids(state, notes_pid, fixture_pid, *, fixture_windows=FIXTURE_WINDOWS):
     apps = [w for w in state['windows'] if w['role'] == 'application' and w['mapped'] and w['buffer']]
     notes = [w for w in apps if w['pid'] == notes_pid]
     extra = [w for w in apps if fixture_pid is not None and w['pid'] == fixture_pid]
-    count = FIXTURE_WINDOWS if fixture_pid is not None else 0
+    count = fixture_windows if fixture_pid is not None else 0
     if len(notes) != 1 or len(extra) != count or len(apps) != count+1:
         return None
     if any(w['title'] != '😀'*512 for w in extra):
         return None
     ids = {w['id'] for w in apps}
     return sorted(ids) if len(ids) == len(apps) else None
+
+
+def grouped_scene(state, notes_pid, fixture_pid):
+    ids = window_ids(state, notes_pid, fixture_pid, fixture_windows=GROUPED_WINDOWS)
+    group = state.get('grouped_work')
+    if not ids or not group or len(group['cards']) != 1:
+        return None
+    rows = {w['id']: w for w in state['windows'] if w['id'] in ids}
+    anchor, card = group['anchor'], group['cards'][0]['window']
+    if (anchor not in rows or rows[anchor]['pid'] != fixture_pid
+            or card not in rows or rows[card]['pid'] != notes_pid):
+        return None
+    for w in rows.values():
+        if (w['parent'] is not None or w['blocked_by'] is not None or w['minimized']
+                or w['fullscreen'] or w['visible'] != (w['pid'] == fixture_pid)):
+            return None
+    return dict(windows=ids, anchor=anchor, background=card)
+
+
+def measured_ids(state, notes_pid, fixture_pid, result):
+    if 'grouped_26' not in result:
+        return window_ids(state, notes_pid, fixture_pid)
+    scene = grouped_scene(state, notes_pid, fixture_pid)
+    if scene != result['grouped_26']:
+        raise ValueError('Grouped roots, anchor or background card changed')
+    return scene['windows']
 
 
 def counters(metrics):
@@ -74,7 +101,7 @@ def control_round_trips(control, demo_pid, fixture_pid, result, count):
         decoded = time.monotonic_ns()
         metrics = control.request('metrics')
         finished = time.monotonic_ns()
-        if view is previous or window_ids(view['state'], demo_pid, fixture_pid) != result['windows']:
+        if view is previous or measured_ids(view['state'], demo_pid, fixture_pid, result) != result['windows']:
             raise ValueError('Missing fresh snapshot of the original windows')
         size = len(json.dumps(view, ensure_ascii=False, separators=(',', ':')).encode()) + 1
         if (size > 65536) != (fixture_pid is not None):
@@ -89,7 +116,7 @@ def control_round_trips(control, demo_pid, fixture_pid, result, count):
 def measure(control, roots, seconds, result, fixture_pid=None, *, control_samples=0):
     def inspect():
         view = control.state()
-        ids = window_ids(view['state'], roots['demo'], fixture_pid)
+        ids = measured_ids(view['state'], roots['demo'], fixture_pid, result)
         if ids:
             size = len(json.dumps(view, ensure_ascii=False, separators=(',', ':')).encode()) + 1
             return ids, size
@@ -138,7 +165,8 @@ def measure(control, roots, seconds, result, fixture_pid=None, *, control_sample
 
 
 @contextmanager
-def long_titles(product, control, session, run):
+def long_titles(product, control, session, run, *, grouped_result=None):
+    count = GROUPED_WINDOWS if grouped_result is not None else FIXTURE_WINDOWS
     gateway = RemoteInput(session, run, control)
     fixture = None
     try:
@@ -149,9 +177,23 @@ def long_titles(product, control, session, run):
                 argv=[product/'.local/venv/bin/python', product/'tests/clients/switcher_budget.py'],
                 app_ids=['org.luma.SwitcherBudget'],
                 environment={'LUMA_SWITCHER_BUDGET_LOG': run/'long-title-windows.json',
-                             'LUMA_SWITCHER_BUDGET_WINDOWS': FIXTURE_WINDOWS})
-            wait(lambda: window_ids(control.state()['state'], session['demo_pid'], fixture.pid),
-                 'long-title fixture commits every window')
+                             'LUMA_SWITCHER_BUDGET_WINDOWS': count})
+
+            def ready():
+                state = control.state()['state']
+                ids = window_ids(state, session['demo_pid'], fixture.pid, fixture_windows=count)
+                if grouped_result is None or not ids:
+                    return ids
+                return not state.get('grouped_work') and any(
+                    w['id'] in ids and w['pid'] == fixture.pid and w['active'] and w['visible']
+                    for w in state['windows'])
+
+            wait(ready, 'long-title fixture commits every window')
+            if grouped_result is not None:
+                gateway.input('key', 'Super_L+F12')
+                grouped_result['grouped_26'] = wait(
+                    lambda: grouped_scene(control.state()['state'], session['demo_pid'], fixture.pid),
+                    '25 foreground roots and the original editor in the background rail')
         finally:
             gateway.close(control)
         yield fixture.pid
@@ -170,6 +212,8 @@ def main():
     parser.add_argument('--seconds', type=int, default=30, help='duration of each idle period')
     parser.add_argument('--control-samples', type=int, default=0,
                         help='time this many state and metrics round trips after each idle period')
+    parser.add_argument('--grouped-26', action='store_true',
+                        help='separate diagnostic with 25 foreground roots and one background editor')
     args = parser.parse_args()
     if args.seconds < 10:
         parser.error('Use a measurement of at least 10 seconds per phase')
@@ -208,7 +252,8 @@ def main():
                 assert control.request('trace_frames', enabled=True)['status'] == 'accepted'
                 measure(control, roots, args.seconds, report.setdefault('before_connection', {}),
                         control_samples=args.control_samples)
-                with long_titles(product, control, session, run) as pid:
+                grouped = report.setdefault('after_disconnect', {}) if args.grouped_26 else None
+                with long_titles(product, control, session, run, grouped_result=grouped) as pid:
                     measure(control, roots, args.seconds, report.setdefault('after_disconnect', {}), pid,
                             control_samples=args.control_samples)
                 small, large = report['before_connection'], report['after_disconnect']

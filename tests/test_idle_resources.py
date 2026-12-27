@@ -169,6 +169,26 @@ class ConnectionTests(unittest.TestCase):
 
 
 class IdleWindowTests(unittest.TestCase):
+    def test_grouped_measurement_requires_the_same_foreground_roots_and_background_editor(self):
+        rows = [dict(id=i, pid=101 if i else 100, role='application', title='😀'*512 if i else 'Notes',
+                     mapped=True, buffer=True, parent=None, blocked_by=None, minimized=False,
+                     fullscreen=False, visible=i != 0) for i in range(26)]
+        group = dict(anchor=1, cards=[dict(window=0)])
+        state = dict(windows=rows, grouped_work=group)
+        scene = WINDOWS['grouped_scene'](state, 100, 101)
+        self.assertEqual(scene, dict(windows=list(range(26)), anchor=1, background=0))
+        result = dict(grouped_26=scene)
+        sample = WINDOWS['measured_ids']
+        self.assertEqual(sample(dict(state, windows=rows[::-1]), 100, 101, result), scene['windows'])
+        self.assertIsNone(sample(state, 100, 101, {}))  # The default fixture still expects 22 extra windows.
+        for changed in (None, dict(group, anchor=2), dict(group, cards=[dict(window=1)])):
+            with self.subTest(group=changed), self.assertRaises(ValueError):
+                sample(dict(state, grouped_work=changed), 100, 101, result)
+        for change in (dict(visible=False), dict(parent=1), dict(blocked_by=1), dict(minimized=True),
+                       dict(fullscreen=True), dict(mapped=False), dict(id=1), dict(title='changed')):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                sample(dict(state, windows=[*rows[:-1], dict(rows[-1], **change)]), 100, 101, result)
+
     def test_control_latency_keeps_snapshot_and_metrics_tails_separate(self):
         rows = [dict(snapshot_ns=i*1_000_000, metrics_ns=500_000) for i in range(20, 0, -1)]
         summary = WINDOWS['control_latency'](rows)
