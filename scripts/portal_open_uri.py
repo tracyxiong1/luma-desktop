@@ -14,9 +14,11 @@ from dbus_next import Message, MessageType, Variant
 
 from application_content import FIELDS, FOLDER_HANDLER, ContentIntent, ContentSource, current_identity, entry_plan
 from application_model import process_start
-from desktop_catalog import normalize_uri, read_entry, resolve_entry_path, scan_catalog
+from desktop_catalog import data_roots, desktop_paths, normalize_uri, read_entry, resolve_entry_path, scan_catalog
 from mime_associations import Associations
+from mime_preferences import config_path, read_preferences
 from portal_launch_lifetime import PortalRequestClosed, require_live_request, reveal_activation_token, validate_reader
+from session_bus_services import has_inotify
 
 INTERFACE = 'org.freedesktop.impl.portal.AppChooser'
 LAUNCH = 'org.luma.impl.portal.OpenURI'
@@ -75,6 +77,55 @@ def chooser_entries(choices, content, file_identity, environment):
         rows.append(dict(name=entry.name, choice=choice))
         fingerprints[choice] = fingerprint
     return rows, fingerprints
+
+
+def refused_handlers(environment, mime):
+    # The generic user file precedes system associations. As in Associations,
+    # an explicit addition at this same level wins over a removal.
+    config, _ = read_preferences(environment)
+    removed = set(Associations.ids(config, 'Removed Associations', mime))
+    return removed.difference(Associations.ids(config, 'Added Associations', mime))
+
+
+def watched_paths(environment, fingerprints):
+    # Editing an existing desktop file need not change its parent directory.
+    # Resolve the winning paths once per frontend offer, including nested IDs.
+    paths = [config_path(environment), *(root/'applications' for root in data_roots(environment))]
+    wanted = {choice+'.desktop' for choice in fingerprints}
+    for name, path in desktop_paths(environment):
+        if name in wanted:
+            paths.append(path)
+            wanted.remove(name)
+            if not wanted:
+                break
+    return paths
+
+
+def profile_stamp(paths):
+    result = []
+    for path in paths:
+        try:
+            result.append(current_identity(path.lstat()))
+        except FileNotFoundError:
+            result.append(None)
+    return tuple(result)
+
+
+def remaining_choices(environment, mime, content, fingerprints):
+    # Recheck only the displayed IDs. A local change can retire an offer,
+    # never introduce a new ID or silently substitute a different executable.
+    rejected = refused_handlers(environment, mime)
+    accepted = {}
+    for choice, fingerprint in fingerprints.items():
+        if choice+'.desktop' in rejected:
+            continue
+        try:
+            _, current = chooser_entry(choice, content, False, environment)
+        except (OSError, ValueError, ConfigError):
+            continue
+        if fingerprint == current:
+            accepted[choice] = fingerprint
+    return accepted
 
 
 def scheme_handlers(scheme, environment):
@@ -286,6 +337,9 @@ class OpenURI:
             await self.backend.stop_request(value)
             return
         rows, fingerprints = chooser_entries(choices, value['content'], value['file_identity'], self.backend.environment)
+        await self.publish_choices(value, rows, fingerprints)
+
+    async def publish_choices(self, value, rows, fingerprints):
         previous = value['offer']
         if rows == previous['choices'] and fingerprints == value['fingerprints']:
             return
@@ -298,6 +352,36 @@ class OpenURI:
         except OSError:
             pass
         await self.backend.stop_request(value)
+
+    async def watch_withdrawals(self, value):
+        # Only a live native URI dialog needs this fallback. A healthy frontend
+        # publishes its own UpdateChoices; the final denial check runs either way.
+        environment = self.backend.environment
+        try:
+            pid = await asyncio.wait_for(self.backend.caller_pid(value['sender']), 1)
+            if not pid or await asyncio.to_thread(has_inotify, pid):
+                return
+            previous = stamp = None
+            while not self.backend.stopping and not value['cancelled']:
+                offer = value['offer']
+                fingerprints = value['fingerprints']
+                if previous is not offer:
+                    paths = await asyncio.to_thread(watched_paths, environment, fingerprints)
+                current = await asyncio.to_thread(profile_stamp, paths)
+                if current != stamp or previous is not offer:
+                    accepted = await asyncio.to_thread(remaining_choices, environment,
+                        value['uri_mime'], value['content'], fingerprints)
+                    if value['cancelled'] or self.backend.stopping:
+                        return
+                    # A real UpdateChoices may have superseded this observation.
+                    if value['offer'] is offer:
+                        rows = [row for row in offer['choices'] if row['choice'] in accepted]
+                        await self.publish_choices(value, rows, accepted)
+                        previous, stamp = value['offer'], current
+                await asyncio.sleep(.5)
+        except (OSError, ValueError, ConfigError, TimeoutError):
+            # A failed observation cannot authorize a launch.
+            return
 
     async def launch(self, sender, handle, desktop_id, uri, chosen, identities, reader):
         if len(identities) > 1:
@@ -456,6 +540,16 @@ class OpenURI:
         if (not fingerprint or self.backend.stopping or self.lock.locked()
                 or not await self.backend.authorized(message) or value['cancelled']):
             return 2, {}
+        # The user can revoke a handler between pressing and releasing Open,
+        # before either a directory event or the next fallback observation.
+        if mime := value.get('uri_mime'):
+            try:
+                rejected = await asyncio.wait_for(asyncio.to_thread(
+                    refused_handlers, self.backend.environment, mime), 1)
+            except (OSError, ValueError, ConfigError, TimeoutError):
+                return 2, {}
+            if choice+'.desktop' in rejected or self.lock.locked():
+                return 2, {}
         async with self.lock:
             if value['cancelled'] or self.backend.stopping or generation != value['offer']['generation']:
                 return 1, {}
@@ -594,7 +688,18 @@ class OpenURI:
             value['process'] = child
             backend.record()
             if not value['cancelled']:
-                output, _ = await asyncio.wait_for(child.communicate(json.dumps(request).encode()+b'\n'), 90)
+                watcher = None
+                mime = options.get('content_type')
+                if (managed and not app_id and mime and mime.signature == 's'
+                        and mime.value == 'x-scheme-handler/'+canonical.partition(':')[0].lower()):
+                    value['uri_mime'] = mime.value
+                    watcher = asyncio.create_task(self.watch_withdrawals(value))
+                try:
+                    output, _ = await asyncio.wait_for(child.communicate(json.dumps(request).encode()+b'\n'), 90)
+                finally:
+                    if watcher:
+                        watcher.cancel()
+                        await asyncio.gather(watcher, return_exceptions=True)
                 if not value['cancelled'] and child.returncode == 0:
                     submitted = json.loads(output)
                     choice = submitted['choice']
