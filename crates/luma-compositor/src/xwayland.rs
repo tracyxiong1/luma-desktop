@@ -11,7 +11,7 @@ use crate::{
 use smithay::{
     backend::input::KeyState,
     delegate_xwayland_shell,
-    desktop::Window,
+    desktop::{utils::bbox_from_surface_tree, PopupManager, Window},
     input::{
         keyboard::{FilterResult, Keycode},
         pointer::{ClickGrab, Focus, GrabStartData},
@@ -22,6 +22,7 @@ use smithay::{
     reexports::wayland_server::Resource,
     utils::{Logical, Point, Rectangle, Serial, Size, SERIAL_COUNTER},
     wayland::{
+        compositor::get_parent,
         selection::{data_device, primary_selection, SelectionTarget},
         xwayland_shell::{XWaylandShellHandler, XWaylandShellState},
     },
@@ -199,10 +200,26 @@ impl Luma {
         location: Point<f64, Logical>,
     ) -> Option<(XdndImportTarget, Point<f64, Logical>)> {
         let (surface, offset) = self.surface_under(location)?;
-        let (window, _) = self.window_under(location)?;
-        window.toplevel()?;
+        let (window, window_origin) = self.window_under(location)?;
+        let top = window.toplevel()?.wl_surface();
         let origin = surface.displayed_origin(offset);
-        let mut bounds = self.space.element_bbox(window)?;
+        // Match Window::surface_under's tree, not the union with unrelated
+        // popups. A passive hint can disappear when the offer is accepted.
+        let mut root = surface.surface.clone();
+        while let Some(parent) = get_parent(&root) {
+            root = parent;
+        }
+        let mut bounds = if &root == top {
+            let mut bounds = window.bbox();
+            bounds.loc += window_origin;
+            bounds
+        } else {
+            let (popup, position) =
+                PopupManager::popups_for_surface(top).find(|(p, _)| p.wl_surface() == &root)?;
+            let popup_origin =
+                window_origin + window.geometry().loc + position - popup.geometry().loc;
+            bbox_from_surface_tree(&root, popup_origin)
+        };
         if let Some(fit) = self.presentation_fit(window) {
             bounds = Rectangle::from_extremities(
                 fit.project(bounds.loc.to_f64()).to_i32_round(),
