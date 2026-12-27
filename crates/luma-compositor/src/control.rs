@@ -31,6 +31,9 @@ mod contract_tests;
 mod diagnostics;
 mod frame_audio;
 mod protocol;
+mod shell_panel;
+
+use shell_panel::ShellPanel;
 
 /// These mutation RPCs carried no original input authority. Standard client
 /// protocols and the registered Shell action API are separate paths.
@@ -1528,109 +1531,6 @@ impl Luma {
             && self.window_pid(window) == self.shell_pid
     }
 
-    fn read_shell_title<T>(&self, window: &Window, read: impl FnOnce(&str) -> T) -> Option<T> {
-        // This is a layout hint inside the authenticated Shell process, never
-        // proof of Shell identity for another client's title or app_id.
-        if !self.is_shell(window) {
-            return None;
-        }
-        let top = window.toplevel()?;
-        with_states(top.wl_surface(), |states| {
-            let data = states
-                .data_map
-                .get::<XdgToplevelSurfaceData>()?
-                .lock()
-                .unwrap();
-            data.title.as_deref().map(read)
-        })
-    }
-
-    pub(crate) fn shell_title_matches(&self, window: &Window, title: &str) -> bool {
-        self.read_shell_title(window, |actual| actual == title)
-            .unwrap_or(false)
-    }
-
-    pub(crate) fn is_menu_bar(&self, window: &Window) -> bool {
-        self.shell_title_matches(window, "Luma Menu Bar")
-    }
-
-    pub(crate) fn is_wallpaper(&self, window: &Window) -> bool {
-        self.read_shell_title(window, |title| {
-            title == "Luma Desktop Background" || title.starts_with("Luma Desktop Background: ")
-        })
-        .unwrap_or(false)
-    }
-
-    pub(crate) fn wallpaper_output(&self, window: &Window) -> Option<&smithay::output::Output> {
-        self.read_shell_title(window, |title| {
-            if title == "Luma Desktop Background" {
-                return self.space.outputs().next();
-            }
-            let name = title.strip_prefix("Luma Desktop Background: ")?;
-            self.space.outputs().find(|output| output.name() == name)
-        })
-        .flatten()
-    }
-
-    pub(crate) fn is_desktop_items(&self, window: &Window) -> bool {
-        self.shell_title_matches(window, "Luma Desktop Items")
-    }
-
-    pub(crate) fn is_desktop_background(&self, window: &Window) -> bool {
-        self.is_wallpaper(window) || self.is_desktop_items(window)
-    }
-
-    pub(crate) fn is_dock(&self, window: &Window) -> bool {
-        self.is_shell(window)
-            && !self.is_menu_bar(window)
-            && !self.is_overview_status(window)
-            && !self.is_work_rail_status(window)
-            && !self.is_switcher_preview(window)
-            && !self.is_notification(window)
-            && !self.is_screencast_indicator(window)
-            && !self.is_screen_keyboard(window)
-            && !self.is_content_dialog(window)
-            && !self.is_desktop_background(window)
-    }
-
-    pub(crate) fn is_overview_status(&self, window: &Window) -> bool {
-        self.shell_title_matches(window, "Luma Overview")
-    }
-    pub(crate) fn is_switcher_preview(&self, window: &Window) -> bool {
-        self.shell_title_matches(window, "Luma Switcher Preview")
-    }
-
-    pub(crate) fn is_work_rail_status(&self, window: &Window) -> bool {
-        self.shell_title_matches(window, "Luma Work Rail Status")
-    }
-    pub(crate) fn is_notification(&self, window: &Window) -> bool {
-        self.shell_title_matches(window, "Luma Notification")
-    }
-
-    pub(crate) fn is_screencast_indicator(&self, window: &Window) -> bool {
-        self.shell_title_matches(window, "Luma Screen Sharing")
-    }
-
-    pub(crate) fn is_screen_keyboard(&self, window: &Window) -> bool {
-        self.shell_title_matches(window, "Luma Screen Keyboard")
-    }
-
-    pub(crate) fn is_content_dialog(&self, window: &Window) -> bool {
-        self.shell_title_matches(window, "Luma Open With") || self.content_dialog_on_desktop(window)
-    }
-
-    pub(crate) fn is_desktop_content_dialog(&self, window: &Window) -> bool {
-        self.shell_title_matches(window, "Luma Desktop Open With")
-    }
-
-    pub(crate) fn is_search_content_dialog(&self, window: &Window) -> bool {
-        self.shell_title_matches(window, "Luma Search Open With")
-    }
-
-    pub(crate) fn content_dialog_on_desktop(&self, window: &Window) -> bool {
-        self.is_desktop_content_dialog(window) || self.is_search_content_dialog(window)
-    }
-
     pub fn activate(&mut self, window: &Window) {
         self.activate_with_authority(window, None);
     }
@@ -1853,23 +1753,26 @@ impl Luma {
             }
         }
         for window in shells {
-            let dock = self.is_dock(&window).then(|| self.dock_bounds(geometry));
-            let bar = self.is_menu_bar(&window);
-            let content = self.is_content_dialog(&window);
-            let overview = self.is_overview_status(&window);
-            let work_rail = self.is_work_rail_status(&window);
-            let preview = self.is_switcher_preview(&window);
-            let notification = self.is_notification(&window);
-            let sharing = self.is_screencast_indicator(&window);
-            let keyboard = self.is_screen_keyboard(&window);
-            let background = self.is_desktop_background(&window);
+            let Some(panel) = self.shell_panel(&window) else {
+                continue;
+            };
+            let dock = (panel == ShellPanel::Dock).then(|| self.dock_bounds(geometry));
+            let bar = panel == ShellPanel::MenuBar;
+            let content = panel.content_dialog();
+            let overview = panel == ShellPanel::Overview;
+            let work_rail = panel == ShellPanel::WorkRailStatus;
+            let preview = panel == ShellPanel::SwitcherPreview;
+            let notification = panel == ShellPanel::Notification;
+            let sharing = panel == ShellPanel::ScreenSharing;
+            let keyboard = panel == ShellPanel::ScreenKeyboard;
+            let background = panel.background();
             let geometry = if preview {
                 self.switcher_output()
                     .and_then(|output| self.space.output_geometry(output))
                     .unwrap_or(geometry)
             } else if sharing {
                 self.screencast.shared_geometry().unwrap_or(geometry)
-            } else if self.is_wallpaper(&window) {
+            } else if panel == ShellPanel::Wallpaper {
                 let Some(geometry) = self
                     .wallpaper_output(&window)
                     .and_then(|output| self.space.output_geometry(output))
@@ -2080,9 +1983,14 @@ impl Luma {
                            "width":f64::from(geometry.size.w) * fit.scale,
                            "height":f64::from(geometry.size.h) * fit.scale})
                 });
+                let panel = self.shell_panel(window);
+                let role = match panel {
+                    Some(panel) => panel.role(),
+                    None if window.x11_surface().is_some_and(|x| x.is_override_redirect()) => "popup",
+                    None => "application",
+                };
                 update_model_fields!(value, windows_changed, {"id":id, "pid":self.window_pid(window),
-                "role": if self.is_desktop_background(window) {"background"} else if self.is_menu_bar(window) {"panel"} else if self.is_shell(window) {"shell"} else if window.x11_surface().is_some_and(|x| x.is_override_redirect()) {"popup"} else {"application"},
-                "shell_panel": if self.is_wallpaper(window) {Some("wallpaper")} else if self.is_desktop_items(window) {Some("desktop_items")} else if self.is_menu_bar(window) {Some("menu_bar")} else if self.is_content_dialog(window) {Some("content_dialog")} else if self.is_overview_status(window) {Some("overview")} else if self.is_switcher_preview(window) {Some("switcher_preview")} else if self.is_work_rail_status(window) {Some("work_rail_status")} else if self.is_notification(window) {Some("notification")} else if self.is_screencast_indicator(window) {Some("screen_sharing")} else if self.is_screen_keyboard(window) {Some("screen_keyboard")} else if self.is_dock(window) {Some("dock")} else {None},
+                "role":role, "shell_panel":panel.map(ShellPanel::name),
                 "backend": if window.x11_surface().is_some() {"x11"} else {"wayland"},
                 "parent":self.window_store.parent(window).and_then(|p| self.window_ids.get(p)),
                 "modal_hint":self.modal_hint(window),
