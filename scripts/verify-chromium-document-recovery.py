@@ -104,7 +104,7 @@ def main():
     original_bytes = {name: (home/name).read_bytes() for name, _ in paths}
     intent = profile/'state/document-recovery.json'
     layout = profile/'state/window-document-placements.json'
-    sources = recovery.sources()
+    sources = recovery.sources(product)
     for name in ('verify-chromium-document-recovery.py', 'verify-document-recovery.py',
                  'document_recovery.py', 'application_content.py', 'desktop_catalog.py'):
         file = ROOT/'scripts'/name
@@ -226,6 +226,13 @@ def main():
                 record('authenticated RFB reopens both real Chromium documents into the saved tiles before input')
                 if args.backend == 'x11':
                     assert not beta['visible'] and beta['minimized'] and beta['x11_document_root']
+                    wait(lambda: (w := browser_window(control, BETA)) and w['id'] == beta['id']
+                         and w['minimized'] and not (w['buffer'] or {}).get('width'),
+                         'the reopened XWayland document withdraws its buffer before Dock activation')
+                    before = documents.record_placement(layout, fingerprint)
+                    assert before and before.get('minimized') is True and before['workspace'] == 2
+                    assert before['layout'] == dict(base={'tiled': 'right'}, fullscreen=False)
+                    result['restored_placement'] = dict(before=before)
                     record('the original XWayland workspace and iconification return before input')
 
                 remote = RemoteInput(session, run, control)
@@ -240,6 +247,26 @@ def main():
                     wait(lambda: browser_window(control, BETA+' | verified beta'), 'real Chromium DOM receives remote input')
                     assert not browser_window(control, ALPHA+' |')
                     record('real remote input edits only the restored Beta document')
+
+                    if args.backend == 'x11':
+                        # Untiling saves a fresh layout and can hide a stale minimized bit.
+                        expected = {key: value for key, value in before.items() if key != 'minimized'}
+
+                        def restored_placement():
+                            state = desk.state()
+                            live = next(w for w in state['windows'] if w['id'] == beta['id'])
+                            storage = state['window_placement_storage']
+                            saved = documents.record_placement(layout, fingerprint)
+                            result['restored_placement'].update(after=saved, storage=storage,
+                                live={key: live[key] for key in ('active', 'visible', 'minimized', 'restoring',
+                                                                 'layout_pending', 'tile', 'workspace')})
+                            return (live['active'] and live['visible'] and not live['minimized']
+                                    and not live['restoring'] and not live['layout_pending']
+                                    and live['workspace'] == '2' and live['tile'] == 'right'
+                                    and storage['status'] == 'saved' and saved == expected)
+
+                        wait(restored_placement, 'Dock restore clears only the saved minimized flag before untile')
+                        record('the active XWayland document persists its restored state without a layout change')
 
                     documents.window_action(desk, beta, 'untile')
                     wait(lambda: (window := browser_window(control, BETA)) and not window['layout_pending']
