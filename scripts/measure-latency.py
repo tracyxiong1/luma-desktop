@@ -28,7 +28,7 @@ from control_client import ControlClient
 from measurement_clock import CLOCK_GUARD_NS, CLOCK_MAX_WIDTH_NS, clock_anchors, clock_bounds
 from measurement_window import browser_pixel, build_host_marker, calibrate_browser_window, browser_window_pid
 from network_fault import FaultProxy
-from remote_measurement import (DEFAULT_LINKS, MODES, NETWORK_PROFILES, ViewerMeasurement, check_capture,
+from remote_measurement import (DEFAULT_LINKS, LOAD_TITLES, MODES, NETWORK_PROFILES, ViewerMeasurement, check_capture,
                                 framebuffer_update_mode, frame_encoding_history, launch_flags, link_mode,
                                 set_fixed_viewer_size)
 from releasectl import CHROMIUM_RUNTIME, Releases
@@ -38,8 +38,6 @@ from validation_dock import activate_window_menu
 from validation_remote import wait_for_frame_encoding
 
 ROOT = Path(__file__).resolve().parents[1]
-LOAD_TITLES = ('Luma Notes', 'Luma GTK Probe', 'Luma Chromium Probe', 'Luma X11 Probe',
-               'Luma Render Probe', 'Latency load motion A', 'Latency load motion B', 'Latency load static')
 DUAL_SIZE = (2400, 1000)
 SECONDARY_SCALE = 1.25
 LOSS_ORIGIN_NAMESPACE = 'LUMA_LATENCY_LOSS_ORIGIN_NETNS'

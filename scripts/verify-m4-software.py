@@ -13,7 +13,7 @@ import tempfile
 from measurement_clock import CLOCK_ANCHOR_BATCH, CLOCK_ANCHOR_BATCHES, CLOCK_GUARD_NS, CLOCK_MAX_WIDTH_NS, clock_bounds
 from orca_runtime import ORCA_RUNTIME
 from releasectl import CHROMIUM_RUNTIME, Releases
-from remote_measurement import MODES, check_viewer
+from remote_measurement import LOAD_TITLES, MODES, check_viewer
 from software_matrix import run_parallel_lanes
 from validation import run_bundle_cases
 
@@ -176,7 +176,34 @@ def valid_clicks(case, mode):
             and summary['p99_ms'] == times[math.ceil(.99 * len(times)) - 1])
 
 
+def check_pointer_workload(observed):
+    # Multiple panels run in one process. Check distinct window IDs, not PIDs.
+    windows = observed['workload_windows']
+    if set(windows) != set(LOAD_TITLES):
+        raise ValueError('Unexpected pointer workload')
+    seen = set()
+    for name, (window, pid, generation, backend) in windows.items():
+        if (type(window) is not int or window <= 0 or window in seen or type(pid) is not int or pid <= 0
+                or not generation or backend != ('x11' if name == 'Luma X11 Probe' else 'wayland')):
+            raise ValueError(f'Unexpected workload window identity for {name}')
+        seen.add(window)
+    palette = {'206,34,34', '31,158,65', '40,65,198', '202,129,32'}
+    for case in observed['cases']:
+        for phase in ('before', 'after'):
+            animation = case['workload_animation'][phase]
+            points, colors = animation['points'], animation['colors']
+            if (len(points) != 2 or points[0] == points[1] or len(colors) != 2
+                    or any(len(palette.intersection(row)) < 3 for row in colors)):
+                raise ValueError(f'Incomplete motion evidence {phase} pointer samples')
+
+
 def latency_result(observed, manifest, loss, browser, selected_mode):
+    return pointer_result(observed, manifest, loss, browser, selected_mode, hold_ms=None)
+
+
+def pointer_result(observed, manifest, loss, browser, selected_mode, *, hold_ms):
+    release = hold_ms is not None
+    links = {'rtt20-50mbps'} if release else set(LATENCY_LINKS)
     backend, mode = latency_path(selected_mode)
     key = 'headless_capture_sha256' if backend == 'headless' else 'exporter_sha256'
     kind = 'headless-capture' if backend == 'headless' else (
@@ -187,7 +214,8 @@ def latency_result(observed, manifest, loss, browser, selected_mode):
     observations = []
     valid = (observed['passed'] is True and observed['cleanup'] is True and observed['installed_bundle'] == expected_bundle
              and observed['window_pixels_only'] is True and observed['background_load'] is True
-             and observed['input_kind'] == 'pointer' and observed['browser_family'] == browser
+             and observed['input_kind'] == ('pointer-release' if release else 'pointer')
+             and (not release or observed['official_m4'] is False) and observed['browser_family'] == browser
              and observed['backend'] == backend and observed['viewer_mode'] == mode
              and observed['bandwidth_mode'] == 'automatic' and observed['rfb_timing'] is False
              and observed['bounding_canvas_override'] is False and observed['sources_unchanged'] is True
@@ -195,9 +223,10 @@ def latency_result(observed, manifest, loss, browser, selected_mode):
              and observed['render_backend']['kind'] == ('headless' if backend == 'headless' else 'winit')
              and observed.get('tcp_loss_percent') == loss
              and (loss is None or bool(observed.get('network_namespace')))
-             and len(cases) == len(LATENCY_LINKS) and {case['name'] for case in cases} == set(LATENCY_LINKS))
+             and len(cases) == len(links) and {case['name'] for case in cases} == links)
     if valid:
-        check_pointer_timing(observed)
+        check_pointer_workload(observed)
+        check_pointer_timing(observed, hold_ms=hold_ms)
     for case in cases:
         link = case['name']
         summary = case['summary']

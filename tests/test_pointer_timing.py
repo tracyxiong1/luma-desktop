@@ -3,11 +3,13 @@ import random
 import runpy
 import sys
 import unittest
+from unittest.mock import patch
 
 
 SCRIPTS = Path(__file__).resolve().parents[1] / 'scripts'
-sys.path.insert(0, str(SCRIPTS))
-M4 = runpy.run_path(str(SCRIPTS / 'verify-m4-software.py'))
+with patch.object(sys, 'path', [str(SCRIPTS), *sys.path]):
+    RELEASE = runpy.run_path(str(SCRIPTS / 'report-pointer-release.py'))
+M4 = RELEASE['M4']
 check_timing = M4['check_pointer_timing']
 
 
@@ -43,6 +45,41 @@ def measurement(hold=None):
 
 
 class PointerTiming(unittest.TestCase):
+    def test_distinct_workload_windows_and_animated_background(self):
+        windows = {name: [i, 22, str(i), 'x11' if name == 'Luma X11 Probe' else 'wayland']
+                   for i, name in enumerate(M4['LOAD_TITLES'], 1)}
+        colors = ['206,34,34', '31,158,65', '40,65,198']
+        frame = dict(points=[[100, 200], [100, 300]], colors=[colors, colors])
+        animation = dict(before=frame, after=frame)
+        case = dict(workload_animation=animation)
+        run = dict(workload_windows=windows, cases=[case])
+        check = M4['check_pointer_workload']
+        check(run)
+        for invalid in ({}, {**windows, 'Luma Notes': windows['Luma GTK Probe']}):
+            with self.assertRaises(ValueError):
+                check(dict(run, workload_windows=invalid))
+        for evidence in (dict(frame, points=[[1, 1]]*2), dict(frame, colors=[colors, ['206,34,34']*3]),
+                         dict(frame, colors=[colors, ['0,0,0', '0,0,1', '0,0,2']])):
+            animation['after'] = evidence
+            with self.assertRaises(ValueError):
+                check(run)
+
+    def test_release_tail_is_reported_without_imposing_the_press_budget(self):
+        case = measurement(0)['cases'][0]
+        case['samples'][0]['dom_to_browser_window_ms'] = [120, 124]
+        case.update(remote_pointer_redraw_enabled=True, remote_pointer_redraw_requests=109,
+                    summary=dict(count=100, min_ms=57, p50_ms=57, p95_ms=57, p99_ms=57,
+                                 max_ms=124, mean_ms=57.67, percentile_method='nearest rank'))
+        fields, upper = RELEASE['summarize_release'](case)
+        self.assertEqual(upper, [124] + [57] * 99)
+        self.assertEqual(fields['above120'], 1)
+        self.assertEqual(fields['median_hold'], 2)
+        self.assertEqual(fields['median_to_qt'], 17)
+        self.assertEqual(fields['median_to_swap'], 2)
+        case['summary']['max_ms'] = 57
+        with self.assertRaises(ValueError):
+            RELEASE['summarize_release'](case)
+
     def test_replay_across_links_with_and_without_hold(self):
         for hold in (None, 0, 128):
             check_timing(measurement(hold), hold_ms=hold)

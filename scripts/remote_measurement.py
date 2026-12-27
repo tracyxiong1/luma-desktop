@@ -6,6 +6,8 @@ from urllib.parse import parse_qs, urlsplit
 
 
 MODES = ('rfb', 'hd', 'low-bandwidth')
+LOAD_TITLES = ('Luma Notes', 'Luma GTK Probe', 'Luma Chromium Probe', 'Luma X11 Probe',
+               'Luma Render Probe', 'Latency load motion A', 'Latency load motion B', 'Latency load static')
 DEFAULT_LINKS = ('direct-loopback', 'relay-loopback', 'rtt20-50mbps', 'rtt80-5mbps')
 NETWORK_PROFILES = {
     'direct-loopback': (0, None), 'relay-loopback': (0, None),
