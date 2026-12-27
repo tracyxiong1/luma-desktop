@@ -256,7 +256,13 @@ impl Luma {
         // Outputs become views of a part of the Space and can be rendered via Space::render_output.
         let space = Space::default();
 
-        let socket_name = Self::init_wayland_listener(&display, event_loop);
+        // Unit tests drive anonymous socket pairs only. Never advertise the
+        // test display in the user's XDG_RUNTIME_DIR.
+        let socket_name = if cfg!(test) {
+            OsString::new()
+        } else {
+            Self::init_wayland_listener(&display, event_loop)
+        };
 
         // Get the loop signal, used to stop the event loop
         let loop_signal = event_loop.get_signal();
@@ -568,6 +574,9 @@ impl ClientData for ClientState {
     fn initialized(&self, _client_id: ClientId) {}
     fn disconnected(&self, _client_id: ClientId, _reason: DisconnectReason) {}
 }
+
+#[cfg(test)]
+mod input_popup_wire;
 
 #[cfg(test)]
 mod placement_tests {

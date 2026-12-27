@@ -1,0 +1,240 @@
+//! Exercise the real text-input and input-method dispatchers without a renderer.
+use super::{ClientState, Display, EventLoop, Luma, WlSurface};
+use crate::focus::KeyboardFocus;
+use smithay::{
+    desktop::{PopupKind, PopupManager},
+    utils::SERIAL_COUNTER,
+};
+use std::{
+    io::{ErrorKind, Read, Write},
+    os::unix::net::UnixStream,
+    sync::{atomic::Ordering, Arc},
+};
+
+// IDs are local to each connection. Both use 2=registry, 3=compositor,
+// 4=seat, 5=manager, 6=text_input or input_method, 7=initial wl_surface.
+const TEXT: u32 = 6;
+const IM: u32 = 6;
+const SURFACE: u32 = 7;
+const A: [u32; 4] = [118, 112, 2, 26];
+const B: [u32; 4] = [53, 145, 3, 19];
+
+type Event = (u32, u32, Vec<u32>);
+struct Peer(UnixStream);
+
+impl Peer {
+    fn connect(state: &mut Luma, ime: bool) -> (Self, WlSurface) {
+        let (server, stream) = UnixStream::pair().unwrap();
+        let client = state
+            .display_handle
+            .insert_client(
+                server,
+                Arc::new(ClientState {
+                    generation: if ime { 2 } else { 1 },
+                    pid: ime.then(|| std::process::id() as i32),
+                    ..Default::default()
+                }),
+            )
+            .unwrap();
+        let mut peer = Self(stream);
+        peer.request(1, 1, &[2]); // get_registry
+        let globals = peer.events(state);
+        let lookup = |name: &str| {
+            globals
+                .iter()
+                .find(|(id, op, args)| {
+                    assert_eq!((*id, *op), (2, 0));
+                    let bytes = args[2..].iter().flat_map(|w| w.to_ne_bytes());
+                    args[1] as usize == name.len() + 1 && bytes.take(name.len()).eq(name.bytes())
+                })
+                .map(|(_, _, args)| args)
+        };
+        let im = "zwp_input_method_manager_v2";
+        assert_eq!(lookup(im).is_some(), ime);
+        let manager = if ime { im } else { "zwp_text_input_manager_v3" };
+        for (id, name) in [(3, "wl_compositor"), (4, "wl_seat"), (5, manager)] {
+            // registry.global and registry.bind share the name + string prefix.
+            let mut args = lookup(name).unwrap().clone();
+            *args.last_mut().unwrap() = 1;
+            args.push(id);
+            peer.request(2, 0, &args);
+        }
+        if ime {
+            peer.request(5, 0, &[4, IM]); // get_input_method
+        } else {
+            peer.request(5, 1, &[TEXT, 4]); // get_text_input
+        }
+        peer.request(3, 0, &[SURFACE]);
+        assert!(matches!(peer.events(state).as_slice(), [(4, 0, _)])); // seat.capabilities
+        let surface = client
+            .object_from_protocol_id(&state.display_handle, SURFACE)
+            .unwrap();
+        (peer, surface)
+    }
+
+    fn request(&mut self, id: u32, opcode: u32, args: &[u32]) {
+        let size = 4 * (2 + args.len() as u32);
+        for word in [id, (size << 16) | opcode].iter().chain(args) {
+            self.0.write_all(&word.to_ne_bytes()).unwrap();
+        }
+    }
+
+    fn events(&mut self, state: &mut Luma) -> Vec<Event> {
+        state.dispatch_wayland_requests();
+        // The compositor retires defunct popup nodes after every dispatch.
+        // Without this a later dismissal can hit an old role on the same surface.
+        state.popups.cleanup();
+        state.display_handle.flush_clients().unwrap();
+        self.0.set_nonblocking(true).unwrap();
+        let mut data = Vec::new();
+        let error = self.0.read_to_end(&mut data).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::WouldBlock);
+        self.0.set_nonblocking(false).unwrap();
+        let (words, tail) = data.as_chunks::<4>();
+        assert!(tail.is_empty());
+        let mut words = words.iter().copied().map(u32::from_ne_bytes);
+        let mut events = Vec::new();
+        while let Some(id) = words.next() {
+            let header = words.next().unwrap();
+            let size = header >> 16;
+            assert!(size >= 8 && size % 4 == 0);
+            let args = (2..size / 4).map(|_| words.next().unwrap()).collect();
+            events.push((id, header & 0xffff, args));
+        }
+        events
+    }
+}
+
+fn tracked(parent: &WlSurface) -> Option<(WlSurface, [u32; 4])> {
+    let mut popups = PopupManager::popups_for_surface(parent);
+    let (PopupKind::InputMethod(popup), _) = popups.next()? else {
+        panic!("unexpected popup")
+    };
+    assert!(popups.next().is_none(), "duplicate popup");
+    let r = popup.text_input_rectangle();
+    Some((
+        popup.wl_surface().clone(),
+        [
+            r.loc.x as u32,
+            r.loc.y as u32,
+            r.size.w as u32,
+            r.size.h as u32,
+        ],
+    ))
+}
+
+#[test]
+fn late_popup_tracks_only_committed_active_caret() {
+    exercise(false);
+}
+
+// input-method-unstable-v2.xml specifies a protocol error for a surface
+// that already has a role. Smithay 0.7 permits assigning the *same* role.
+// Keep this implementation-specific observation out of the conformance test.
+#[test]
+#[ignore = "Smithay 0.7 compatibility observation only"]
+fn same_surface_after_popup_destroy() {
+    exercise(true);
+}
+
+fn exercise(reuse_surface: bool) {
+    let mut event_loop = EventLoop::try_new().unwrap();
+    let mut state =
+        Luma::new(&mut event_loop, Display::new().unwrap(), Default::default()).unwrap();
+    state
+        .input_method_pid
+        .store(std::process::id() as i32, Ordering::Relaxed);
+    let (mut editor, parent) = Peer::connect(&mut state, false);
+    let (mut ime, original) = Peer::connect(&mut state, true);
+    let keyboard = state.seat.get_keyboard().unwrap();
+    keyboard.set_focus(
+        &mut state,
+        Some(KeyboardFocus::Wayland(parent.clone())),
+        SERIAL_COUNTER.next_serial(),
+    );
+    assert_eq!(editor.events(&mut state), [(TEXT, 0, vec![SURFACE])]); // enter
+    let inactive = [(IM, 1, vec![]), (IM, 5, vec![])]; // deactivate, done
+    assert_eq!(ime.events(&mut state), inactive);
+
+    // No role yet. The first role must immediately receive the committed caret.
+    editor.request(TEXT, 1, &[]); // enable
+    editor.request(TEXT, 6, &A);
+    editor.request(TEXT, 7, &[]); // commit
+    assert_eq!(ime.events(&mut state), [(IM, 0, vec![]), (IM, 5, vec![])]);
+    ime.request(IM, 4, &[8, SURFACE]);
+    assert_eq!(ime.events(&mut state), [(8, 0, A.to_vec())]);
+    assert_eq!(tracked(&parent), Some((original.clone(), A)));
+
+    // Cursor-only and empty commits advance only the editor serial.
+    editor.request(TEXT, 6, &B);
+    assert!(ime.events(&mut state).is_empty());
+    assert_eq!(tracked(&parent), Some((original.clone(), A)));
+    editor.request(TEXT, 7, &[]);
+    assert_eq!(ime.events(&mut state), [(8, 0, B.to_vec())]);
+    assert_eq!(tracked(&parent), Some((original.clone(), B)));
+    editor.request(TEXT, 7, &[]);
+    assert!(ime.events(&mut state).is_empty());
+    ime.request(IM, 3, &[2]); // commit the two done events received so far
+    assert_eq!(editor.events(&mut state), [(TEXT, 5, vec![3])]);
+
+    ime.request(8, 0, &[]); // destroy the role before its surface
+    assert_eq!(ime.events(&mut state), [(1, 1, vec![8])]); // delete_id
+    assert_eq!(tracked(&parent), None);
+    // A second text-input on this focused client cannot displace the active
+    // one. Its rejected transaction must not seed the next popup's geometry.
+    const OTHER: u32 = 8;
+    editor.request(5, 1, &[OTHER, 4]);
+    editor.request(OTHER, 1, &[]);
+    editor.request(OTHER, 6, &A);
+    editor.request(OTHER, 7, &[]);
+    assert!(ime.events(&mut state).is_empty());
+    assert_eq!(tracked(&parent), None);
+
+    let (role, surface) = if reuse_surface {
+        (9, SURFACE)
+    } else {
+        ime.request(3, 0, &[9]);
+        (10, 9)
+    };
+    ime.request(IM, 4, &[role, surface]);
+    assert_eq!(ime.events(&mut state), [(role, 0, B.to_vec())]);
+    let (actual, rect) = tracked(&parent).unwrap();
+    assert_eq!(actual == original, reuse_surface);
+    assert_eq!(rect, B);
+
+    // Existing role: exactly one new-field default between activate and done.
+    editor.request(TEXT, 1, &[]);
+    editor.request(TEXT, 7, &[]);
+    assert_eq!(
+        ime.events(&mut state),
+        [(IM, 0, vec![]), (role, 0, vec![0; 4]), (IM, 5, vec![])]
+    );
+    assert_eq!(tracked(&parent), Some((actual, [0; 4])));
+    editor.request(TEXT, 2, &[]); // disable
+    editor.request(TEXT, 7, &[]);
+    assert_eq!(ime.events(&mut state), inactive);
+    assert_eq!(tracked(&parent), None);
+
+    // Still focused, but not active. A new role cannot receive the previous
+    // field's geometry or a new pending rectangle before commit.
+    editor.request(TEXT, 6, &B);
+    editor.request(TEXT, 7, &[]);
+    assert!(ime.events(&mut state).is_empty());
+    assert_eq!(tracked(&parent), None);
+    ime.request(role, 0, &[]);
+    assert_eq!(ime.events(&mut state), [(1, 1, vec![role])]);
+    editor.request(TEXT, 1, &[]);
+    editor.request(TEXT, 6, &A);
+    assert!(ime.events(&mut state).is_empty());
+    ime.request(3, 0, &[role + 1]);
+    let last = role + 2;
+    ime.request(IM, 4, &[last, role + 1]);
+    assert!(ime.events(&mut state).is_empty());
+    assert_eq!(tracked(&parent), None);
+    editor.request(TEXT, 7, &[]);
+    assert_eq!(
+        ime.events(&mut state),
+        [(IM, 0, vec![]), (last, 0, A.to_vec()), (IM, 5, vec![])]
+    );
+    assert_eq!(tracked(&parent).unwrap().1, A);
+}
