@@ -20,6 +20,7 @@ from control_client import ControlClient
 from validation import display_retired, path_identity, pin_paths, wait, x11_display_paths
 from validation_dock import activate_window_menu, open_window_menu
 from validation_launch import launch_fifo_fixture
+from validation_recovery_viewer import RecoveryViewer, panel_colors, panel_points
 from validation_remote import RemoteInput
 from validation_shell_supervision import activation_target, editor_dock_button, pause_shell, presented_shell, send_owned
 
@@ -112,7 +113,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--cycles', type=int, default=3)
     parser.add_argument('--toolkits', action='store_true')
-    parser.add_argument('--remote-input', action='store_true')
+    transport = parser.add_mutually_exclusive_group()
+    transport.add_argument('--remote-input', action='store_true')
+    transport.add_argument('--direct-desktop', action='store_true',
+                           help='use a real 1x HD Chromium viewer on the Headless backend')
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     parser.add_argument('--startup-trace', action='store_true', help='measure the startup phases of each replacement Shell')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
@@ -146,13 +150,16 @@ def main():
         parser.error('--expect-deferred-switcher requires --large-snapshot')
     run = ROOT/'.local/verification'/f'recovery-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     result = dict(scope='SIGKILL to supervised Shell startup and actual rendered panels',
-                  input='RFB' if args.remote_input else 'Native XTEST', toolkits=args.toolkits, dock_held_key=args.dock_held_key,
+                  input='HD Chromium' if args.direct_desktop else 'RFB' if args.remote_input else 'Native XTEST',
+                  toolkits=args.toolkits, dock_held_key=args.dock_held_key,
                   pointer_menu_held_key=args.pointer_menu_held_key, unfocused=args.unfocused,
                   gpu_validation=False, dock_startup=args.dock_startup, large_snapshot=args.large_snapshot,
                   checks=[], cycles=[])
     flags = ['--with-gtk', '--with-chromium', '--with-x11'] if args.toolkits else []
     if args.remote_input:
         flags.append('--with-remote')
+    elif args.direct_desktop:
+        flags.extend(['--direct-desktop', '--remote-fixed-size'])
     product, bundle = ROOT, None
     launch = [str(ROOT/'scripts/run-session.sh'), '--profile', args.profile]
     if args.installed_bundle:
@@ -172,9 +179,12 @@ def main():
     verifier_sources = [Path(__file__), ROOT/'tests/clients/switcher_budget.py', ROOT/'tests/clients/stdin_fixture.py',
                         *[ROOT/'scripts'/name for name in ('control_client.py', 'control_frames.py', 'validation_launch.py',
                                                           'validation_remote.py', 'validation_dock.py',
+                                                          'validation_recovery_viewer.py', 'remote_measurement.py',
                                                           'validation_shell_supervision.py', 'capture.py',
                                                           'output_observer.py', 'validation.py',
                                                           'appearance.py', 'typography.py', 'font_profile.py')]]
+    if args.direct_desktop:
+        verifier_sources.append(ROOT/'scripts/browser_fixture.py')
     if bundle:
         verifier_sources.append(ROOT/'scripts/releasectl.py')
     source_files = {str(path.relative_to(product)): path for path in runtime_sources}
@@ -190,6 +200,7 @@ def main():
     reference = (Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock'))
     reference_before = tuple(map(path_identity, reference))
     display_pins = ExitStack()
+    viewer_stack = ExitStack()
     display_paths = {}
 
     def manifest():
@@ -218,19 +229,20 @@ def main():
                 product/'target'/bundle['profile']/'luma-compositor')
         pids = {session[name+'_pid'] for name in ('demo', 'gtk', 'chromium', 'x11') if session.get(name+'_pid')}
         assert len(pids) == (4 if args.toolkits else 1)
-        env = dict(os.environ, DISPLAY=session['display'], XAUTHORITY=session['xauthority'])
         palette = json.loads((product/'ui/tokens.json').read_text())['colors']['light']
 
         def native(*keys):
+            env = dict(os.environ, DISPLAY=session['display'], XAUTHORITY=session['xauthority'])
             subprocess.run(['xdotool', *map(str, keys)], check=True, capture_output=True, timeout=5, env=env)
 
         with ControlClient(session['runtime']) as control:
             if args.remote_input:
                 remote = RemoteInput(session, run, control)
                 send = remote.input
-            else:
+            elif not args.direct_desktop:
                 native('windowfocus', '--sync', session['host_window'])
                 send = native
+
             def state():
                 return control.state()['state']
 
@@ -294,6 +306,13 @@ def main():
             if args.expect_deferred_dock_hint:
                 result['initial_dock_hint_instantiated'] = dock_hint_absent(initial[2])
                 record('the original idle Dock presents without creating a tooltip window')
+
+            if args.direct_desktop:
+                # Headless previews can warm the workspace menu 1.6s after
+                # first paint. Check initial laziness before starting Chromium.
+                remote = RecoveryViewer(viewer_stack, run, session, product, bundle, control, result)
+                display_paths.update(display_pins.enter_context(pin_paths(x11_display_paths(remote.display))))
+                send = remote.input
 
             def long_windows(snapshot):
                 return {w['id']: w['title'] for w in snapshot['windows'] if w['pid'] == fixture.pid
@@ -379,6 +398,8 @@ def main():
                 previous = manifest()['shell_pid']
                 replaced.append(previous)
                 assert text_path.read_text() == text
+                if args.direct_desktop:
+                    old_points = remote.visible_panels(control, previous, last_generation)
                 if args.large_snapshot and cycle == 1:
                     send('keydown', 'Super_L')
                     held_switcher = True
@@ -423,6 +444,8 @@ def main():
                 finally:
                     os.close(fd)
                 next_failure = failed_ns/1e9 + 2.1
+                if args.direct_desktop and not args.dock_startup:
+                    removed_ns = remote.observe_removal(old_points)
                 early = None
                 if args.dock_startup:
                     pending = wait(lambda: view if (view := manifest())['shell_pid'] != previous
@@ -430,6 +453,8 @@ def main():
                     pid = pending['shell_pid']
                     pause_shell(pid)
                     try:
+                        if args.direct_desktop:
+                            removed_ns = remote.observe_removal(old_points)
                         stale = json.loads((run/'shell-state.json').read_text())
                         assert stale['application_service_ready'] and not stale.get('content_open', {}).get('request')
                         assert any(w['pid'] == previous and w['shell_panel'] == 'dock'
@@ -466,26 +491,22 @@ def main():
                 assert shell_generation > last_generation
                 last_generation = shell_generation
                 dock, menu = roots['dock'], roots['menu_bar']
-                launcher = ui['switcher_ui']['buttons']['launcher']
-                # The launcher grid changes column count as the Dock narrows.
-                # Look for warm and cool cells in separate rows, not the margin.
-                cx = round(dock['x'] + launcher['x'] + launcher['width']/2)
-                cy = round(dock['y'] + launcher['y'] + launcher['height']/2)
+                header, (cx, cy) = panel_points(roots, ui)
+
                 def painted():
                     image = capture(session['display'], session['xauthority'], None, session['host_window'])
-                    header = image.getpixel((menu['x'] + menu['width'] - 8, menu['y'] + 14))[:3]
-                    if header != tuple(bytes.fromhex(palette['header'][1:])):
+                    rows = [[image.getpixel((x, cy + offset))[:3] for x in range(cx - 13, cx + 14)]
+                            for offset in (-12, 0, 12)]
+                    pixel = image.getpixel(header)[:3]
+                    if pixel != tuple(bytes.fromhex(palette['header'][1:])):
                         return None
-                    def row(offset):
-                        return [image.getpixel((x, cy + offset))[:3] for x in range(cx - 13, cx + 14)]
-                    warm = [p for p in row(-12) if p[0] > max(p[1:]) + 60]
-                    cool = [p for p in row(0) if p[2] > p[0] + 80]
-                    violet = [p for p in row(12) if min(p[0], p[2]) > p[1] + 25]
-                    if min(len(warm), len(cool), len(violet)) >= 2:
-                        return {'Dock': cool[0], 'Dock top': warm[0], 'Dock bottom': violet[0],
-                                'menu bar': header}, image
+                    colors = panel_colors(pixel, rows)
+                    return (colors, image) if colors else None
 
-                pixels, image = wait(painted, 'both replacement panels paint their expected colors', 3)
+                if args.direct_desktop:
+                    pixels = remote.replacement_pixels(control, previous, shell_generation, roots, ui)
+                else:
+                    pixels, image = wait(painted, 'both replacement panels paint their expected colors', 3)
                 painted_ns = time.monotonic_ns()
                 duration = (painted_ns - exit_record['detected_ns']) / 1e9
                 result['cycles'].append(dict(cycle=cycle, old_pid=previous, pid=details['shell_pid'],
@@ -494,6 +515,10 @@ def main():
                     ready_ns=details['shell_ready_ns'], panels_checked_ns=panels_checked_ns,
                     pixels_ns=painted_ns, detected_to_pixels_seconds=duration,
                     dock=dock['id'], menu_bar=menu['id'], pixels=pixels))
+                if args.direct_desktop:
+                    assert failed_ns <= removed_ns <= panels_checked_ns <= painted_ns
+                    result['cycles'][-1]['viewer_removed_ns'] = removed_ns
+                    remote.check(control)
                 if args.startup_trace:
                     result['cycles'][-1].update(startup_timings(
                         run/f"shell-{details['shell_restarts']}.log", details['shell_started_ns']),
@@ -508,7 +533,10 @@ def main():
                     result['cycles'][-1]['dock_hint_instantiated'] = dock_hint_absent(ui)
                 if early is None and duration >= 2:
                     print(f'Recovery {cycle} exceeded the 2 second budget ({duration:.4f} s)', flush=True)
-                    image.save(run/'over-budget.png')
+                    if args.direct_desktop:
+                        remote.canvas.screenshot(path=run/'over-budget.png')
+                    else:
+                        image.save(run/'over-budget.png')
                 assert control.epoch == epoch and original_windows(state(), pids) == expected
                 if args.large_snapshot:
                     assert long_windows(ui['state']) == titles
@@ -611,9 +639,12 @@ def main():
             idle = measure_idle_scene(control, run, result['idle_scene_samples'],
                                       require_clock_rollover=args.idle_at_clock_rollover)
             record('idle scene does not redraw continuously', **idle)
+            if args.direct_desktop:
+                remote.canvas.screenshot(path=run/'recovered.png')
             if remote:
                 result['remote_terminal'] = remote.close(control)
-            capture(session['display'], session['xauthority'], run/'recovered.png', session['host_window'])
+            if not args.direct_desktop:
+                capture(session['display'], session['xauthority'], run/'recovered.png', session['host_window'])
         result['passed'] = not result.get('over_budget_cycles')
     except Exception as error:
         result.update(passed=False, error=str(error), traceback=traceback.format_exc())
@@ -621,14 +652,19 @@ def main():
         if held_switcher:
             try:
                 send('keyup', 'Super_L')
-            except (OSError, subprocess.SubprocessError) as error:
+            except Exception as error:  # Even a closed viewing browser must not strand the session.
                 result['input_cleanup_error'] = str(error)
         if held_dock_key:
             try:
                 send('keyup', 'Shift_L')
-            except (OSError, subprocess.SubprocessError) as error:
+            except Exception as error:
                 result['input_cleanup_error'] = str(error)
-        if remote and remote.socket:
+        if args.direct_desktop:
+            try:
+                viewer_stack.close()
+            except Exception as error:
+                result.update(passed=False, viewer_cleanup_error=str(error))
+        elif remote and remote.socket:
             remote.socket.close()
         if fixture:
             fixture.close()
@@ -651,6 +687,9 @@ def main():
             if fixture:
                 owned.append(fixture.pid)
             count = sum(bool(session[key]) for key in ('display', 'xwayland_display'))
+            if args.direct_desktop and remote:
+                count += 1
+                owned.extend(remote.pids)
             retired, result['display_paths'] = display_retired(display_paths, count=count)
             result['cleanup'] = (process.returncode == 0 and not Path(session['runtime']).exists()
                                  and all(not Path('/proc', str(pid)).exists() for pid in owned) and retired)

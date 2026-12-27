@@ -226,7 +226,8 @@ class ViewerInput:
 
     def input(self, *args):
         keys = {'ctrl': 'Control', 'shift': 'Shift', 'alt': 'Alt', 'Super_L': 'Meta',
-                'grave': 'Backquote', 'Return': 'Enter', 'space': 'Space', 'BackSpace': 'Backspace',
+                'Shift_L': 'Shift', 'Menu': 'ContextMenu', 'grave': 'Backquote',
+                'Return': 'Enter', 'space': 'Space', 'BackSpace': 'Backspace',
                 'Down': 'ArrowDown', 'Right': 'ArrowRight', 'Left': 'ArrowLeft', 'Up': 'ArrowUp'}
         keyboard = self.page.keyboard
         commands = iter(args)
@@ -237,13 +238,16 @@ class ViewerInput:
                     return [rect.x, rect.y, rect.width / canvas.width, rect.height / canvas.height];
                 }''')
                 self.page.mouse.move(box[0] + next(commands)*box[2], box[1] + next(commands)*box[3])
-            elif op == 'click':
-                assert next(commands) == 1
-                self.page.mouse.down()
-                self.page.mouse.up()
+            elif op in ('click', 'mousedown', 'mouseup'):
+                button = {1: 'left', 3: 'right'}[next(commands)]
+                if op != 'mouseup':
+                    self.page.mouse.down(button=button)
+                if op != 'mousedown':
+                    self.page.mouse.up(button=button)
             elif op == 'type':
-                assert (next(commands), next(commands)) == ('--clearmodifiers', '--')
-                for char in next(commands):
+                assert next(commands) == '--clearmodifiers'
+                value = next(commands)
+                for char in (next(commands) if value == '--' else value):
                     keyboard.press('Shift+' + char if char.isupper() else char, delay=15)
             else:
                 key = '+'.join(keys.get(k, k) for k in next(commands).split('+'))
