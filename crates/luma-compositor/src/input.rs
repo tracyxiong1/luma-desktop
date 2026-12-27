@@ -17,7 +17,7 @@ use crate::state::Luma;
 #[derive(PartialEq)]
 enum FileTarget {
     Wayland,
-    Sibling,
+    SameClient,
     X11,
 }
 
@@ -809,9 +809,9 @@ impl Luma {
             return None;
         }
         if same_client {
-            // A delayed start can miss the whole crossing between two
-            // toplevels of one application. Leave local row handling,
-            // subsurfaces and ordinary pointer motion to the client.
+            // The last motion may already have reached another window or
+            // a target in the source toplevel (for example a folder tab).
+            // Do not redirect a subsurface grab into its parent.
             let start = start?;
             let origin = start.focus?.0.surface;
             if start.button != 0x110
@@ -821,10 +821,13 @@ impl Luma {
             {
                 return None;
             }
-            let from =
-                self.window_for_keyboard_focus(&crate::focus::KeyboardFocus::Wayland(origin))?;
-            return (from != *window && from.toplevel().is_some() && !self.is_shell(&from))
-                .then_some(FileTarget::Sibling);
+            let from = self
+                .window_for_keyboard_focus(&crate::focus::KeyboardFocus::Wayland(origin.clone()))?;
+            if from == *window && (origin != focus.surface || start.location == pos) {
+                return None;
+            }
+            return (from.toplevel().is_some() && !self.is_shell(&from))
+                .then_some(FileTarget::SameClient);
         }
         if window.x11_surface().is_some() {
             return (window.wl_surface().as_deref() == Some(&focus.surface))
