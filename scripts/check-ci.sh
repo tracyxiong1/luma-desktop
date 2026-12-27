@@ -48,7 +48,7 @@ if [[ ${1:-} == --devbox ]]; then
     mkdir -p .local/verification
     (cd .local/remote-debs && sha256sum --check --quiet ../../dependencies/remote-packages.sha256)
     scripts/build.sh --release --offline
-    /usr/bin/python3 scripts/build-headless-capture.py
+    /usr/bin/python3 scripts/build-headless-capture.py --check-scroll-copy
     python scripts/verify-image-cache.py
     python scripts/verify-transport.py
     python scripts/verify-capture-channel.py --profile release
