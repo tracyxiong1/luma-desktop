@@ -34,7 +34,7 @@ from PySide6.QtQml import QQmlApplicationEngine
 from PySide6.QtQuick import QQuickItem
 from PySide6.QtNetwork import QLocalSocket
 import shiboken6
-from input_receipts import ReceiptApplication
+from luma.shell.input_receipts import ReceiptApplication
 from actions import ActionError, DockActions, U64_MAX, identity_string, canonical_u64
 from catalog_search import ranked_entries, search_text
 from application_icons import ApplicationIcons, BUILTIN_ARTWORK, PROVIDER, icon_url

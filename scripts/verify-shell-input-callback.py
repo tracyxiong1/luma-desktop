@@ -15,11 +15,13 @@ import traceback
 
 from capture import capture
 from control_client import ControlClient
-from validation import wait
+from validation import shell_receipts_source, wait
 from validation_dock import activate_window_menu
 from validation_remote import RemoteInput
 
 ROOT = Path(__file__).resolve().parents[1]
+
+RECEIPTS = ROOT/shell_receipts_source(ROOT)
 
 NOTIFY_GATE = '''        try:
             held = None
@@ -64,7 +66,7 @@ def prepare_private_shell(run, wsi_probe=None):
         if source.suffix in ('.py','.qml'):
             shutil.copy2(source,private/source.name)
     bridge=private/'input_receipts.py'
-    source=bridge.read_text().replace('import ctypes\n','import ctypes\nimport json\nimport signal\nimport time\nfrom pathlib import Path\n')
+    source=RECEIPTS.read_text().replace('import ctypes\n','import ctypes\nimport json\nimport signal\nimport time\nfrom pathlib import Path\n')
     source=source.replace('from PySide6.QtCore import QThread','from PySide6.QtCore import QThread, QEvent, Qt')
     needle='        try:\n            return bridge.deliver(receiver, event)\n        finally:\n'
     assert source.count(needle)==1
@@ -83,6 +85,9 @@ def prepare_private_shell(run, wsi_probe=None):
     bridge.write_text(source)
     main=private/'main.py'
     source=main.read_text()
+    needle='from luma.shell.input_receipts import ReceiptApplication'
+    assert source.count(needle)==1
+    source=source.replace(needle, 'from input_receipts import ReceiptApplication')
     source=source.replace("str(Path(__file__).resolve().parents[1] / 'scripts')",repr(str(ROOT/'scripts')))
     start=source.index('    def send_window_action(')
     end=source.index('    @Slot(',start)
@@ -115,7 +120,7 @@ def main():
     gate=prepared/'callback-gate'
     gate.mkdir()
     private,launcher=prepare_private_shell(prepared,wsi_probe)
-    sources=[Path(__file__),*sorted((ROOT/'shell').glob('*.py')),ROOT/'shell/Shell.qml',ROOT/'shell/Probe.qml',
+    sources=[Path(__file__),RECEIPTS,*sorted((ROOT/'shell').glob('*.py')),ROOT/'shell/Shell.qml',ROOT/'shell/Probe.qml',
              *sorted(path for path in (ROOT/'ui').rglob('*') if path.is_file()),
              *sorted((ROOT/'crates/luma-compositor/src').rglob('*.rs')),
              *[ROOT/'scripts'/name for name in ('control_client.py','validation.py','validation_dock.py',

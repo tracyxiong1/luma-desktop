@@ -20,8 +20,8 @@ import traceback
 from application_model import install_fixture_entry, process_start
 from capture import capture
 from control_client import ControlClient
-from validation import (record_bundle_seal, source_digests, supervised_shell_entry, verification_root,
-                        verifier_session_env, wait)
+from validation import (record_bundle_seal, shell_receipts_source, source_digests, supervised_shell_entry,
+                        verification_root, verifier_session_env, wait)
 from validation_dock import activate_window
 from validation_orca import OrcaSpeech
 from validation_remote import RemoteInput
@@ -82,7 +82,7 @@ def source_hashes(with_orca=False, product=ROOT):
         drivers.append('scripts/validation_orca.py')
     if product != ROOT:
         drivers.append('scripts/releasectl.py')
-    paths = ['shell/main.py', 'shell/catalog_search.py', 'shell/input_receipts.py', 'shell/Shell.qml', 'shell/Probe.qml',
+    paths = ['shell/main.py', 'shell/catalog_search.py', shell_receipts_source(product), 'shell/Shell.qml', 'shell/Probe.qml',
              supervised_shell_entry(product), 'shell/popup_authority.py',
              'scripts/run-session.sh', 'scripts/run-session.py', 'scripts/env.sh',
              'scripts/qt_runtime.py', 'scripts/display_lease.py', 'scripts/application_model.py',

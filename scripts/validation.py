@@ -35,6 +35,17 @@ def supervised_shell_entry(product):
     return 'shell/launch.py' if (product/'shell/launch.py').is_file() else 'shell/main.py'
 
 
+def shell_receipts_source(product):
+    """Find the actual bridge in a source tree, a relocated bundle or an older release."""
+    choices = [product/'shell/input_receipts.py']
+    if (product/'bundle.json').is_file():
+        choices.extend(product.glob('.local/venv/lib/python*/site-packages/luma/shell/input_receipts.py'))
+    else:
+        choices.append(product/'src/luma/shell/input_receipts.py')
+    source, = (path for path in choices if path.is_file())
+    return str(source.relative_to(product))
+
+
 def verification_path(repo_root, path):
     """Use the checkout-relative spelling in the evidence index."""
     return str(Path('.local/verification') / path.relative_to(verification_root(repo_root)))

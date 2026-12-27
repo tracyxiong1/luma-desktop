@@ -17,7 +17,9 @@ def verify_case(mode, library):
     sys.path[:0] = [str(ROOT/'scripts'), str(ROOT/'shell')]
     import qt_runtime
     selected = qt_runtime.preload_python_gui() if mode == 'bridge' else None
-    from input_receipts import ReceiptApplication
+    from desktop_package import activate
+    activate()
+    from luma.shell.input_receipts import ReceiptApplication
     from PySide6.QtCore import QCoreApplication, QEvent, QMetaObject, QObject, Qt, QUrl
     from PySide6.QtGui import QAccessible, QGuiApplication
     from PySide6.QtQml import QQmlApplicationEngine

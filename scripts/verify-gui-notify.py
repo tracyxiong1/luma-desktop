@@ -67,7 +67,12 @@ def main():
     from PySide6.QtCore import QCoreApplication, QEvent, QObject, QThread, qVersion
     from PySide6.QtGui import QGuiApplication
     from PySide6.QtQml import QQmlApplicationEngine
-    from input_receipts import ReceiptApplication
+    if (args.source/'shell/input_receipts.py').is_file():
+        from input_receipts import ReceiptApplication
+    else:
+        from desktop_package import activate
+        activate()
+        from luma.shell.input_receipts import ReceiptApplication
     import shiboken6
 
     class Application(ReceiptApplication):

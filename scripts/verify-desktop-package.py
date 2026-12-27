@@ -12,7 +12,7 @@ import tempfile
 
 from control_client import ControlClient
 from releasectl import Releases
-from validation import supervised_shell_entry, wait
+from validation import shell_receipts_source, supervised_shell_entry, wait
 from validation_remote import RemoteInput
 from validation_shell_supervision import presented_shell
 
@@ -57,6 +57,10 @@ def inspect(trace, product, pid, app, module, legacy):
                                        and path.match(f'{module}.*.pyc') for path in opened)
         assert not any(path.is_relative_to(ROOT/'src/luma') for path in opened)
         evidence['module'] = str(source.relative_to(product))
+        bridge = product/shell_receipts_source(product)
+        if bridge.is_relative_to(package):
+            assert bridge in opened, f'missing installed input receipts for {app}'
+            evidence['input_receipts'] = str(bridge.relative_to(product))
         # The first installed packages predate the shared worker modules.
         helper = package/app/('directory.py' if app == 'files' else 'search.py')
         if helper.is_file():

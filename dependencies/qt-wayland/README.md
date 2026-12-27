@@ -20,7 +20,7 @@ PySide 扩展自带的 `DT_RPATH` 会优先选择 wheel Gui，仅设置 `LD_LIBR
 
 第四补丁按实际设备、surface、serial、code/state 一次匹配私有输入元数据，并把不变的 64 位 receipt 放入实际 WSI 对象。仅 `LUMA_SHELL_INPUT_RECEIPTS=1` 启用 feed；必须在 Qt 初始化前明确设置。`qt_runtime.prepare()` 返回的环境清除该变量；启动器清除公共环境的该变量，再为 Shell 和内置 Files 单独设置。Notes 的 `--demo` 入口再次清除继承值。`--qt-wayland upstream` 仅改变诊断用应用的库；Shell 始终使用固定产品库，清单通过 `shell_qt_build` 单独记录。
 
-产品 `shell/input_receipts.py` 在完整 App 构造后安装桥，通过 `RTLD_NOLOAD` 连接已加载的库，并用 `finally` 配对 notify 作用域。作用域故障停止捕获并退出；启动故障不进入主循环。Shell 首次 hello 的 core epoch 固定到进程生命周期，变化时退出交给监督器重启。产品 Dock 现有应用左键已消费完整手势；其余旧动作入口继续迁移，范围见[动作消费验证](../../docs/verification/2026-11-06-m1-shell-actions.md)。
+产品 `src/luma/shell/input_receipts.py` 在完整 App 构造后安装桥，通过 `RTLD_NOLOAD` 连接已加载的库，并用 `finally` 配对 notify 作用域。作用域故障停止捕获并退出；启动故障不进入主循环。Shell 首次 hello 的 core epoch 固定到进程生命周期，变化时退出交给监督器重启。产品 Dock 现有应用左键已消费完整手势；其余旧动作入口继续迁移，范围见[动作消费验证](../../docs/verification/2026-11-06-m1-shell-actions.md)。
 
 第五补丁只在 QtGui 实际 AT-SPI 复制点调用已安装的 factory，按源 QKeyEvent 对象的有效 notify 作用域取得 receipt。复制对象拥有不变 receipt、原接收者 QPointer、30秒附加寿命与单次根派发认领；同步转发只沿同一活事件对象传递。最多256个活载体，核心仍按最初宿主按下时间和来源复核。QtGui 的异步队列在 Shell factory 安装时限128项，回复与具体请求关联并按原顺序派发；消费、目标销毁、适配器销毁均释放事件，完成后断开对应销毁连接。容量不足不借用新凭据，也不转为原生辅助技术动作。
 

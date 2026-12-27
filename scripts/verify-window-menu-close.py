@@ -14,7 +14,7 @@ import traceback
 from capture import capture
 from control_client import ControlClient
 from profile_record import write_private_json
-from validation import wait
+from validation import shell_receipts_source, wait
 from validation_dock import activate_window_menu, open_window_menu
 from validation_remote import RemoteInput
 from validation_shell_supervision import presented_shell, send_owned
@@ -863,7 +863,7 @@ def main():
             flags += ('--with-virtual-dual-output', '--virtual-secondary-scale', '1.25')
             result['source_sha256'] = {name: hashlib.sha256((store/name).read_bytes()).hexdigest()
                 for store, name in ((ROOT, 'scripts/verify-window-menu-close.py'), (product, 'shell/Shell.qml'),
-                                    (product, 'shell/input_receipts.py'),
+                                    (product, shell_receipts_source(product)),
                                     (product, 'crates/luma-compositor/src/control.rs'),
                                     (product, 'crates/luma-compositor/src/handlers/xdg_shell.rs'))}
         with tempfile.TemporaryDirectory(prefix='luma-menu-close-') as temp:

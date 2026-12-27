@@ -51,9 +51,6 @@ from thumbnails import ThumbnailImages, Thumbnails, thumbnail_request
 from open_content import OpenContent
 from window_placement_client import WindowPlacement
 from folder_drop import FolderDrop
-import importlib.util
-_receipt_spec=importlib.util.spec_from_file_location('luma_managed_receipts',ROOT/'shell/input_receipts.py')
-_receipt_module=importlib.util.module_from_spec(_receipt_spec);_receipt_spec.loader.exec_module(_receipt_module)
 import shiboken6
 
 
@@ -2712,6 +2709,15 @@ class FilesWindows(QObject):
             self.placement.close()
 
 
+def create_application(argv):
+    if os.environ.get('LUMA_SHELL_INPUT_RECEIPTS') != '1':
+        return QGuiApplication(argv)
+    from luma.shell.input_receipts import ReceiptApplication
+    app = ReceiptApplication(argv)
+    app.install_input_receipts()
+    return app
+
+
 def main():
     verified_fonts = take_files_profile()
     os.environ["QT_WAYLAND_DISABLE_WINDOWDECORATION"] = "1"
@@ -2749,8 +2755,7 @@ def main():
             reveal = read_selected_entry(json.loads(args.reveal_selection))
         except (ValueError, UnicodeError):
             parser.error('Invalid initial file selection')
-    app = _receipt_module.ReceiptApplication(sys.argv) if os.environ.get('LUMA_SHELL_INPUT_RECEIPTS')=='1' else QGuiApplication(sys.argv)
-    if hasattr(app,'install_input_receipts'):app.install_input_receipts()
+    app = create_application(sys.argv)
     locale = QLocale.system()
     if locale.language() == QLocale.Chinese and locale.script() == QLocale.SimplifiedHanScript:
         from menu_translations import FilesTranslator

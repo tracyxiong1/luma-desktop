@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 with patch.object(sys, 'path', [str(ROOT/'scripts'), *sys.path]):
     import desktop_package
     from releasectl import python_runtime_ignore
-    from validation import supervised_shell_entry
+    from validation import shell_receipts_source, supervised_shell_entry
 
 
 class DesktopPackageTests(unittest.TestCase):
@@ -109,6 +109,16 @@ class DesktopPackageTests(unittest.TestCase):
                       installed/'files/scan.py']
             helper = Path(subprocess.check_output(worker, cwd=home, env=env, text=True).strip())
             self.assertEqual(helper, location.parent/'files/directory.py')
+            receipts = location.parent/'shell/input_receipts.py'
+            self.assertEqual(installed/shell_receipts_source(installed), receipts)
+            probe = [*command[:-1], 'from desktop_package import activate; activate(); '
+                     'from importlib.util import find_spec; '
+                     'spec = find_spec("luma.shell.input_receipts"); print(spec and spec.origin)']
+            self.assertEqual(subprocess.check_output(probe, cwd=home, env=env, text=True).strip(), str(receipts))
+            receipts.unlink()
+            with self.assertRaises(ValueError):
+                shell_receipts_source(installed)
+            self.assertEqual(subprocess.check_output(probe, cwd=home, env=env, text=True).strip(), 'None')
             helper.unlink()
             missing = subprocess.run(worker, cwd=home, env=env, capture_output=True, text=True)
             self.assertNotEqual(missing.returncode, 0)
@@ -146,6 +156,33 @@ with (patch('ctypes.CDLL') as libc, patch('ctypes.get_errno', return_value=errno
     assert watch(Path.cwd()) == (None, errno.ENOSPC)
     close.assert_called_once_with(42)
 """], cwd=ROOT/'scripts', check=True)
+
+    def test_files_load_the_input_bridge_only_for_managed_windows(self):
+        subprocess.run([sys.executable, '-B', '-c', r"""
+import os, sys
+from unittest.mock import patch
+
+reads = []
+def record(event, args):
+    if event == 'open' and 'input_receipts.' in str(args[0]):
+        reads.append(args[0])
+sys.addaudithook(record)
+os.environ.pop('LUMA_SHELL_INPUT_RECEIPTS', None)
+import chooser, main
+with patch.object(main, 'QGuiApplication') as plain:
+    assert main.create_application(sys.argv) is plain.return_value
+    plain.assert_called_once_with(sys.argv)
+    assert not reads, reads
+    os.environ['LUMA_SHELL_INPUT_RECEIPTS'] = '1'
+    from luma.shell import input_receipts
+    with patch.object(input_receipts, 'ReceiptApplication') as managed:
+        app = main.create_application(sys.argv)
+        managed.assert_called_once_with(sys.argv)
+        assert app is managed.return_value
+        app.install_input_receipts.assert_called_once_with()
+    plain.assert_called_once_with(sys.argv)
+assert input_receipts.QGuiApplication.instance() is None
+"""], cwd=ROOT/'files', check=True)
 
     def test_source_models_and_shell_probe(self):
         subprocess.run([sys.executable, '-B', '-c', """
