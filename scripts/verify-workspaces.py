@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """Real desktops: keyboard Shell actions, culling, input and cross-space activation."""
 import argparse, hashlib, importlib.util, json, os, signal, socket, subprocess, time, traceback
+from contextlib import ExitStack
 from pathlib import Path
 from capture import capture
 from profile_record import write_private_json
 from control_client import ControlClient
-from validation import wait
+from validation import display_retired, pin_paths, wait, x11_display_paths
 from validation_dock import activate_window_menu, focus_dock
 from validation_remote import RemoteInput
 from validation_wallpaper import ASSET, PIXEL_TOLERANCE, crop_delta
@@ -69,6 +70,11 @@ def verify_menu_palette(run, session, menu, scale, page, command):
 
 
 def main():
+    with ExitStack() as display_pins:
+        return verify(display_pins)
+
+
+def verify(display_pins):
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--remote-input',action='store_true');parser.add_argument('--child-admission','--wayland-child-admission',dest='wayland_child_admission',action='store_true');parser.add_argument('--native-owner-admission',action='store_true');parser.add_argument('--retired-instance-bind',action='store_true');parser.add_argument('--retirement-backend',choices=['wayland','x11'],default='wayland');parser.add_argument('--capacity',action='store_true');parser.add_argument('--pointer',action='store_true');parser.add_argument('--hidden-output',action='store_true');parser.add_argument('--atspi-actions',action='store_true');parser.add_argument('--toolkits',action='store_true');parser.add_argument('--top-panel',action='store_true');parser.add_argument('--top-menu',action='store_true');parser.add_argument('--menu-entry',action='store_true');parser.add_argument('--bar-navigation',action='store_true');parser.add_argument('--bar-atspi',action='store_true');parser.add_argument('--bar-pointer',action='store_true');parser.add_argument('--bar-state',action='store_true');parser.add_argument('--shell-recovery',action='store_true');parser.add_argument('--x11-launch',action='store_true');parser.add_argument('--owner-binding-race',action='store_true');parser.add_argument('--first-map-admission',action='store_true');parser.add_argument('--owner-proof-admission',action='store_true');parser.add_argument('--owner-binding-transition',choices=['switch','close'],default='switch');args=parser.parse_args()
     if args.bar_state:args.bar_navigation=True
     if args.bar_pointer:args.top_menu=True
@@ -93,6 +99,7 @@ def main():
     digest=lambda p:hashlib.sha256(p.read_bytes()).hexdigest()
     result=dict(scope='single-output workspaces through actual Shell/shortcuts, no direct mutation RPC',input_mode='RFB'if args.remote_input else'Native XTEST',gpu_validation=False,top_panel=args.top_panel,top_menu=args.top_menu,menu_entry=args.menu_entry,bar_navigation=args.bar_navigation,bar_atspi=args.bar_atspi,bar_pointer=args.bar_pointer,bar_state=args.bar_state,wayland_child_admission=args.wayland_child_admission,native_owner_admission=args.native_owner_admission,retired_instance_bind=args.retired_instance_bind,retirement_backend=args.retirement_backend,capacity=args.capacity,pointer=args.pointer,hidden_output=args.hidden_output,atspi_actions=args.atspi_actions,toolkits=args.toolkits,shell_recovery=args.shell_recovery,x11_launch=args.x11_launch,owner_binding_race=args.owner_binding_race,owner_binding_transition=args.owner_binding_transition,first_map_admission=args.first_map_admission,owner_proof_admission=args.owner_proof_admission,checks=[],snapshots=[],source_sha256={str(p.relative_to(ROOT)):digest(p)for p in sources})
     process=session=remote=actor=unmanaged_process=None
+    displays, display_paths, backend_pid = [], {}, None
     try:
         env=dict(os.environ,QT_LINUX_ACCESSIBILITY_ALWAYS_ON='1',GSETTINGS_BACKEND='memory')
         for k in ['DBUS_SESSION_BUS_ADDRESS','AT_SPI_BUS_ADDRESS','DBUS_STARTER_ADDRESS','DBUS_STARTER_BUS_TYPE','SESSION_MANAGER','NO_AT_BRIDGE']:env.pop(k,None)
@@ -160,6 +167,12 @@ runpy.run_path(RUN_SESSION, run_name='__main__')
             if process.poll()is not None:raise RuntimeError(process.communicate())
             return(run/'session.json').exists()
         wait(ready,'private workspace session starts',40);session=json.loads((run/'session.json').read_text())
+        displays = [value for value in (session['display'], session.get('xwayland_display')) if value]
+        for display in displays:
+            display_paths.update(display_pins.enter_context(pin_paths(x11_display_paths(display))))
+        backend = json.loads((run/'backend-display.json').read_text())
+        backend_pid = backend['server_pid']
+        assert all(display_paths[Path(path)] == identity for path, identity in backend['files'].items())
         if args.owner_binding_race or args.wayland_child_admission:(run/'owner-gate').mkdir(exist_ok=True)
         result['compositor_build']=session['compositor_build'];result['qt_build']=session['qt_build'];result['running_core_sha256']=digest(Path('/proc',str(session['compositor_pid']),'exe'))
         def read(name):
@@ -1615,10 +1628,18 @@ runpy.run_path(RUN_SESSION, run_name='__main__')
             if latest.get('shell_pid'):ids.append(latest['shell_pid'])
             result['final_shell_pid']=latest.get('shell_pid')
             ids.extend(result[key]for key in ['delayed_pid','modal_pid','closed_source_pid','unmanaged_pid','native_parent_pid','native_child_pid','panel_probe_pid']if key in result)
-            n=session['display'][1:].split('.')[0];port=True
+            if backend_pid:
+                ids.append(backend_pid)
+            port = True
             if session.get('remote'):
                 with socket.socket()as probe:port=probe.connect_ex(('127.0.0.1',session['remote']['port']))!=0
-            result['cleanup']=process.returncode==0 and all(not Path('/proc',str(pid)).exists()for pid in ids)and not Path(session['runtime']).exists()and not Path('/tmp/.X11-unix/X'+n).exists()and not Path('/tmp/.X'+n+'-lock').exists()and port and (actor is None or result['atspi_exit']==0)
+            retired, result['display_paths'] = display_retired(display_paths, count=len(displays))
+            remaining = sorted({pid for pid in ids if Path('/proc', str(pid)).exists()})
+            removed = not Path(session['runtime']).exists()
+            result['cleanup_details'] = dict(display_retired=retired, remaining_pids=remaining,
+                                             runtime_removed=removed, port_closed=port)
+            result['cleanup'] = (process.returncode == 0 and retired and not remaining and removed
+                                 and port and (actor is None or result['atspi_exit'] == 0))
             result['checks'].append(dict(name='owned workspace session, display, actor and ports cleanup',passed=result['cleanup']))
         result['sources_unchanged']=all(digest(p)==result['source_sha256'][str(p.relative_to(ROOT))]for p in sources)
         result['private_sources_unchanged']=all(digest(ROOT/name)==value for name,value in result.get('private_source_sha256',{}).items())
