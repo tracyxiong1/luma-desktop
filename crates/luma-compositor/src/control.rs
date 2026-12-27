@@ -2070,11 +2070,15 @@ impl Luma {
                     area.and_then(|area| self.tile_refusal_in(window, tile, area))
                 });
                 let modal_target = self.modal_target(window);
-                let can_center = self.can_center_window(window);
                 let (files_receiver_version, showing_trash) = self.files_window_receiver(window);
                 let visible = fullscreen_by_output.iter().any(|(output, fullscreen)| {
                     self.window_is_presented_on(window, output, fullscreen.as_ref())
                 });
+                // This row already resolved presentation and modality for the
+                // current scene. Commands always get their own fresh checks.
+                let blocked_by = (modal_target != *window).then(|| self.window_ids.get(&modal_target)).flatten();
+                let can_tile = self.can_tile_with(window, || visible, || modal_target);
+                let can_center = self.can_center_with_tiling(window, can_tile);
                 let presentation = visible.then(|| self.presentation_fit(window)).flatten().map(|fit| {
                     let origin = fit.project(location.to_f64());
                     json!({"x":origin.x, "y":origin.y, "scale":fit.scale,
@@ -2087,7 +2091,7 @@ impl Luma {
                 "backend": if window.x11_surface().is_some() {"x11"} else {"wayland"},
                 "parent":self.window_store.parent(window).and_then(|p| self.window_ids.get(p)),
                 "modal_hint":self.modal_hint(window),
-                "blocked_by": (modal_target != *window).then(|| self.window_ids.get(&modal_target)).flatten(),
+                "blocked_by":blocked_by,
                 "x":location.x, "y":location.y, "width":geometry.size.w, "height":geometry.size.h,
                 "popup_count":surface.iter().flat_map(|surface| smithay::desktop::PopupManager::popups_for_surface(surface)).count(),
                 "x11_id":window.x11_surface().map(|x| x.window_id()),
@@ -2105,7 +2109,7 @@ impl Luma {
                 "maximized_vertical":maximized_axes.1,
                 "fullscreen":fullscreen,
                 "tile":self.window_tile(window).map(|tile| tile.name()),
-                "can_tile":self.can_tile(window),
+                "can_tile":can_tile,
                 "can_center":can_center,
                 "arrange_output":if can_center {self.window_output(window).map(|output| output.name())} else {None},
                 "can_move_to_other_display": self.other_display(window).is_some(),

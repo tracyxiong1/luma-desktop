@@ -729,7 +729,11 @@ impl Luma {
     }
 
     pub(crate) fn can_center_window(&self, window: &Window) -> bool {
-        self.can_tile(window)
+        self.can_center_with_tiling(window, self.can_tile(window))
+    }
+
+    pub(crate) fn can_center_with_tiling(&self, window: &Window, can_tile: bool) -> bool {
+        can_tile
             && self.supports_floating_fit(window)
             && !self.window_is_fullscreen(window)
             && !self

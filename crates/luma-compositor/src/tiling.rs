@@ -346,9 +346,20 @@ impl Luma {
     }
 
     pub fn can_tile(&self, window: &Window) -> bool {
-        self.supports_toplevel_layout(window)
-            && self.window_is_presented(window)
-            && self.modal_target(window) == *window
+        self.can_tile_with(
+            window,
+            || self.window_is_presented(window),
+            || self.modal_target(window),
+        )
+    }
+
+    pub(crate) fn can_tile_with(
+        &self,
+        window: &Window,
+        visible: impl FnOnce() -> bool,
+        modal_target: impl FnOnce() -> Window,
+    ) -> bool {
+        self.supports_toplevel_layout(window) && visible() && modal_target() == *window
     }
 
     fn drag_layout_at(

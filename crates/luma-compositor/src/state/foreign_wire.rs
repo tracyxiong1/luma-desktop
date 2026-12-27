@@ -127,6 +127,35 @@ fn revoked(events: Vec<Event>, imports: &[u32]) -> Vec<u32> {
 }
 
 #[test]
+fn tiling_rechecks_the_current_parent_and_live_presentation() {
+    let mut event_loop = EventLoop::try_new().unwrap();
+    let mut s = Luma::new(&mut event_loop, Display::new().unwrap(), Default::default()).unwrap();
+    let (mut app, client) = connect(&mut s, 1);
+    let parent = app.top(&mut s, &client, 7);
+    let child = app.top(&mut s, &client, 10);
+
+    // Supply the two observations from a control row. The actual role
+    // has no buffer, so an independent command must still reject it.
+    assert!(!s.can_tile_with(&child, || false, || unreachable!()));
+    assert!(!s.can_tile_with(&child, || true, || parent.clone()));
+    assert!(s.can_tile_with(&child, || true, || child.clone()));
+    assert!(!s.can_center_with_tiling(&child, false));
+    assert!(!s.can_tile(&child));
+    assert!(!s.can_center_window(&child));
+
+    app.request(12, 1, &[9]);
+    app.events(&mut s);
+    relation(&s, &child, Some(&parent));
+    assert!(!s.can_tile_with(&child, || unreachable!(), || unreachable!()));
+
+    app.request(12, 1, &[0]);
+    app.events(&mut s);
+    relation(&s, &child, None);
+    assert!(s.can_tile_with(&child, || true, || child.clone()));
+    assert!(!s.can_tile(&child));
+}
+
+#[test]
 fn last_request_owns_an_identical_parent() {
     let mut event_loop = EventLoop::try_new().unwrap();
     let mut s = Luma::new(&mut event_loop, Display::new().unwrap(), Default::default()).unwrap();
