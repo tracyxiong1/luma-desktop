@@ -170,7 +170,16 @@ class Desktop:
             assert first.json_value()['black'], 'unprotected first connected canvas'
             self.mark('protected_frame')
         else:
-            self.page.locator('body[data-state=connected] #desktop canvas').wait_for(timeout=20000)
+            # The selector wait backs off by hundreds of milliseconds. Sample
+            # on animation frames and still verify the exact visible locator.
+            selector = 'body[data-state=connected] #desktop canvas'
+            self.page.wait_for_function("""selector => {
+                const canvas = document.querySelector(selector);
+                if (!canvas || getComputedStyle(canvas).visibility !== 'visible') return false;
+                const box = canvas.getBoundingClientRect();
+                return box.width > 0 && box.height > 0;
+            }""", arg=selector, timeout=20000)
+            assert self.page.locator(selector).is_visible(), 'connected canvas ceased to be visible'
             self.mark('connected')
         self.step['viewer'] = self.viewer.read('hd')
         assert self.step['viewer']['dpr'] == self.dpr
