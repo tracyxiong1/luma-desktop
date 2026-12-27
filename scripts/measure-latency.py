@@ -270,14 +270,43 @@ OBSERVER = """async ({marker, sequence, rfbTiming, rfbRectangles, deliveryTiming
     };
   }
 
-  const eventName = inputKind === 'pointer' ? 'pointerdown' : 'keydown';
+  const release = inputKind === 'pointer-release';
+  const eventName = release ? 'pointerup' : inputKind === 'pointer' ? 'pointerdown' : 'keydown';
+  let down = null;
+  function beginHold(event) {
+    if (event.target !== canvas || event.pointerType !== 'mouse' || event.button !== 0 ||
+        !event.isTrusted || event.buttons !== 1 || !document.hasFocus() || down || pending) {
+      state.error = 'Expected one trusted left mouse press on the canvas';
+      return;
+    }
+    down = {at: performance.now(), id: event.pointerId, x: event.clientX, y: event.clientY};
+  }
+  function interruptHold(event) {
+    if (!down || (event.type === 'pointermove' && event.pointerId === down.id &&
+                  event.clientX === down.x && event.clientY === down.y && event.buttons === 1)) return;
+    down = null;
+    state.error = 'Interrupted mouse hold';
+  }
   function beginInput(event) {
-    if (inputKind === 'pointer') {
+    if (release) {
+      // Pointer capture may redirect the release target. Match the pointer,
+      // its unchanged coordinates and both edges of the same trusted click.
+      if (state.error || !down || event.pointerType !== 'mouse' || event.button !== 0 ||
+          event.buttons !== 0 || !event.isTrusted || !document.hasFocus() ||
+          down.id !== event.pointerId || down.x !== event.clientX || down.y !== event.clientY) {
+        state.error = 'Unpaired or displaced release';
+        return;
+      }
+    } else if (inputKind === 'pointer') {
       if (event.target !== canvas || event.pointerType !== 'mouse' || event.button !== 0) return;
     } else if (event.code !== 'Space' || event.repeat) return;
     if (pending) { state.error = 'Overlapping measurement inputs'; return; }
     const now = performance.now();
     const input = {sequence: ++state.sequence, start_ms: now, trusted: event.isTrusted};
+    if (release) {
+      input.browser_hold_ms = now - down.at;
+      down = null;
+    }
     if (windowPixelsOnly) state.samples.push(input);
     else pending = {...input, last_missing_ms: now};
   }
@@ -306,11 +335,20 @@ OBSERVER = """async ({marker, sequence, rfbTiming, rfbRectangles, deliveryTiming
     }
     raf = requestAnimationFrame(frame);
   }
+  const interruptions = ['blur', 'pointercancel', 'pointermove', 'wheel', 'keydown'];
+  if (release) {
+    window.addEventListener('pointerdown', beginHold, true);
+    for (const name of interruptions) window.addEventListener(name, interruptHold, true);
+  }
   window.addEventListener(eventName, beginInput, true);
   state.stop = () => {
     active = false;
     cancelAnimationFrame(raf);
     window.removeEventListener(eventName, beginInput, true);
+    if (release) {
+      window.removeEventListener('pointerdown', beginHold, true);
+      for (const name of interruptions) window.removeEventListener(name, interruptHold, true);
+    }
     restoreRfb();
   };
   window.latency = state;
@@ -442,6 +480,9 @@ def attach_segments(samples, qt_marks, bounds, event):
         assert swap_ns >= input_ns, mark
         arrival = [(input_ns - start_ns - offset) / 1_000_000 for offset in (upper, lower)]
         sample.update(qt_marks=mark)
+        if 'browser_hold_ms' in sample:
+            assert sample['browser_hold_ms'] >= 0 and mark['pressed_ns'] <= input_ns, mark
+            sample['qt_hold_ms'] = (input_ns - mark['pressed_ns']) / 1_000_000
         sample[f'qt_{event}_to_swap_ms'] = (swap_ns - input_ns) / 1_000_000
         sample[f'dom_to_qt_{event}_ms'] = arrival
         assert arrival[1] >= 0, sample
@@ -576,8 +617,9 @@ def main():
                         help='place one moving load window on each output of a 1×/1.25× virtual desktop')
     parser.add_argument('--input-output', choices=('primary', 'secondary'), default='primary',
                         help='display on which the measured application receives input')
-    parser.add_argument('--input-kind', choices=('keyboard', 'pointer'), default='keyboard',
-                        help='sample Space keydown or a left mouse press')
+    parser.add_argument('--input-kind', choices=('keyboard', 'pointer', 'pointer-release'), default='keyboard',
+                        help='sample Space keydown, left mouse press, or stationary left mouse release')
+    parser.add_argument('--hold-ms', type=int, help='requested hold for pointer-release only (default 128 ms)')
     bandwidth_options = parser.add_mutually_exclusive_group()
     bandwidth_options.add_argument('--bandwidth-saving', action='store_true',
                                    help='force the viewer’s lossless bandwidth-saving option')
@@ -625,7 +667,12 @@ def main():
     args.browser_window_timing = args.browser_window_timing or args.window_pixels_only
     if not args.window_pixels_only and not args.delivery_timing:
         args.rfb_timing = args.rfb_timing or args.host_timing or args.browser_window_timing
-    event = 'pointer' if args.input_kind == 'pointer' else 'key'
+    release = args.input_kind == 'pointer-release'
+    if args.hold_ms is not None and (not release or args.hold_ms < 0):
+        parser.error('--hold-ms requires pointer-release and a nonnegative duration')
+    if release and args.hold_ms is None:
+        args.hold_ms = 128
+    event = 'key' if args.input_kind == 'keyboard' else 'pointer'
     if not 20 <= args.samples <= 1000:
         parser.error('samples must be in 20..1000')
     if not 0 <= args.spacing_ms[0] <= args.spacing_ms[1]:
@@ -675,8 +722,9 @@ def main():
             parser.error('the installed bundle does not include Chromium')
         viewer_executable = product_root/CHROMIUM_RUNTIME/'chrome'
     client_script = product_root/'tests/clients/render_probe.py'
-    if event == 'pointer' and b'--pointer-latency' not in client_script.read_bytes():
-        parser.error('the selected release does not include the pointer latency fixture')
+    pointer_flag = '--pointer-release-latency' if release else '--pointer-latency'
+    if event == 'pointer' and pointer_flag.encode() not in client_script.read_bytes():
+        parser.error(f'the selected release does not include the {pointer_flag} fixture')
     harness = ('scripts/measure-latency.py', 'scripts/remote_measurement.py', 'scripts/network_fault.py',
                'scripts/browser_fixture.py', 'scripts/measurement_window.py', 'scripts/measurement_clock.py',
                'scripts/display_lease.py', 'scripts/control_client.py', 'scripts/validation.py',
@@ -731,6 +779,9 @@ def main():
               'network_model': 'loopback TCP relay, no artificial loss',
               'source_sha256': {name: hashlib.sha256(path.read_bytes()).hexdigest()
                                 for name, path in source_files.items()}}
+    if release:
+        result.update(requested_hold_ms=args.hold_ms, official_m4=False,
+                      scope=f'trusted {automation} pointerup through Qt onClicked to {observation}')
     if loss_namespace:
         result['network_model'] = 'private loopback with port-scoped TCP netem; relay profiles calibrated without loss'
         result['tcp_loss_percent'] = args.tcp_loss_percent
@@ -887,7 +938,7 @@ def main():
                     wait_for_frame_encoding(exporter_log, encoding, switch_offset if changed else export_offset)
                 browser.focus()
                 if fixture is None:
-                    fixture_command = [*probe, '--pointer-latency'] if event == 'pointer' else probe
+                    fixture_command = [*probe, pointer_flag] if event == 'pointer' else probe
                     with (run / 'render-probe.log').open('wb') as log:
                         fixture = subprocess.Popen(fixture_command, env=qt_env, stdin=subprocess.PIPE, stdout=log,
                                                    stderr=log, start_new_session=True)
@@ -1027,6 +1078,8 @@ def main():
                     page.wait_for_timeout(delay_ms)
                     if event == 'pointer':
                         page.mouse.down()
+                        if release and args.hold_ms:
+                            page.wait_for_timeout(args.hold_ms)
                         page.mouse.up()
                     else:
                         page.keyboard.press('Space')

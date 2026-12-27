@@ -19,6 +19,7 @@ class Timing(QObject):
         super().__init__()
         self.path = Path(path)
         self.samples = {}
+        self.pressed_ns = None
         self.pipe = QSocketNotifier(sys.stdin.fileno(), QSocketNotifier.Type.Read, self)
         self.pipe.activated.connect(self.snapshot)
 
@@ -26,9 +27,17 @@ class Timing(QObject):
     def key(self, sequence):
         self.samples[sequence] = {'key_ns': time.monotonic_ns()}
 
+    @Slot()
+    def physicalPress(self):
+        self.pressed_ns = time.monotonic_ns()
+
     @Slot(int)
     def pointer(self, sequence):
-        self.samples[sequence] = {'pointer_ns': time.monotonic_ns()}
+        sample = {'pointer_ns': time.monotonic_ns()}
+        if self.pressed_ns is not None:
+            sample['pressed_ns'] = self.pressed_ns
+            self.pressed_ns = None
+        self.samples[sequence] = sample
 
     @Slot(int)
     def frame(self, sequence):
@@ -48,7 +57,8 @@ class Timing(QObject):
 
 workload = sys.argv[1:] == ['--background-load']
 motion = sys.argv[1:] == ['--continuous-motion']
-pointer_latency = sys.argv[1:] == ['--pointer-latency']
+release_latency = sys.argv[1:] == ['--pointer-release-latency']
+pointer_latency = release_latency or sys.argv[1:] == ['--pointer-latency']
 app = QGuiApplication(sys.argv[:1] if workload or motion or pointer_latency else sys.argv)
 app.setDesktopFileName('org.luma.LatencyLoad' if workload else 'org.luma.RenderProbe')
 app.setApplicationName('Luma Latency Load' if workload else 'Luma Render Probe')
@@ -59,7 +69,7 @@ engine.rootContext().setContextProperty('probeTiming', timing)
 if motion:
     engine.setInitialProperties({'continuousMotion': True})
 if pointer_latency:
-    engine.setInitialProperties({'pointerLatency': True})
+    engine.setInitialProperties({'pointerLatency': True, 'releaseLatency': release_latency})
 engine.load(QUrl.fromLocalFile(str(Path(__file__).with_name('LatencyLoad.qml' if workload else 'RenderProbe.qml'))))
 if not engine.rootObjects():
     raise SystemExit(1)

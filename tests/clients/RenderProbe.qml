@@ -11,6 +11,7 @@ ApplicationWindow {
     property int sequence: 0
     property bool continuousMotion: false
     property bool pointerLatency: false
+    property bool releaseLatency: false
     onFrameSwapped: if (typeof probeTiming !== "undefined" && probeTiming) probeTiming.frame(sequence)
     Item {
         anchors.fill: parent
@@ -46,10 +47,15 @@ ApplicationWindow {
             width: parent.width / 2; height: parent.height / 2 - y
             enabled: root.pointerLatency
             acceptedButtons: Qt.LeftButton
-            onPressed: {
+            function advancePointer() {
                 if (typeof probeTiming !== "undefined" && probeTiming) probeTiming.pointer(root.sequence + 1);
                 root.sequence += 1;
             }
+            onPressed: {
+                if (!root.releaseLatency) advancePointer()
+                else if (probeTiming) probeTiming.physicalPress()
+            }
+            onClicked: if (root.releaseLatency) advancePointer()
         }
         Column {
             x: 24; y: 72; spacing: 14
