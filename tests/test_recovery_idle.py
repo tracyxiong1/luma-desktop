@@ -10,9 +10,50 @@ from unittest.mock import patch
 
 SCRIPTS = Path(__file__).resolve().parents[1]/'scripts'
 sys.path.insert(0, str(SCRIPTS))
-measure_idle_scene = runpy.run_path(str(SCRIPTS/'verify-recovery.py'))['measure_idle_scene']
+recovery = runpy.run_path(str(SCRIPTS/'verify-recovery.py'))
+measure_idle_scene = recovery['measure_idle_scene']
+startup_timings = recovery['startup_timings']
 BEFORE, AFTER = '06:39', '06:40'
 MENU, APP, DOCK = {'menu_bar': 1}, {'application': 1}, {'dock': 2}
+
+
+class RecoveryTimingTests(unittest.TestCase):
+    def setUp(self):
+        self.log = Path(self.enterContext(tempfile.TemporaryDirectory()))/'shell.log'
+        self.names = ['entry', 'imports', 'gui', 'appearance', 'desktop', 'qml_begin', 'qml_loaded', 'ready']
+
+    def sample(self, *, legacy=False, cpu=True):
+        names = [n for n in self.names if not legacy or n not in ('appearance', 'desktop')]
+        lines = []
+        for i, name in enumerate(names, 1):
+            lines.append(f'Shell startup {name} {i*1000000}')
+            if cpu:
+                lines.append(f'Shell cpu {name} {i*1500000} {i*600000}')
+        return '\n'.join(lines)
+
+    def test_supervisor_clock_does_not_enter_cpu_intervals(self):
+        self.log.write_text(self.sample())
+        metrics = startup_timings(self.log, 1300000)
+        self.assertEqual(metrics['startup_phases_seconds']['entry'], -.0003)
+        # The process includes workers and can spend more CPU time than wall time.
+        self.assertEqual(metrics['startup_cpu_phases_seconds'], dict.fromkeys(self.names[1:], .0015))
+        self.assertEqual(metrics['startup_gui_cpu_phases_seconds'], dict.fromkeys(self.names[1:], .0006))
+
+    def test_previous_shells_keep_their_original_phases(self):
+        for legacy in (True, False):
+            self.log.write_text(self.sample(legacy=legacy, cpu=False))
+            metrics = startup_timings(self.log, 0)
+            self.assertEqual(list(metrics), ['startup_phases_seconds'])
+            self.assertEqual('appearance' in metrics['startup_phases_seconds'], not legacy)
+            self.assertEqual(metrics['startup_phases_seconds']['ready'], .001)
+
+    def test_partial_repeated_or_decreasing_samples_never_become_timings(self):
+        text = self.sample()
+        for sample in (text.rsplit('\n', 1)[0], text + '\n' + text, text.replace('1500000 ', '9000000 '),
+                       text.replace(' 1200000\n', ' 0\n'), text.replace('imports 2000000', 'imports 1')):
+            self.log.write_text(sample)
+            with self.assertRaises(AssertionError):
+                startup_timings(self.log, 0)
 
 
 class RecoveryIdleTests(unittest.TestCase):

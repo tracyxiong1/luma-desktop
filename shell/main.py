@@ -1,8 +1,9 @@
 """Independent Qt Quick process; Wayland owns all native surfaces and input."""
-from time import monotonic_ns
+from time import monotonic_ns, process_time_ns, thread_time_ns
 
 # Take the sample before the standard library and Qt startup imports.
 _STARTUP_ENTRY_NS = monotonic_ns()
+_STARTUP_ENTRY_CPU_NS = process_time_ns(), thread_time_ns()
 
 from collections import Counter
 from dataclasses import replace
@@ -3243,11 +3244,11 @@ class Probe(QObject):
         self.record_ime()
 
 
-def main(entry_ns=_STARTUP_ENTRY_NS):
+def main(entry_ns=_STARTUP_ENTRY_NS, entry_cpu_ns=_STARTUP_ENTRY_CPU_NS):
     os.environ["QT_WAYLAND_DISABLE_WINDOWDECORATION"] = "1"
     args = parse_args()
     if not args.demo:
-        trace_startup('entry', entry_ns)
+        trace_startup('entry', entry_ns, entry_cpu_ns)
         trace_startup('imports')
     health_value = os.environ.pop('LUMA_SHELL_HEALTH_FD', None)
     notification_value = os.environ.pop('LUMA_NOTIFICATION_FD', None)

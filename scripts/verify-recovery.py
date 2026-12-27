@@ -38,16 +38,30 @@ def original_windows(state, pids):
             if w['pid'] in pids and w['role'] == 'application' and w['mapped'] and w['buffer']}
 
 
-def startup_phases(log, started):
-    points = {stage: int(stamp) for stage, stamp in
-              re.findall(r'^Shell startup (\w+) (\d+)$', log.read_text(), re.MULTILINE)}
-    initialization = ('appearance', 'desktop') if 'appearance' in points else ()
+def startup_timings(log, started):
+    text = log.read_text()
+    wall = re.findall(r'^Shell startup (\w+) (\d+)$', text, re.MULTILINE)
+    initialization = ('appearance', 'desktop') if any(name == 'appearance' for name, _ in wall) else ()
     order = ('entry', 'imports', 'gui', *initialization, 'qml_begin', 'qml_loaded', 'ready')
-    stamps = [started, *(points[name] for name in order)]
-    # The child can enter Python before the supervisor stamps the completed spawn.
-    assert stamps[1:] == sorted(stamps[1:]), points
-    return {name: round((stamp - previous) / 1e9, 6)
-            for name, stamp, previous in zip(order, stamps[1:], stamps[:-1], strict=True)}
+    assert tuple(name for name, _ in wall) == order, wall
+
+    def deltas(stamps, start=None):
+        assert stamps == sorted(stamps), stamps
+        # Only the wall clock has a supervisor timestamp. It can trail
+        # Python entry slightly when the child runs before spawn returns.
+        names = order[1:] if start is None else order
+        if start is not None:
+            stamps = [start, *stamps]
+        return {name: round((stamp - previous) / 1e9, 6)
+                for name, stamp, previous in zip(names, stamps[1:], stamps[:-1], strict=True)}
+
+    result = dict(startup_phases_seconds=deltas([int(stamp) for _, stamp in wall], started))
+    if re.search(r'^Shell cpu ', text, re.MULTILINE):
+        cpu = re.findall(r'^Shell cpu (\w+) (\d+) (\d+)$', text, re.MULTILINE)
+        assert tuple(name for name, _, _ in cpu) == order, cpu
+        result['startup_cpu_phases_seconds'] = deltas([int(process) for _, process, _ in cpu])
+        result['startup_gui_cpu_phases_seconds'] = deltas([int(gui) for _, _, gui in cpu])
+    return result
 
 
 def measure_idle_scene(control, run, samples, *, require_clock_rollover=False):
@@ -481,8 +495,9 @@ def main():
                     pixels_ns=painted_ns, detected_to_pixels_seconds=duration,
                     dock=dock['id'], menu_bar=menu['id'], pixels=pixels))
                 if args.startup_trace:
-                    result['cycles'][-1]['startup_phases_seconds'] = startup_phases(
-                        run/f"shell-{details['shell_restarts']}.log", details['shell_started_ns'])
+                    result['cycles'][-1].update(startup_timings(
+                        run/f"shell-{details['shell_restarts']}.log", details['shell_started_ns']),
+                        host_loadavg=os.getloadavg())
                 if args.expect_deferred_workspace_menus:
                     result['cycles'][-1]['workspace_menus'] = workspace_menu_instances(ui)
                 if args.expect_deferred_application_menu:

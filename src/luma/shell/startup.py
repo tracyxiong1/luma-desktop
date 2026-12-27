@@ -1,7 +1,7 @@
 """Startup diagnostics and the Shell supervisor's Qt event-loop probe."""
 import argparse
 import os
-from time import monotonic_ns
+from time import monotonic_ns, process_time_ns, thread_time_ns
 
 from PySide6.QtCore import QObject, QSocketNotifier, Slot
 
@@ -12,9 +12,12 @@ def parse_args(argv=None):
     return parser.parse_args(argv)
 
 
-def trace_startup(stage, timestamp=None):
+def trace_startup(stage, timestamp=None, cpu_ns=None):
     if os.environ.get('LUMA_SHELL_STARTUP_TRACE') == '1':
-        print(f'Shell startup {stage} {timestamp if timestamp is not None else monotonic_ns()}', flush=True)
+        stamp = timestamp if timestamp is not None else monotonic_ns()
+        process, gui = cpu_ns if cpu_ns is not None else (process_time_ns(), thread_time_ns())
+        # Preserve the original wall-clock format for earlier recovery drivers.
+        print(f'Shell startup {stage} {stamp}\nShell cpu {stage} {process} {gui}', flush=True)
 
 
 class ShellHealth(QObject):

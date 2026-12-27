@@ -49,8 +49,10 @@ class DesktopPackageTests(unittest.TestCase):
             self.assertEqual(supervised_shell_entry(product), 'shell/launch.py')
             (product/'main.py').write_text('raise SystemExit(45)\n')
             main = shell/'main.py'
-            main.write_text('from time import monotonic_ns\nloaded = monotonic_ns()\n'
-                            'def main(entry_ns):\n    assert entry_ns <= loaded\n    return 21\n')
+            main.write_text('from time import monotonic_ns, process_time_ns, thread_time_ns\n'
+                            'loaded, process, gui = monotonic_ns(), process_time_ns(), thread_time_ns()\n'
+                            'def main(entry_ns, cpu):\n    assert entry_ns <= loaded\n'
+                            '    assert cpu[0] <= process and cpu[1] <= gui\n    return 21\n')
             cache = Path(py_compile.compile(str(main), doraise=True,
                                            invalidation_mode=py_compile.PycInvalidationMode.CHECKED_HASH))
 
@@ -150,9 +152,17 @@ with (patch('ctypes.CDLL') as libc, patch('ctypes.get_errno', return_value=errno
 from desktop_package import activate
 activate()
 from luma.files.models import FavoriteModel, TabModel
-from luma.shell.startup import ShellHealth, parse_args
+from luma.shell.startup import ShellHealth, parse_args, trace_startup
 from PySide6.QtCore import QCoreApplication
-import socket
+from contextlib import redirect_stdout
+import io, os, socket
+with redirect_stdout(io.StringIO()) as trace:
+    os.environ.pop('LUMA_SHELL_STARTUP_TRACE', None)
+    trace_startup('entry')
+    assert trace.getvalue() == ''
+    os.environ['LUMA_SHELL_STARTUP_TRACE'] = '1'
+    trace_startup('entry', 31, (13, 7))
+    assert trace.getvalue().splitlines() == ['Shell startup entry 31', 'Shell cpu entry 13 7']
 app = QCoreApplication([])
 assert parse_args(['--demo']).demo and not parse_args([]).demo
 peer, channel = socket.socketpair()
