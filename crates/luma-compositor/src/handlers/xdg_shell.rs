@@ -1,6 +1,5 @@
 // Adapted from Smithay Smallvil v0.7.0; see licenses/Smithay-MIT.txt.
 use smithay::{
-    delegate_xdg_foreign, delegate_xdg_shell,
     desktop::{
         find_popup_root_surface, get_popup_toplevel_coords, PopupKeyboardGrab, PopupKind,
         PopupManager, PopupPointerGrab, PopupUngrabStrategy, Window,
@@ -11,10 +10,18 @@ use smithay::{
     },
     output::Output,
     reexports::{
-        wayland_protocols::xdg::shell::server::xdg_toplevel,
+        wayland_protocols::xdg::shell::server::{
+            xdg_popup::XdgPopup,
+            xdg_positioner::XdgPositioner,
+            xdg_surface::XdgSurface,
+            xdg_toplevel::{self, XdgToplevel},
+            xdg_wm_base::XdgWmBase,
+        },
         wayland_server::{
+            backend::ClientId,
+            delegate_dispatch, delegate_global_dispatch,
             protocol::{wl_output, wl_seat, wl_surface::WlSurface},
-            Resource,
+            Client, DataInit, Dispatch, DisplayHandle, Resource,
         },
     },
     utils::{Rectangle, Serial},
@@ -22,10 +29,10 @@ use smithay::{
         compositor::with_states,
         seat::WaylandFocus,
         shell::xdg::{
-            PopupSurface, PositionerState, ToplevelSurface, XdgShellHandler, XdgShellState,
-            XdgToplevelSurfaceData,
+            PopupSurface, PositionerState, ToplevelSurface, XdgPositionerUserData, XdgShellHandler,
+            XdgShellState, XdgShellSurfaceUserData, XdgSurfaceUserData, XdgToplevelSurfaceData,
+            XdgWmBaseUserData,
         },
-        xdg_foreign::{XdgForeignHandler, XdgForeignState},
     },
 };
 
@@ -35,13 +42,27 @@ use crate::{
     Luma,
 };
 
-impl XdgForeignHandler for Luma {
-    fn xdg_foreign_state(&mut self) -> &mut XdgForeignState {
-        &mut self.xdg_foreign_state
+impl Luma {
+    fn role_window(&self, top: &ToplevelSurface) -> Option<Window> {
+        self.window_ids
+            .keys()
+            .find(|window| {
+                window
+                    .toplevel()
+                    .is_some_and(|role| role.xdg_toplevel() == top.xdg_toplevel())
+            })
+            .cloned()
+    }
+
+    pub(super) fn sync_role_parent(&mut self, top: &ToplevelSurface) -> bool {
+        let Some(window) = self.role_window(top) else {
+            return false;
+        };
+        self.refresh_window_parent(&window);
+        self.sync_minimized_parent(&window);
+        true
     }
 }
-
-delegate_xdg_foreign!(Luma);
 
 impl XdgShellHandler for Luma {
     fn xdg_shell_state(&mut self) -> &mut XdgShellState {
@@ -55,27 +76,15 @@ impl XdgShellHandler for Luma {
     }
 
     fn toplevel_destroyed(&mut self, surface: ToplevelSurface) {
-        XdgForeignState::remove_toplevel(self, surface.wl_surface());
-        let window = self
-            .window_ids
-            .keys()
-            .find(|w| w.toplevel() == Some(&surface))
-            .cloned();
-        if let Some(window) = window {
+        self.retire_foreign_role(&surface);
+        if let Some(window) = self.role_window(&surface) {
             self.remove_window(&window);
         }
         self.needs_redraw = true;
     }
 
     fn parent_changed(&mut self, surface: ToplevelSurface) {
-        let window = self
-            .window_ids
-            .keys()
-            .find(|w| w.toplevel() == Some(&surface))
-            .cloned();
-        if let Some(window) = window {
-            self.refresh_window_parent(&window);
-            self.sync_minimized_parent(&window);
+        if self.sync_role_parent(&surface) {
             self.enforce_modal_focus();
         }
     }
@@ -343,8 +352,43 @@ impl XdgShellHandler for Luma {
     }
 }
 
-// Xdg Shell
-delegate_xdg_shell!(Luma);
+delegate_global_dispatch!(Luma: [XdgWmBase: ()] => XdgShellState);
+delegate_dispatch!(Luma: [XdgWmBase: XdgWmBaseUserData] => XdgShellState);
+delegate_dispatch!(Luma: [XdgPositioner: XdgPositionerUserData] => XdgShellState);
+delegate_dispatch!(Luma: [XdgSurface: XdgSurfaceUserData] => XdgShellState);
+delegate_dispatch!(Luma: [XdgPopup: XdgShellSurfaceUserData] => XdgShellState);
+
+impl Dispatch<XdgToplevel, XdgShellSurfaceUserData> for Luma {
+    fn request(
+        state: &mut Self,
+        client: &Client,
+        role: &XdgToplevel,
+        request: xdg_toplevel::Request,
+        data: &XdgShellSurfaceUserData,
+        display: &DisplayHandle,
+        init: &mut DataInit<'_, Self>,
+    ) {
+        // A native assignment supersedes an import even if the target is unchanged.
+        // In that case Smithay has no parent_changed notification to send.
+        if matches!(request, xdg_toplevel::Request::SetParent { .. }) {
+            state.foreign_parents.forget(role);
+        }
+        <XdgShellState as Dispatch<XdgToplevel, XdgShellSurfaceUserData, Self>>::request(
+            state, client, role, request, data, display, init,
+        );
+    }
+
+    fn destroyed(
+        state: &mut Self,
+        client: ClientId,
+        role: &XdgToplevel,
+        data: &XdgShellSurfaceUserData,
+    ) {
+        <XdgShellState as Dispatch<XdgToplevel, XdgShellSurfaceUserData, Self>>::destroyed(
+            state, client, role, data,
+        );
+    }
+}
 
 fn check_grab(
     seat: &Seat<Luma>,

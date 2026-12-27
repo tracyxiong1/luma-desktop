@@ -19,8 +19,8 @@ const SURFACE: u32 = 7;
 const A: [u32; 4] = [118, 112, 2, 26];
 const B: [u32; 4] = [53, 145, 3, 19];
 
-type Event = (u32, u32, Vec<u32>);
-struct Peer(UnixStream);
+pub(super) type Event = (u32, u32, Vec<u32>);
+pub(super) struct Peer(pub(super) UnixStream);
 
 impl Peer {
     fn connect(state: &mut Luma, ime: bool) -> (Self, WlSurface) {
@@ -72,14 +72,14 @@ impl Peer {
         (peer, surface)
     }
 
-    fn request(&mut self, id: u32, opcode: u32, args: &[u32]) {
+    pub(super) fn request(&mut self, id: u32, opcode: u32, args: &[u32]) {
         let size = 4 * (2 + args.len() as u32);
         for word in [id, (size << 16) | opcode].iter().chain(args) {
             self.0.write_all(&word.to_ne_bytes()).unwrap();
         }
     }
 
-    fn events(&mut self, state: &mut Luma) -> Vec<Event> {
+    pub(super) fn events(&mut self, state: &mut Luma) -> Vec<Event> {
         state.dispatch_wayland_requests();
         // The compositor retires defunct popup nodes after every dispatch.
         // Without this a later dismissal can hit an old role on the same surface.

@@ -46,6 +46,7 @@ impl CompositorHandler for Luma {
 
     fn destroyed(&mut self, surface: &WlSurface) {
         use smithay::input::pointer::CursorImageStatus;
+        self.retire_foreign_surface(surface);
         if matches!(&self.cursor.image, CursorImageStatus::Surface(current) if current == surface) {
             self.cursor.image = CursorImageStatus::default_named();
             self.needs_redraw = true;

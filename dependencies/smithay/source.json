@@ -169,10 +169,6 @@
       "sha256": "92d648902be4e50442acc3acabcace045f864bda2717e4ee79a52c68a5ae2361"
     },
     {
-      "path": "dependencies/smithay/0045-track-foreign-toplevel-children.patch",
-      "sha256": "cc05dc05893d57b200c31bb0407267c89dd4d2b26bb00e0b71d62ad3f79b32e4"
-    },
-    {
       "path": "dependencies/smithay/0046-draw-requested-x11-window-captions.patch",
       "sha256": "f7f7bc08a88b75d2eed0cda15cb371b95cd7bf8288482edb00fec369f460e08e"
     },

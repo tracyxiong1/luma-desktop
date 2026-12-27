@@ -2,6 +2,7 @@
 mod compositor;
 mod scaling;
 pub(crate) mod text_input;
+pub(crate) mod xdg_foreign;
 mod xdg_shell;
 
 use crate::{clipboard_history::SelectionOwner, focus::KeyboardFocus, Luma};

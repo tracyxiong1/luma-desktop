@@ -174,15 +174,7 @@ impl Luma {
         }
         if parent.is_none() {
             if let Some(top) = window.toplevel() {
-                with_states(top.wl_surface(), |states| {
-                    states
-                        .data_map
-                        .get::<XdgToplevelSurfaceData>()
-                        .unwrap()
-                        .lock()
-                        .unwrap()
-                        .parent = None;
-                });
+                self.foreign_parents.set_local_parent(top, None);
             }
         }
         self.assign_window_workspace(window, parent.as_ref());

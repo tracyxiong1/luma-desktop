@@ -209,9 +209,7 @@ impl Luma {
                     // The parent exported this surface, and the child still holds
                     // the import that installed its current xdg-shell relation.
                     child.parent().as_ref() == Some(parent.wl_surface())
-                        && self
-                            .xdg_foreign_state
-                            .is_parent(child.wl_surface(), parent.wl_surface())
+                        && self.foreign_parents.is_parent(child, parent)
                 })
             || child.x11_surface().is_some()
                 && parent.x11_surface().is_some()

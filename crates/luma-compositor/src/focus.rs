@@ -664,6 +664,7 @@ impl Luma {
             .or_else(|| self.minimized_windows.get(window).copied());
         self.withdraw_window(window, location);
         if let Some(top) = window.toplevel() {
+            self.foreign_parents.forget(top.xdg_toplevel());
             use smithay::wayland::{
                 compositor::with_states,
                 shell::xdg::{SurfaceCachedState, XdgToplevelSurfaceData},
@@ -767,15 +768,8 @@ impl Luma {
             self.window_store.set_parent(&child, inherited.cloned());
             let inherited = self.window_store.parent(&child);
             if let Some(top) = child.toplevel() {
-                smithay::wayland::compositor::with_states(top.wl_surface(), |states| {
-                    states
-                        .data_map
-                        .get::<smithay::wayland::shell::xdg::XdgToplevelSurfaceData>()
-                        .unwrap()
-                        .lock()
-                        .unwrap()
-                        .parent = inherited.and_then(|p| p.wl_surface().map(|s| s.into_owned()));
-                });
+                let surface = inherited.and_then(|p| p.wl_surface().map(|s| s.into_owned()));
+                self.foreign_parents.set_local_parent(top, surface);
             }
         }
         self.cancel_window_interactions(window);
