@@ -138,7 +138,141 @@ def exercise_live_commands(desk, a11y, record, result, panel, open_commands, gtk
                else 'shrinking revokes held keypad Enter and the original command accepts fresh keypad input')
 
 
-def exercise(desk, a11y, orca, record, xwayland, compact_result=None, live_result=None, typeahead=False, installed=False):
+def exercise_root_pointer(desk, a11y, record, window, open_root, menu, gtk_window, panel):
+    state = desk.state()
+    scale = state['outputs'][0]['scale']
+    dock = next(w for w in state['windows'] if w.get('shell_panel') == 'dock')
+    buttons = SESSION['read'](desk.run/'shell-state.json')['switcher_ui']['dock_buttons']
+    button = next(b['geometry'] for b in buttons if b['application'] == window['application'])
+    parked = desk.hit_point(dock, button)
+    desk.send('mousemove', *parked)
+    wait(lambda: desk.state()['pointer_over_dock']
+         and desk.control.request('metrics')['pointer_window'] == dock['id'], 'the pointer is on the real Dock')
+    open_root(keyboard=True)
+    first = menu()
+    opening = first['opening']
+    assert opening and first['window'] == str(window['id']) and first['depth'] == 0
+    assert first['selection'] in (-1, 0), first['selection']
+    labels = ('Tools, submenu', 'Commands, submenu')
+    nodes = [a11y.node(name, 'menu item') for name in labels]
+    rects = [node['rect'] for node in nodes]
+    paths = {(node['service'], node['path']): i for i, node in enumerate(nodes)}
+    assert len(paths) == 2
+    popup = desk.control.request('metrics')['shell_popup_geometry']
+    left, top, width, height = (popup[k] for k in ('x', 'y', 'width', 'height'))
+    assert parked[1] >= (top + height) * scale
+    for x, y, w, h in rects:
+        assert w > 44 and h > 0 and left <= x and x+w <= left+width and top <= y and y+h <= top+height
+    colors = json.loads((ROOT/'ui/tokens.json').read_bytes())['colors']['light']
+    accent = tuple(bytes.fromhex(colors['accent'].removeprefix('#')))
+
+    def check(index, description, expected=None):
+        def presented():
+            view = menu()
+            assert view['opened'] and view['opening'] == opening and view['window'] == first['window']
+            if view['depth'] or view['preparing'] or not view['focused'] or view['selection'] != index:
+                return False
+            row = a11y.find(labels[index], 'menu item', focused=True)
+            if not row or row['rect'] != rects[index]:
+                return False
+            if desk.control.request('metrics')['shell_popup_geometry'] != popup:
+                return False
+            trace = None
+            if expected is not None:
+                # Include transient changes missed by polling. Ignore header buttons with similar names.
+                trace = [paths[obj] for e in a11y.request('events')
+                         if e['member'] == 'StateChanged' and e['args'][:2] == ['focused', 1]
+                         and (obj := (e['sender'], e['path'])) in paths]
+                assert trace == expected[:len(trace)], trace
+                if trace != expected:
+                    return False
+            image = capture(desk.session['display'], desk.session['xauthority'], None, desk.session['host_window'])
+            # Read a text-free part of each row, excluding its submenu arrow.
+            fills = [image.getpixel((round((x+w-36)*scale), round((y+h/2)*scale)))[:3] == accent
+                     for x, y, w, h in rects]
+            if fills == [index == 0, index == 1]:
+                return dict(selection=view['selection'], rect=row['rect'], focus_trace=trace, highlighted=fills)
+        record(description, **wait(presented, description))
+
+    check(0, 'keyboard opening paints and focuses Tools while the pointer stays on the Dock', [0])
+    x, y, w, h = rects[1]
+    center = round((x + w/2)*scale), round((y + h/2)*scale)
+    desk.send('mousemove', *center)
+    check(1, 'a single crossing selects Commands before any submenu or click', [0, 1])
+    desk.send('key', 'Home')
+    check(0, 'Home restores Tools with the pointer stationary on Commands', [0, 1, 0])
+    desk.send('mousemove', center[0] + 1, center[1])
+    check(1, 'one more pixel in the same row selects Commands again', [0, 1, 0, 1])
+    original_title = gtk_window()['title']
+    desk.send('click', 1)
+    child = wait(lambda: view if (view := menu())['opening'] == opening and view['depth'] == 1
+                 and view['title'] == 'Commands' else None, 'a click without moving opens Commands in the same popup')
+    rows = child['entries'][1]['children']
+    assert rows[0]['label'] == 'Unavailable first' and rows[0]['enabled'] is False
+    assert rows[1]['kind'] == 'heading' and rows[2]['label'] == 'Command 01' and rows[2]['enabled'] is True
+    point = center[0] + 1, center[1]
+
+    def child_state(selected):
+        view = menu()
+        assert (view['opened'], view['opening'], view['window'], view['depth'], view['title']) == (
+            True, opening, first['window'], 1, 'Commands')
+        if not view['focused'] or view['preparing'] or view['selection'] != selected:
+            return None
+        area = a11y.find('Commands', 'list', focused=selected == -1)
+        disabled = a11y.find('Unavailable first', 'menu item')
+        command = a11y.find('Command 01', 'menu item', focused=selected == 2)
+        if not area or not disabled or not command:
+            return None
+        assert not {'enabled', 'sensitive', 'focused'}.intersection(disabled['states'])
+        if ('focused' in command['states']) != (selected == 2):
+            return None
+        # The popup replaced its rows under the unmoved pointer. Confirm
+        # the actual target in both the list and the disabled row.
+        for rect in (area['rect'], disabled['rect']):
+            x, y, w, h = rect
+            if not (x*scale <= point[0] < (x+w)*scale and y*scale <= point[1] < (y+h)*scale):
+                return None
+        frame = capture(desk.session['display'], desk.session['xauthority'], None, desk.session['host_window'])
+        fills = [frame.getpixel((round((x+w-36)*scale), round((y+h/2)*scale)))[:3] == accent
+                 for x, y, w, h in (disabled['rect'], command['rect'])]
+        current = gtk_window()
+        assert current['id'] == window['id'] and current['title'] == original_title
+        if fills == [False, selected == 2]:
+            return dict(selection=selected, highlighted=fills, disabled_row=disabled['rect'],
+                        viewport=area['rect'], command=command['rect'], click=point)
+
+    record('the click opens Commands with focus on its list and no action armed under the disabled row',
+           **wait(lambda: child_state(-1), 'the parked pointer clears the child selection'))
+    issued = desk.control.request('metrics')['shell_input']['issued']
+    desk.send('key', 'Return')
+
+    def released():
+        metrics = desk.control.request('metrics')
+        receipt = metrics['shell_input']['last'] or {}
+        return (metrics['shell_input']['issued'] > issued and metrics['keyboard_pressed_count'] == 0
+                and (receipt.get('kind'), receipt.get('code'), receipt.get('state')) == ('key', 28, 0))
+
+    wait(released, 'the popup receives the fresh Return release')
+    record('Return over the disabled row leaves the same list and original application untouched',
+           **wait(lambda: child_state(-1), 'Return does not invoke the previously focused action'))
+    desk.send('key', 'Down')
+    record('one Down from the disabled item skips the heading and focuses Command 01',
+           **wait(lambda: child_state(2), 'the first enabled child has keyboard focus'))
+    desk.send('key', 'Left')
+    check(1, 'Left restores the clicked command in the same root menu')
+    desk.send('key', 'Escape')
+    wait(lambda: not menu()['opened'], 'Escape closes the application menu')
+    if desk.state()['dock_keyboard']['active']:
+        wait(lambda: panel().get('native_focused') and panel().get('selected_menu') == 'application',
+             'keyboard focus returns to the opening Application Menu header')
+        desk.send('key', 'Escape')
+    wait(lambda: (current := gtk_window()) and current['active'] and current['id'] == window['id']
+         and not desk.state()['dock_keyboard']['active'], 'the original GTK application regains focus')
+    record('keyboard exit restores the original GTK application', parked=parked, crossing=center)
+
+
+def exercise(desk, a11y, orca, record, xwayland, compact_result=None, live_result=None, typeahead=False, installed=False,
+             root_pointer=False):
     def panel():
         return SESSION['read'](desk.run/'shell-state.json').get('top_panel', {})
 
@@ -239,6 +373,8 @@ def exercise(desk, a11y, orca, record, xwayland, compact_result=None, live_resul
         headers = wait(wide_headers, 'the exported headers finish layout before Spaces')
         assert all(row['label_fits'] for row in headers), headers
         record('wide panels show complete exported titles before Spaces', headers=headers)
+    if root_pointer:
+        return exercise_root_pointer(desk, a11y, record, window, open_root, menu, gtk_window, panel)
     if typeahead:
         open_root(keyboard=True)
         desk.send('key', 'Down')
@@ -888,11 +1024,13 @@ def main():
     modes.add_argument('--compact-commands', action='store_true',
                        help='check a scrolling GTK submenu above the Dock on a short virtual primary')
     modes.add_argument('--live-resize', action='store_true', help='keep the original GTK submenu open during resize')
+    modes.add_argument('--root-pointer', action='store_true',
+                       help='check direct pointer takeover on the first keyboard-opened GTK root menu')
     modes.add_argument('--typeahead-confirmation', action='store_true',
                        help='check that typing labels cancels held confirmation without changing selection')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
-    if (args.compact_commands or args.live_resize or args.typeahead_confirmation) and args.orca_runtime:
+    if (args.compact_commands or args.live_resize or args.typeahead_confirmation or args.root_pointer) and args.orca_runtime:
         parser.error('focused modes check AT-SPI without the Orca speech suite')
     base = Path(tempfile.mkdtemp(prefix='gtk4-application-menu-', dir=ROOT/'.local/verification'))
     run, home = base/'session', base/'home'
@@ -909,7 +1047,7 @@ def main():
                'dependencies/smithay/0024-x11-gtk-menu-properties.patch', 'scripts/x11_client_identity.py')
     result = dict(passed=False, remote=args.remote_input, orca=bool(args.orca_runtime), xwayland=args.xwayland,
                   compact_commands=args.compact_commands, live_resize=args.live_resize,
-                  typeahead_confirmation=args.typeahead_confirmation,
+                  typeahead_confirmation=args.typeahead_confirmation, root_pointer=args.root_pointer,
                   checks=[], source_sha256={
         path: hashlib.sha256((ROOT/path).read_bytes()).hexdigest() for path in sources})
 
@@ -926,7 +1064,7 @@ def main():
             result['installed_bundle'] = {key: bundle[key] for key in ('name', 'commit', 'profile')}
             result['installed_sources'] = {
                 path: hashlib.sha256((product/path).read_bytes()).hexdigest()
-                for path in ('shell/TopPanel.qml', 'shell/GtkApplicationMenu.qml')
+                for path in ('shell/TopPanel.qml', 'shell/GtkApplicationMenu.qml', 'shell/popup_authority.py')
             }
         flags = (backend, '--profile', bundle['profile'] if bundle else args.profile)
         if args.compact_commands:
@@ -949,7 +1087,7 @@ def main():
                     exercise(SESSION['Desktop'](run, session, control, remote), a11y, orca, record, args.xwayland,
                              compact_result=result if args.compact_commands else None,
                              live_result=result if args.live_resize else None, typeahead=args.typeahead_confirmation,
-                             installed=bool(bundle))
+                             installed=bool(bundle), root_pointer=args.root_pointer)
                 finally:
                     try:
                         a11y.close()
