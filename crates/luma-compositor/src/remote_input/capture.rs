@@ -449,10 +449,13 @@ mod tests {
             send(&mut input, "remote_input_acquire"),
             Ok(InputEffect::Resume)
         );
-        let mut child = std::process::Command::new("cat")
-            .stdin(std::process::Stdio::piped())
-            .spawn()
-            .unwrap();
+        let mut child = {
+            let _spawn = crate::TEST_PROCESS_SPAWN.write().unwrap();
+            std::process::Command::new("cat")
+                .stdin(std::process::Stdio::piped())
+                .spawn()
+                .unwrap()
+        };
         let pid = i32::try_from(child.id()).unwrap();
         let lifetime = pidfd_open(
             rustix::process::Pid::from_raw(pid).unwrap(),

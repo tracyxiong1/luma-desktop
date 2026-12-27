@@ -776,7 +776,14 @@ mod tests {
         assert!(!source_waiting(&source));
     }
 
-    fn stream(prefix: Vec<u8>) -> (CapturedStream, OwnedFd) {
+    fn stream(
+        prefix: Vec<u8>,
+    ) -> (
+        std::sync::RwLockReadGuard<'static, ()>,
+        CapturedStream,
+        OwnedFd,
+    ) {
+        let no_spawn = crate::TEST_PROCESS_SPAWN.read().unwrap();
         let (pipe, writer) = pipe_with(PipeFlags::CLOEXEC | PipeFlags::NONBLOCK).unwrap();
         let stream = CapturedStream {
             pipe,
@@ -787,7 +794,7 @@ mod tests {
             wrote_data: false,
             destinations: Vec::new(),
         };
-        (stream, writer)
+        (no_spawn, stream, writer)
     }
 
     fn target(now: Instant) -> (StreamRecipient, OwnedFd) {
@@ -806,7 +813,7 @@ mod tests {
     #[test]
     fn a_stalled_reader_does_not_block_the_other_destination() {
         let now = Instant::now();
-        let (mut stream, writer) = stream(vec![0; STREAM_REPLAY_LIMIT]);
+        let (_no_spawn, mut stream, writer) = stream(vec![0; STREAM_REPLAY_LIMIT]);
         assert_eq!(write(&writer, b"tail").unwrap(), 4);
         drop(writer);
         let (mut healthy, receiver) = target(now);
@@ -825,7 +832,7 @@ mod tests {
     #[test]
     fn a_reader_reaches_eof_while_another_pipe_is_still_full() {
         let now = Instant::now();
-        let (mut stream, writer) = stream(b"prefix".to_vec());
+        let (_no_spawn, mut stream, writer) = stream(b"prefix".to_vec());
         write(&writer, b"tail").unwrap();
         drop(writer);
         let (fast, fast_reader) = target(now);
@@ -853,7 +860,7 @@ mod tests {
     #[test]
     fn a_later_reader_can_receive_the_finished_stream_during_the_same_paste() {
         let now = Instant::now();
-        let (mut stream, writer) = stream(b"prefix".to_vec());
+        let (_no_spawn, mut stream, writer) = stream(b"prefix".to_vec());
         assert_eq!(write(&writer, b"tail").unwrap(), 4);
         drop(writer);
         let (first, _receiver) = target(now);
@@ -874,7 +881,7 @@ mod tests {
     #[test]
     fn an_empty_menu_stream_keeps_both_pipes_open_for_withdrawal() {
         let now = Instant::now();
-        let (mut stream, writer) = stream(Vec::new());
+        let (_no_spawn, mut stream, writer) = stream(Vec::new());
         let (first, first_reader) = target(now);
         let (second, second_reader) = target(now);
         stream.destinations.extend([first, second]);
@@ -894,7 +901,7 @@ mod tests {
     #[test]
     fn an_unfinished_stream_waits_for_a_reader_only_while_the_gesture_is_live() {
         let now = Instant::now();
-        let (mut stream, writer) = stream(b"prefix".to_vec());
+        let (_no_spawn, mut stream, writer) = stream(b"prefix".to_vec());
         let (first, reader) = target(now);
         stream.destinations.push(first);
         assert!(stream.advance(now, true, false));
@@ -909,7 +916,7 @@ mod tests {
     #[test]
     fn a_long_stream_releases_its_replay_buffer_and_keeps_forwarding() {
         let now = Instant::now();
-        let (mut stream, writer) = stream(vec![0; STREAM_REPLAY_LIMIT]);
+        let (_no_spawn, mut stream, writer) = stream(vec![0; STREAM_REPLAY_LIMIT]);
         assert_eq!(write(&writer, b"tail").unwrap(), 4);
         drop(writer);
         let (mut destination, receiver) = target(now);
@@ -929,7 +936,7 @@ mod tests {
         let now = Instant::now();
         let mut prefix = vec![0; STREAM_REPLAY_LIMIT];
         prefix[STREAM_REPLAY_LIMIT - 4..].copy_from_slice(b"head");
-        let (mut stream, writer) = stream(prefix);
+        let (_no_spawn, mut stream, writer) = stream(prefix);
         write(&writer, b"tail").unwrap();
         drop(writer);
         let (mut fast, fast_reader) = target(now);

@@ -89,6 +89,11 @@ use smithay::reexports::{
 };
 pub use state::Luma;
 
+// A child inherits even CLOEXEC pipes between fork and exec. Keep that
+// interval out of tests that need immediate EOF after a local descriptor drop.
+#[cfg(test)]
+static TEST_PROCESS_SPAWN: std::sync::RwLock<()> = std::sync::RwLock::new(());
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let remote_input = remote_input::RemoteInput::from_env()?;
     // Block handled signals before rendering libraries create worker threads.

@@ -914,6 +914,7 @@ mod tests {
 
     #[test]
     fn concurrent_choices_only_reuse_retired_slots() {
+        let _no_spawn = crate::TEST_PROCESS_SPAWN.read().unwrap();
         let mut portal = Screenshot::default();
         let mut readers = Vec::new();
         for _ in 0..MAX_CHOICE_LIFETIMES {
