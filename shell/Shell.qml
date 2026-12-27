@@ -171,7 +171,7 @@ ApplicationWindow {
         requested: desktop.contentOpen.opened
         sourceComponent: ContentOpenWindow { bridge: desktop; controller: desktop.contentOpen }
     }
-    visible: desktop.ready
+    visible: desktop.dockReady
     width: 520
     height: 76
     title: "Luma"

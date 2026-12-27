@@ -782,6 +782,7 @@ class Desktop(QObject):
         self._popup_grid = False
         self._dock_material = None
         self._dock_layout = None
+        self._initial_dock_request = None
         self._launcher_anchor_held = False
         self._dock_items = None
         self._popup_material = None
@@ -1362,6 +1363,10 @@ class Desktop(QObject):
         return self._connected and self._registered
 
     @Property(bool, notify=changed)
+    def dockReady(self):
+        return self.ready and self._initial_dock_request is None
+
+    @Property(bool, notify=changed)
     def connected(self):
         return self._connected
 
@@ -1414,8 +1419,17 @@ class Desktop(QObject):
             self.record_state()
         dock_layout = self._appearance.dockAutoHide, self._appearance.dockSize, self._appearance.dockPosition
         if dock_layout != self._dock_layout:
+            initial = self._dock_layout is None
             self._dock_layout = dock_layout
-            self.command("set_dock_layout", auto_hide=dock_layout[0], size=dock_layout[1], position=dock_layout[2])
+            request = self.command("set_dock_layout", auto_hide=dock_layout[0], size=dock_layout[1], position=dock_layout[2])
+            # The control socket and Wayland are independent. On first show,
+            # the layout reply also orders the earlier set_dock_items request.
+            # A restart with matching geometry needs no extra wait.
+            if initial:
+                state = self.last_snapshot['state']
+                if (not self.dockItemsSynced or state.get('dock_size') != dock_layout[1]
+                        or state.get('dock_position') != dock_layout[2]):
+                    self._initial_dock_request = request
         mode = self._appearance.menuBarAutoHide
         if mode != self._menu_bar_auto_hide:
             self._menu_bar_auto_hide = mode
@@ -1523,6 +1537,10 @@ class Desktop(QObject):
                         self.nativeDockEntry(notice)
                     for receiver in self._panel_entry_receivers.values():
                         receiver.registered()
+                    self.changed.emit()
+                elif command == 'set_dock_layout' and self._initial_dock_request == message.get('id'):
+                    # Even a rejected preference leaves a usable Core layout.
+                    self._initial_dock_request = None
                     self.changed.emit()
                 elif command in ('dock_window_menu', 'dock_launcher', 'dock_workspace_menu'):
                     pending = self._dock_popup_layout_request
@@ -1756,6 +1774,7 @@ class Desktop(QObject):
         self._launch_actions.disconnect()
         self._connected = False
         self._registered = False
+        self._initial_dock_request = None
         self.last_snapshot = None
         self._applications.update([])
         self._minimized_dock_windows.update([])

@@ -1344,6 +1344,15 @@ impl Luma {
         window: &Window,
         top: &ToplevelSurface,
     ) {
+        // Size the authenticated Dock on its first configure. The fallback
+        // Dock role also matches Shell surfaces whose title is still unset.
+        if self.shell_title_matches(window, "Luma") {
+            if let Some(output) = self.output_rect() {
+                let size = self.dock_bounds(output).size;
+                top.with_pending_state(|state| state.size = Some(size));
+            }
+            return;
+        }
         let output = self.window_output(window).cloned();
         if let Some(layout) = self.window_layouts.get_mut(window) {
             // A fitted saved floating window already has an initial size.

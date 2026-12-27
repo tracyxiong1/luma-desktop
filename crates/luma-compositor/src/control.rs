@@ -1545,7 +1545,7 @@ impl Luma {
         })
     }
 
-    fn shell_title_matches(&self, window: &Window, title: &str) -> bool {
+    pub(crate) fn shell_title_matches(&self, window: &Window, title: &str) -> bool {
         self.read_shell_title(window, |actual| actual == title)
             .unwrap_or(false)
     }
