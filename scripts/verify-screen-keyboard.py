@@ -150,7 +150,10 @@ def exercise(desk, lock_commands, record, *, worktree):
     desk.send('mouseup', 1, 'click', 1)
     assert notes()['text'] == expected
     (lock_commands/'draw').touch()
-    wait(lambda: (lock_commands/'painted').exists(), 'the real lock surface takes keyboard focus')
+    # A buffer commit can precede the locker's wl_keyboard.enter callback.
+    wait(lambda: (lock_commands/'painted').exists() and (lock_commands/'keyboard').exists(),
+         'the real lock surface is painted and takes keyboard focus')
+    assert (lock_commands/'enter-keys').read_text().strip() == '0'
     desk.send('key', 'a', 'Return')
     wait(lambda: control.request('metrics')['session_lock'] == 'unlocked', 'fixture unlocks')
     open_keyboard()
