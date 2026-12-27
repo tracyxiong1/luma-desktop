@@ -19,6 +19,7 @@ from profile_record import write_private_json
 from releasectl import Releases, bundle_lock, remove_worktree, version_name
 from session_profile import SessionProfile
 from validation import wait
+from validation_browser import browser_driver, browser_sources, headless_browser
 from validation_remote import ViewerInput
 
 
@@ -130,9 +131,9 @@ def verify(args, root, proof):
     document.write_text('original content\n')
     inode = document.stat().st_ino
 
-    with sync_playwright() as driver, closing(driver.chromium.launch(
-            executable_path='/usr/bin/chromium', chromium_sandbox=True,
-            args=['--disable-gpu', '--disable-background-networking'])) as browser:
+    with browser_driver(sync_playwright) as (driver, driver_pid), headless_browser(
+            driver, driver_pid, root/'browser-home', 'chromium', '/usr/bin/chromium') as (browser, digest):
+        proof['browser_sha256'] = digest
         proof['chromium'] = browser.version
         releases.select(old)
         releases.select(candidate)
@@ -189,6 +190,7 @@ def main():
                  verifier_sha256=hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
                  source_sha256={name: hashlib.sha256((ROOT/'scripts'/name).read_bytes()).hexdigest()
                                 for name in sources})
+    proof['source_sha256'].update(browser_sources(ROOT))
     try:
         with tempfile.TemporaryDirectory(dir=report) as tmp:
             root = Path(tmp)

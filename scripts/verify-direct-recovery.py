@@ -21,6 +21,7 @@ from control_client import ControlClient
 from network_fault import FaultProxy
 from remote_measurement import SOLID_CANVAS as SOLID, ViewerMeasurement, check_capture, link_mode
 from validation import wait
+from validation_browser import browser_driver, browser_sources, direct_children, headless_browser
 from validation_remote import wait_for_frame_encoding
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -378,16 +379,6 @@ class Desktop:
         assert not self.errors
 
 
-def direct_children(pid):
-    children = set()
-    for task in Path('/proc', str(pid), 'task').iterdir():
-        try:
-            children.update(map(int, (task/'children').read_text().split()))
-        except FileNotFoundError:
-            continue
-    return children
-
-
 def exercise(driver, driver_pid, kind, args, base, binary, launch, product, manifest, result):
     case = base/kind
     case.mkdir()
@@ -401,23 +392,9 @@ def exercise(driver, driver_pid, kind, args, base, binary, launch, product, mani
     if not manifest:
         flags += ['--profile', args.profile]
     with launch(run, home, case/'profile', extra_args=flags) as (process, _), ExitStack() as stack:
-        browser_home = case/'browser-home'
-        browser_home.mkdir(mode=0o700)
-        environment = dict(os.environ, HOME=str(browser_home), XDG_CONFIG_HOME=str(browser_home/'config'),
-                           XDG_CACHE_HOME=str(browser_home/'cache'), XDG_DATA_HOME=str(browser_home/'data'))
-        prior = direct_children(driver_pid)
-        if kind == 'chromium':
-            browser = driver.chromium.launch(executable_path=args.chromium_executable, chromium_sandbox=True,
-                                              args=['--disable-gpu', '--disable-background-networking'], env=environment)
-        else:
-            browser = driver.firefox.launch(executable_path=args.firefox_executable, env=environment)
-        stack.callback(browser.close)
-        # This headless browser has no X11 window. Bind the digest to the
-        # newly running child rather than a launcher script on disk.
-        browser_pid, = direct_children(driver_pid) - prior
-        with Path('/proc', str(browser_pid), 'exe').open('rb') as executable:
-            result['browser_sha256'] = hashlib.file_digest(executable, 'sha256').hexdigest()
-        assert browser.browser_type.name == kind
+        executable = args.chromium_executable if kind == 'chromium' else args.firefox_executable
+        browser, result['browser_sha256'] = stack.enter_context(
+            headless_browser(driver, driver_pid, case/'browser-home', kind, executable))
         result['version'] = browser.version
         Desktop(stack, browser, process, run, commands, result, product, manifest).exercise()
     assert process.returncode == 0 and not (run/'remote-url').exists()
@@ -445,6 +422,7 @@ def main():
     print(base, flush=True)
     result = dict(passed=False, gpu_validation=False, cases=[], mode='hd',
                   timing='monotonic ms from fault or initial launch observation, automated link opening',
+                  source_sha256=browser_sources(ROOT),
                   verifier_sha256=hashlib.sha256(Path(__file__).read_bytes()).hexdigest())
     try:
         product, manifest, launch = ROOT, None, SESSION['launch']
@@ -452,9 +430,7 @@ def main():
             product, manifest, launch = SESSION['installed_launch'](*args.installed_bundle)
             result.update(commit=manifest['commit'], payload_sha256=manifest['payload']['sha256'])
         binary, _ = LOCK['build_fixture'](base)
-        existing = direct_children(os.getpid())
-        with sync_playwright() as driver:
-            driver_pid, = direct_children(os.getpid()) - existing
+        with browser_driver(sync_playwright) as (driver, driver_pid):
             for kind in (('chromium', 'firefox') if args.browser == 'both' else (args.browser,)):
                 case = dict(browser=kind, dpr=args.dpr, passed=False, checks={})
                 result['cases'].append(case)

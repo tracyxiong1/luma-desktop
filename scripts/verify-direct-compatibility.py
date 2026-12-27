@@ -46,12 +46,16 @@ def command(key, binary):
 
 def result_path(log, task, seen):
     parent = ROOT/'.local' if task == 'audio' else ROOT/'.local/verification'
+    return verified_path(log, parent, SCENARIOS[task][1], seen)
+
+
+def verified_path(log, parent, prefix, seen):
     root = parent.resolve(strict=True)
     locations = set()
     for line in log.read_text(errors='replace').splitlines():
         if line.startswith('/') and len(line) <= 1024 and '\0' not in line:
             path = Path(line)
-            if path.parent in (parent, root) and path.name.startswith(SCENARIOS[task][1]):
+            if path.parent in (parent, root) and path.name.startswith(prefix):
                 locations.add(root/path.name)
     if len(locations) != 1:
         raise ValueError('missing or ambiguous report')
@@ -204,6 +208,8 @@ def inspect_case(row, report, bundle, inputs, seen):
         row['child_passed'] = raw['passed'] is True
         if not row['child_passed']:
             return
+        if task == 'recovery':
+            assert raw['source_sha256']['validation_browser.py'] == digest(ROOT/'scripts/validation_browser.py')
         row['observed'] = observation(key, raw, bundle, row['verifier_sha256'], inputs[browser]['sha256'])
         row['passed'] = row['exit_code'] == 0
     except (OSError, ValueError, KeyError, TypeError, AssertionError, AttributeError) as error:

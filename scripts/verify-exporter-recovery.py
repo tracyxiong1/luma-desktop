@@ -21,6 +21,7 @@ from control_client import ControlClient
 from remote_exporter import start_ticks
 from remote_measurement import check_capture
 from validation import wait
+from validation_browser import browser_driver, browser_sources, headless_browser
 
 ROOT = Path(__file__).resolve().parents[1]
 T13 = runpy.run_path(str(ROOT/'scripts/verify-direct-recovery.py'))
@@ -337,13 +338,14 @@ def main():
     base = Path(tempfile.mkdtemp(prefix='t16-', dir=root)).resolve(strict=True)
     print(base, flush=True)
     result = dict(passed=False, gpu_validation=False, cases=[], mode='hd',
+                  source_sha256=browser_sources(ROOT),
                   verifier_sha256=hashlib.sha256(Path(__file__).read_bytes()).hexdigest())
     if manifest:
         result.update(commit=manifest['commit'], payload_sha256=manifest['payload']['sha256'])
     kinds = ('chromium', 'firefox') if args.browser == 'both' else (args.browser,)
     try:
         binary, _ = LOCK['build_fixture'](base)
-        with sync_playwright() as driver:
+        with browser_driver(sync_playwright) as (driver, driver_pid):
             for kind in ('socket_failure', *kinds):
                 case = dict(browser=kind, dpr=args.dpr, passed=False, checks={})
                 result['cases'].append(case)
@@ -352,12 +354,9 @@ def main():
                         socket_failure(base/kind, args, launch, product, manifest, case)
                     else:
                         with private_session(base/kind, args, launch, manifest, binary) as (process, run, commands), ExitStack() as stack:
-                            if kind == 'chromium':
-                                browser = driver.chromium.launch(executable_path=args.chromium_executable,
-                                    chromium_sandbox=True, args=['--disable-gpu', '--disable-background-networking'])
-                            else:
-                                browser = driver.firefox.launch(executable_path=args.firefox_executable)
-                            stack.callback(browser.close)
+                            executable = args.chromium_executable if kind == 'chromium' else args.firefox_executable
+                            browser, case['browser_sha256'] = stack.enter_context(
+                                headless_browser(driver, driver_pid, base/kind/'browser-home', kind, executable))
                             case['version'] = browser.version
                             ExporterDesktop(stack, browser, process, run, commands, case, product, manifest).exercise()
                     case['passed'] = True
