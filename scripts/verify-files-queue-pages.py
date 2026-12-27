@@ -15,9 +15,8 @@ import uuid
 
 from capture import capture
 from control_client import ControlClient
-from releasectl import Releases
 from session_profile import SessionProfile
-from validation import path_identity, wait
+from validation import path_identity, record_bundle_seal, wait
 from validation_remote import RemoteInput
 
 
@@ -742,11 +741,10 @@ def main():
         result['checks'].append(dict(name=name, passed=True))
         print(name, flush=True)
 
+    product, bundle, launch = ROOT, None, HELPERS.launch
     try:
-        product, bundle, launch = ROOT, None, HELPERS.launch
         if args.installed_bundle:
             store, name = args.installed_bundle
-            releases = Releases(Path(store))
             product, bundle, launch = HELPERS.installed_launch(store, name)
             result['bundle'] = {key: bundle[key] for key in ('name', 'commit', 'profile', 'payload')}
             release_checks = runpy.run_path(str(ROOT/'scripts/verify-release-bundle.py'))
@@ -830,15 +828,14 @@ def main():
                     if remote:
                         remote.close(control)
         assert [path_identity(path) for path in refs] == original_refs
-        if bundle:
-            result['sealed_after_run'] = releases.validate(name) == (product, bundle)
-            assert result['sealed_after_run']
         record('the private session closes and leaves the reference display intact')
         result['passed'] = True
     except Exception:
         result['error'] = traceback.format_exc()
         print(result['error'], flush=True)
     finally:
+        if bundle:
+            record_bundle_seal(result, store, name, product, bundle)
         (base/'result.json').write_text(json.dumps(result, indent=2)+'\n')
         print(base, flush=True)
     return 0 if result['passed'] else 1
