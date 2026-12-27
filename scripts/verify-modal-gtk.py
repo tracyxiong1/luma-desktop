@@ -251,7 +251,8 @@ def main():
             activate(note, 'Luma Notes')
             ev('mousemove', note['x'] + 100, note['y'] + 180, 'click', 1)
             ev('type', '--clearmodifiers', 'unrelated')
-            wait(lambda: (run / 'input.txt').read_text() == 'unrelated', 'other application input')
+            note_text = run / 'input.txt'
+            wait(lambda: note_text.is_file() and note_text.read_text() == 'unrelated', 'other application input')
             activate(parent(), 'Luma GTK Modal Dialog')
             record('another application remains usable while GTK modal exists')
 

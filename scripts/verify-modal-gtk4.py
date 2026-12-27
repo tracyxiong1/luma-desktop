@@ -158,7 +158,8 @@ def exercise(desk, read, command, args, result, record):
     activate('Notes', 'Notes')
     desk.send('mousemove', note['x'] + 92, note['y'] + 176, 'click', 1)
     desk.send('type', '--clearmodifiers', '--', 'independent')
-    wait(lambda: (desk.run/'input.txt').read_text() == 'independent', 'real Notes input')
+    note_text = desk.run/'input.txt'
+    wait(lambda: note_text.is_file() and note_text.read_text() == 'independent', 'real Notes input')
     record('an unrelated Qt application remains interactive')
 
     assert command('modal', enabled=False)['modal'] is False

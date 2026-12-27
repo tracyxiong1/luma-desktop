@@ -651,7 +651,8 @@ def main():
             dock_activate(note['id'])
             ev('mousemove', note['x'] + 100, note['y'] + 180, 'click', 1)
             ev('type', '--clearmodifiers', 'after-invalid-parent')
-            wait(lambda: (run / 'input.txt').read_text() == 'after-invalid-parent', 'surviving input')
+            note_text = run / 'input.txt'
+            wait(lambda: note_text.is_file() and note_text.read_text() == 'after-invalid-parent', 'surviving input')
             record('cyclic parent request disconnects only the invalid client and leaves another app usable')
         result['passed'] = True
     except Exception as error:
