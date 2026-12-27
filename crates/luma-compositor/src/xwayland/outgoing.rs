@@ -52,7 +52,7 @@ struct Pending {
 }
 
 impl Outgoing {
-    pub(crate) fn yield_redraw(&mut self) -> bool {
+    pub(super) fn yield_redraw(&mut self) -> bool {
         self.pending
             .as_mut()
             .is_some_and(|p| p.barrier.yield_redraw())

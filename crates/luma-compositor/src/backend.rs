@@ -299,7 +299,7 @@ pub fn init_output(
                     // for the regular scheduler and never delay an expose or lock.
                     if state.needs_redraw
                         && !state.session_locked()
-                        && state.outgoing.yield_redraw()
+                        && state.yield_xwayland_drag_redraw()
                     {
                         return;
                     }

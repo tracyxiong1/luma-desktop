@@ -22,6 +22,11 @@ pub(crate) struct DropSite {
 }
 
 impl DropSite {
+    // Only a held crossing needs to reach the source before the redraw.
+    pub(super) fn yield_redraw(&mut self) -> bool {
+        self.motion.is_some() && self.pending.as_mut().is_some_and(DragBarrier::yield_redraw)
+    }
+
     // This identity also guards cleanup after the input lease is fenced.
     // The caller checks input permission separately for normal dispatch.
     fn grabbed_location(&self, state: &Luma) -> Option<Point<f64, Logical>> {

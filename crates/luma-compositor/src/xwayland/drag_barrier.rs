@@ -12,6 +12,14 @@ pub(super) struct DragBarrier {
 }
 
 impl Luma {
+    pub(crate) fn yield_xwayland_drag_redraw(&mut self) -> bool {
+        self.outgoing.yield_redraw()
+            || self
+                .xwayland_drop_target
+                .as_mut()
+                .is_some_and(super::DropSite::yield_redraw)
+    }
+
     pub(super) fn xwayland_drag_barrier(&mut self) -> Option<DragBarrier> {
         let deadline = Instant::now() + Duration::from_millis(125);
         let fence = self.next_xwm_fence()?;
