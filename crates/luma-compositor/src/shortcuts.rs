@@ -185,13 +185,33 @@ impl Shortcuts {
     }
 
     pub(crate) fn model(&self) -> Value {
+        let mut model = Value::Null;
+        self.update_model(&mut model);
+        model
+    }
+
+    pub(crate) fn update_model(&self, model: &mut Value) -> bool {
+        // Valid keys and defaults never change. Check every dynamic field,
+        // including asynchronous storage completion at the same revision.
+        let storage = self.writer.as_ref().map(Writer::model).unwrap_or_default();
+        let bindings = json!(self.record);
+        if model["revision"] == self.revision
+            && model["read_failed"] == self.read_failed
+            && model["storage_unavailable"] == self.storage_unavailable
+            && model["bindings"] == bindings
+            && model["storage"] == storage
+        {
+            return false;
+        }
         let keys: Vec<String> = (b'a'..=b'z')
             .map(|letter| char::from(letter).to_string())
             .chain(FUNCTION_KEYS.iter().map(|(key, _)| (*key).into()))
             .collect();
-        json!({"bindings":self.record, "defaults":Record::default(), "keys":keys, "revision":self.revision,
-               "read_failed":self.read_failed, "storage_unavailable":self.storage_unavailable,
-               "storage":self.writer.as_ref().map(Writer::model)})
+        *model = json!({"defaults":Record::default(), "keys":keys, "revision":self.revision,
+                       "read_failed":self.read_failed, "storage_unavailable":self.storage_unavailable});
+        model["bindings"] = bindings;
+        model["storage"] = storage;
+        true
     }
 }
 
@@ -304,5 +324,61 @@ impl Luma {
             _ => return false,
         };
         self.set_window_layout(&window, operation)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unchanged_choices_reuse_keys_and_observe_status_changes() {
+        let mut shortcuts = Shortcuts::default();
+        let mut model = shortcuts.model();
+        let keys = model["keys"].as_array().unwrap().as_ptr();
+        assert!(!shortcuts.update_model(&mut model));
+        assert_eq!(model["keys"].as_array().unwrap().as_ptr(), keys);
+        shortcuts.read_failed = true;
+        assert!(shortcuts.update_model(&mut model));
+        shortcuts.storage_unavailable = true;
+        assert!(shortcuts.update_model(&mut model));
+        assert_eq!(model, shortcuts.model());
+        assert!(!shortcuts.update_model(&mut model));
+    }
+
+    #[test]
+    fn saving_can_finish_without_a_new_shortcut_revision() {
+        let mut shortcuts = Shortcuts::default();
+        let (save, permission) = std::sync::mpsc::channel();
+        shortcuts.writer = Some(
+            Writer::start_retrying_with(PathBuf::new(), move |_, _| {
+                let _ = permission.recv();
+                Ok(())
+            })
+            .unwrap(),
+        );
+        let mut model = shortcuts.model();
+        let mut bindings = model["bindings"].clone();
+        bindings["show_desktop"] = json!("a");
+        shortcuts
+            .apply(&json!({"revision":0, "bindings":bindings}))
+            .unwrap();
+        assert!(shortcuts.update_model(&mut model));
+        assert_eq!(model["bindings"], bindings);
+        assert_eq!(model["storage"]["status"], "saving");
+        assert_eq!(model["revision"], 1);
+        save.send(()).unwrap();
+        shortcuts
+            .writer
+            .as_ref()
+            .unwrap()
+            .barrier(1)
+            .wait()
+            .unwrap();
+        assert!(shortcuts.update_model(&mut model));
+        assert_eq!(model["storage"]["status"], "saved");
+        assert_eq!(model["revision"], 1);
+        assert_eq!(model, shortcuts.model());
+        assert!(!shortcuts.update_model(&mut model));
     }
 }

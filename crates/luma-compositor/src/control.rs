@@ -146,9 +146,9 @@ fn update_tile_refusals(
     changed
 }
 
-macro_rules! update_window_fields {
-    ($window:ident, $changed:ident, {$($key:literal: $value:expr),* $(,)?}) => {
-        $($changed |= update_field(&mut $window, $key, json!($value));)*
+macro_rules! update_model_fields {
+    ($model:ident, $changed:ident, {$($key:literal: $value:expr),* $(,)?}) => {
+        $($changed |= update_field(&mut $model, $key, json!($value));)*
     };
 }
 
@@ -2058,7 +2058,7 @@ impl Luma {
                            "width":f64::from(geometry.size.w) * fit.scale,
                            "height":f64::from(geometry.size.h) * fit.scale})
                 });
-                update_window_fields!(value, windows_changed, {"id":id, "pid":self.window_pid(window),
+                update_model_fields!(value, windows_changed, {"id":id, "pid":self.window_pid(window),
                 "role": if self.is_desktop_background(window) {"background"} else if self.is_menu_bar(window) {"panel"} else if self.is_shell(window) {"shell"} else if window.x11_surface().is_some_and(|x| x.is_override_redirect()) {"popup"} else {"application"},
                 "shell_panel": if self.is_wallpaper(window) {Some("wallpaper")} else if self.is_desktop_items(window) {Some("desktop_items")} else if self.is_menu_bar(window) {Some("menu_bar")} else if self.is_content_dialog(window) {Some("content_dialog")} else if self.is_overview_status(window) {Some("overview")} else if self.is_switcher_preview(window) {Some("switcher_preview")} else if self.is_work_rail_status(window) {Some("work_rail_status")} else if self.is_notification(window) {Some("notification")} else if self.is_screencast_indicator(window) {Some("screen_sharing")} else if self.is_screen_keyboard(window) {Some("screen_keyboard")} else if self.is_dock(window) {Some("dock")} else {None},
                 "backend": if window.x11_surface().is_some() {"x11"} else {"wayland"},
@@ -2199,7 +2199,11 @@ impl Luma {
         {
             workspace_model["last_window"] = Value::Null;
         }
-        let mut model = json!({"applications":null, "switcher":self.switcher, "shell_connected":self.shell_pid.is_some(), "xwayland_display":self.xdisplay,
+        let mut model = previous.take();
+        let mut changed = windows_changed || applications_changed;
+        let old_switcher = model["switcher"].take();
+        model["switcher"] = json!(self.switcher);
+        update_model_fields!(model, changed, {"shell_connected":self.shell_pid.is_some(), "xwayland_display":self.xdisplay,
             "session_lock_available":self.session_lock_available(),
             "screencast_generation": self.screencast.active_generation().map(|generation| generation.to_string()),
             "screencast_window": self.screencast.sharing_window(),
@@ -2225,21 +2229,33 @@ impl Luma {
             "input_method_connected":self.input_method_connected,
             "input_method_keyboard_grabbed":self.seat.input_method().keyboard_grabbed()
         });
-        // These builders already return JSON. Move their trees directly instead
-        // of recursively serializing every field again on each dispatch.
-        model["window_placement_storage"] = self.window_placements.model();
-        model["scrolling"] = self.scrolling.model();
-        model["display_profile"] = self.display_profile.model();
-        model["display_preview"] = self.output_preview_model();
-        model["launch_intents"] = self.launch_intents.snapshot();
-        model["window_owners"] = self.window_owners.snapshot();
-        model["dock_keyboard"] = self.dock_keyboard_snapshot();
-        model["tile_preview"] = self.tile_preview_model().unwrap_or(Value::Null);
-        model["dock_thumbnail"] = self.dock_thumbnail_model();
-        model["minimized_dock_previews"] = Value::Array(self.minimized_dock_preview_model());
-        model["dock_folder_drop"] = self.dock_folder_model();
-        model["keyboard_layout"] = self.keyboard_layout_model();
-        model["shortcuts"] = self.shortcuts.model();
+        // Compare finished JSON subtrees directly, without allocating the
+        // top-level keys again on every dispatch.
+        changed |= update_field(
+            &mut model,
+            "window_placement_storage",
+            self.window_placements.model(),
+        );
+        changed |= update_field(&mut model, "scrolling", self.scrolling.model());
+        changed |= update_field(&mut model, "display_profile", self.display_profile.model());
+        changed |= update_field(&mut model, "display_preview", self.output_preview_model());
+        changed |= update_field(&mut model, "launch_intents", self.launch_intents.snapshot());
+        changed |= update_field(&mut model, "window_owners", self.window_owners.snapshot());
+        changed |= update_field(&mut model, "dock_keyboard", self.dock_keyboard_snapshot());
+        changed |= update_field(
+            &mut model,
+            "tile_preview",
+            self.tile_preview_model().unwrap_or(Value::Null),
+        );
+        changed |= update_field(&mut model, "dock_thumbnail", self.dock_thumbnail_model());
+        changed |= update_field(
+            &mut model,
+            "minimized_dock_previews",
+            Value::Array(self.minimized_dock_preview_model()),
+        );
+        changed |= update_field(&mut model, "dock_folder_drop", self.dock_folder_model());
+        changed |= update_field(&mut model, "keyboard_layout", self.keyboard_layout_model());
+        changed |= self.shortcuts.update_model(&mut model["shortcuts"]);
         // A relayout can leave the client with an obsolete local hover position.
         // Only publish the hit boundary, never the pointer coordinates.
         let over_dock = self.cursor.inside
@@ -2247,43 +2263,46 @@ impl Luma {
                 self.window_under(pointer.current_location())
                     .is_some_and(|(window, _)| self.is_dock(window))
             });
-        model["pointer_over_dock"] = Value::Bool(over_dock);
-        // Transfer the existing JSON trees into the snapshot. Passing them
-        // through json! would serialize each window and output a second time.
+        changed |= update_field(&mut model, "pointer_over_dock", Value::Bool(over_dock));
+        // The window and application lists already tracked their own changes.
         model["applications"] = applications;
         model["windows"] = Value::Array(windows);
-        model["dock_fits_side_items"] = Value::Bool(true);
-        model["dock_side_grows"] = Value::Bool(true);
-        model["dock_fits_unpinned"] = Value::Bool(true);
-        model["dock_reserves_first_app"] = Value::Bool(true);
-        model["minimized_window_order"] = json!(self
+        changed |= update_field(&mut model, "dock_fits_side_items", Value::Bool(true));
+        changed |= update_field(&mut model, "dock_side_grows", Value::Bool(true));
+        changed |= update_field(&mut model, "dock_fits_unpinned", Value::Bool(true));
+        changed |= update_field(&mut model, "dock_reserves_first_app", Value::Bool(true));
+        let minimized_order = json!(self
             .minimized_windows
             .keys()
             .filter_map(|window| self.window_ids.get(window))
             .collect::<Vec<_>>());
-        model["outputs"] = Value::Array(outputs);
-        model["workspaces"] = workspace_model;
-        model["output_canvas"] = output_canvas.unwrap_or(Value::Null);
-        if let Some(overview) = self.overview_summary(model["windows"].as_array().unwrap()) {
-            model["overview"] = overview;
-        }
-        if self.grouped_work.enabled {
-            model["grouped_work"] = self.grouped_work_model(model["windows"].as_array().unwrap());
-        }
-        if self.screen_keyboard.enabled() {
-            model["screen_keyboard"] = self.screen_keyboard_model();
-        }
+        changed |= update_field(&mut model, "minimized_window_order", minimized_order);
+        changed |= update_field(&mut model, "outputs", Value::Array(outputs));
+        changed |= update_field(&mut model, "workspaces", workspace_model);
+        changed |= update_field(
+            &mut model,
+            "output_canvas",
+            output_canvas.unwrap_or(Value::Null),
+        );
+        let windows = model["windows"].as_array().unwrap();
+        let overview = self.overview_summary(windows);
+        let grouped_work = self
+            .grouped_work
+            .enabled
+            .then(|| self.grouped_work_model(windows));
+        let keyboard = self
+            .screen_keyboard
+            .enabled()
+            .then(|| self.screen_keyboard_model());
+        changed |= update_optional_field(&mut model, "overview", overview);
+        changed |= update_optional_field(&mut model, "grouped_work", grouped_work);
+        changed |= update_optional_field(&mut model, "screen_keyboard", keyboard);
         if self.switcher.active && !switcher_budget::fit(&mut model) {
             self.cancel_switcher();
             model["switcher"] = json!(self.switcher);
         }
-        // Both lists were checked independently. Compare the remaining fields
-        // with the same two null slots in each model.
-        let windows = model["windows"].take();
-        let applications = model["applications"].take();
-        let changed = windows_changed || applications_changed || *previous != model;
-        model["windows"] = windows;
-        model["applications"] = applications;
+        // Compare only the final, possibly shortened switcher preview.
+        changed |= old_switcher != model["switcher"];
         *previous = model;
         changed
     }

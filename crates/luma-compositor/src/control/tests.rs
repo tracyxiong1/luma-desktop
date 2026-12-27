@@ -435,3 +435,29 @@ fn read_only_turn_offers_latest_snapshot_only_after_previous_output_drains() {
     peer.publish_snapshot(4, || panic!("do not send the same revision twice"));
     assert_eq!(drain(&mut peer, &mut client), latest.body);
 }
+
+#[test]
+fn root_changes_update_later_fields_and_withdraw_optional_panels() {
+    let mut model = Value::Null;
+    for (connected, panel, expect) in [
+        (true, Some(json!({"active": true})), true),
+        (true, Some(json!({"active": true})), false),
+        (false, None, true),
+        (false, None, false),
+        (false, Some(json!({"active": false})), true),
+        (false, None, true),
+    ] {
+        let mut changed = false;
+        update_model_fields!(model, changed, {
+            "shell_connected": connected,
+            "input_method_connected": !connected,
+        });
+        for key in ["overview", "grouped_work", "screen_keyboard"] {
+            changed |= update_optional_field(&mut model, key, panel.clone());
+            assert_eq!(model.get(key), panel.as_ref());
+        }
+        assert_eq!(model["shell_connected"], connected);
+        assert_eq!(model["input_method_connected"], !connected);
+        assert_eq!(changed, expect);
+    }
+}
