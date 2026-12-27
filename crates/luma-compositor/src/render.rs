@@ -341,9 +341,8 @@ impl Canvas {
             self.rotated = None;
         }
         let backdrop_filters = self.backdrop.finish_frame();
-        // The ordinary scene uses Wayland buffer damage. Render generated
-        // decorations, filtered backdrops and the protected lock frame through
-        // the direct path.
+        // Only ordinary scenes can reuse damage from an earlier frame.
+        // Generated decorations and the protected lock need fresh pixels.
         let ordinary = !locked
             && state.overview.scene.is_none()
             && !state.grouped_work.enabled
@@ -359,12 +358,27 @@ impl Canvas {
             progress();
         }
         let trace_damage = host.trace && reuse;
-        if self.retain_host && ordinary && backdrop_filters.is_none() {
+        // The private software presenter can also upload a complete overview.
+        // Keep its target warm, but never reuse damage across this transition.
+        let overview = !locked
+            && state.overview.scene.is_some()
+            && self.presenter.is_some()
+            && !host.copy_to_egl
+            && state.space.outputs().count() == 1
+            && !used_rotated_target;
+        if self.retain_host && (ordinary || overview) && backdrop_filters.is_none() {
             let split = state
                 .host_output_regions()
                 .nth(1)
                 .map(|(_, region)| region.loc.x);
-            match self.render_retained_host(renderer, framebuffer, &elements, size, host, split) {
+            match self.render_retained_host(
+                renderer,
+                framebuffer,
+                &elements,
+                (size, split),
+                host,
+                ordinary,
+            ) {
                 Ok((retained_host_damage, host_shm_pixels)) => {
                     return FrameRender {
                         output_damage: Some(host_region),
@@ -439,9 +453,9 @@ impl Canvas {
         renderer: &mut SceneRenderer,
         framebuffer: &mut GlesTarget<'_>,
         elements: &[CropRenderElement<DesktopElement>],
-        size: Size<i32, Physical>,
+        (size, split): (Size<i32, Physical>, Option<i32>),
         host: HostFrame<'_>,
-        split: Option<i32>,
+        track_changes: bool,
     ) -> Result<(Option<DamagePixels>, Option<u64>), DamageError<GlesError>> {
         if self
             .retained_host
@@ -460,9 +474,17 @@ impl Canvas {
         let mut target = renderer
             .bind(&mut scene.texture)
             .map_err(DamageError::Rendering)?;
-        let result = scene
-            .tracker
-            .render_output(renderer, &mut target, 1, elements, CLEAR)?;
+        // Generated tiles have no per-frame commit history. Invalidate the
+        // preceding scene and do not retain the overview's element history.
+        let mut scratch;
+        let tracker = if track_changes {
+            &mut scene.tracker
+        } else {
+            scene.tracker = OutputDamageTracker::new(size, 1.0, Transform::Flipped180);
+            scratch = OutputDamageTracker::new(size, 1.0, Transform::Flipped180);
+            &mut scratch
+        };
+        let result = tracker.render_output(renderer, &mut target, 1, elements, CLEAR)?;
         let traced = host.trace.then(|| DamagePixels {
             target_pixels: size.w as u64 * size.h as u64,
             damaged_pixels: result
