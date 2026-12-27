@@ -86,6 +86,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output-dir', type=Path)
     parser.add_argument('--expected-compositor-sha256')
+    parser.add_argument('--check-virtual-boundary', action='store_true',
+                        help='check late Shift echoes across lease retirement before the new grab')
     args = parser.parse_args()
     run = (args.output_dir or ROOT / '.local/verification' /
            f'remote-ime-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}').resolve()
@@ -366,6 +368,10 @@ def main():
             record(kind + ' keys reached the frozen real Fcitx socket while Luma pending stayed empty', **evidence)
 
             old_grab = queued['metrics']['ime_gate']['grab_generation']
+            if args.check_virtual_boundary and kind == 'shift':
+                # The physical Shift release comes after retirement, outside the old grab.
+                modifiers = inflight.grab_modifiers(inflight.tail(run / 'compositor.log', stopped['core_log_offset']))
+                assert [m['depressed'] for m in modifiers] == [1], modifiers
             retire_offset = (run / 'compositor.log').stat().st_size
             reply = retire(); clean()
             def focus_withdrawn():
@@ -415,8 +421,12 @@ def main():
             resumed = stage(kind + '-new-grab-ready')
             assert {k: v['text'] for k, v in resumed['clients'].items()} == {k: v['text'] for k, v in before.items()}
             assert all(not v.get('preedit') for v in resumed['clients'].values())
-            (run / (kind + '-core-inflight.log')).write_text(inflight.tail(run / 'compositor.log', stopped['core_log_offset']))
+            core_trace = inflight.tail(run / 'compositor.log', stopped['core_log_offset'])
+            (run / (kind + '-core-inflight.log')).write_text(core_trace)
             (run / (kind + '-ime-resumed.log')).write_text(inflight.tail(run / 'ime.log', stopped['ime_log_offset']))
+            if args.check_virtual_boundary and kind == 'shift':
+                result['virtual_boundary'] = inflight.virtual_boundary(
+                    core_trace, sent_rows, modifiers, before_resume, resumed)
             fresh = latin(destination, 'fresh')
             assert fresh == before[destination]['text'] + 'fresh'
             assert clients()[origin]['text'] == before[origin]['text'] and not clients()[origin].get('preedit')

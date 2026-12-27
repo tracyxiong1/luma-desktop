@@ -35,6 +35,39 @@ VIRTUAL_MODIFIERS = re.compile(r'-> zwp_virtual_keyboard_v1@(\d+)\.modifiers\('
                                r'(\d+),\s*(\d+),\s*(\d+),\s*(\d+)\)')
 
 
+def grab_modifiers(trace):
+    return [dict(grab=int(m[1]), serial=int(m[2]), depressed=int(m[3]), latched=int(m[4]),
+                 locked=int(m[5]), group=int(m[6]), line=m[0]) for m in GRAB_MODIFIERS.finditer(trace)]
+
+
+def virtual_boundary(trace, events, modifiers, confirmed, resumed):
+    """Only the paused input method's old grab, before any new keymap."""
+    grab, = {event['grab'] for event in events + modifiers}
+    release = re.search(rf'<- zwp_input_method_keyboard_grab_v2@{grab}\.release,', trace)
+    fresh = re.search(r'<- zwp_input_method_v2@\d+\.grab_keyboard,', trace)
+    assert release and fresh and release.start() < fresh.start(), 'missing old release or fresh grab'
+    old = trace[:release.start()]
+    incoming = list(re.finditer(r'<- zwp_virtual_keyboard_v1@(\d+)\.(key|modifiers),\s*\(([\d, ]+)\)', old))
+    assert incoming and len({m[1] for m in incoming}) == 1, 'ambiguous old virtual keyboard'
+    first = incoming[0].start()
+    assert re.search(r'-> wl_keyboard@\d+\.enter\(', old[:first]), 'no destination focus before echo'
+    # Keys and masks can match separately even if Shift changes too late.
+    sent = re.findall(rf'-> zwp_input_method_keyboard_grab_v2@{grab}\.(key|modifiers)\(', old[:first])
+    assert sent == [m[2] for m in incoming], 'virtual keys and modifiers changed order'
+    keys = [tuple(map(int, m[3].split(','))) for m in incoming if m[2] == 'key']
+    masks = [tuple(map(int, m[3].split(','))) for m in incoming if m[2] == 'modifiers']
+    assert keys == [(e['time'], e['key'], e['state']) for e in events], 'incomplete old key echo'
+    assert masks == [(m['depressed'], m['latched'], m['locked'], m['group']) for m in modifiers], (
+        'missing old modifier change before grab release')
+    # A fresh zero mask after the new grab could hide a transient earlier delivery.
+    assert not re.search(r'-> wl_keyboard@\d+\.(keymap|key|modifiers)\(', old[first:]), (
+        'client received keyboard data during old virtual input')
+    before, after = [stage['metrics']['ime_gate']['counters'] for stage in (confirmed, resumed)]
+    for key, count in [('virtual_keys_blocked', len(keys)), ('virtual_modifiers_blocked', len(masks))]:
+        assert after[key] - before[key] == count, f'unmatched {key}'
+    return dict(old_keys=len(keys), old_masks=len(masks), delivered_during_old_echo=0)
+
+
 def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
@@ -81,6 +114,8 @@ def main():
     parser.add_argument('--expected-compositor-sha256')
     parser.add_argument('--case', choices=('ordinary', 'shift'), default='ordinary',
                         help='each invocation owns a new private session; shift adds delayed modifier press/release')
+    parser.add_argument('--check-virtual-boundary', action='store_true',
+                        help='match blocked Fcitx echoes and client events before the old grab is released')
     args = parser.parse_args()
     run = (args.output_dir or ROOT/'.local/verification'/
            f'switcher-ime-inflight-{args.case}-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}').resolve()
@@ -279,8 +314,7 @@ def main():
         assert sent['ime_log_offset'] == stopped['ime_log_offset'], 'Stopped Fcitx must not dispatch or echo the key'
         assert sent['ime_process_state'].startswith('T')
         before_switch = tail(run/'compositor.log', stopped['core_log_offset'])
-        modifiers = [dict(grab=int(m[1]), serial=int(m[2]), depressed=int(m[3]), latched=int(m[4]),
-                          locked=int(m[5]), group=int(m[6]), line=m[0]) for m in GRAB_MODIFIERS.finditer(before_switch)]
+        modifiers = grab_modifiers(before_switch)
         if args.case == 'shift':
             assert [m['depressed'] for m in modifiers] == [1, 0], modifiers
         result.update(inflight_proven=True, sent_grab_key_events=events, sent_grab_modifiers=modifiers)
@@ -356,6 +390,9 @@ def main():
         ev('type', '--delay', 20, '--', 'fresh')
         wait(lambda: note(True)['text'] == destination_text+'fresh' and not note(True)['preedit'], 'new focus fresh text')
         record('fresh text works and seat/IME/system state clears', final_metrics=clean(), destination=note(True))
+        if args.check_virtual_boundary:
+            current_check = 'old IME echoes stay off client keyboards until old grab release'
+            result['virtual_boundary'] = virtual_boundary(core_trace, events, modifiers, confirmed, resumed)
         capture(session['display'], session['xauthority'], run/'after-resume.png', session['host_window'])
         result['passed'] = all(check['passed'] for check in result['checks'])
     except (Exception, KeyboardInterrupt) as error:
