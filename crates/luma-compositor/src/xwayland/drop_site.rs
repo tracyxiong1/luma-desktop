@@ -1,15 +1,14 @@
 //! The source sees wl_pointer motion, the XWM sees XFixes and sends MapWindow.
 //! The two sockets have no common delivery order. Keep the original crossing
 //! sample until the XWM has drained the owner change and published the proxy.
-use super::{XdndImportTarget, XwmId};
+use super::{drag_barrier::DragBarrier, XdndImportTarget, XwmId};
 use crate::{remote_input::InputSource, Luma};
 use smithay::{
     input::pointer::{MotionEvent, PointerTarget},
     reexports::wayland_server::protocol::wl_surface::WlSurface,
     utils::{Logical, Point, Serial},
-    xwayland::xwm::LifecycleFenceCancel,
 };
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 pub(crate) struct DropSite {
     target: XdndImportTarget,
@@ -18,14 +17,8 @@ pub(crate) struct DropSite {
     grab: Serial,
     input: InputSource,
     pub(super) published: bool,
-    pending: Option<Barrier>,
+    pending: Option<DragBarrier>,
     motion: Option<MotionEvent>,
-}
-
-struct Barrier {
-    fence: u64,
-    deadline: Instant,
-    _cancel: LifecycleFenceCancel,
 }
 
 impl DropSite {
@@ -128,7 +121,7 @@ impl Luma {
             }
         };
         site.published = published;
-        site.pending = self.xwayland_crossing_barrier();
+        site.pending = self.xwayland_drag_barrier();
         tracing::debug!(
             published,
             waiting = site.pending.is_some(),
@@ -138,24 +131,6 @@ impl Luma {
             site.deliver(self);
         }
         self.xwayland_drop_target = Some(site);
-    }
-
-    fn xwayland_crossing_barrier(&mut self) -> Option<Barrier> {
-        let deadline = Instant::now() + Duration::from_millis(125);
-        let fence = self.next_xwm_fence()?;
-        let cancel = self
-            .xwm
-            .as_mut()?
-            .try_lifecycle_fence(fence, deadline)
-            .map_err(|error| {
-                tracing::debug!(fence, ?error, "X11 drag barrier unavailable");
-            })
-            .ok()?;
-        Some(Barrier {
-            fence,
-            deadline,
-            _cancel: cancel,
-        })
     }
 
     // Called under the pointer lock, after ClickGrab updated its location

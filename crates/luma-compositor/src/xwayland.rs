@@ -36,6 +36,7 @@ pub(crate) use caption::{CaptionPress, TitleBarDoubleClick, TitleClicks};
 mod caption_text;
 mod caption_touch;
 pub(crate) use caption_touch::CaptionTouch;
+mod drag_barrier;
 mod drag_icon;
 mod drop_site;
 pub(crate) use drop_site::DropSite;

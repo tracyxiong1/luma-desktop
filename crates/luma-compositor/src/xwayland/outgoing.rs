@@ -1,7 +1,7 @@
 //! A native button release can run before an already readable XWM channel.
 //! Consume the physical release once. The marker drains earlier XWM events,
 //! but only finish_xdnd can authorize a drop or notify the source of success.
-use super::{X11Surface, XwmId};
+use super::{drag_barrier::DragBarrier, X11Surface, XwmId};
 use crate::{
     shell_gestures::GestureEdge,
     shell_input::{InputKind, InputOrigin},
@@ -13,9 +13,8 @@ use smithay::{
         Resource,
     },
     utils::{Clock, Logical, Monotonic, Point, Rectangle},
-    xwayland::xwm::LifecycleFenceCancel,
 };
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 pub(crate) enum OutgoingRelease {
     Immediate,
@@ -49,22 +48,14 @@ struct Pending {
     press: Press,
     site: Site,
     edge: GestureEdge<InputOrigin>,
-    fence: u64,
-    deadline: Instant,
-    yielded_redraw: bool,
-    _cancel: LifecycleFenceCancel,
+    barrier: DragBarrier,
 }
 
 impl Outgoing {
     pub(crate) fn yield_redraw(&mut self) -> bool {
-        let Some(pending) = self.pending.as_mut() else {
-            return false;
-        };
-        if pending.yielded_redraw || Instant::now() >= pending.deadline {
-            return false;
-        }
-        pending.yielded_redraw = true;
-        true
+        self.pending
+            .as_mut()
+            .is_some_and(|p| p.barrier.yield_redraw())
     }
 
     pub(crate) fn clear_motion(&mut self) {
@@ -164,26 +155,16 @@ impl Luma {
             {
                 return None;
             }
-            let deadline = Instant::now() + Duration::from_millis(125);
-            let fence = self.next_xwm_fence()?;
-            let cancel = self
-                .xwm
-                .as_mut()?
-                .try_lifecycle_fence(fence, deadline)
-                .inspect_err(|error| tracing::debug!(fence, ?error, "X11 drop fence unavailable"))
-                .ok()?;
+            let barrier = self.xwayland_drag_barrier()?;
             tracing::trace!(target: "luma_compositor::xwayland::outgoing",
-                monotonic_us = Clock::<Monotonic>::new().now().as_micros(), fence,
+                monotonic_us = Clock::<Monotonic>::new().now().as_micros(), fence = barrier.fence,
                 session_us = self.start_time.elapsed().as_micros(),
                 xid = site.window.window_id(), "file drag release queued");
             Some(Pending {
                 press,
                 site,
                 edge,
-                fence,
-                deadline,
-                yielded_redraw: false,
-                _cancel: cancel,
+                barrier,
             })
         };
         let Some(pending) = arm() else {
@@ -197,7 +178,7 @@ impl Luma {
         let Some(pending) = self
             .outgoing
             .pending
-            .take_if(|p| p.press.xwm == xwm && p.fence == fence)
+            .take_if(|p| p.press.xwm == xwm && p.barrier.fence == fence)
         else {
             return false;
         };
@@ -218,7 +199,7 @@ impl Luma {
             .outgoing
             .pending
             .as_ref()
-            .is_some_and(|p| Instant::now() >= p.deadline)
+            .is_some_and(|p| Instant::now() >= p.barrier.deadline)
         {
             self.cancel_pending_outgoing();
         }
@@ -238,7 +219,7 @@ impl Luma {
     fn complete_outgoing(&mut self, pending: Pending, ok: bool) {
         let allowed = ok
             && self.outgoing_valid(&pending.press, &pending.site, pending.edge)
-            && Instant::now() < pending.deadline;
+            && Instant::now() < pending.barrier.deadline;
         let source = &pending.press.source;
         let same_generation = self.xwayland_generation == pending.press.generation;
         let handled = self
@@ -254,6 +235,6 @@ impl Luma {
         tracing::trace!(target: "luma_compositor::xwayland::outgoing",
             monotonic_us = Clock::<Monotonic>::new().now().as_micros(),
             session_us = self.start_time.elapsed().as_micros(),
-            fence = pending.fence, released = true, allowed, handled, "file drag finish");
+            fence = pending.barrier.fence, released = true, allowed, handled, "file drag finish");
     }
 }
