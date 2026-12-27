@@ -2063,12 +2063,7 @@ impl Luma {
                     "maximized_vertical":layout.maximized.1,
                     "fullscreen":layout.fullscreen,
                 }));
-                // All eight directions use this window's current work area.
-                // Keep the result map, never a previous turn's layout inputs.
-                let area = self.window_work_area(window);
-                windows_changed |= update_tile_refusals(&mut value, |tile| {
-                    area.and_then(|area| self.tile_refusal_in(window, tile, area))
-                });
+                windows_changed |= update_tile_refusals(&mut value, self.tile_refusals(window));
                 let modal_target = self.modal_target(window);
                 let (files_receiver_version, showing_trash) = self.files_window_receiver(window);
                 let visible = fullscreen_by_output.iter().any(|(output, fullscreen)| {

@@ -171,6 +171,25 @@ impl Tile {
         };
         Rectangle::new(area.loc + Point::from((x, y)), (width, height).into())
     }
+
+    fn fitted_rect(
+        self,
+        area: Rectangle<i32, Logical>,
+        margins: bool,
+        refusal: impl FnOnce(Size<i32, Logical>) -> Option<&'static str>,
+    ) -> Rectangle<i32, Logical> {
+        let cell = self.rect(area);
+        if margins && cell.size.w > 2 * TILE_MARGIN && cell.size.h > 2 * TILE_MARGIN {
+            let inset = Rectangle::new(
+                cell.loc + Point::from((TILE_MARGIN, TILE_MARGIN)),
+                (cell.size.w - 2 * TILE_MARGIN, cell.size.h - 2 * TILE_MARGIN).into(),
+            );
+            if refusal(inset.size).is_none() {
+                return inset;
+            }
+        }
+        cell
+    }
 }
 
 pub struct TilePreview {
@@ -239,18 +258,25 @@ pub(crate) fn maximize_wayland_size(
         .clamp(min, upper)
 }
 
+fn size_check(window: &Window) -> impl Fn(Size<i32, Logical>) -> Option<&'static str> + '_ {
+    let limits = wayland_size_limits(window);
+    move |size| {
+        if let Some(x11) = window.x11_surface() {
+            return crate::x11_layout::x11_size_refusal(x11, size);
+        }
+        let (min, max) = limits?;
+        if size.w < min.w || size.h < min.h {
+            Some("minimum_size")
+        } else if !within_maximum(size, max) {
+            Some("maximum_size")
+        } else {
+            None
+        }
+    }
+}
+
 pub fn size_refusal(window: &Window, size: Size<i32, Logical>) -> Option<&'static str> {
-    if let Some(x11) = window.x11_surface() {
-        return crate::x11_layout::x11_size_refusal(x11, size);
-    }
-    let (min, max) = wayland_size_limits(window)?;
-    if size.w < min.w || size.h < min.h {
-        Some("minimum_size")
-    } else if !within_maximum(size, max) {
-        Some("maximum_size")
-    } else {
-        None
-    }
+    size_check(window)(size)
 }
 
 impl Luma {
@@ -287,17 +313,22 @@ impl Luma {
         tile: Tile,
         area: Rectangle<i32, Logical>,
     ) -> Rectangle<i32, Logical> {
-        let cell = tile.rect(area);
-        if self.tile_margins && cell.size.w > 2 * TILE_MARGIN && cell.size.h > 2 * TILE_MARGIN {
-            let inset = Rectangle::new(
-                cell.loc + Point::from((TILE_MARGIN, TILE_MARGIN)),
-                (cell.size.w - 2 * TILE_MARGIN, cell.size.h - 2 * TILE_MARGIN).into(),
-            );
-            if size_refusal(window, inset.size).is_none() {
-                return inset;
-            }
+        tile.fitted_rect(area, self.tile_margins, |size| size_refusal(window, size))
+    }
+
+    // Read the committed Wayland limits once for all eight directions in a
+    // control row. A command constructs its own check against the current area.
+    pub(crate) fn tile_refusals<'a>(
+        &'a self,
+        window: &'a Window,
+    ) -> impl Fn(Tile) -> Option<&'static str> + 'a {
+        let limits = self
+            .window_work_area(window)
+            .map(|area| (area, size_check(window)));
+        move |tile| {
+            let (area, check) = limits.as_ref()?;
+            check(tile.fitted_rect(*area, self.tile_margins, check).size)
         }
-        cell
     }
 
     pub(crate) fn set_tile_margins(&mut self, enabled: bool) {
@@ -512,5 +543,41 @@ impl Luma {
     fn can_preview_tile(&self, window: &Window) -> bool {
         self.can_tile(window)
             && (!self.window_is_constrained(window) || self.active_layout_drag(window))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn margins_respect_the_size_of_each_half_and_current_minimum() {
+        let area = Rectangle::new((-640, 28).into(), (1281, 675).into());
+        let minimum =
+            |width| move |size: Size<i32, Logical>| (size.w < width).then_some("minimum_size");
+        // At 625 px the extra pixel on the right is needed for the inset.
+        assert_eq!(
+            Tile::Left.fitted_rect(area, true, minimum(625)),
+            Tile::Left.rect(area)
+        );
+        assert_eq!(
+            Tile::Right.fitted_rect(area, true, minimum(625)),
+            Rectangle::new((8, 36).into(), (625, 659).into())
+        );
+        assert_eq!(
+            Tile::Left.fitted_rect(area, true, minimum(624)),
+            Rectangle::new((-632, 36).into(), (624, 659).into())
+        );
+    }
+
+    #[test]
+    fn disabled_or_oversized_margins_skip_the_inset_check() {
+        for (margins, width) in [(false, 1280), (true, 32)] {
+            let area = Rectangle::new((0, 0).into(), (width, 720).into());
+            assert_eq!(
+                Tile::Left.fitted_rect(area, margins, |_| unreachable!()),
+                Tile::Left.rect(area)
+            );
+        }
     }
 }
