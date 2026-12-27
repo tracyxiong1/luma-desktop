@@ -414,16 +414,13 @@ fn check_grab(
 }
 
 /// Should be called on `WlSurface::commit`
-pub fn handle_commit<'a>(
+pub fn handle_commit(
     popups: &mut PopupManager,
-    mut windows: impl Iterator<Item = &'a Window>,
+    top: Option<&ToplevelSurface>,
     surface: &WlSurface,
 ) {
-    // Handle toplevel commits.
-    if let Some(window) = windows
-        .find(|w| w.toplevel().is_some_and(|top| top.wl_surface() == surface))
-        .cloned()
-    {
+    if let Some(top) = top {
+        debug_assert_eq!(top.wl_surface(), surface);
         let initial_configure_sent = with_states(surface, |states| {
             states
                 .data_map
@@ -435,7 +432,7 @@ pub fn handle_commit<'a>(
         });
 
         if !initial_configure_sent {
-            crate::gtk_shell::send_configure(window.toplevel().unwrap());
+            crate::gtk_shell::send_configure(top);
         }
     }
 

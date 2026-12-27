@@ -865,14 +865,14 @@ impl ResizeSurfaceState {
     }
 }
 
-/// Should be called on `WlSurface::commit`
-pub fn handle_commit(data: &mut Luma, surface: &WlSurface, painted: bool) -> Option<()> {
-    let window = data
-        .space
-        .elements()
-        .find(|w| w.toplevel().is_some_and(|top| top.wl_surface() == surface))
-        .cloned()?;
-
+/// Only the native toplevel itself can advance its resize.
+pub fn handle_commit(data: &mut Luma, window: Window, painted: bool) -> Option<()> {
+    let surface = window.toplevel()?.wl_surface();
+    if !in_progress(surface) {
+        return None;
+    }
+    // Registration survives withdrawal and minimization. Require a current
+    // Space location before consuming any resize acknowledgement.
     let location = data.space.element_location(&window)?;
     let (committed, requested) = compositor::with_states(surface, |states| {
         let attributes = states
@@ -958,6 +958,16 @@ pub fn handle_commit(data: &mut Luma, surface: &WlSurface, painted: bool) -> Opt
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn idle_resize_has_no_commit_effects() {
+        for painted in [false, true] {
+            let mut state = ResizeSurfaceState::default();
+            let size = PaintedSize::initial((640, 480).into());
+            assert_eq!(state.commit(Some(Serial::from(1)), size, painted), None);
+            assert_eq!(state, ResizeSurfaceState::Idle);
+        }
+    }
 
     #[test]
     fn release_retains_anchor_until_the_final_or_newer_serial_commits() {

@@ -73,6 +73,7 @@ impl CompositorHandler for Luma {
         };
         on_commit_buffer_handler::<Self>(surface);
         let mut root_contents_committed = false;
+        let mut direct_toplevel = None;
         let synchronized = is_sync_subsurface(surface);
         if !synchronized || traced_at.is_some() {
             let mut root = surface.clone();
@@ -109,10 +110,10 @@ impl CompositorHandler for Luma {
             if let Some(window) = window.filter(|_| !synchronized) {
                 let previous_extent = window.bbox().size;
                 window.on_commit();
-                if let Some(top) = window
-                    .toplevel()
-                    .filter(|top| top.wl_surface() == surface && !top.is_initial_configure_sent())
-                {
+                // The same window can own a whole subsurface tree. Only its
+                // own commit can configure the role or finish a resize.
+                let direct = window.toplevel().filter(|top| top.wl_surface() == surface);
+                if let Some(top) = direct.filter(|top| !top.is_initial_configure_sent()) {
                     self.prepare_window_placement(&window);
                     self.update_window_scale(&window);
                     if !self.is_shell(&window) && !self.defer_files_startup_bounds(&window) {
@@ -166,16 +167,25 @@ impl CompositorHandler for Luma {
                         self.remote_pointer_redraw.committed(&root);
                     }
                 }
+                if direct.is_some() {
+                    direct_toplevel = Some(window);
+                }
             }
         };
 
-        xdg_shell::handle_commit(&mut self.popups, self.window_ids.keys(), surface);
+        xdg_shell::handle_commit(
+            &mut self.popups,
+            direct_toplevel.as_ref().and_then(|w| w.toplevel()),
+            surface,
+        );
         if let Some(smithay::desktop::PopupKind::InputMethod(popup)) =
             self.popups.find_popup(surface)
         {
             self.position_input_popup(&popup);
         }
-        resize_grab::handle_commit(self, surface, root_contents_committed);
+        if let Some(window) = direct_toplevel {
+            resize_grab::handle_commit(self, window, root_contents_committed);
+        }
     }
 }
 
