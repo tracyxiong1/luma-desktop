@@ -330,9 +330,21 @@ def exercise(desk, backend, record):
     pixels = pixel_check('dock-application-overview',
                          [('first', slot(model, first), 0), ('second', slot(model, second), 1)])
 
+    # Keep the first sample satisfying each original wait. A card press is
+    # consumed by the overview before it reaches the pointer handle.
+    idle = dict(pointer_buttons_pressed=0, pointer_internal_pressed_count=0,
+                keyboard_pressed_count=0, keyboard_forwarded_pressed_count=0)
+    card_input = {}
+
+    def card_metrics(phase):
+        metrics = desk.control.request('metrics')
+        card_input[phase] = {key: metrics[key] for key in idle}
+        return metrics
+
     desk.send('mousemove', *point(slot(model, first)), 'mousedown', 1)
-    wait(lambda: desk.control.request('metrics')['pointer_buttons_pressed'] == 1,
+    wait(lambda: card_metrics('held')['pointer_buttons_pressed'] == 1,
          'the existing Dock overview card receives the press')
+    assert card_input['held'] == dict(idle, pointer_buttons_pressed=1), card_input
     held = overview()
     command('open-root', 0)
     new_window = wait(lambda: next((row for row in desk.state()['windows']
@@ -342,9 +354,10 @@ def exercise(desk, backend, record):
                       'the launched application registers and paints its new window')
     assert overview()['slots'] == model['slots']
     desk.send('mousemove', *point(slot(model, second)), 'mouseup', 1)
-    updated = wait(lambda: view if (view := overview()) and
+    updated = wait(lambda: view if (view := card_metrics('released')['overview']) and
                    any(row['window'] == new_window['id'] for row in view['slots']) else None,
                    'the live overview adds the new window after the pointer gesture ends')
+    assert card_input['released'] == idle, card_input
     assert {row['window'] for row in updated['slots']} == {first, second, new_window['id']}
     assert updated['slots'][updated['selected_slot']]['window'] == held['slots'][held['selected_slot']]['window']
     new_pixels = pixel_check('dock-application-overview-new-window',
@@ -355,7 +368,7 @@ def exercise(desk, backend, record):
     assert slot(overview(), first) == slot(updated, first)
     assert slot(overview(), second) == slot(updated, second)
     record('a new application window joins the current Dock overview after the held gesture ends',
-           pixels=new_pixels, before=model['slots'], after=updated['slots'])
+           pixels=new_pixels, before=model['slots'], after=updated['slots'], card_input=card_input)
 
     desk.send('key', 'Escape')
     wait(lambda: overview() is None and active() == note and helpers.read(run/'qt-ime.json').get('focused'),
