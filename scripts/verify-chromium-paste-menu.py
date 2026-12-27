@@ -1090,16 +1090,27 @@ def exercise_protected_shortcut(desk, source, result, exposed_control):
             record('repeated browser reads share one complete source stream',
                    shortcut=shortcut, bytes=len(stream_text), reads=len(receives))
 
-    generation = publish(empty, alternate=empty)
-    offset = paste(generation, 'ctrl+v')
-    source.command('resume-send')
-    source.wait(lambda _: len(items := transfers(generation)) == 2
-                and all(item['done'] and item['bytes'] == 0 for item in items),
-                'both offered representations are confirmed empty')
-    desk.send('key', 'v')
-    expect_text('v')
-    assert not REQUEST.search(events(offset))
-    record('a shortcut with two empty formats preserves the original selection')
+    # Keep Shift held with the uppercase RFB keysym even on legacy XKB exporters.
+    for shortcut in ('ctrl+v', 'ctrl+shift+V' if desk.remote else 'ctrl+shift+v'):
+        generation = publish(empty, alternate=empty)
+        offset = paste(generation, shortcut)
+        source.command('resume-send')
+        source.wait(lambda _: len(items := transfers(generation)) == 2
+                    and all(item['done'] and item['bytes'] == 0 for item in items),
+                    'both offered representations are confirmed empty')
+        assert {item['mime'] for item in transfers(generation)} == {MIME, PLAIN}
+        source.command('sync')
+        wait(lambda: not desk.control.request('metrics')['keyboard_pressed_count'],
+             'the paste shortcut is fully released')
+        # Typing v also yields v in an editor already cleared by an empty paste.
+        assert editor_state(desk.run, 'chromium', expect_text(original))['text'] == original
+        desk.send('key', 'v')
+        expect_text('v')
+        trace_after = events(offset)
+        assert not REQUEST.search(trace_after)
+        assert not paste_events_from_trace(trace_after)
+        record('a shortcut with two empty formats preserves the original selection',
+               shortcut=shortcut, source_generation=generation)
 
     format_timeouts = result['shortcut_format_timeouts'] = []
     for held_mime, ready_mime, expected in (
