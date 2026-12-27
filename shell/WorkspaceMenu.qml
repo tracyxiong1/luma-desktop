@@ -242,13 +242,15 @@ Popup {
     }
     onCurrentOpeningChanged: Qt.callLater(closeStaleDesktops)
     onPendingActionChanged: Qt.callLater(closeStaleDesktops)
+    readonly property string layoutFailure: "Desktop changes could not be saved. Retrying…"
+    readonly property string nameFailure: qsTr("Desktop names could not be saved. Retrying…")
     readonly property string storageError: {
         const status = (bridge.workspaces.storage || {}).status
         if (status === "unavailable") return "Saved desktops could not be loaded. Changes are temporary."
-        if (status === "write_failed") return "Desktop changes could not be saved. Retrying…"
+        if (status === "write_failed") return layoutFailure
         const nameStatus = (bridge.workspaces.name_storage || {}).status
         if (nameStatus === "unavailable") return qsTr("Saved desktop names could not be loaded. Names are temporary.")
-        if (nameStatus === "write_failed") return qsTr("Desktop names could not be saved. Retrying…")
+        if (nameStatus === "write_failed") return nameFailure
         return ""
     }
     onStorageErrorChanged: diagnosticsChanged()
@@ -281,11 +283,11 @@ Popup {
         if (dockMenu) Qt.callLater(identifyDockLayout)
     }
     onOpened: {
-        storageNotice.rememberHeight()
+        storageNotice.keepMessage()
         if (workspacePage) startWorkspace()
     }
     onClosed: {
-        storageNotice.reservedHeight = 0
+        storageNotice.reserved = false
         openingRevision = ""
         openingOverviewRevision = ""
         openingWindow = ""
@@ -517,21 +519,31 @@ Popup {
                 spacing: 2
                 Label {
                     id: storageNotice
-                    // A successful background retry must not slide "Send window
-                    // here" under a pointer resting on "Switch to Desktop".
-                    property real reservedHeight: 0
-                    function rememberHeight() {
-                        if (menu.visible && menu.storageError && height > 0)
-                            reservedHeight = height
+                    // A late write failure or retry must not move a different
+                    // action under a stationary pointer. Keep the row until
+                    // close, but size wrapped warnings at the current width.
+                    readonly property bool saving: menu.bridge.workspaces.storage?.status === "saving"
+                        || menu.bridge.workspaces.name_storage?.status === "saving"
+                    readonly property bool needed: saving || menu.storageError.length > 0
+                    property bool reserved: false
+                    function keepMessage() {
+                        if (menu.visible && needed) reserved = true
                     }
-                    onHeightChanged: rememberHeight()
+                    onNeededChanged: keepMessage()
+                    component WarningSize: Text {
+                        visible: false
+                        width: storageNotice.width
+                        font: storageNotice.font
+                        wrapMode: Text.WordWrap
+                        Accessible.ignored: true
+                    }
+                    WarningSize { id: layoutSize; text: menu.layoutFailure }
+                    WarningSize { id: nameSize; text: menu.nameFailure }
                     Layout.fillWidth: true
-                    Layout.minimumHeight: menu.storageError ? 0 : reservedHeight
-                    visible: menu.storageError.length > 0 || reservedHeight > 0
+                    Layout.minimumHeight: Math.max(layoutSize.implicitHeight, nameSize.implicitHeight)
+                    visible: needed || reserved
                     wrapMode: Text.WordWrap
-                    text: menu.storageError || ((menu.bridge.workspaces.storage?.status === "saving"
-                        || menu.bridge.workspaces.name_storage?.status === "saving")
-                        ? qsTr("Saving…") : qsTr("Changes saved"))
+                    text: menu.storageError || (saving ? qsTr("Saving…") : qsTr("Changes saved"))
                     color: menu.storageError ? theme.tokens.colors.error : theme.tokens.colors.text
                     Accessible.role: menu.storageError ? Accessible.AlertMessage : Accessible.StaticText
                 }

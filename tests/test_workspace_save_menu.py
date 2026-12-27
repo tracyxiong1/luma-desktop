@@ -1,0 +1,133 @@
+"""A delayed desktop save must not put a different action under a stationary pointer."""
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+
+class WorkspaceSaveMenuTest(unittest.TestCase):
+    def test_pending_failure_and_recovery(self):
+        with tempfile.TemporaryDirectory() as home:
+            env = dict(os.environ, HOME=home, XDG_RUNTIME_DIR=home, QT_QPA_PLATFORM='offscreen',
+                       QT_QUICK_BACKEND='software', QT_SCALE_FACTOR='1', QML_DISABLE_DISK_CACHE='1',
+                       PYTHONOPTIMIZE='0')
+            subprocess.run([sys.executable, '-B', __file__, '--probe'], env=env, timeout=20, check=True)
+
+
+def probe():
+    from PySide6.QtCore import QPoint, Qt, QUrl
+    from PySide6.QtGui import QGuiApplication
+    from PySide6.QtQml import QQmlApplicationEngine
+    from PySide6.QtTest import QTest
+
+    root = Path(__file__).resolve().parents[1]
+    app = QGuiApplication([])
+    assert app.platformName() == 'offscreen'
+    engine = QQmlApplicationEngine()
+    warnings = []
+    engine.warnings.connect(lambda errors: warnings.extend(e.toString() for e in errors))
+    tokens = json.loads((root/'ui/tokens.json').read_bytes())
+    tokens['colors'] = tokens['colors']['light']
+    tokens['menuInk'] = dict(disabled='#888888', muted='#666666')
+    theme = dict(tokens=tokens, highContrast=False, scheme='light', translucentPopups=False,
+                 menuSelection=dict(fill='#0066cc', ink='#ffffff'))
+    engine.rootContext().setContextProperty('theme', theme)
+    engine.loadData(b"""
+        import QtQuick
+        import QtQuick.Controls
+        ApplicationWindow {
+            id: panel
+            width: 640; height: 650; visible: true
+            property int menuWidth: 360
+            property string layoutStatus: "saved"
+            property string nameStatus: "saved"
+            property string clicked: ""
+            readonly property bool warning: popup.storageError.length > 0
+            function showMenu() { clicked = ""; popup.open() }
+            function hideMenu() { popup.close() }
+            function point(): point {
+                const row = popup.workspaceSnapshot(panel.contentItem).find(a => a.name === "Switch to Desktop 2")
+                if (!row?.visible || !row.enabled) return Qt.point(-1, -1)
+                const box = row.geometry
+                return Qt.point(box.x + box.width/2, box.y + box.height/2)
+            }
+            ListModel {
+                id: rows
+                dynamicRoles: true
+                Component.onCompleted: {
+                    for (const id of ["1", "2", "4"])
+                        append({workspaceTarget: id, workspaceInfo: {id: id, active: id === "4"}})
+                }
+            }
+            WorkspaceMenu {
+                id: popup
+                popupType: Popup.Item
+                width: panel.menuWidth; height: 600
+                bridge: QtObject {
+                    property var workspaceEntries: rows
+                    property var menuInfo: ({window: "8"})
+                    property var shortcutLabels: ({show_desktop: "", workspace_overview: "", application_overview: ""})
+                    property var workspaces: ({active: "4", entries: ["1","2","4"], revision: "10",
+                        overview_revision: "8", last_window: "8", storage: {status: panel.layoutStatus},
+                        name_storage: {status: panel.nameStatus}})
+                    signal nativeFocusChanged()
+                    signal popupPointerMoved()
+                    signal pointerMenuArmFinished()
+                    signal workspaceActionFinished()
+                    function registerPopup() {}
+                    function repositionPopup() {}
+                    function captureInput() { return "press" }
+                    function beginWorkspaceAction(op, dest) { return op + "/" + dest }
+                    function cancelWorkspaceAction() {}
+                    function completeWorkspaceAction(handle) { panel.clicked = handle; return "receipt" }
+                }
+            }
+        }
+    """, QUrl.fromLocalFile(str(root/'shell/WorkspaceSaveFixture.qml')))
+    assert engine.rootObjects(), warnings
+    panel = engine.rootObjects()[0]
+    for width in (360, 196):
+        panel.setProperty('menuWidth', width)
+        positions = {}
+        for kind in ('layoutStatus', 'nameStatus'):
+            for initial, final in [('saving', 'write_failed'), ('write_failed', 'saved'), ('saving', 'saved')]:
+                panel.setProperty(kind, initial)
+                panel.showMenu()
+                QTest.qWait(50)
+                target = panel.point().toPoint()
+                assert target.x() > 0, (width, kind, target, warnings)
+                assert panel.property('warning') == (initial == 'write_failed')
+                # The space allowed for a pending save should match an actual warning,
+                # even after a narrow popup has been laid out at its final width.
+                assert positions.setdefault('reserved', target) == target
+                QTest.mouseMove(panel, target)
+                panel.setProperty(kind, final)
+                QTest.qWait(40)
+                current = panel.point().toPoint()
+                assert panel.property('warning') == (final == 'write_failed')
+                QTest.mouseClick(panel, Qt.LeftButton, Qt.NoModifier, target)
+                context = (width, kind, initial, final, target, current, panel.property('clicked'), warnings)
+                assert panel.property('clicked') == 'switch/2' and current == target, context
+                panel.hideMenu()
+                panel.setProperty(kind, 'saved')
+                QTest.qWait(20)
+                panel.showMenu()
+                QTest.qWait(40)
+                clean = panel.point().toPoint()
+                assert clean.x() > 0 and clean.y() < target.y(), (target, clean)
+                assert positions.setdefault('clean', clean) == clean
+                panel.hideMenu()
+                QTest.mouseMove(panel, QPoint(610, 610))
+                QTest.qWait(20)
+    panel.close()
+    assert not warnings, warnings
+
+
+if __name__ == '__main__':
+    if '--probe' in sys.argv:
+        probe()
+    else:
+        unittest.main()
