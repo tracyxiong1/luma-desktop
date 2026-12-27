@@ -9,6 +9,32 @@ import time
 from validation import wait
 
 
+def reveal_drop_tab(read_ui, index, wheel):
+    """Aim both the entry and the final +2px motion inside the clipped tab."""
+    def target():
+        ui = read_ui()
+        tab = next((t['geometry'] for t in ui['tabTargets'] if t['index'] == index), None)
+        return (ui['tabs'], tab) if tab and tab['width'] and tab['height'] else None
+
+    strip, tab = wait(target, 'the destination tab has geometry')
+    seen = set()
+    while True:
+        left = max(strip['x'], tab['x'])
+        right = min(strip['x'] + strip['width'], tab['x'] + tab['width'])
+        top = max(strip['y'], tab['y'])
+        bottom = min(strip['y'] + strip['height'], tab['y'] + tab['height'])
+        if right - left >= 8 and bottom - top >= 2:
+            return dict(x=left, y=top, width=right-left, height=bottom-top)
+        # Scroll before the press, never while a drop is being negotiated.
+        x = tab['x']
+        if x in seen or bottom - top < 2:
+            raise AssertionError('The destination tab cannot be exposed in the tab strip')
+        seen.add(x)
+        wheel(strip, 4 if x < strip['x'] else 5)
+        strip, tab = wait(lambda: (pair := target()) and pair[1]['x'] != x and pair,
+                          'the tab strip scrolls toward the destination')
+
+
 def confirmed_x11_copy(status, start_ns, destination):
     return (status.get('copy') is True and status.get('point') == destination and
             start_ns <= status.get('motion_ns', -1) <= status.get('sync_ns', -1) <= time.monotonic_ns() and

@@ -5,7 +5,39 @@ import unittest
 from unittest.mock import MagicMock, call, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]/'scripts'))
-from validation_files import collect_drag_frames, confirmed_x11_copy, gtk_drag_finished, pause_files_for_drag
+from validation_files import (collect_drag_frames, confirmed_x11_copy, gtk_drag_finished, pause_files_for_drag,
+                              reveal_drop_tab)
+
+
+class DropTab(unittest.TestCase):
+    def setUp(self):
+        self.strip = dict(x=88, y=4, width=172, height=36)
+        self.tab = dict(x=204, y=4, width=112, height=36)
+        self.ui = dict(tabs=self.strip, tabTargets=[dict(index=1, geometry=self.tab)])
+
+    def test_two_tiled_tabs_aim_between_the_control_and_the_clip(self):
+        wheel = MagicMock()
+        self.assertEqual(reveal_drop_tab(lambda: self.ui, 1, wheel), dict(x=204, y=4, width=56, height=36))
+        wheel.assert_not_called()
+
+    def test_restore_hidden_tabs_from_either_end(self):
+        for x, delta, button, expected in ((436, -108, 5, 220), (-160, 108, 4, 88)):
+            self.tab['x'] = x
+            wheel = MagicMock(side_effect=lambda *_: self.tab.update(x=self.tab['x'] + delta))
+            box = reveal_drop_tab(lambda: self.ui, 1, wheel)
+            self.assertEqual(wheel.call_args_list, [call(self.strip, button)] * 2)
+            self.assertEqual(box['x'], expected)
+            self.assertGreaterEqual(box['width'], 8)
+            self.assertLessEqual(box['x'] + box['width'], 260)
+
+    def test_repeated_wheel_positions_cannot_select_an_unrelated_control(self):
+        self.tab['x'] = 260
+
+        def overshoot(*args):
+            self.tab['x'] = -112 if self.tab['x'] == 260 else 260
+
+        with self.assertRaisesRegex(AssertionError, 'cannot be exposed'):
+            reveal_drop_tab(lambda: self.ui, 1, overshoot)
 
 
 class DropFrames(unittest.TestCase):

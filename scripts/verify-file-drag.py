@@ -14,7 +14,8 @@ from capture import capture
 from control_client import ControlClient
 from validation import path_identity, verification_root, wait
 from validation_dock import activate_window_menu
-from validation_files import collect_drag_frames, confirmed_x11_copy, gtk_drag_finished, pause_files_for_drag
+from validation_files import (collect_drag_frames, confirmed_x11_copy, gtk_drag_finished, pause_files_for_drag,
+                              reveal_drop_tab)
 from validation_remote import RemoteInput
 
 
@@ -782,9 +783,11 @@ def exercise(desk, source, external, record, xwayland=False, xwayland_source=Fal
 
         def tab_point(index=1):
             ui = files()['ui']
-            tab = next((t for t in ui.get('tabTargets', []) if t['index'] == index), None)
-            if tab:
-                return point(files_id, tab['geometry'])
+            if 'tabTargets' in ui:
+                def wheel(strip, button):
+                    desk.send('mousemove', *point(files_id, strip), 'click', button)
+
+                return point(files_id, reveal_drop_tab(lambda: files()['ui'], index, wheel))
             # The older build has two 100px tabs and exposes only the strip.
             return point(files_id, ui['tabs'], 154/ui['tabs']['width'])
 
@@ -793,11 +796,11 @@ def exercise(desk, source, external, record, xwayland=False, xwayland_source=Fal
 
         def start_local(path, moving=False, index=1, stationary=False):
             origin = row_point(path)
+            target_point = tab_point(index)
             desk.send('mousemove', *origin)
             wait(lambda: control.request('metrics')['pointer_window'] == files_id, 'pointer reaches Files')
             if moving:
                 desk.send('keydown', 'Shift_L')
-            target_point = tab_point(index)
             if stationary:
                 x, y = origin
                 desk.send('mousedown', 1, 'sleep', .06, 'mousemove', x+25, y)
@@ -888,12 +891,13 @@ def exercise(desk, source, external, record, xwayland=False, xwayland_source=Fal
         application.expect_tabs(run, paths, 0)
         record('Shift moves into the inactive tab and Undo restores the original source')
 
+        destination = tab_point()
         source_started = gtk_state()['file_drags_started']
         origin = gtk_point('file_drag_source')
         desk.send('mousemove', *origin)
         wait(lambda: control.request('metrics')['pointer_window'] == gtk_id, 'pointer reaches GTK')
         generation = files()['generation']
-        drag(origin, tab_point(), lambda: highlighted('copy'), start_count=source_started)
+        drag(origin, destination, lambda: highlighted('copy'), start_count=source_started)
         finish()
         wait(lambda: settled(generation) and all((target/p.name).exists() for p in external.iterdir()),
              'external URI list copies to the inactive tab')
