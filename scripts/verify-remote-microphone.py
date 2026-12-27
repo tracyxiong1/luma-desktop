@@ -174,7 +174,8 @@ def check_direct_connections(desk, expected):
 
 
 def exercise(root, desk, browser, source, destination, commands, log, record, firefox, native_tab_visibility,
-             *, display_session=None, duplex=None, live_reference=False, playback_wire=None, diagnostics=None):
+             *, display_session=None, duplex=None, live_reference=False, playback_wire=None,
+             repeat_playback=0, diagnostics=None):
     page = browser.page
     probe = None
 
@@ -325,6 +326,10 @@ def exercise(root, desk, browser, source, destination, commands, log, record, fi
                                                      stale_microphone_opened=stale_capture)
         resumed = probe.play(microphone_off=True)
         assert not sink_input()
+        if repeat_playback:
+            repeated = [probe.repeat_playback() for _ in range(repeat_playback)]
+            if target is not None:
+                target['repeated_stereo'] = repeated
     reconnect_peak = start(restart=True)
     if probe:
         probe.active()
@@ -335,7 +340,8 @@ def exercise(root, desk, browser, source, destination, commands, log, record, fi
         wait(lambda: not AUDIO['remote_capture'](destination), 'new desktop monitor exits after explicit stop')
         probe.speaker_silent()
         duplex.close()
-        assert [r['channel'] for r in probe.restarts] == ['microphone', 'speaker', 'speaker', 'microphone']
+        expected = ['microphone'] + ['speaker'] * (2 + repeat_playback) + ['microphone']
+        assert [r['channel'] for r in probe.restarts] == expected
         record('reconnecting ends both live channels and the new lease requires separate playback and capture clicks',
                retired=retired, resumed_stereo=resumed, resumed_microphone=reconnect_peak,
                silent_restarts=probe.restarts)
@@ -633,6 +639,8 @@ def parse_args(argv=None):
                         help='verify Headless HD at 2x on a sealed release, optionally over a shaped link')
     parser.add_argument('--duplex-retirement', action='store_true',
                         help='keep playback and microphone active across lock and disconnect on the unshaped path')
+    parser.add_argument('--duplex-repeat-playback', action='store_const', const=6, default=0,
+                        help='also stop and restart playback six times after reconnect, before microphone consent')
     parser.add_argument('--duplex-playback-wire', action='store_true',
                         help='diagnose muted playback restarts through an unshaped loopback relay')
     parser.add_argument('--duplex-live-reference', action='store_true',
@@ -662,6 +670,8 @@ def parse_args(argv=None):
         parser.error('assertions are required')
     if args.dpr is None:
         args.dpr = 2 if args.direct_desktop else 1
+    if args.duplex_repeat_playback and not args.duplex_retirement:
+        parser.error('--duplex-repeat-playback requires --duplex-retirement')
     if args.duplex_playback_wire and not args.duplex_retirement:
         parser.error('--duplex-playback-wire requires --duplex-retirement')
     if args.duplex_live_reference and not args.duplex_retirement:
@@ -754,6 +764,8 @@ def main():
         name: hashlib.sha256((session_root/name).read_bytes()).hexdigest() for name in paths})
     if args.duplex_retirement:
         result.update(duplex_retirement=True, duplex_live_reference=args.duplex_live_reference)
+        if args.duplex_repeat_playback:
+            result['duplex_repeat_playback'] = args.duplex_repeat_playback
     if check_release:
         result['installed_bundle'] = dict(name=bundle_name, commit=manifest['commit'],
                                           payload_sha256=manifest['payload']['sha256'], sealed_after_run=False)
@@ -1009,7 +1021,8 @@ def main():
                         exercise(root, desk, browser, source, destination, commands, log, record, firefox,
                                  args.native_tab_visibility, display_session=cdp,
                                  duplex=cleanup.enter_context(ExitStack()) if args.duplex_retirement else None,
-                                 live_reference=args.duplex_live_reference, playback_wire=playback_wire, diagnostics=result)
+                                 live_reference=args.duplex_live_reference, playback_wire=playback_wire,
+                                 repeat_playback=args.duplex_repeat_playback, diagnostics=result)
                         if args.system_firefox_executable:
                             browser.browser.close()
                             exercise_system_firefox(root, browser, args.system_firefox_executable,

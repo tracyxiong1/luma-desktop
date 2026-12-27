@@ -308,6 +308,22 @@ class DuplexCheck:
             self.microphone_silent()
         return power
 
+    def repeat_playback(self):
+        """Exercise output reuse without a microphone stream keeping the device active."""
+        self.check_clicks()
+        playback, capture = self.channels()
+        assert playback and not capture and not self.sink_input()
+        self.desk.button.click()
+        self.desk.stopped()
+
+        def closed():
+            self.check_clicks()
+            return not any(self.channels()) and not self.audio['remote_capture'](self.destination)
+
+        wait(closed, 'the previous playback request and desktop monitor have closed', 6)
+        self.speaker_silent()
+        return self.play(microphone_off=True)
+
     def first_window(self, *, microphone):
         receiver = self.destination if microphone else self.source
         with ExitStack() as stack:

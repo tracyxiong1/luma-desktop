@@ -237,6 +237,46 @@ class DuplexRetirementTests(DuplexFixture):
             with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
                 MIC['parse_args']([*options, '--duplex-retirement'])
 
+    def test_optional_repeat_playback_requires_unshaped_duplex(self):
+        self.assertEqual(MIC['parse_args'](['--duplex-retirement']).duplex_repeat_playback, 0)
+        for options in ([], DIRECT):
+            args = MIC['parse_args']([*options, '--duplex-retirement', '--duplex-repeat-playback'])
+            self.assertEqual(args.duplex_repeat_playback, 6)
+        for options in ([], ['--duplex-retirement', '--one-way-delay-ms', '1']):
+            with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                MIC['parse_args']([*options, '--duplex-repeat-playback'])
+
+    def test_repeat_needs_a_stopped_microphone_and_a_fresh_playback_request(self):
+        with self.assertRaises(AssertionError):
+            self.probe.repeat_playback()
+        self.desk.button.click.assert_not_called()
+        self.socket.is_closed.return_value = True
+        self.writer.return_value = False
+        self.desk.button.click.side_effect = self.retire
+
+        def start():
+            self.assertFalse(self.monitor.return_value)
+            self.audio = Mock(url=self.audio.url, post_data_json={'lease': 'first'})
+            self.handlers['request'](self.audio)
+            self.monitor.return_value = True
+
+        self.desk.start.side_effect = start
+        for _ in range(2):
+            self.probe.repeat_playback()
+        self.assertEqual([r['channel'] for r in self.probe.restarts], ['speaker', 'speaker'])
+        self.assertEqual(self.probe.playbacks, 3)
+        self.assertEqual(self.probe.captures, 1)
+        self.assertIs(self.probe.channels()[0], self.audio)
+
+    def test_repeat_rejects_sound_before_the_new_click(self):
+        self.socket.is_closed.return_value = True
+        self.writer.return_value = False
+        self.desk.button.click.side_effect = self.retire
+        self.prefix = b'\x14\0'
+        with self.assertRaisesRegex(AssertionError, 'before consent'):
+            self.probe.repeat_playback()
+        self.desk.start.assert_not_called()
+
     def test_active_channels_must_both_match_the_current_lease(self):
         self.assertEqual(self.probe.active(), self.owner)
         for target, changes in ((self.audio, dict(post_data_json={'lease': 'former'})),
