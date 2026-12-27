@@ -22,7 +22,7 @@ from display_lease import DisplayLease, cleanup_xserver_paths, snapshot_xserver_
 from profile_record import write_private_json
 from releasectl import Releases
 from session_profile import SessionProfile
-from validation import path_identity, wait
+from validation import path_identity, record_bundle_seal, wait
 from validation_dock import activate_window, activate_window_menu
 from x11_test_client import X11Windows
 
@@ -1299,11 +1299,16 @@ def verify(args, product, launcher, build_profile, bundle=None):
         fixtures.append(ROOT/'scripts/validation_dock.py')
     if args.browser_pinch:
         fixtures.append(BROWSER_PINCH_PAGE)
-    sources = [ROOT/'scripts/run-session.py', ROOT/'scripts/bootstrap-smithay.py', ROOT/'Cargo.lock',
-               ROOT/'Cargo.toml', ROOT/'crates/luma-compositor/Cargo.toml']
-    sources.extend(sorted((ROOT/'crates/luma-compositor/src').rglob('*.rs')))
+    # An installed revision can have different modules and dependency inputs.
+    # Enumerate its actual tree and keep the test driver in the fixture set.
+    compositor = product/'crates/luma-compositor'
+    rust = sorted((compositor/'src').rglob('*.rs'))
+    if compositor/'src/main.rs' not in rust:
+        raise FileNotFoundError(compositor/'src/main.rs')
+    sources = [product/'scripts/run-session.py', product/'scripts/bootstrap-smithay.py',
+               product/'Cargo.lock', product/'Cargo.toml', compositor/'Cargo.toml', *rust]
     for name in ('smithay-client-toolkit', 'winit', 'smithay'):
-        directory = ROOT/'dependencies'/name
+        directory = product/'dependencies'/name
         sources.extend((directory/'source.json', *sorted(directory.glob('*.patch'))))
     if args.touch or args.scroll_lock:
         fixtures.extend((ROOT/'scripts/verify-session-lock.py', ROOT/'tests/clients/session-lock.c'))
@@ -1312,11 +1317,11 @@ def verify(args, product, launcher, build_profile, bundle=None):
     if args.caption_touch:
         fixtures.append(ROOT/'scripts/x11_test_client.py')
     if args.screen_keyboard:
-        sources.extend(ROOT/path for path in ('shell/Shell.qml', 'shell/main.py', 'shell/ScreenKeyboard.qml'))
+        sources.extend(product/path for path in ('shell/Shell.qml', 'shell/main.py', 'shell/ScreenKeyboard.qml'))
     if args.shell_touch:
-        sources.extend(ROOT/path for path in ('shell/Shell.qml', 'shell/TopPanel.qml', 'shell/main.py', 'shell/ControlCenter.qml')
-                       if ROOT/path not in sources)
-    source_files = {str(path.relative_to(ROOT)): product/path.relative_to(ROOT) for path in sources}
+        sources.extend(product/path for path in ('shell/Shell.qml', 'shell/TopPanel.qml',
+                                                 'shell/main.py', 'shell/ControlCenter.qml'))
+    source_files = {str(path.relative_to(product)): path for path in sources}
     source_files.update((str(path.relative_to(ROOT)), path) for path in fixtures)
     mixed_output = args.workspace_touch_dual or args.caption_touch_dual or args.workspace_swipe_dual
     result = dict(passed=False, gpu_validation=False, scroll=args.scroll, direct_touch=args.touch, shell_touch=args.shell_touch,
@@ -2614,7 +2619,11 @@ def verify(args, product, launcher, build_profile, bundle=None):
         result['error'] = str(error)
         raise
     finally:
+        if bundle:
+            record_bundle_seal(result, *args.installed_bundle, product, bundle)
         (run/'result.json').write_text(json.dumps(result, indent=2)+'\n')
+    if not result['passed']:
+        raise RuntimeError(result.get('seal_error', 'Installed bundle changed during gesture verification'))
 
 
 if __name__ == '__main__':
