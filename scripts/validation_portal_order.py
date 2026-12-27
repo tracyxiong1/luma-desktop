@@ -107,11 +107,17 @@ def cancel_first(desktop, access, window, button, result, label):
 
 @contextmanager
 def ordered_input(desktop, access, window, button, result, label):
-    """Send one frame. A focused Share and a delayed click are separate approval controls."""
-    assert label in ('cancel_first', 'cancel_only', 'approve_first', 'delayed_click', 'click_only')
-    access.node('Share Display' if label == 'approve_first' else 'Cancel', focused=True)
+    """Send one frame, with or without Return before the click."""
+    assert label in ('cancel_first', 'cancel_only', 'approve_first', 'delayed_click', 'click_only',
+                     'cancel_click', 'approve_then_cancel')
+    share_focused = label in ('approve_first', 'cancel_click', 'approve_then_cancel')
+    access.node('Share Display' if share_focused else 'Cancel', focused=True)
     remote = desktop.remote
-    names = () if label == 'click_only' else ('z',) if label == 'delayed_click' else ('z', 'Return')
+    names = ('z', 'Return')
+    if label == 'click_only':
+        names = ()
+    elif label in ('delayed_click', 'cancel_click'):
+        names = ('z',)
     payload = b''.join(_transport.key(remote.symbol(key), down) for key in names for down in (True, False))
     if label != 'cancel_only':
         remote.position = desktop.hit_point(window, button)

@@ -16,17 +16,23 @@ class SourceOrderTests(unittest.TestCase):
         z = '040100000000007a040000000000007a'
         enter = '040100000000ff0d040000000000ff0d'
         click = '05000064005a05010064005a05000064005a'
+        cancel = '05000026005a05010026005a05000026005a'
         self.order, self.sent = {}, []
         self.trace = dict(truncated=False, seat=[])
-        for index, (name, packet, events) in enumerate([
-            ('cancel_only', z+enter, 4),
-            ('cancel_first', z+enter+click, 7),
-            ('approve_first', z+enter+click, 7),
-            ('delayed_click', z+click, 5),
-            ('click_only', click, 3),
+        for index, (name, packet, events, focus, status) in enumerate([
+            ('cancel_only', z+enter, 4, 'Cancel', 1),
+            ('cancel_first', z+enter+click, 7, 'Cancel', 1),
+            ('approve_first', z+enter+click, 7, 'Share Display', 0),
+            ('delayed_click', z+click, 5, 'Cancel', 0),
+            ('click_only', click, 3, 'Cancel', 0),
+            ('cancel_click', z+cancel, 5, 'Share Display', 1),
+            ('approve_then_cancel', z+enter+cancel, 7, 'Share Display', 0),
         ], 1):
             at = index*100
-            self.order[name] = dict(point=[100, 90], ready_us=at-1, reply_us=at+20)
+            point = [38, 90] if packet.endswith(cancel) else [100, 90]
+            self.order[name] = dict(point=point, ready_us=at-1, reply_us=at+20, focus=focus, status=status)
+            if name != 'click_only':
+                self.order[name]['consumed'] = [0, 1]
             self.sent.append(dict(time_ns=at*1000, label=name, kind='rfb_sent', bytes=len(packet)//2, hex=packet))
             self.trace['seat'].append([at+1, at+2, events])
 
@@ -40,13 +46,26 @@ class SourceOrderTests(unittest.TestCase):
     def test_identical_opposite_focus_packets_and_independent_pointer_controls(self):
         self.trace['seat'].insert(0, [40, 50, 4])  # Key navigation precedes the trial.
         self.check()
-        self.assertEqual([case['events'] for case in self.order.values()], [4, 7, 7, 5, 3])
+        self.assertEqual([case['events'] for case in self.order.values()], [4, 7, 7, 5, 3, 5, 7])
+
+    def test_share_click_cannot_substitute_for_cancel(self):
+        self.sent[-1]['hex'] = self.sent[2]['hex']
+        with self.assertRaises(AssertionError):
+            self.check()
+
+    def test_opposing_click_requires_distinct_target_and_correct_focus_and_response(self):
+        for name, edit in [('cancel_click', dict(point=[100, 90])), ('approve_then_cancel', dict(focus='Cancel')),
+                           ('approve_then_cancel', dict(status=1)), ('cancel_click', dict(status=0)),
+                           ('cancel_click', dict(consumed=[0])), ('click_only', dict(consumed=[0, 1]))]:
+            with self.subTest(name=name, edit=edit), patch.dict(self.order[name], edit), self.assertRaises(AssertionError):
+                self.check()
 
     def test_no_split_merged_missing_extra_or_stale_seat_reply(self):
         for rows in ([], [[201, 202, 4], [203, 204, 3]], [[201, 202, 9]], [[201, 202, 7], [203, 204, 1]],
                      [[195, 198, 7]], [[201, 221, 7]], [[201, 200, 7]]):
             with self.subTest(rows=rows), self.assertRaises(AssertionError):
-                self.trace['seat'] = [[101, 102, 4], *rows, [301, 302, 7], [401, 402, 5], [501, 502, 3]]
+                self.trace['seat'] = [[101, 102, 4], *rows, [301, 302, 7], [401, 402, 5], [501, 502, 3],
+                                      [601, 602, 5], [701, 702, 7]]
                 self.check()
 
     def test_wrong_byte_same_length_is_not_equivalent(self):

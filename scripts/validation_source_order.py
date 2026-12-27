@@ -3,7 +3,8 @@ import json
 import struct
 
 
-TRIALS = ('cancel_only', 'cancel_first', 'approve_first', 'delayed_click', 'click_only')
+TRIALS = ('cancel_only', 'cancel_first', 'approve_first', 'delayed_click', 'click_only',
+          'cancel_click', 'approve_then_cancel')
 
 
 def check_source(desk, order):
@@ -29,13 +30,29 @@ def verify_batches(run, order):
     point = order['cancel_first']['point']
     z, enter = [b''.join(struct.pack('!BBHI', 4, down, 0, key) for down in (1, 0))
                 for key in (ord('z'), 0xff0d)]
-    mouse = b''.join(struct.pack('!BBHH', 5, mask, *point) for mask in (0, 1, 0))
-    packets = (z+enter, z+enter+mouse, z+enter+mouse, z+mouse, mouse)
+
+    def click(at):
+        return b''.join(struct.pack('!BBHH', 5, mask, *at) for mask in (0, 1, 0))
+
+    cancel = order['cancel_click']['point']
+    assert cancel != point
+    # Each opposing click must hit the same target as its control without Return.
+    packets = (
+        (z+enter, 4, 'Cancel', point, 1),
+        (z+enter+click(point), 7, 'Cancel', point, 1),
+        (z+enter+click(point), 7, 'Share Display', point, 0),
+        (z+click(point), 5, 'Cancel', point, 0),
+        (click(point), 3, 'Cancel', point, 0),
+        (z+click(cancel), 5, 'Share Display', cancel, 1),
+        (z+enter+click(cancel), 7, 'Share Display', cancel, 0),
+    )
     last = 0
-    for label, expected, count in zip(TRIALS, packets, (4, 7, 7, 5, 3), strict=True):
+    for label, (expected, count, focus, target, status) in zip(TRIALS, packets, strict=True):
         case = order[label]
         start, end = case['ready_us'], case['reply_us']
-        assert last < start < end and case['point'] == point, label
+        assert last < start < end and case['point'] == target, label
+        assert case['focus'] == focus and case['status'] == status, label
+        assert case.get('consumed') == (None if label == 'click_only' else [0, 1]), label
         batch = [event for event in sent if start <= event['time_ns']//1000 <= end]
         assert len(batch) == 1 and batch[0]['label'] == label, label
         assert batch[0]['bytes'] == len(expected) and batch[0]['hex'] == expected.hex(), label

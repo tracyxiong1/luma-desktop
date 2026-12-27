@@ -711,11 +711,15 @@ async def check_source_order(desk, client, begin, prompt_pid, pipe, indicator, o
             assert 'enabled' in access.node('Share Display', 'push button')['states']
             access.node('Cancel', focused=True)
             focus = 'Cancel'
-            if label == 'approve_first':
+            if label in ('approve_first', 'cancel_click', 'approve_then_cancel'):
                 desk.send('key', 'Tab')
                 focus = 'Share Display'
                 access.node(focus, focused=True)
-            button = button_box(access, window['title'], 'Share Display', 'push button')
+            share_button = button_box(access, window['title'], 'Share Display', 'push button')
+            button = share_button
+            if label in ('cancel_click', 'approve_then_cancel'):
+                assert 'enabled' in access.node('Cancel', 'push button')['states']
+                button = button_box(access, window['title'], 'Cancel', 'push button')
             current = desk.window(PROMPT)
             assert current['active'] and current['id'] == window['id'] and not current['popup_count']
             assert current['id'] in desk.control.request('metrics')['presented_windows']
@@ -723,8 +727,13 @@ async def check_source_order(desk, client, begin, prompt_pid, pipe, indicator, o
             check_source(desk, order)
             point = desk.hit_point(window, button)
             assert point == desk.hit_point(current, button)
+            share_point = desk.hit_point(current, share_button)
             if label != 'cancel_only':
-                assert point == order['cancel_only']['point'] and button == order['cancel_only']['button']
+                assert share_point == order['cancel_only']['point'] and share_button == order['cancel_only']['button']
+            if label in ('cancel_click', 'approve_then_cancel'):
+                assert point != share_point
+                if label == 'approve_then_cancel':
+                    assert point == order['cancel_click']['point'] and button == order['cancel_click']['button']
             case = order[label] = dict(pid=pid, window=window['id'], mapping=mapping, point=point, button=button,
                                       focus=focus, ready_us=time.monotonic_ns()//1000)
             with ordered_input(desk, access, current, button, order, label):
@@ -733,7 +742,7 @@ async def check_source_order(desk, client, begin, prompt_pid, pipe, indicator, o
                             pipe=pipe.exists(), indicator=bool(indicator()))
             check_source(desk, order)
             wait(lambda: not desk.window(PROMPT), 'the display chooser retires')
-            if label in ('cancel_only', 'cancel_first'):
+            if label in ('cancel_only', 'cancel_first', 'cancel_click'):
                 assert code == 1 and details == {} and not case['pipe'] and not case['indicator'], case
                 await client.remote(share, allowed=False)
                 case['remote_denied'] = True
@@ -890,7 +899,7 @@ async def exercise_displays(desk, base, work, runtime, result, record):
 
         if order := result.get('source_order'):
             await check_source_order(desk, client, begin, prompt_pid, pipe, indicator, order)
-            record('Cancel wins before a queued Share click and three independent approvals grant the left display')
+            record('Cancel and Share each win before an opposing click, and each click works without Return')
 
         if result.get('hold_source'):
             from validation_portal_order import button_box, held_button
@@ -1231,7 +1240,7 @@ def main():
     parser.add_argument('--chooser-exit', action='store_true',
                         help='terminate the unapproved display chooser and require a failure reply')
     parser.add_argument('--source-order', choices=('luma', 'upstream'), dest='chooser_runtime',
-                        help='check Cancel before Share with AT-SPI and verify the expected Qt runtime')
+                        help='check keyboard decisions before opposing clicks with AT-SPI and verify the Qt runtime')
     add_bundle_arguments(parser)
     upstream = parser.add_mutually_exclusive_group()
     upstream.add_argument('--upstream-portal', action='store_true',
