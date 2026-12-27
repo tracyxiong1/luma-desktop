@@ -54,8 +54,12 @@ Timer {
         }
         return Math.ceil(width) + timeWidth
     }
-    readonly property int datedWidth: compact ? 0 : measureDate(true)
-    readonly property int shortDateWidth: compact ? 0 : measureDate(false)
+    // Resolve the clock face font before measuring all 84 weekday/month
+    // combinations. Component completion is synchronous, before the first frame.
+    property bool metricsReady: false
+    Component.onCompleted: metricsReady = true
+    readonly property int datedWidth: !metricsReady || compact ? 0 : measureDate(true)
+    readonly property int shortDateWidth: !metricsReady || compact ? 0 : measureDate(false)
     readonly property int localizedWidth: showWeekday ? datedWidth : showDate ? shortDateWidth : timeWidth
 
     function datePattern(locale, withWeekday) {

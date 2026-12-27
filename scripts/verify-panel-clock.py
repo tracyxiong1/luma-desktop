@@ -1,26 +1,42 @@
 #!/usr/bin/env python3
 """Check the real panel clock at local day boundaries without changing system time."""
+import json
 from pathlib import Path
 
 from PySide6.QtGui import QGuiApplication, QFont, QFontMetricsF
 from PySide6.QtCore import QDate, QDateTime, QLocale, QTime, QUrl
 from PySide6.QtQml import QQmlComponent, QQmlEngine
 
+from appearance_preferences import TOKENS_PATH
+from typography import configure
+
 
 def main():
     app = QGuiApplication(["clock-test", "-platform", "offscreen"])
+    fonts, profile = configure(app, json.loads(TOKENS_PATH.read_bytes()))
+    assert profile['status'] == 'ready', profile['error']
     engine = QQmlEngine()
     source = Path(__file__).resolve().parents[1]/'shell/PanelClock.qml'
     component = QQmlComponent(engine, QUrl.fromLocalFile(str(source)))
-    clock = component.createWithInitialProperties({'compact': False})
-    assert clock, component.errorString()
-    font = QFont()
+    font = QFont(fonts['ui'])
     font.setPixelSize(13)
     font.setWeight(QFont.Medium)
     font.setFeature(QFont.Tag.fromString("tnum"), 1)
-    assert clock.setProperty('displayFont', font)
+    # Supply the final font during construction, as TopPanel does. A late
+    # remeasure must not repair a missing or clipped first frame.
+    clock = component.createWithInitialProperties({
+        'compact': False, 'displayFont': font, 'region': QLocale('en_US'),
+        'dateTimeBudget': 150, 'instant': QDateTime(QDate(2026, 12, 20), QTime(15, 7)),
+    })
+    assert clock, component.errorString()
     metrics = QFontMetricsF(font)
     initial_width = clock.property('reservedWidth')
+    assert clock.property('showWeekday') and initial_width == clock.property('datedWidth')
+    assert ' '.join(clock.property('text').split()) == 'Sun Dec 20 3:07 PM'
+    assert metrics.horizontalAdvance(clock.property('text')) <= initial_width <= 150, initial_width
+    print('Initial width', initial_width, font.family(), font.pixelSize())
+    clock.setProperty('dateTimeBudget', 0)
+    assert clock.property('reservedWidth') == initial_width
     larger = QFont(font)
     larger.setPixelSize(14)
     clock.setProperty('displayFont', larger)
