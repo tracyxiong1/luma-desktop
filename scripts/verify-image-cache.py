@@ -321,7 +321,8 @@ def verify(version):
     viewer = (ROOT/'remote/viewer.js').read_text()
     start = viewer.index('function installImageCache(')
     decoder = viewer[start:viewer.index('\n}', start)+2]
-    for marker in ('const RECOVERED_RFB_ROUND_TRIP_MS =', 'const HD_SCROLL_BITS_PER_MS ='):
+    for marker in ('const RECOVERED_RFB_ROUND_TRIP_MS =', 'const HD_SCROLL_BITS_PER_MS =',
+                   'const mouseButtonBits =', 'const backMask =', 'const heldMouseMask ='):
         start = viewer.index(marker)
         decoder += '\n' + viewer[start:viewer.index(';', start)+1]
     start = viewer.index('function fastStandardLink(')
@@ -342,6 +343,7 @@ def verify(version):
     decoder += '''
 function clientToElement(x, y) { return {x, y}; }
 class PointerProbe extends class {
+  _gestures = {};
   _normalMsg() {
     const complete = this._framebufferUpdate();
     if (complete && !this._enabledContinuousUpdates) this.requests++;
@@ -354,7 +356,9 @@ class PointerProbe extends class {
   _handleWheel(e) { this.notch = e.deltaY; this.notches?.push(e.deltaY); }
   _sendMouse(...args) { this.sent = args; }
 } {
-''' + viewer[viewer.index('  endHDScroll() {'):wheel] + viewer[
+''' + viewer[viewer.index('  trackMouseCapture() {'):viewer.index('  _connect() {')] + viewer[
+        viewer.index('  get touchInputInProgress()'):viewer.index('  get inputInProgress()')] + viewer[
+        viewer.index('  endHDScroll() {'):wheel] + viewer[
         viewer.index('  _normalMsg() {'):viewer.index('  _resize(width, height) {')] + viewer[
         viewer.index('  requestInputFrame() {'):viewer.index('  trackHDScroll(', mouse)] + viewer[
         wheel:viewer.index('  // On constrained links', start)] + viewer[
@@ -1254,7 +1258,8 @@ pad._handleMouse({type:'mouseup',button:0});
 physical(120);
 assert.deepEqual(pad.notches.splice(0), [50,50]);
 now = 1000;
-function releaseCapture() {}
+let captureReleases = 0;
+function releaseCapture() { captureReleases++; }
 const pointer = Object.assign(new PointerProbe(), {
   _mousePos:{x:150, y:950}, _mouseButtonMask:1, _fbHeight:960,
   _display:{absX:x=>x, absY:y=>y}, previewRegions:{}, _gestures:{},
@@ -1267,6 +1272,47 @@ const pointer = Object.assign(new PointerProbe(), {
 pointer.releaseInput();
 assert.deepEqual(pointer.sent, [150,950,0]);
 assert.equal(pointer.preview, undefined);
+// Use the real capture and cleanup methods. A native loss while two
+// buttons are held must cancel once, even if a late loss follows blur.
+for (const reason of ['blur','lost','released','retired']) {
+  const previous = rfb, before = captureReleases, handlers = {};
+  let captured = null, nativeReleases = 0, cleanups = 0;
+  const canvas = {
+    addEventListener(name, handle) { handlers[name] = handle; },
+    setPointerCapture(id) { captured = id; },
+    hasPointerCapture(id) { return id === captured; },
+    releasePointerCapture(id) { assert.equal(captured,id); nativeReleases++; captured = null; }
+  };
+  const client = rfb = Object.assign(new PointerProbe(), pointer, {
+    _canvas:canvas, _gestures:{contactsRemain:true}, sent:null,
+    sendInputCleanup(held, release) { assert.equal(held,true); cleanups++; release(); }
+  });
+  client.trackMouseCapture();
+  const event = {isTrusted:true, pointerType:'mouse', isPrimary:true, button:0, buttons:1, pointerId:7};
+  handlers.pointerdown(event);
+  assert.equal(captured,null);
+  client._gestures.contactsRemain = false;
+  for (const change of [{isTrusted:false},{buttons:3},{pointerType:'touch'},{isPrimary:false}])
+    handlers.pointerdown({...event,...change});
+  assert.equal(captured,null);
+  handlers.pointerdown(event);
+  assert.equal(captured,7);
+  client._mouseButtonMask = reason === 'released' ? 0 : 5;
+  handlers.lostpointercapture({...event,pointerId:8});
+  assert.equal(client.capturedMouse,7);
+  if (reason === 'blur') client.releaseInput();
+  else captured = null;
+  if (reason === 'retired') rfb = null;
+  handlers.lostpointercapture(event);
+  handlers.lostpointercapture(event);
+  assert.equal(client.capturedMouse,null);
+  assert.equal(nativeReleases,Number(reason === 'blur'));
+  assert.equal(captureReleases-before,Number(reason !== 'retired'));
+  const cancelled = reason === 'blur' || reason === 'lost';
+  assert.equal(cleanups,Number(cancelled));
+  assert.deepEqual(client.sent,cancelled ? [150,950,0] : null);
+  rfb = previous;
+}
 pointer._sendMouse(150,950,0);
 assert.deepEqual(pointer.preview, [MEDIUM_SCROLL_QUALITY,90]);
 pointer.scrollPreviewQuality = MEDIUM_SCROLL_QUALITY;
