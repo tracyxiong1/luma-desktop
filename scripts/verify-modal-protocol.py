@@ -24,13 +24,153 @@ from validation_launch import build_fixture
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def foreign_lifecycle(command, state, window, result, snapshot):
+    """The cross-client test left three live guest windows and three revoked imports."""
+    steps = result['foreign_lifecycle'] = []
+    slots = (0, 1, 2)
+
+    def admitted():
+        frame = snapshot()
+        rows = [window(i, frame) for i in slots]
+        if all(w and w['visible'] and w['modal_hint'] == bool(i) for i, w in enumerate(rows)):
+            return [w['id'] for w in rows]
+
+    ids = wait(admitted, 'both guest dialogs and their local parent are visible')
+    assert len(set(ids)) == 3
+    live = set(slots)
+    previous = state()['sequence']
+
+    def step(line, attached=(), revoked=()):
+        nonlocal previous
+        command(line)
+        # The client acknowledges only after wl_display_roundtrip. Do not
+        # retry the command or wait for an expected relationship to appear.
+        ack, frame = state(), snapshot()
+        op, index, *_ = line.split()
+        if op == 'drop_import':
+            live.remove(int(index))
+        elif op == 'import_ref':
+            live.add(int(index))
+        rows = [window(i, frame) for i in slots]
+        assert all(rows), (line, frame['revision'])
+        sample = dict(command=line, sequence=ack['sequence'], revision=frame['revision'],
+                      ids=[w['id'] for w in rows], parents=[w['parent'] for w in rows],
+                      blocked=[w['blocked_by'] for w in rows], visible=[w['visible'] for w in rows],
+                      modal=[w['modal_hint'] for w in rows],
+                      revoked=[i for i in sorted(live) if ack['windows'][i]['revoked']])
+        steps.append(sample)
+        assert ack['sequence'] == previous + 1 and sample['ids'] == ids, sample
+        previous += 1
+        assert all(sample['visible']) and sample['modal'] == [False, True, True], sample
+        assert sample['parents'] == [ids[0] if i in attached else None for i in slots], sample
+        blockers = {ids[i] for i in attached} or {None}
+        assert sample['blocked'][0] in blockers and sample['blocked'][1:] == [None, None], sample
+        assert sample['revoked'] == list(revoked), sample
+        if op in ('export', 'export_as'):
+            handles = [w['handle'] for w in ack['windows'] if w['handle']]
+            assert ack['windows'][int(index)]['handle'] and len(handles) == len(set(handles)), sample
+        if op == 'drop_export':
+            assert not ack['windows'][int(index)]['handle'], sample
+
+    step('drop_import 0', revoked=(1, 2))
+    step('drop_import 1', revoked=(2,))
+    step('drop_import 2')
+    step('export 0')
+
+    # A child's own idle export must survive changing its parent. Rebinding
+    # through the original import after a native clear must remain revocable.
+    step('export 1')
+    step('import_ref 2 1')
+    step('import_ref 1 0')
+    step('bind_import 1 1', (1,))
+    step('parent 1 -1')
+    step('bind_import 1 1', (1,))
+    step('bind_import 1 1', (1,))
+    step('bind_import 1 2', (1, 2))
+    step('drop_import 1')
+    step('drop_export 1', revoked=(2,))
+    step('drop_import 2')
+
+    # A new import takes ownership even if the native parent was identical.
+    step('parent 1 0', (1,))
+    step('import_ref 1 0', (1,))
+    step('bind_import 1 1', (1,))
+    step('drop_import 1')
+
+    # Both imports use the same handle. Only the first one's second child
+    # is still its own when it retires.
+    step('import_ref 1 0')
+    step('import_ref 2 0')
+    step('bind_import 1 1', (1,))
+    step('bind_import 1 2', (1, 2))
+    step('bind_import 2 1', (1, 2))
+    step('drop_import 1', (1,))
+    step('drop_import 2')
+
+    # Export the same parent twice. Revoking its first handle invalidates
+    # both its idle and active imports while the second handle stays valid.
+    step('export_as 1 0')
+    step('import_ref 1 0')
+    step('import_ref 2 0')
+    step('import_ref 0 1')
+    step('bind_import 2 2', (2,))
+    step('bind_import 2 1', (1, 2))
+    step('bind_import 0 1', (1, 2))
+    step('drop_export 0', (1,), (1, 2))
+    step('drop_import 1', (1,), (2,))
+    step('drop_import 2', (1,))
+    step('drop_export 1', revoked=(0,))
+    step('drop_import 0')
+
+
+def foreign_rebind(command, state, window, result, snapshot):
+    """The fixture completes a wl_display round trip before acknowledging each command."""
+    steps = result['foreign_rebind'] = []
+    parent_id = window(0)['id']
+    command('create 3 -1 1')
+    # A mapped buffer can precede workspace admission. Only an admitted
+    # modal may block its parent. Wait before the first import, never after it.
+    child_id = wait(lambda: (child := window(3)) and child['visible'] and child['modal_hint']
+                    and child['id'], 'local modal enters the desktop')
+    command('export 0')
+    token = wait(lambda: state()['windows'][0]['handle'], 'local parent exports its own surface')
+
+    def check(label, attached):
+        frame = snapshot()
+        parent, child = window(0, frame), window(3, frame)
+        steps.append(dict(step=label, sequence=state()['sequence'], parent=parent['id'],
+                          child=child['id'], relation=child['parent'], blocked=parent['blocked_by'],
+                          revision=frame['revision'], visible=child['visible']))
+        assert parent['visible'] and child['visible'], steps[-1]
+        assert parent['id'] == parent_id and child['id'] == child_id and child['modal_hint']
+        assert child['parent'] == (parent_id if attached else None), steps[-1]
+        assert parent['blocked_by'] == (child_id if attached else None), steps[-1]
+
+    command(f'import 3 {token}')
+    check('import', True)
+    command('parent 3 -1')
+    check('clear', False)
+    command('parent 3 0')
+    check('native', True)
+    command('drop_import 3')
+    check('retire_obsolete_import', True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     parser.add_argument('--foreign-parent', action='store_true', help='exercise exports across two real clients')
+    parser.add_argument('--foreign-lifecycle', action='store_true',
+                        help='check independent export, import and parent lifetimes on the admitted guest')
+    parser.add_argument('--foreign-rebind', action='store_true',
+                        help='also verify a later native parent survives release of an old import')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
+    if args.foreign_lifecycle and not args.foreign_parent:
+        parser.error('--foreign-lifecycle requires --foreign-parent')
+    if args.foreign_rebind and not args.foreign_parent:
+        parser.error('--foreign-rebind requires --foreign-parent')
     run = ROOT / '.local/verification' / f"modal-protocol-{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"
     temporary = tempfile.TemporaryDirectory(prefix='build-'+run.name, dir=ROOT/'.local')
     build = Path(temporary.name)
@@ -236,8 +376,9 @@ def main():
                         guest.stdin.flush()
                         wait(lambda: guest_state()['sequence'] == guest_sequence, 'foreign guest command '+line.split()[0])
 
-                    def guest_window(index):
-                        return next((row for row in control.state()['state']['windows']
+                    def guest_window(index, frame=None):
+                        rows = (control.state() if frame is None else frame)['state']['windows']
+                        return next((row for row in rows
                                      if row['pid'] == guest.pid and row['title'] == f'Luma Foreign Guest {index}'
                                      and row['mapped']), None)
 
@@ -273,6 +414,12 @@ def main():
                     guest_command(f'import 0 {token}')
                     assert guest_state()['windows'][0]['revoked'] and guest_window(0)['parent'] is None
                     record('destroying the exported toplevel detaches both children and a stale handle cannot attach a third')
+                    if args.foreign_lifecycle:
+                        foreign_lifecycle(guest_command, guest_state, guest_window, result, control.state)
+                        record('repeated, shared and idle foreign bindings retire only their own relations')
+                    if args.foreign_rebind:
+                        foreign_rebind(guest_command, guest_state, guest_window, result, control.state)
+                        record('a newer native parent survives destruction of an obsolete local import')
                 except Exception:
                     result['foreign_failure_windows'] = [row for row in control.state()['state']['windows']
                                                          if row['pid'] in (fixture.pid, guest.pid)]

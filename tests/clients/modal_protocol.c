@@ -209,6 +209,13 @@ static void import_revoked(void *data, struct zxdg_imported_v2 *imported) {
     save();
 }
 static const struct zxdg_imported_v2_listener import_listener = { .destroyed=import_revoked };
+/* Only the independent reference probe needs exact notification identity. */
+static void reference_revoked(void *data, struct zxdg_imported_v2 *imported) {
+    struct window *slot = data;
+    if (slot->import != imported || slot->revoked) abort();
+    import_revoked(data, imported);
+}
+static const struct zxdg_imported_v2_listener reference_listener = { .destroyed=reference_revoked };
 static void preferred_scale(void *data, struct wp_fractional_scale_v1 *fractional_scale, uint32_t scale) {
     (void)fractional_scale;
     struct window *w = data;
@@ -380,15 +387,37 @@ int main(void) {
         if (fds[1].revents & (POLLIN|POLLHUP)) {
             char line[128], op[32]; int id=0, value=0, modal=0;
             if (!fgets(line,sizeof line,stdin)) break;
-            if (sscanf(line,"%31s %d %d %d",op,&id,&value,&modal) < 1) return 9;
+            int fields = sscanf(line,"%31s %d %d %d",op,&id,&value,&modal);
+            if (fields < 1) return 9;
             if (id < 0 || id >= 4) return 10;
             struct window *w = &windows[id];
             if (!strcmp(op,"create")) create(id,value,modal);
             else if (!strcmp(op,"prepare")) prepare(id);
-            else if (!strcmp(op,"export")) {
-                if (!exporter || !w->surface || w->export) abort();
-                w->export = zxdg_exporter_v2_export_toplevel(exporter, w->surface);
+            else if (!strcmp(op,"export") || !strcmp(op,"export_as")) {
+                int source = id;
+                if (!strcmp(op,"export_as")) {
+                    if (fields != 3 || value < 0 || value >= 4) abort();
+                    source = value;
+                }
+                if (!exporter || !windows[source].surface || w->export) abort();
+                w->export = zxdg_exporter_v2_export_toplevel(exporter, windows[source].surface);
                 zxdg_exported_v2_add_listener(w->export, &export_listener, w);
+            } else if (!strcmp(op,"drop_export")) {
+                if (!w->export) abort();
+                zxdg_exported_v2_destroy(w->export);
+                w->export = NULL;
+                w->handle[0] = '\0';
+            } else if (!strcmp(op,"import_ref")) {
+                /* A slot owns a reference independently of its eventual children. */
+                if (fields != 3 || value < 0 || value >= 4 || !importer || w->import ||
+                    !windows[value].export || !windows[value].handle[0]) abort();
+                w->revoked = false;
+                w->import = zxdg_importer_v2_import_toplevel(importer, windows[value].handle);
+                zxdg_imported_v2_add_listener(w->import, &reference_listener, w);
+            } else if (!strcmp(op,"bind_import")) {
+                if (fields != 3 || value < 0 || value >= 4 || !w->import ||
+                    !windows[value].top || !windows[value].surface) abort();
+                zxdg_imported_v2_set_parent_of(w->import, windows[value].surface);
             } else if (!strcmp(op,"import")) {
                 char handle[64];
                 if (!importer || !w->surface || w->import ||
