@@ -66,11 +66,12 @@ def exercise(product, control, run, session, result):
         def ready():
             windows = control.state()['state']['windows']
             apps = [w for w in windows if w['pid'] == fixture.pid and w['mapped'] and w['buffer']]
-            if len(apps) == len(TITLES):
+            if len(apps) == len(TITLES) and all(w['visible'] for w in apps):
                 return windows, apps
 
-        windows, apps = wait(ready, 'all application windows with matching titles are mapped')
+        windows, apps = wait(ready, 'all application windows with matching titles are visible')
         result['applications'] = {w['title']: [w['backend'], w['role'], w['shell_panel']] for w in apps}
+        result['visible_windows'] = {w['title']: w['id'] for w in apps}
         assert len({w['id'] for w in apps}) == len(TITLES)
         assert result['applications'] == {title: ['wayland', 'application', None] for title in TITLES}
         assert real_panels(windows, shell) == original
@@ -93,10 +94,12 @@ def main():
     result = dict(passed=False)
     profile = target.manifest['profile'] if target.manifest else args.profile
     try:
-        runtime = ['scripts/run-session.py', 'crates/luma-compositor/src/control.rs']
-        panels = 'crates/luma-compositor/src/control/shell_panel.rs'
-        if (target.root/panels).is_file():
-            runtime.append(panels)
+        runtime = ['scripts/run-session.py', 'crates/luma-compositor/src/control.rs',
+                   'crates/luma-compositor/src/window_layout.rs']
+        for source in ('control/shell_panel.rs', 'shell_panel.rs'):
+            panels = 'crates/luma-compositor/src/'+source
+            if (target.root/panels).is_file():
+                runtime.append(panels)
         result['sources'] = source_digests(ROOT, target.root,
             drivers=('scripts/verify-shell-panel-roles.py', 'scripts/verify-headless.py',
                      'scripts/validation.py', 'scripts/validation_dock.py',
