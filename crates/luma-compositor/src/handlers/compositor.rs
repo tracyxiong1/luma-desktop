@@ -21,17 +21,23 @@ use smithay::{
 
 use super::xdg_shell;
 
+impl Luma {
+    pub(crate) fn compositor_for_client(client: &Client) -> &CompositorClientState {
+        if let Some(data) = client.get_data::<XWaylandClientData>() {
+            &data.compositor_state
+        } else {
+            &client.get_data::<ClientState>().unwrap().compositor_state
+        }
+    }
+}
+
 impl CompositorHandler for Luma {
     fn compositor_state(&mut self) -> &mut CompositorState {
         &mut self.compositor_state
     }
 
     fn client_compositor_state<'a>(&self, client: &'a Client) -> &'a CompositorClientState {
-        if let Some(data) = client.get_data::<XWaylandClientData>() {
-            &data.compositor_state
-        } else {
-            &client.get_data::<ClientState>().unwrap().compositor_state
-        }
+        Self::compositor_for_client(client)
     }
 
     fn new_surface(&mut self, surface: &WlSurface) {

@@ -31,7 +31,7 @@ use smithay::wayland::selection::primary_selection::{
 use smithay::wayland::selection::{
     clear_destroyed_client_selection, SelectionHandler, SelectionSource, SelectionTarget,
 };
-use smithay::{delegate_data_device, delegate_output, delegate_primary_selection, delegate_seat};
+use smithay::{delegate_data_device, delegate_primary_selection, delegate_seat};
 
 impl SeatHandler for Luma {
     type KeyboardFocus = KeyboardFocus;
@@ -351,4 +351,3 @@ delegate_primary_selection!(Luma);
 //
 
 impl OutputHandler for Luma {}
-delegate_output!(Luma);

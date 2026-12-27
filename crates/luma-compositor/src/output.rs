@@ -4,7 +4,7 @@ use crate::{window_state::fit_window_origin, Luma};
 use smithay::{
     desktop::Window,
     input::pointer::MotionEvent,
-    output::{Mode, Output, PhysicalProperties, Scale, Subpixel},
+    output::{Mode, Output, PhysicalProperties, Subpixel},
     reexports::wayland_server::{backend::GlobalId, DisplayHandle},
     utils::{Logical, Physical, Point, Rectangle, Size, Transform, SERIAL_COUNTER},
 };
@@ -14,6 +14,7 @@ use std::{
 };
 mod display_profile;
 mod virtual_secondary;
+mod xdg;
 use display_profile::DisplayMode;
 pub(crate) use display_profile::DisplayProfile;
 pub(crate) use virtual_secondary::VirtualSecondary;
@@ -275,7 +276,7 @@ impl Luma {
         if scale_changed {
             self.cancel_pointer_gestures_for_output_change();
         }
-        output.change_current_state(None, None, Some(Scale::Fractional(scale)), None);
+        xdg::change(&output, None, None, scale, None);
         self.refresh_output_surfaces();
         if scale_changed {
             self.cancel_resize_for_output_change();
@@ -911,10 +912,11 @@ fn update_mode(
         size,
         refresh: 60_000,
     };
-    output.change_current_state(
+    xdg::change(
+        output,
         Some(mode),
         Some(transform),
-        Some(Scale::Fractional(scale)),
+        scale,
         Some((x, 0).into()),
     );
     output.set_preferred(mode);

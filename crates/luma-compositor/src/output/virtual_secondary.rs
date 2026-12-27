@@ -181,6 +181,7 @@ impl Luma {
             secondary.scale = scale;
             secondary.transform = transform;
             secondary.retired += 1;
+            super::xdg::retire(right);
             self.space.unmap_output(right);
             update_mode(&primary, size, primary_scale, 0, Transform::Normal);
             self.display_handle.disable_global::<Self>(global);
