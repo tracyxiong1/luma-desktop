@@ -10,7 +10,6 @@ from validation_dock import activate_window_menu
 from validation_remote import RemoteInput
 from validation_wallpaper import ASSET, PIXEL_TOLERANCE, crop_delta
 from application_model import install_fixture_entry
-from desktop_catalog import read_entry
 ROOT=Path(__file__).resolve().parents[1]
 spec=importlib.util.spec_from_file_location('_a11y',ROOT/'scripts/verify-shell-accessibility.py')
 module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
@@ -223,15 +222,14 @@ runpy.run_path(RUN_SESSION, run_name='__main__')
                 wait(lambda:len(read('shell-state.json').get('filtered_catalog',[]))==1,'actual Launcher unique result')
                 ev('key','Return')
             def fixture_argv(source,env,arguments=()):
-                argv=read_entry('org.luma.Settings.desktop',run/'data/applications/org.luma.Settings.desktop',os.environ).argv(os.environ)
-                argv[argv.index(str(ROOT/'settings/main.py'))]=str(ROOT/'tests/clients'/source)
-                argv.extend(arguments)
+                # The probe is its own application. Settings no longer pins Qt
+                # libraries in Exec and its private flags do not belong here.
                 if (args.x11_launch or args.retirement_backend=='x11')and source=='launcher_probe.py':
-                    at=next(i for i,value in enumerate(argv)if value.startswith('LD_LIBRARY_PATH='))
-                    argv[at]='LD_LIBRARY_PATH='+str(ROOT/'.local/compat/usr/lib/x86_64-linux-gnu')+':'+argv[at].split('=',1)[1]
-                    env=dict(env,QT_QPA_PLATFORM='xcb',DISPLAY=session['xwayland_display'],XAUTHORITY=session['xwayland_authority'])
-                for key,value in env.items():argv.insert(1,key+'='+str(value))
-                return argv
+                    env=dict(env,QT_QPA_PLATFORM='xcb',DISPLAY=session['xwayland_display'],
+                             XAUTHORITY=session['xwayland_authority'],
+                             LD_LIBRARY_PATH=ROOT/'.local/compat/usr/lib/x86_64-linux-gnu')
+                return ['/usr/bin/env', *(key+'='+str(value) for key,value in env.items()),
+                        str(ROOT/'.local/venv/bin/python'), str(ROOT/'tests/clients'/source), *arguments]
             def fixture_entry(identity,name,source,env,arguments=()):
                 install_fixture_entry(run/'data',identity,name,fixture_argv(source,env,arguments),visible=True,app_ids=['org.luma.LauncherProbe'if source=='launcher_probe.py'else'org.luma.ModalProbe'])
             def action_reply(operation):
