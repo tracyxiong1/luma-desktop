@@ -54,7 +54,10 @@ impl Luma {
             if event.state() == ButtonState::Released && event.button_code() == 0x110)
             && !self.system_keys.remote_input_cleanup
             && !self.session_locked()
-            && self.client_pointer_drag_active()
+            // An X11 source still holds its implicit ClickGrab. Require
+            // the live import and an actual native offer in that case.
+            && (self.client_pointer_drag_active()
+                || (self.xwayland_file_offer.is_some() && self.xwayland_file_drag_has_grab()))
         {
             self.dispatch_wayland_requests();
             if !self.remote_input.allows_input() {
