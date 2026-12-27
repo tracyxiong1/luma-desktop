@@ -233,6 +233,30 @@ def exercise(desk, record):
     record('moving an application out and back does not revive a stale compound group')
 
 
+def launch_rail_pair(desk, desktop_id):
+    # All six fixtures share the same Wayland app_id. A window from an
+    # earlier launch cannot establish that this confirmation succeeded.
+    desk.request_app(desktop_id)
+
+    def launched():
+        state = desk.state()
+        for row in state['applications']:
+            if row['desktop_id'] != desktop_id or len(row['root_window_ids']) != 2:
+                continue
+            ready = {w['id'] for w in state['windows'] if w['application'] == row['id']
+                     and w['app_id'] == overview['APP'] and w['mapped'] and w['visible'] and w['buffer']}
+            pair = set(row['root_window_ids'])
+            if len(pair) == 2 and pair <= ready:
+                return pair
+
+    try:
+        return wait(launched, 'two mapped windows for ' + desktop_id)
+    except AssertionError:
+        # Teardown replaces the live Launcher confirmation state.
+        desk.record_launch_state('mapping_timeout', helpers.read(desk.run/'shell-state.json'))
+        raise
+
+
 def exercise_overflow(desk, record):
     def configure(width, height, scale):
         if desk.remote:
@@ -277,13 +301,7 @@ def exercise_overflow(desk, record):
         install_fixture_entry(desk.run.parent/'profile/data', desktop_id, name,
                               [ROOT/'.local/venv/bin/python', ROOT/'tests/clients/dock_thumbnail_probe.py'],
                               visible=True, app_ids=[app_id])
-        desk.open_app(name, app_id, desktop_id=desktop_id)
-
-        def launched():
-            return next((row for row in desk.state()['applications']
-                         if row['desktop_id'] == desktop_id and len(row['root_window_ids']) == 2), None)
-
-        fixtures.append(set(wait(launched, 'each real launch has two identified windows')['root_window_ids']))
+        fixtures.append(launch_rail_pair(desk, desktop_id))
         # Each unpinned application grows the Dock and moves Launcher.
         wait(lambda: any(button.get('desktop_id') == desktop_id for button in
                          helpers.read(desk.run/'shell-state.json').get('switcher_ui', {}).get('dock_buttons', [])),
