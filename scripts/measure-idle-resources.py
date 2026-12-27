@@ -186,8 +186,8 @@ def summarize(samples):
         final = after['components'][name]
         groups = [reading['components'][name] for reading in samples]
 
-        def pss(processes):
-            values = [entry['pss_kib'] for entry in processes.values()]
+        def pss(processes, field='pss_kib'):
+            values = [entry.get(field) for entry in processes.values()]
             return sum(values) if all(value is not None for value in values) else None
 
         original_identities = {(pid, entry['start_ticks']) for pid, entry in original.items()}
@@ -199,6 +199,8 @@ def summarize(samples):
             cpu_ticks, retired, accounting = None, None, 'inconsistent_snapshot'
         cpu_percent = round(cpu_ticks / CLOCK_TICKS / seconds * 100, 3) if cpu_ticks is not None else None
         result[name] = dict(pss_initial_kib=pss(original), pss_final_kib=pss(final),
+                            pss_anon_initial_kib=pss(original, 'pss_anon_kib'),
+                            pss_anon_final_kib=pss(final, 'pss_anon_kib'),
                             stable_process_set=same, retired_processes=retired,
                             cpu_accounting=accounting, cpu_ticks=cpu_ticks, cpu_percent_of_one_core=cpu_percent)
         if any('wakeups' in proc for proc in original.values()):
@@ -210,7 +212,8 @@ def summarize(samples):
 
     summary = dict(seconds=round(seconds, 3), idle_rendered_frames=after['rendered_frames'] - before['rendered_frames'],
                    components=result, desktop_totals={key: total(key) for key in (
-                       'cpu_percent_of_one_core', 'pss_initial_kib', 'pss_final_kib', 'wakeups')})
+                       'cpu_percent_of_one_core', 'pss_initial_kib', 'pss_final_kib',
+                       'pss_anon_initial_kib', 'pss_anon_final_kib', 'wakeups')})
     if any('wakeups' in values for values in result.values()):
         summary['wakeups_unavailable'] = [name for name, values in result.items() if values.get('wakeups') is None]
     if 'remote' in before:

@@ -17,6 +17,7 @@ from validation_remote import wait_for_frame_encoding
 DESKTOP = ('session', 'compositor', 'shell', 'demo', 'dbus', 'gateway', 'exporter')
 VIEWER = ('viewer_browser', 'viewer_display')
 STATES = ('connected', 'disconnected')
+REMOTE_COUNTS = ('sent_up', 'sent_down', 'exported_frames', 'readback_bytes')
 
 
 def validate_interval(row, name, period):
@@ -30,20 +31,31 @@ def validate_interval(row, name, period):
     if not math.isfinite(phase['seconds']) or phase['seconds'] < period/2-.01:
         raise ValueError(f'Incomplete {name} interval in cycle {cycle}')
     remote = phase['remote']
-    if any(type(remote[k]) is not int or remote[k] < int(active)
-           for k in ('sent_up', 'sent_down', 'exported_frames', 'readback_bytes')):
+    if any(type(remote[k]) is not int or remote[k] < int(active) for k in REMOTE_COUNTS):
         raise ValueError('Missing or invalid frame and transfer evidence')
     components = phase['components']
     if set(components) != set(DESKTOP + VIEWER):
         raise ValueError('Incomplete desktop or viewer group')
-    for field in ('pss_initial_kib', 'pss_final_kib'):
+    for endpoint in ('initial', 'final'):
+        field = f'pss_{endpoint}_kib'
+        anon = f'pss_anon_{endpoint}_kib'
         for item in components.values():
             if type(item[field]) is not int or item[field] <= 0:
                 raise ValueError('Incomplete PSS record')
+            # Older reports and kernels without Pss_Anon have no split.
+            if item.get(anon) is not None and (type(item[anon]) is not int or not 0 <= item[anon] <= item[field]):
+                raise ValueError('Invalid anonymous PSS record')
         if sum(components[key][field] for key in DESKTOP) != phase['desktop_totals'][field]:
             raise ValueError('Inconsistent desktop PSS total')
+        values = [components[key].get(anon) for key in DESKTOP]
+        total = phase['desktop_totals'].get(anon)
+        if (total is not None and type(total) is not int) or total != (None if None in values else sum(values)):
+            raise ValueError('Inconsistent desktop anonymous PSS total')
     return dict(elapsed_seconds=row['elapsed_seconds'], pss_kib=phase['desktop_totals']['pss_final_kib'],
-                roots={key: dict(pss_kib=value['pss_final_kib']) for key, value in components.items()})
+                pss_anon_kib=phase['desktop_totals'].get('pss_anon_final_kib'),
+                remote={k: remote[k] for k in REMOTE_COUNTS},
+                roots={key: dict(pss_kib=value['pss_final_kib'], pss_anon_kib=value.get('pss_anon_final_kib'))
+                       for key, value in components.items()})
 
 
 def audit_direct(data, result, memory_summary, memory_trends):
@@ -103,6 +115,8 @@ def audit_direct(data, result, memory_summary, memory_trends):
     summaries = {}
     for name, rows in phases.items():
         memory = memory_summary(rows)
+        anonymous = memory_summary([dict(elapsed_seconds=s['elapsed_seconds'], pss_kib=s['pss_anon_kib'])
+                                    for s in rows])
         trends = memory_trends(rows)
         medians = [window['total_median_kib'] for window in trends['windows']]
         complete = bool(times) and len(medians) == int(times[-1] // trends['window_seconds'])
@@ -113,8 +127,13 @@ def audit_direct(data, result, memory_summary, memory_trends):
         groups = {role: memory_summary([dict(elapsed_seconds=s['elapsed_seconds'],
                                              pss_kib=s['roots'][role]['pss_kib']) for s in rows])
                   for role in DESKTOP + VIEWER}
-        summaries[name] = dict(memory=memory, memory_trends=trends, rising_desktop_pss=rising,
-                               component_pss=groups)
+        # Count affected intervals separately. A single in-flight export on
+        # retirement and recurring exports with no viewer differ materially.
+        remote_totals = {k: sum(s['remote'][k] for s in rows) for k in REMOTE_COUNTS}
+        active_intervals = {k: sum(s['remote'][k] > 0 for s in rows) for k in REMOTE_COUNTS}
+        summaries[name] = dict(memory=memory, anonymous_memory=anonymous, memory_trends=trends,
+                               rising_desktop_pss=rising, component_pss=groups,
+                               remote_totals=remote_totals, intervals_with_activity=active_intervals)
     return dict(phases=summaries, steady_cycles=len(times), first_sampled_seconds=times[0] if times else None,
                 sampled_seconds=times[-1] if times else None,
                 max_sample_interval_seconds=max((round(b-a, 3) for a, b in zip(times, times[1:])), default=None),

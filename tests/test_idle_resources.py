@@ -92,6 +92,23 @@ class IdleCpuTests(unittest.TestCase):
         self.assertEqual(summary['wakeups_unavailable'], ['viewer_browser'])
         self.assertEqual(total['cpu_percent_of_one_core'], summary['components']['session']['cpu_percent_of_one_core'])
 
+    def test_anonymous_pss_requires_every_desktop_process_at_each_endpoint(self):
+        def sample(i):
+            session = {pid: dict(process(pid, i), pss_anon_kib=amount) for pid, amount in ((12, 0), (13, i))}
+            components = dict(session=session, viewer_browser={24: process(24, 0)})
+            return dict(components=components, coherent=dict.fromkeys(components, True),
+                        monotonic=i*10, rendered_frames=0)
+
+        rows = [sample(0), sample(1)]
+        summary = IDLE['summarize'](rows)
+        self.assertEqual(summary['desktop_totals']['pss_anon_initial_kib'], 0)
+        self.assertEqual(summary['desktop_totals']['pss_anon_final_kib'], 1)
+        self.assertIsNone(summary['components']['viewer_browser']['pss_anon_final_kib'])
+        rows[1]['components']['session'][12]['pss_anon_kib'] = None
+        summary = IDLE['summarize'](rows)
+        self.assertIsNone(summary['desktop_totals']['pss_anon_final_kib'])
+        self.assertEqual(summary['desktop_totals']['pss_final_kib'], 256)
+
 
 class ConnectionTests(unittest.TestCase):
     def setUp(self):

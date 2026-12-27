@@ -65,6 +65,31 @@ class DirectEndurance(unittest.TestCase):
         self.assertEqual(idle['memory']['initial_kib'], 2100)
         self.assertEqual(active['component_pss']['viewer_browser']['growth_kib'], 200000)
         self.assertIsNone(active['rising_desktop_pss'])
+        self.assertEqual(active['anonymous_memory']['samples_with_total_pss'], 0)
+
+    def test_remote_totals_and_active_intervals_exclude_warmup(self):
+        idle = self.rows[1]['disconnected']['remote']
+        idle.update(dict.fromkeys(idle, 0))
+        phases = self.audit()['phases']
+        for field, value in self.rows[2]['connected']['remote'].items():
+            self.assertEqual(phases['connected']['remote_totals'][field], value*2)
+            self.assertEqual(phases['disconnected']['remote_totals'][field], value)
+            self.assertEqual(phases['disconnected']['intervals_with_activity'][field], 1)
+
+    def test_anonymous_pss_split_is_diagnostic_and_checks_group_totals(self):
+        for row in self.rows:
+            phase = row['connected']
+            for role, item in phase['components'].items():
+                item['pss_anon_final_kib'] = 1000 if role in hd.VIEWER else 0
+            phase['components']['shell']['pss_anon_final_kib'] = row['cycle']
+            phase['desktop_totals']['pss_anon_final_kib'] = row['cycle']
+        summary = self.audit()['phases']['connected']['anonymous_memory']
+        self.assertEqual((summary['initial_kib'], summary['final_kib']), (2, 3))
+        for invalid in (-1, True, None, 2, 1001):
+            rows = deepcopy(self.rows)
+            rows[-1]['connected']['components']['shell']['pss_anon_final_kib'] = invalid
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                self.audit(rows)
 
     def test_each_phase_must_be_within_budget(self):
         row = self.rows[-1]['disconnected']
@@ -118,6 +143,11 @@ class DirectEndurance(unittest.TestCase):
             for name in hd.STATES:
                 row[name]['seconds'] = 1796
         self.assertEqual(self.audit()['status'], 'duration_met')
+        for i, row in enumerate(self.rows):
+            row['connected']['components']['shell']['pss_anon_final_kib'] = i
+        audit = self.audit()
+        self.assertEqual(audit['status'], 'duration_met')
+        self.assertEqual(audit['phases']['connected']['memory_trends']['rising_anon_roles'], ['shell'])
         for i, row in enumerate(self.rows):
             interval = row['connected']
             interval['components']['shell']['pss_final_kib'] += i
