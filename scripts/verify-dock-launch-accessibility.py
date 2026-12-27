@@ -35,6 +35,7 @@ def exercise(desk, accessibility, orca, result, record, *, position, retry_menu)
     vertical = position != 'bottom'
     menu_hint = 'Press Shift+F10 for the application menu.' if vertical else 'Press Down for the application menu.'
     window_shapes = {}
+    popup_gap = json.loads((ROOT / 'ui/tokens.json').read_text())['space']['md']
 
     def shell():
         return SESSION['read'](run/'shell-state.json')
@@ -64,14 +65,21 @@ def exercise(desk, accessibility, orca, result, record, *, position, retry_menu)
             output = desktop['outputs'][0]
             panel = next(w for w in desktop['windows'] if w['shell_panel'] == 'dock')
             row = next(item['geometry'] for item in view()['dock_buttons'] if item['key'] == key)
-            anchor_y = panel['y']-panel['geometry_offset']['y']+row['y']
-            expected_y = min(anchor_y, output['height']-frame['height'])
-            if abs(frame['y']-expected_y) <= 1:
-                geometry = dict(frame=frame, anchor_y=anchor_y, expected_y=expected_y)
+            bar = next(w for w in desktop['windows'] if w['shell_panel'] == 'menu_bar')
+            # The same icon centre anchors every page, including the shorter Retry menu.
+            anchor_y = panel['y'] - panel['geometry_offset']['y'] + row['y'] + row['height'] / 2
+            top = bar['y'] + bar['height']
+            bottom = output['y'] + output['height'] - popup_gap
+            expected_y = max(top, min(anchor_y - frame['height'] / 2, bottom - frame['height']))
+            expected_x = (panel['x'] + panel['width'] + popup_gap if position == 'left'
+                          else panel['x'] - popup_gap - frame['width'])
+            if (top <= frame['y'] and frame['y'] + frame['height'] <= bottom
+                    and abs(frame['x'] - expected_x) <= 1 and abs(frame['y'] - expected_y) <= 1):
+                geometry = dict(frame=frame, anchor_y=anchor_y, expected_y=expected_y, expected_x=expected_x)
                 if matching is None or geometry == matching:
                     return geometry
 
-        return wait(placed, 'native popup aligns with the selected sidebar row or the output bottom')
+        return wait(placed, 'native popup centres on the sidebar icon and respects the menu bar and edge gap')
 
     def verify_sidebar_action_page(application, window):
         key = f'application:{application["id"]}'
