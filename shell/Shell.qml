@@ -6664,6 +6664,9 @@ ApplicationWindow {
                                 }
                                 Component.onCompleted: desktop.registerPopup(windowsMenu)
                                 function openAtEntry(opener = null, anchor = null, pointer = false, held = false) {
+                                    // Reopening creates the action delegates before the new row is selected.
+                                    // Keep the last window's commands out of that first accessibility update.
+                                    if (!visible && windowInfo.available) windowInfo = {available: false}
                                     openingHold = held && !applicationInfo.window_count
                                     awaitingCommand = pointer && !theme.highContrast && !applicationInfo.window_count
                                     shellWindow.returningDockMenu = null
