@@ -869,15 +869,17 @@ def main():
             result['installed_bundle'] = {name: bundle[name] for name in ('name', 'commit', 'profile')}
         profile_name = bundle['profile'] if bundle else 'release'
         flags = ('--profile', profile_name, '--with-x11')
+        sources = [(ROOT, 'scripts/verify-window-menu-close.py'), (product, 'shell/Shell.qml'),
+                   (product, 'shell/WorkspaceMenu.qml')]
         if args.scale_menu_return and not args.remote_input:
             flags += ('--max-output-size', '3200x2400')
         if args.hotplug_menu or args.dual_resize_menu:
             flags += ('--with-virtual-dual-output', '--virtual-secondary-scale', '1.25')
-            result['source_sha256'] = {name: hashlib.sha256((store/name).read_bytes()).hexdigest()
-                for store, name in ((ROOT, 'scripts/verify-window-menu-close.py'), (product, 'shell/Shell.qml'),
-                                    (product, shell_receipts_source(product)),
-                                    (product, 'crates/luma-compositor/src/control.rs'),
-                                    (product, 'crates/luma-compositor/src/handlers/xdg_shell.rs'))}
+            sources.extend([(product, shell_receipts_source(product)),
+                            (product, 'crates/luma-compositor/src/control.rs'),
+                            (product, 'crates/luma-compositor/src/handlers/xdg_shell.rs')])
+        result['source_sha256'] = {name: hashlib.sha256((store/name).read_bytes()).hexdigest()
+                                   for store, name in sources}
         with tempfile.TemporaryDirectory(prefix='luma-menu-close-') as temp:
             home, profile = (Path(temp)/name for name in ('home', 'profile'))
             home.mkdir(mode=0o700)
