@@ -77,7 +77,10 @@ class ContentOpen(QObject):
     @Property(bool, notify=changed)
     def messageIsFailure(self):return self._message_is_failure
     @Property('QVariantList',notify=changed)
-    def handlers(self):return self.rows
+    def handlers(self):
+        # The Open button reads the fingerprint from target. A description
+        # reply must not replace the focused ListView delegate.
+        return [{k: v for k, v in row.items() if k != 'entry_fingerprint'} for row in self.rows]
     @Property(int,notify=changed)
     def selected(self):return self.index
     @Property(str,notify=changed)
