@@ -188,15 +188,19 @@ class URIWithdrawalTests(unittest.IsolatedAsyncioTestCase):
         backend = self.owner
         backend.active = {'request': self.value}
         backend.open_uri = backend.screencast = None
-        backend.spawn = asyncio.create_task
 
         async def lose_frontend(fn, *args):
             result = fn(*args)
             portal_backend.Backend.owner_gone(backend, self.value['sender'])
             return result
 
-        with patch.object(uri.asyncio, 'to_thread', lose_frontend):
-            self.assertEqual(await self.api.open_choice(None, self.value, 'First', 3), (1, {}))
+        # Cancellation is synchronous. The separate cleanup may run on the
+        # next event-loop turn, even after open_choice has returned.
+        async with asyncio.TaskGroup() as cleanup:
+            backend.spawn = cleanup.create_task
+            with patch.object(uri.asyncio, 'to_thread', lose_frontend):
+                self.assertEqual(await self.api.open_choice(None, self.value, 'First', 3), (1, {}))
+            self.assertTrue(self.value['cancelled'])
         self.api.dispatch_launch.assert_not_awaited()
         backend.stop_request.assert_awaited_once_with(self.value)
 
