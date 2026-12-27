@@ -157,6 +157,7 @@ class DuplexCheck:
         self.live_reference = live_reference
         self.playback_wire = playback_wire
         self.observations = []
+        self.quiet_windows = []
         self.requests = []
         self.ended = set()
         self.sockets = []
@@ -330,12 +331,27 @@ class DuplexCheck:
             monitor = Monitor(stack, receiver, self.log, microphone=microphone)
             wait(lambda: monitor.frames() >= WINDOW, 'first pre-consent audio window', 6)
             samples = monitor.read(WINDOW)
-        assert max(map(abs, samples)) < SILENCE, 'unexpected audio before consent'
-        if microphone:
-            return microphone_level(samples)
-        power = self.audio['tone_powers'](samples.tobytes())
-        assert max(v for channel in power for v in channel) < 40, 'desktop tone before playback gesture'
-        return power
+        peak = max(map(abs, samples))
+        report = dict(channel='microphone' if microphone else 'speaker',
+                      frames=WINDOW, peak=peak, playbacks=self.playbacks)
+        if peak >= SILENCE:
+            # Report PCM frame offsets within the first 100 ms only. Never
+            # retain the signal itself or wait for a later, quieter window.
+            channels = 1 if microphone else 2
+            first = next(i for i, value in enumerate(samples) if abs(value) >= SILENCE)
+            last = next(i for i in reversed(range(len(samples))) if abs(samples[i]) >= SILENCE)
+            report.update(first=first // channels, last=last // channels,
+                          hot_frames=sum(any(abs(v) >= SILENCE for v in samples[i:i+channels])
+                                         for i in range(0, len(samples), channels)))
+        self.quiet_windows.append(report)
+        if self.desk.direct is not None:
+            self.desk.direct['quiet_windows'] = self.quiet_windows
+        level = microphone_level(samples) if microphone else self.audio['tone_powers'](samples.tobytes())
+        report['microphone' if microphone else 'desktop'] = level
+        assert peak < SILENCE, 'unexpected audio before consent'
+        if not microphone:
+            assert max(v for channel in level for v in channel) < 40, 'desktop tone before playback gesture'
+        return level
 
     def microphone_silent(self):
         assert not self.sink_input()

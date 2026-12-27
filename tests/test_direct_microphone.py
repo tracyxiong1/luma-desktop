@@ -328,6 +328,34 @@ class DuplexRetirementTests(DuplexFixture):
                 self.assertRaisesRegex(AssertionError, 'desktop tone'):
             self.probe.speaker_silent()
 
+    def test_noisy_first_window_reports_frame_offsets_without_pcm(self):
+        self.desk.direct = {}
+        self.retire()
+        self.prefix = array('h', [0, 19, 0, -20, 32, -35, 17, 0, -21, 1]).tobytes()
+        with self.assertRaisesRegex(AssertionError, 'before consent'):
+            self.probe.speaker_silent()
+        with self.assertRaisesRegex(AssertionError, 'before consent'):
+            self.probe.microphone_silent()
+        speaker, microphone = self.desk.direct['quiet_windows']
+        for report, first, last, count, channel, tone in (
+                (speaker, 1, 4, 3, 'speaker', 'desktop'),
+                (microphone, 3, 8, 4, 'microphone', 'microphone')):
+            self.assertEqual(set(report), {'channel', 'frames', 'peak', 'playbacks', tone,
+                                           'first', 'last', 'hot_frames'})
+            self.assertEqual((report['channel'], report['peak'], report['frames'], report['playbacks']),
+                             (channel, 35, duplex.WINDOW, 1))
+            self.assertEqual((report['first'], report['last'], report['hot_frames']), (first, last, count))
+
+    def test_first_window_reports_silence_without_fabricating_an_offset(self):
+        self.retire()
+        self.probe.speaker_silent()
+        self.probe.microphone_silent()
+        for index, channel in enumerate(('speaker', 'microphone')):
+            report = self.probe.quiet_windows[index]
+            self.assertEqual(report['channel'], channel)
+            self.assertEqual(report['peak'], 0)
+            self.assertNotIn('first', report)
+
     def test_duplex_drivers_include_the_actual_validator_and_locker(self):
         hashes = MIC['driver_hashes']()
         for filename in ('validation_duplex.py', 'validation.py', 'verify-remote-microphone.py', 'verify-remote-audio.py'):

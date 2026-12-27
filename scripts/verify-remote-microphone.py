@@ -261,6 +261,7 @@ def exercise(root, desk, browser, source, destination, commands, log, record, fi
                             live_reference=live_reference, playback_wire=playback_wire)
         if desk.direct is None and diagnostics is not None:
             diagnostics['restart_observations'] = probe.observations
+            diagnostics['quiet_windows'] = probe.quiet_windows
         duplex.enter_context(AUDIO['playing_tone'](destination, tone, log))
         before_lock = probe.play(microphone_off=True)
     lock_peak = start()
