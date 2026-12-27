@@ -471,22 +471,25 @@ def lose_window_menu(desk, browser, proxy, link, result):
     create_workspace = runpy.run_path(str(ROOT/'scripts/verify-window-overview.py'))['create_workspace']
 
     class Desktop(CLIPBOARD['LOCK']['HELPERS']['Desktop']):
-        def click(self, window, box, *, button="left"):
-            output = self.state()['outputs'][0]
-            canvas = page.locator('canvas')
+        def viewer_point(self, x, y):
+            # Desktop.hit_point already includes output and presentation scale.
             image = canvas.bounding_box()
             width, height = canvas.evaluate('c => [c.width, c.height]')
-            offset = window['geometry_offset']
-            x = window['x']-offset['x']+box['x']+box['width']/2
-            y = window['y']-offset['y']+box['y']+box['height']/2
-            page.mouse.click(image['x'] + x*output['scale']*image['width']/width,
-                             image['y'] + y*output['scale']*image['height']/height, button=button)
+            return image['x'] + x*image['width']/width, image['y'] + y*image['height']/height
+
+        def click(self, window, box, *, button="left"):
+            page.mouse.click(*self.viewer_point(*self.hit_point(window, box)), button=button)
 
         def send(self, *args):
             if args[0] == 'type':
                 page.keyboard.type(args[-1])
             elif args == ('key', 'ctrl+a'):
                 page.keyboard.press('Control+A')
+            elif args[0] == 'mousemove':
+                page.mouse.move(*self.viewer_point(*args[1:]))
+            elif args == ('click', 1):
+                page.mouse.down()
+                page.mouse.up()
             else:
                 dock_keys(*args)
 
@@ -522,7 +525,7 @@ def lose_window_menu(desk, browser, proxy, link, result):
     notes['click_button'](desktop, second, 'noteEditor', slot=2)
     page.keyboard.type('second draft')
     assert_drafts()
-    create_workspace(desktop)
+    create_workspace(desktop, after_activation=second['id'])
     page.keyboard.press('Meta+ArrowLeft')
     wait(lambda: desktop.state()['workspaces']['active'] == '1', 'return to the first desktop')
     if not window(second['id'])['active']:
