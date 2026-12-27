@@ -15,7 +15,7 @@ from capture import capture
 from control_client import ControlClient
 from profile_record import write_private_json
 from validation import shell_receipts_source, wait
-from validation_dock import activate_window_menu, open_window_menu
+from validation_dock import activate_window_menu, open_window_menu, window_control_point
 from validation_remote import RemoteInput
 from validation_shell_supervision import presented_shell, send_owned
 
@@ -482,10 +482,21 @@ def exercise(desk, record, desktop_contexts, shell_recovery, minimized, resize_m
             if right_dock:
                 def anchored():
                     box = desk.control.request('metrics')['shell_popup_geometry']
-                    return box if box and box['width'] < popup_before['width'] and right_gap(box) == expected_gap else None
+                    # Width and height can arrive in separate commits. Do not
+                    # save the old height as the reference for the next resize.
+                    if not box or box['width'] >= popup_before['width'] or right_gap(box) != expected_gap:
+                        return None
+                    state = desk.state()
+                    primary = state['outputs'][0]
+                    button = focused_close()
+                    if not button or box['y'] + box['height'] > primary['y'] + primary['height']:
+                        return None
+                    dock = next(w for w in state['windows'] if w['shell_panel'] == 'dock' and w['visible'])
+                    if window_control_point(button, dock, box, scale):
+                        return box, button
 
                 try:
-                    popup_after = wait(anchored, 'the resized menu stays next to the right Dock', 4)
+                    popup_after, close_button = wait(anchored, 'the resized menu stays next to the right Dock', 4)
                 except AssertionError as error:
                     box = desk.control.request('metrics')['shell_popup_geometry']
                     raise AssertionError(dict(before=popup_before, after=box, expected_gap=expected_gap,

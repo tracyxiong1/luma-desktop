@@ -20,7 +20,7 @@ from control_client import ControlClient
 from releasectl import Releases
 from session_profile import SessionProfile
 from validation import path_identity, wait
-from validation_dock import bottom_dock_width, activate_window_menu
+from validation_dock import bottom_dock_width, activate_window_menu, window_control_point
 from validation_remote import RemoteInput
 from validation_shell_supervision import presented_shell, send_owned
 
@@ -831,8 +831,24 @@ def exercise_compact(base, desk, record, result):
         offset = tray['geometry_offset']
         desk.send('mousemove', round(tray['x'] - offset['x'] + x),
                   round(tray['y'] - offset['y'] + y), 'click', 3)
-        return wait(lambda: row if (row := menu()) and row['items'][0]['focused'] else None,
-                    'the native Dock window menu focuses its first actual row')
+        opened = wait(lambda: row if (row := menu()) and row['items'][0]['focused'] else None,
+                      'the native Dock window menu focuses its first actual row')
+
+        # A focused list can still have a padding-only native surface.
+        # Check both visible targets before measuring pages or moving the pointer.
+        def presented_rows():
+            row, box, tray = menu(), popup(), dock()
+            if not row or row['opening'] != opened['opening'] or not box or not tray:
+                return None
+            page = row['desktop_action_toggle'].get('pageHeight')
+            if page is not None and round(page) != box['height']:
+                return None
+            if row['items'][0]['focused'] and all(
+                    item['in_view'] and window_control_point(item, tray, box, 1)
+                    for item in row['items'][:2]):
+                return row
+
+        return wait(presented_rows, 'the original window menu presents both initial rows')
 
     def bounds(label, width):
         def fitted():
@@ -909,18 +925,16 @@ def exercise_compact(base, desk, record, result):
                                      and row['application']), None), 'the real windows belong to the same application')
 
     resize(640, 480)
-    open_menu()
+    opened = open_menu()
     compact = bounds('compact', 320)
     tray = dock()
     record('the native Dock window menu fits above the Dock on the primary', **result['compact_bounds']['compact'])
 
-    second = wait(lambda: row['items'][1] if (row := menu()) and row['items'][1]['in_view'] else None,
-                  'the second row is an actual visible pointer target')
-    rect = second['geometry']
-    x = round(tray['x']+rect['x']+rect['width']/2)
-    y = round(tray['y']+rect['y']+rect['height']/2)
+    second = opened['items'][1]
+    x, y = window_control_point(second, tray, compact, 1)
     desk.send('mousemove', x-8, y, 'mousemove', x, y)
-    wait(lambda: (row := menu()) and row['items'][1]['focused'],
+    wait(lambda: (row := menu()) and row['opening'] == opened['opening']
+         and row['items'][1]['window'] == second['window'] and row['items'][1]['focused'],
          'real native motion selects the actual row')
     desk.send('key', 'Up')
     wait(lambda: (row := menu()) and row['items'][0]['focused'],
