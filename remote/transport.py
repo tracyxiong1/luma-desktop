@@ -740,6 +740,7 @@ def proxy(websocket, target, cancelled=lambda: False, *, receipts=False, interac
 
             if waiting and seat.signal in readable:
                 seat.finish()
+            first_capture_write = False
             if websocket in readable or buffered:
                 try:
                     data = websocket.recvmsg()
@@ -760,6 +761,10 @@ def proxy(websocket, target, cancelled=lambda: False, *, receipts=False, interac
                     if data:
                         if input_size + len(data) > LIMITS['input_bytes'] or len(incoming) >= LIMITS['queue_chunks']:
                             raise Expired('input_limit')
+                        # A later key RPC can block the next select turn. Give
+                        # the first display request one nonblocking write now,
+                        # without overtaking older bytes or a pending wheel.
+                        first_capture_write = seat is not None and seat.pending is None and not incoming
                         incoming.append((data, time.monotonic(), watch_key_releases and is_key_release(data)))
                         input_size += len(data)
                         stats['peak_input_bytes'] = max(stats['peak_input_bytes'], input_size)
@@ -774,7 +779,7 @@ def proxy(websocket, target, cancelled=lambda: False, *, receipts=False, interac
                     raise Expired('peer_closed')
             check_deadlines(time.monotonic())
 
-            if target in writable:
+            if target in writable or first_capture_write:
                 data, received, release = incoming[0]
                 try:
                     sent = target.send(data)

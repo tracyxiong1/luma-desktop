@@ -120,6 +120,14 @@ def send_capture_bytes(client, backend, expected):
     assert actual == expected
 
 
+def fill_target(target):
+    while True:
+        try:
+            target.send(b'x' * 65536)
+        except BlockingIOError:
+            return
+
+
 def initialize_capture(client, backend, *, hold_name=False):
     for server, browser in ((VERSION, VERSION), (b'\x01\x01', b'\x01'), (bytes(4), b'\x01')):
         send_capture_bytes(client, backend, server)
@@ -512,11 +520,7 @@ try:
         wait(lambda: not target.getblocking(), 'nonblocking transport')
         # Occupy the real downstream socket buffer before sending input.
         time.sleep(.05)
-        while True:
-            try:
-                target.send(b'x' * 65536)
-            except BlockingIOError:
-                break
+        fill_target(target)
         client.sendall(frame(b'held key event'))
         finished(thread, stats, {'input_timeout'})
         assert stats['input_timeout_phase'] == 'target_write'
@@ -592,6 +596,47 @@ try:
         assert [batch for batch in batches if any(isinstance(e, KeyEvent) for e in batch)] == [[pulses[100]]]
         assert stats['joined_wheel_messages'] > 0
         record('buffered wheel bursts retain every detent and never cross a key', stats)
+
+    # The display request arrived in a separate browser frame before the
+    # key. Waiting for the seat must not strand it on an already writable
+    # capture socket or charge that RPC against the display request's age.
+    key_started, allow_key = threading.Event(), threading.Event()
+    received_keys = []
+
+    def held_key_batch(events):
+        received_keys.extend(events)
+        key_started.set()
+        assert allow_key.wait(3)
+
+    with connection(capture_input=held_key_batch, receipts=True, interactive=True) as (client, backend, _, stats, thread):
+        initialize_capture(client, backend)
+        keystroke = b''.join(struct.pack('!BBxxI', 4, down, ord('x')) for down in (1, 0))
+        try:
+            client.sendall(frame(refresh) + frame(keystroke))
+            assert key_started.wait(2)
+            backend.settimeout(.5)
+            assert read_exact(backend, len(refresh)) == refresh
+            backend.settimeout(6)
+        finally:
+            allow_key.set()
+        client.sendall(frame(refresh))
+        assert read_exact(backend, len(refresh)) == refresh
+        assert received_keys == [KeyEvent(ord('x'), True), KeyEvent(ord('x'), False)]
+        client.shutdown(socket.SHUT_RDWR)
+        finished(thread, stats, {'peer_closed'})
+        record('a display pull reaches the capture socket before a later slow key batch', stats)
+
+    unexpected_keys = []
+    with connection(capture_input=unexpected_keys.extend, receipts=True, interactive=True) as (
+            client, backend, target, stats, thread):
+        initialize_capture(client, backend)
+        fill_target(target)
+        client.sendall(frame(refresh))
+        finished(thread, stats, {'input_timeout'})
+        assert stats['input_timeout_phase'] == 'target_write'
+        assert stats['discarded_input_bytes'] == len(refresh)
+        assert not unexpected_keys
+        record('a blocked capture socket keeps the original display request deadline', stats)
 
     wheel_started, allow_reply = threading.Event(), threading.Event()
     captured = []
