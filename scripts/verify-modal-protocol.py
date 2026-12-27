@@ -145,6 +145,11 @@ def foreign_rebind(command, state, window, result, snapshot):
         assert parent['id'] == parent_id and child['id'] == child_id and child['modal_hint']
         assert child['parent'] == (parent_id if attached else None), steps[-1]
         assert parent['blocked_by'] == (child_id if attached else None), steps[-1]
+        # Check both roles from that same revision, including the unparented modal.
+        for row in (parent, child):
+            assert row['can_tile'] is (not attached), row
+            if attached:
+                assert row['can_center'] is False, row
 
     command(f'import 3 {token}')
     check('import', True)

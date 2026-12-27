@@ -65,6 +65,7 @@ def exercise(desk, client, record):
                  else dock(identity, 'center'))
         assert reply['action_state'] == 'submitted', reply
         row = centered(identity, size, output)
+        assert row['can_tile'] is True and row['can_center'] is True, row
         record(label, before=frame(before), window=row, output=output, reply=reply)
 
     primary = wait(lambda: (s := desk.state())['dock_position'] == 'left' and s['outputs'][0],
@@ -84,6 +85,7 @@ def exercise(desk, client, record):
     dock(note_id, 'fullscreen')
     full = wait(lambda: ready(w := window(note_id)) and w['fullscreen'] and w, 'Notes commits fullscreen')
     assert full['can_center'] is False, full
+    assert full['can_tile'] is True, full
     dock(note_id, 'unfullscreen')
     centered(note_id, note_size, primary)
     record('fullscreen disables Center and remembers the prior centered floating placement', fullscreen=full)
