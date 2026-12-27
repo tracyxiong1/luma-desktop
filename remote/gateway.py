@@ -942,7 +942,7 @@ class Handler(ProxyRequestHandler):
             stats = {'reason': 'target_connect_error'}
         finally:
             connection.stop.set()
-            details = {key: stats[key] for key in ('peer_close', 'input_timeout_phase',
+            details = {key: stats[key] for key in ('peer_close', 'input_timeout_phase', 'input_queue',
                                                    'queued_output_bytes', 'queued_output_chunks') if key in stats}
             self.server.record_event('pump_stopped', browser_lease=connection.browser_lease,
                                      reason=stats['reason'], **details)

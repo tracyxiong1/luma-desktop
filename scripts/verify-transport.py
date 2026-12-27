@@ -525,6 +525,8 @@ try:
         finished(thread, stats, {'input_timeout'})
         assert stats['input_timeout_phase'] == 'target_write'
         assert stats['discarded_input_bytes'] == len(b'held key event')
+        assert stats['input_queue']['last_write'] == 'not_attempted'
+        assert not stats['input_queue']['seat_pending']
         record('stalled downstream expires queued input', stats)
 
     with connection() as (client, _, _, stats, thread):
@@ -624,6 +626,7 @@ try:
         assert received_keys == [KeyEvent(ord('x'), True), KeyEvent(ord('x'), False)]
         client.shutdown(socket.SHUT_RDWR)
         finished(thread, stats, {'peer_closed'})
+        assert 'input_queue' not in stats
         record('a display pull reaches the capture socket before a later slow key batch', stats)
 
     unexpected_keys = []
@@ -635,6 +638,10 @@ try:
         finished(thread, stats, {'input_timeout'})
         assert stats['input_timeout_phase'] == 'target_write'
         assert stats['discarded_input_bytes'] == len(refresh)
+        queue = stats['input_queue']
+        assert queue['age_ms'] >= LIMITS['input_age_s'] * 1000
+        assert queue == dict(chunks=1, bytes=len(refresh), age_ms=queue['age_ms'], last_write='would_block',
+                             seat_pending=False, seat_dispatch_ms=0)
         assert not unexpected_keys
         record('a blocked capture socket keeps the original display request deadline', stats)
 
@@ -718,6 +725,32 @@ try:
         assert stats['input_timeout_phase'] == 'seat'
         assert captured == [PointerEvent(16, 77, 101)]
         record('an expired seat queue drops waiting input before retiring', stats)
+
+    captured = []
+    with connection(capture_input=stalled_wheel) as (client, backend, _, stats, thread):
+        initialize_capture(client, backend)
+        client.sendall(frame(wheel_down + refresh))
+        finished(thread, stats, {'input_timeout'})
+        assert stats['input_timeout_phase'] == 'target_write'
+        assert stats['input_queue']['seat_pending']
+        assert stats['input_queue']['last_write'] == 'not_attempted'
+        assert stats['input_queue']['bytes'] == len(refresh)
+        assert captured == [PointerEvent(16, 77, 101)]
+        record('a pull waiting on the wheel expires before attempting any downstream write', stats)
+
+    def stalled_key(events):
+        assert events == [KeyEvent(ord('a'), True)]
+        time.sleep(LIMITS['input_age_s'] + .05)
+
+    with connection(capture_input=stalled_key) as (client, backend, target, stats, thread):
+        initialize_capture(client, backend)
+        fill_target(target)
+        client.sendall(frame(refresh) + frame(key_down))
+        finished(thread, stats, {'input_timeout'})
+        queue = stats['input_queue']
+        assert queue['last_write'] == 'would_block' and not queue['seat_pending']
+        assert LIMITS['input_age_s'] * 1000 <= queue['seat_dispatch_ms'] <= queue['age_ms']
+        record('a later seat call is timed only while the display request is queued', stats)
 
     with connection(capture_input=captured.extend) as (client, backend, _, stats, thread):
         initialize_capture(client, backend)

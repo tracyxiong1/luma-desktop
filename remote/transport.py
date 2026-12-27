@@ -628,6 +628,10 @@ def proxy(websocket, target, cancelled=lambda: False, *, receipts=False, interac
     capture = CaptureProtocol(LIMITS['input_bytes']) if capture_input is not None else None
     seat = SeatDelivery(capture_input, cancelled, delivery) if capture is not None else None
     websocket.batch_seat = capture is not None
+    # Attribute a write timeout to the current queue head only. Never log
+    # message bodies or start a per-event timer when the queue is empty.
+    last_write = 'not_attempted'
+    seat_dispatch_s = 0.0
     watch_key_releases = capture is None and receipts and target.family == socket.AF_UNIX
     forwarded_release_waiting = False
     stats = {'reason': 'closed', 'peak_input_bytes': 0, 'peak_output_bytes': 0,
@@ -646,7 +650,12 @@ def proxy(websocket, target, cancelled=lambda: False, *, receipts=False, interac
             raise Expired('pong_timeout')
         if incoming and now - incoming[0][1] >= LIMITS['input_age_s']:
             stats.update(input_timeout_phase='target_write', queued_output_bytes=output_size,
-                         queued_output_chunks=len(outgoing))
+                         queued_output_chunks=len(outgoing),
+                         input_queue=dict(chunks=len(incoming), bytes=input_size,
+                                          age_ms=round((now - incoming[0][1]) * 1000, 3),
+                                          last_write=last_write,
+                                          seat_pending=seat is not None and seat.pending is not None,
+                                          seat_dispatch_ms=round(seat_dispatch_s * 1000, 3)))
             raise Expired('input_timeout')
         if seat is not None and seat.queued and now - seat.queued[0][1] >= LIMITS['input_age_s']:
             stats['input_timeout_phase'] = 'seat'
@@ -739,7 +748,11 @@ def proxy(websocket, target, cancelled=lambda: False, *, receipts=False, interac
             check_deadlines(time.monotonic())
 
             if waiting and seat.signal in readable:
+                if incoming:
+                    dispatch_started = time.monotonic()
                 seat.finish()
+                if incoming:
+                    seat_dispatch_s += time.monotonic() - dispatch_started
             first_capture_write = False
             if websocket in readable or buffered:
                 try:
@@ -753,8 +766,11 @@ def proxy(websocket, target, cancelled=lambda: False, *, receipts=False, interac
                         stats['peak_input_bytes'] = max(stats['peak_input_bytes'], buffered)
                         data, events = capture.receive_browser(data, time.monotonic())
                         if events:
-                            check_deadlines(time.monotonic())
+                            dispatch_started = time.monotonic()
+                            check_deadlines(dispatch_started)
                             seat.send(events)
+                            if incoming:
+                                seat_dispatch_s += time.monotonic() - dispatch_started
                             if all(isinstance(e, KeyEvent) for e in events):
                                 stats['peak_key_batch'] = max(stats.get('peak_key_batch', 0), len(events))
                                 stats['key_batches'] = stats.get('key_batches', 0) + 1
@@ -790,10 +806,13 @@ def proxy(websocket, target, cancelled=lambda: False, *, receipts=False, interac
                         forwarded_release_waiting = True
                     if sent == len(data):
                         incoming.popleft()
+                        last_write = 'not_attempted'
+                        seat_dispatch_s = 0.0
                     else:
                         incoming[0] = (data[sent:], received, release)
+                        last_write = 'partial'
                 except BlockingIOError:
-                    pass
+                    last_write = 'would_block'
             if websocket in writable:
                 kind, data = pending
                 try:
