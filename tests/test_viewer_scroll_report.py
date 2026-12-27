@@ -276,6 +276,10 @@ class ScrollReport(unittest.TestCase):
         for direction, versions in result['medians']['chromium'].items():
             for group in versions.values():
                 metrics = group['metrics']
+                self.assertEqual(metrics['opening_gaps_over_50ms'], 3)
+                self.assertEqual(metrics['later_gaps_over_50ms'], 3)
+                self.assertAlmostEqual(metrics['later_changes_per_second'], 5 / 1.4231)
+                self.assertEqual(metrics['later_p95_ms'], 1212.1)
                 self.assertEqual(metrics['opening_gaps_over_80ms'], 2)
                 self.assertEqual(metrics['later_gaps_over_80ms'], 2)
                 if direction == 'up':
@@ -288,6 +292,21 @@ class ScrollReport(unittest.TestCase):
         for label, field in [('forward', 'p95_ms'), ('reverse', 'tail_ms')]:
             self.assertEqual([p for row in invalid[label]['samples'] for p in row['problems']],
                              ['pixel trace disagrees with '+field])
+
+    def test_motion_replay_distinguishes_short_input_from_stalled_later_motion(self):
+        start = 78_000_000_000
+        movements = [start, start + 120_000_000]
+        for duration, rate in ((500, None), (600, None), (700, 0)):
+            with self.subTest(duration=duration):
+                stop = start + duration * 1_000_000
+                run = dict(commands_ns=[start], release_ns=stop, settle_end_ns=stop+100,
+                           visible_changes=2, first_ms=0, last_active_to_release_ms=duration-120,
+                           tail_ms=0, p95_ms=120, longest_ms=120, gaps_over_50ms=1)
+                result = REPORT['verify_movement'](run, movements)
+                self.assertEqual(result['later_changes_per_second'], rate)
+                self.assertIsNone(result['later_p95_ms'])
+                self.assertEqual(result['opening_gaps_over_50ms'], 1)
+                self.assertEqual(result['later_gaps_over_50ms'], 0)
 
     def test_motion_replay_rejects_bad_markers_missing_movements_and_stale_final_mask(self):
         files = {slot: self.movement_trace(slot) for slot in self.samples}

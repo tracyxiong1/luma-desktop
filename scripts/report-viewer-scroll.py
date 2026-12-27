@@ -19,7 +19,8 @@ BROWSERS = ('chromium', 'firefox')
 VISIBLE = ('visible_changes_per_second', 'p95_ms', 'longest_ms', 'tail_ms', 'first_ms',
            'last_active_to_release_ms', 'gaps_over_50ms', 'input_duration_ms', 'visible_changes', 'bytes_down')
 OPTIONAL = ('ink_return_ms', 'input_payload_bytes', 'settling_payload_bytes',
-            'opening_gaps_over_80ms', 'later_gaps_over_80ms')
+            'opening_gaps_over_50ms', 'later_gaps_over_50ms', 'opening_gaps_over_80ms',
+            'later_gaps_over_80ms', 'later_changes_per_second', 'later_p95_ms')
 CONTEXT = ('browser_version', 'browser_sha256', 'link', 'propagation_rtt_ms', 'bits_per_second_each_direction',
            'viewer', 'pixel_region', 'endpoint', 'input_method', 'interval_ns', 'notches')
 FIXTURES = ('scripts/measure-viewer-scroll.py', 'scripts/network_fault.py', 'tests/clients/x11_scroll_pixels.c')
@@ -244,10 +245,18 @@ def verify_movement(run, movements):
                     p95_ms=p95(gaps), longest_ms=max(gaps), gaps_over_50ms=sum(g > 50 for g in gaps))
     for key, value in expected.items():
         require(run[key] == value, f'pixel trace disagrees with {key}')
-    # A gap crossing 600 ms belongs to the phase in which it started.
-    long_starts = [ns-start for ns, gap in zip(active, gaps) if gap > 80]
-    opening = sum(offset < 600_000_000 for offset in long_starts)
-    return dict(opening_gaps_over_80ms=opening, later_gaps_over_80ms=len(long_starts)-opening)
+    # Assign a crossing gap to the phase in which it started. Use the
+    # entire later input window for the rate, even if no pixels changed.
+    boundary = start + 600_000_000
+    split = bisect_left(active, boundary)
+    phase = {}
+    for limit in (50, 80):
+        phase[f'opening_gaps_over_{limit}ms'] = sum(g > limit for g in gaps[:split])
+        phase[f'later_gaps_over_{limit}ms'] = sum(g > limit for g in gaps[split:])
+    phase['later_changes_per_second'] = ((len(active) - split) * 1e9 / (stop - boundary)
+                                         if stop > boundary else None)
+    phase['later_p95_ms'] = p95(gaps[split:])
+    return phase
 
 
 def pixel_timing(path, report, sample, motion):
@@ -494,7 +503,7 @@ def main():
     parser.add_argument('--ink-return', action='store_true',
                         help='read pixels.jsonl to time the final exact return of the initial text mask on scroll up')
     parser.add_argument('--verify-motion', action='store_true',
-                        help='include --ink-return, replay visible movement and split gaps over 80 ms at 600 ms')
+                        help='include --ink-return, split gaps over 50 and 80 ms at 600 ms and replay later motion')
     parser.add_argument('--payload-timing', action='store_true',
                         help='split gateway WebSocket payload at wheel release using successful write times')
     parser.add_argument('--json', action='store_true', help='include raw per-sample measurements and metadata')
