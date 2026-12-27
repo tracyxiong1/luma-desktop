@@ -31,6 +31,7 @@ class ContentOpen(QObject):
         self.identity='';self.content=None;self.rows=[];self.index=-1;self._message='';self.pending='';self.awaiting='';self.accepted_instance=''
         self._message_is_failure = False
         self.accepted_bus = False
+        self.reveal_commit = None
         self.incoming=bytearray();self.output=bytearray();self.peer_pid=None
         self.ui={}
         self.direct=False;self.input_source=None;self.item_origin='';self.dock_drop=None
@@ -403,6 +404,7 @@ class ContentOpen(QObject):
 
     def wait_for_window(self, instance, bus=False):
         self.accepted_instance = instance
+        self.reveal_commit = None
         self.accepted_bus = bus
         self.accepted_at=time.monotonic();self.observer.start()
         self.send('Opening Terminal…' if self.terminalFolder else 'Opening the selected files…','accepted')
@@ -421,6 +423,34 @@ class ContentOpen(QObject):
             return
         if message.get('status')!='accepted':
             self.accepted_instance='';self.observer.stop();self.failed(message.get('reason','Could not open the application.'))
+        elif (self.item_origin == 'desktop' and self.revealing_item and self.content
+              and self.content.desktop_reveal and action.plan.desktop_id == FOLDER_HANDLER
+              and action.plan.instance == self.accepted_instance):
+            # committed() is reached after the original plan, instance and launch ID matched.
+            self.reveal_commit = (action.action_id, message['launch_id'])
+
+    def awaiting_reveal_window(self, state, row):
+        # A reveal needs a window. Keep the existing cancellable confirmation
+        # only while Core still holds the original, unclaimed foreground.
+        generation = row.get('instance_generation')
+        if not (self.reveal_commit and generation and row.get('pid')
+                and row.get('desktop_id') == FOLDER_HANDLER
+                and self.desktop.ready and self.desktop._directory.ready):
+            return False
+        intents = state.get('launch_intents', {})
+        choice = intents.get('focus_choice_generation')
+        worker = intents.get('worker_generation')
+        # If snapshots stall, stop waiting no later than one Core HOST_TTL
+        # after acceptance. Only Core can consume or revoke foreground.
+        if not choice or not worker or time.monotonic() - self.accepted_at >= 30:
+            return False
+        return any((item.get('action_id'), item.get('launch_id')) == self.reveal_commit
+                   and item.get('worker_generation') == worker
+                   and item.get('instance_generation') == generation
+                   and item.get('focus_choice_generation') == choice
+                   and item.get('foreground_state') == 'pending'
+                   and item.get('execution_state') == 'executed'
+                   for item in intents.get('recent', ()))
 
     def observe(self):
         if not self.identity:return
@@ -449,6 +479,8 @@ class ContentOpen(QObject):
             elif row and(row['execution_state']=='exec_failed'or row.get('exit_code')not in(None,0)):
                 self.accepted_instance='';self.observer.stop();self.failed(row['detail'])
             elif row and(row.get('exit_code')==0 or(row['execution_state']=='executed'and time.monotonic()-self.accepted_at>=5)):
+                if row.get('exit_code') is None and self.awaiting_reveal_window(state, row):
+                    return
                 self.send('The application finished.'if row.get('exit_code')==0 else 'The application is running without a window.');self.cancel()
 
     @Slot()
@@ -458,6 +490,7 @@ class ContentOpen(QObject):
         self.desktop.cancel_launches(lambda owner:bool(owner.content),'content_request_closed')
         self.pending='';self.awaiting='';self.accepted_instance='';self.content=None;self.rows=[];self.index=-1
         self.accepted_bus = False
+        self.reveal_commit = None
         self.direct=False;self.input_source=None;self.item_origin='';self.dock_drop=None
         self.revealing_item = False
         self.files_focus_origin = None
