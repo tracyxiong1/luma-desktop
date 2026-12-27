@@ -584,7 +584,7 @@ ApplicationWindow {
             }
         }
     }
-    component ToolbarPicker: ComboBox {
+    component ToolbarPicker: ToolbarComboBox {
         id: picker
         implicitHeight: 28
         property int labelWidth: 100
@@ -597,7 +597,6 @@ ApplicationWindow {
         Accessible.description: displayText
         implicitWidth: picker.symbolOnly ? chrome.commandWidth : labelWidth
         popup.width: Math.max(labelWidth, width)
-        hoverEnabled: true
         leftPadding: picker.symbolOnly ? 0 : 9
         rightPadding: picker.symbolOnly ? 0 : 24
         Luma.WindowHint {

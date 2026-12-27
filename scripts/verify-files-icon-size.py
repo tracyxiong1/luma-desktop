@@ -248,6 +248,8 @@ def main():
         result['bundle'] = {key: bundle[key] for key in ('name', 'commit', 'profile')}
     paths = [(product, name) for name in ('files/main.py', 'files/Files.qml', 'files/preview_worker.py',
                                           'files/thumbnails.py')]
+    if (product/'files/ToolbarComboBox.qml').is_file():
+        paths.append((product, 'files/ToolbarComboBox.qml'))
     paths.append((ROOT, 'scripts/verify-files-icon-size.py'))
     result['sources'] = {name: hashlib.sha256((directory/name).read_bytes()).hexdigest() for directory, name in paths}
 
