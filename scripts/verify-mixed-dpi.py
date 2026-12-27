@@ -12,7 +12,7 @@ import time
 from capture import capture
 from control_client import ControlClient
 from session_profile import SessionProfile
-from validation import wait
+from validation import DesktopTarget, wait
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -58,7 +58,11 @@ def main():
     parser.add_argument('--primary-scale', type=float, choices=(1.0, 1.25, 1.5, 2.0), default=1.0)
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     parser.add_argument('--switcher', action='store_true', help='verify the keyboard preview on each output')
+    parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
+    if not __debug__:
+        parser.error('Assertions required')
+    target = DesktopTarget(vars(helpers), args.installed_bundle)
     scale, primary_scale = args.scale, args.primary_scale
     base = ROOT/'.local/verification'/f'mixed-dpi-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     home, profile = base/'home', base/'profile'
@@ -74,10 +78,10 @@ def main():
             primary_scale=primary_scale, scale=scale, rotation=0))))
         path.chmod(0o600)
     lease.close()
-    sources = dual.workspace.sources()
+    sources = dual.workspace.sources(target.root)
     paths = ('scripts/verify-mixed-dpi.py', 'scripts/verify-dual-wallpaper.py', 'scripts/verify-dual-output.py',
              'scripts/verify-wallpaper.py', 'scripts/wallpaper.py', 'scripts/capture.py', 'shell/WallpaperWindow.qml')
-    sources.update({path: hashlib.sha256((ROOT/path).read_bytes()).hexdigest() for path in paths})
+    sources.update(target.sources(ROOT/path for path in paths))
     result = dict(passed=False, checks=[], scale=scale, primary_scale=primary_scale, source_sha256=sources)
 
     def record(name, **details):
@@ -86,10 +90,12 @@ def main():
 
     try:
         run = base/'native'
-        flags = (*wallpaper.DUAL, '--virtual-secondary-scale', str(scale), '--profile', args.profile)
-        with helpers.launch(run, home, profile, demo=False, extra_args=flags) as (_, session):
+        flags = (*wallpaper.DUAL, '--virtual-secondary-scale', str(scale))
+        if not target.manifest:
+            flags += ('--profile', args.profile)
+        with target.launch(run, home, profile, demo=False, extra_args=flags) as (_, session):
             result['running_core_sha256'] = session['compositor_build']['sha256']
-            report = dual.install_probe(base, profile, run)
+            report = dual.install_probe(base, profile, run, session_root=target.root)
             with ControlClient(session['runtime']) as control:
                 desk = helpers.Desktop(run, session, control)
                 desk.send('windowsize', '--sync', session['host_window'], 1920, 960)
@@ -232,6 +238,7 @@ def main():
                 record('dragging back restores the same client surface to its original left scale', buffer=returned['buffer'])
                 if args.switcher:
                     preview(left, 0, 'left')
+        target.check_seal(result)
         result['passed'] = True
     finally:
         (base/'result.json').write_text(json.dumps(result, indent=2)+'\n')
