@@ -56,6 +56,9 @@ def main():
                         'launch', '--bundle', name, '--']
         title_bar = (product/'ui/Luma/WindowTitleBar.qml').read_text()
         title_center = not args.installed_bundle or 'kind: "center"' in title_bar
+        # Older bundles used unshaded controls without optical offsets.
+        optical_discs = not args.installed_bundle or (
+            'opticalOffset:' in title_bar and 'reflectionStrength' in (product/'ui/Luma/ChromeButton.qml').read_text())
         flags=['--with-remote'] if args.remote_input else ['--max-output-size','3200x2400']
         process = subprocess.Popen([*launcher,'--with-demo',*flags,'--output-dir',str(run)],
             cwd=product,stdout=subprocess.PIPE,stderr=subprocess.PIPE,start_new_session=True)
@@ -121,7 +124,7 @@ def main():
             if not remote:ev('windowfocus','--sync',session['host_window'])
             text('geometry','geometry');original=note(); original_rect=rect(original)
             initial_output = output()
-            light = json.loads((ROOT/'ui/tokens.json').read_text())['colors']['light']
+            light = json.loads((product/'ui/tokens.json').read_text())['colors']['light']
             if args.title_keyboard_menu:
                 def title_state():
                     return chrome().get('chrome', {})
@@ -230,7 +233,7 @@ def main():
                            for name, color in active_colors.items())
             wait(rendered_buttons, 'actual active window button colors')
             record('active titlebar buttons render the shared color tokens', colors=active_colors)
-            if not args.installed_bundle:
+            if optical_discs:
                 from PIL import Image
                 title = chrome()['chrome']
                 centers = []
@@ -254,7 +257,9 @@ def main():
                 record('active discs have a lighter upper and darker lower edge')
                 record('12px discs share a 20px pitch inside unchanged 21x28 targets', centers=centers)
             ev('mousemove', *position(chrome()['chrome']['drag']), 'key', 'Super_L+F2')
-            if not args.installed_bundle:
+            # A menu-bar owner keeps the title colors after losing keyboard
+            # focus. Move focus to the Dock for the inactive-control checks.
+            if not args.installed_bundle or 'menuBarOwner' in chrome()['chrome']:
                 wait(lambda: rendered_buttons(menu_owner=True), 'menu ownership retains all three colors without keyboard focus')
                 ev('key', 'Escape')
                 wait(lambda: chrome()['chrome']['active'], 'leave menu bar before entering the Dock')
@@ -275,14 +280,14 @@ def main():
                          'fullscreen': [(-2,-2), (1,1)]}
                 for index, (key, color) in enumerate(active_colors.items()):
                     x, y = position(title[key])
-                    if not args.installed_bundle:
+                    if optical_discs:
                         x = centers[index]
                     pixels = [image.getpixel((i, j)) for i in range(x-5, x+5) for j in range(y-5, y+5)]
                     expected = tuple(bytes.fromhex((color if hover else light['chromeInactive'])[1:]))
                     # A composited fill can round a channel by one level.
                     if sum(all(abs(a-b) <= 1 for a, b in zip(rgb, expected)) for rgb in pixels) < 25:
                         return False
-                    if hover and args.installed_bundle:
+                    if hover and not optical_discs:
                         if not any(max(rgb) < 125 for rgb in pixels):
                             return False
                     elif hover:
