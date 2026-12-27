@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Owned native Qt roots with protocol-valid, worst-case UTF-8 titles."""
+"""Owned native Qt roots with explicit titles or worst-case UTF-8 titles."""
 import json
 import os
 from pathlib import Path
+import sys
 
 from qt_bootstrap import prepare_python_qt
 
@@ -70,8 +71,11 @@ Window {
 ''', QUrl())
 if component.isError():
     raise SystemExit('\n'.join(error.toString() for error in component.errors()))
-windows = [component.createWithInitialProperties(dict(probeIndex=index, title='😀'*512))
-           for index in range(count)]
+titles = sys.argv[1:] or ['😀' * 512] * count
+if len(titles) != count:
+    raise SystemExit('Supply one title per fixture window')
+windows = [component.createWithInitialProperties(dict(probeIndex=index, title=title))
+           for index, title in enumerate(titles)]
 if any(window is None for window in windows):
     raise SystemExit('Could not create all native fixture windows')
 probe.save()
