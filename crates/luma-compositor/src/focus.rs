@@ -378,11 +378,7 @@ impl Luma {
                 let serial = popup.serial();
                 let grab = smithay::desktop::PopupKeyboardGrab::new(popup);
                 if self.has_shell_popup_grab() {
-                    keyboard.set_grab(
-                        self,
-                        crate::ime_gate::ShellTextGrab(grab, Default::default()),
-                        serial,
-                    );
+                    keyboard.set_grab(self, crate::ime_gate::ShellTextGrab(grab, serial), serial);
                 } else {
                     keyboard.set_grab(self, grab, serial);
                 }

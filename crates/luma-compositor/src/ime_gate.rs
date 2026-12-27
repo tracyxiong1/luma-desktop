@@ -87,6 +87,7 @@ pub struct ImeGate {
     // Unlike IME queue suppression, Smithay tracks these intercepted presses.
     // Their releases must also go through its filter to update physical state.
     blocked_pastes: HashSet<Keycode>,
+    popup_commands: Option<(Serial, HashSet<Keycode>)>,
     focus_epoch: u64,
     focus_grab_generation: u64,
     pub grab_generation: u64,
@@ -100,6 +101,44 @@ pub struct ImeGate {
 }
 
 impl ImeGate {
+    // The protocol grab may be rebuilt when Fcitx releases or reacquires
+    // the keyboard. Keep direct releases with the same focused Shell popup.
+    fn direct_popup_command(
+        &mut self,
+        popup: Serial,
+        key: Keycode,
+        state: KeyState,
+        composing: bool,
+    ) -> bool {
+        if !matches!(key.raw(), 9 | 23 | 36 | 104 | 110..=117) {
+            return false;
+        }
+        if self
+            .popup_commands
+            .as_ref()
+            .is_some_and(|(owner, _)| *owner != popup)
+        {
+            self.popup_commands = None;
+        }
+        match state {
+            KeyState::Pressed if !composing => {
+                self.popup_commands
+                    .get_or_insert_with(|| (popup, HashSet::new()))
+                    .1
+                    .insert(key);
+                true
+            }
+            KeyState::Pressed => self
+                .popup_commands
+                .as_ref()
+                .is_some_and(|(_, held)| held.contains(&key)),
+            KeyState::Released => self
+                .popup_commands
+                .as_mut()
+                .is_some_and(|(_, held)| held.remove(&key)),
+        }
+    }
+
     pub(crate) fn field_changed(&mut self, id: &ObjectId) {
         if self
             .popup_caret
@@ -131,6 +170,7 @@ impl ImeGate {
     }
 
     pub(crate) fn quarantine(&mut self) {
+        self.popup_commands = None;
         self.reset_click();
         if let Some(pending) = self.pending.take() {
             self.counters.discarded_keys += pending.keys.len() as u64;
@@ -145,6 +185,7 @@ impl ImeGate {
 
     // Called by KeyboardTarget, without re-entering Smithay's keyboard lock.
     pub fn focus_changed(&mut self) {
+        self.popup_commands = None;
         self.reset_click();
         self.focus_epoch += 1;
         self.focus_grab_generation = self.grab_generation;
@@ -166,7 +207,7 @@ impl ImeGate {
 
 // Keep the popup's focus policy and serial while the Shell edits text.
 // Only a fresh IME grab for this exact popup may process its key events.
-pub(crate) struct ShellTextGrab(pub PopupKeyboardGrab<Luma>, pub HashSet<Keycode>);
+pub(crate) struct ShellTextGrab(pub PopupKeyboardGrab<Luma>, pub Serial);
 
 impl KeyboardGrab<Luma> for ShellTextGrab {
     fn input(
@@ -182,17 +223,12 @@ impl KeyboardGrab<Luma> for ShellTextGrab {
         // Outside composition, deliver popup commands with the physical
         // serial. A virtual Return cannot authorize a Shell launch. Keep
         // releases on the same route even if candidate selection ends.
-        let command = matches!(keycode.raw(), 9 | 23 | 36 | 104 | 110..=117);
-        let direct = command
-            && match state {
-                KeyState::Pressed => {
-                    if !data.remote_text_input.composing() {
-                        self.1.insert(keycode);
-                    }
-                    self.1.contains(&keycode)
-                }
-                KeyState::Released => self.1.remove(&keycode),
-            };
+        let direct = data.ime_gate.direct_popup_command(
+            self.1,
+            keycode,
+            state,
+            data.remote_text_input.composing(),
+        );
         if !direct
             && handle
                 .current_focus()
@@ -779,4 +815,44 @@ pub(crate) fn chromium_app_id(id: &str) -> bool {
             | "google-chrome-stable"
             | "com.google.Chrome"
     ) || id.starts_with("chrome-")
+}
+
+#[cfg(test)]
+mod popup_keys {
+    use super::*;
+
+    #[test]
+    fn command_release_stays_with_the_popup_across_ime_grabs() {
+        let mut gate = ImeGate::default();
+        let popup = SERIAL_COUNTER.next_serial();
+        let enter = 36u32.into();
+        let left = 113u32.into();
+        assert!(gate.direct_popup_command(popup, enter, KeyState::Pressed, false));
+        assert!(gate.direct_popup_command(popup, left, KeyState::Pressed, false));
+        gate.clear_text_fields();
+        gate.grab_generation += 1;
+        assert!(gate.direct_popup_command(popup, enter, KeyState::Pressed, true));
+        assert!(gate.direct_popup_command(popup, enter, KeyState::Released, true));
+        assert!(!gate.direct_popup_command(popup, enter, KeyState::Released, true));
+        assert!(gate.direct_popup_command(popup, left, KeyState::Released, false));
+        assert!(!gate.direct_popup_command(popup, enter, KeyState::Pressed, true));
+        assert!(!gate.direct_popup_command(popup, enter, KeyState::Released, false));
+        assert!(!gate.direct_popup_command(popup, 38u32.into(), KeyState::Pressed, false));
+    }
+
+    #[test]
+    fn release_does_not_cross_focus_popup_or_remote_input_retirement() {
+        let mut gate = ImeGate::default();
+        let first = SERIAL_COUNTER.next_serial();
+        let next = SERIAL_COUNTER.next_serial();
+        let escape = 9u32.into();
+        assert!(gate.direct_popup_command(first, escape, KeyState::Pressed, false));
+        assert!(!gate.direct_popup_command(next, escape, KeyState::Released, true));
+        assert!(gate.direct_popup_command(next, escape, KeyState::Pressed, false));
+        gate.focus_changed();
+        assert!(!gate.direct_popup_command(next, escape, KeyState::Released, true));
+        assert!(gate.direct_popup_command(next, escape, KeyState::Pressed, false));
+        gate.quarantine();
+        assert!(!gate.direct_popup_command(next, escape, KeyState::Released, true));
+    }
 }
