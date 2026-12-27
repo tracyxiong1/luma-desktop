@@ -31,6 +31,7 @@ impl Luma {
         event: InputEvent<I>,
         scroll_host_scale: f64,
     ) {
+        self.cancel_dock_hover();
         // This gate precedes shortcuts, grabs, pointer accounting and IME.
         // F23 is an ordered source boundary, never an application key.
         match &event {
@@ -239,6 +240,11 @@ impl Luma {
                     motion.location,
                     motion.time,
                 ) {
+                    if self.popup_grab.is_some() && !button_held {
+                        if let Some((focus, origin)) = &under {
+                            self.remember_dock_hover(&focus.surface, &motion, *origin);
+                        }
+                    }
                     // Smithay sends only enter on a focus change. Native drop
                     // targets such as GTK3 wait for motion before negotiating
                     // the offer, even when the user stops at the entry point.

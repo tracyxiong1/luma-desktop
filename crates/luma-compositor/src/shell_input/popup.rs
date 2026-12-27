@@ -3,11 +3,12 @@ use super::*;
 use crate::shell_actions::LockEntry;
 use smithay::{
     desktop::{find_popup_root_surface, PopupKind, PopupUngrabStrategy},
+    input::pointer::MotionEvent,
     reexports::{
         wayland_protocols::xdg::shell::server::xdg_popup::XdgPopup,
         wayland_server::protocol::wl_seat::WlSeat,
     },
-    utils::SERIAL_COUNTER,
+    utils::{Logical, Point, SERIAL_COUNTER},
     wayland::shell::xdg::{PopupSurface, ToplevelSurface},
 };
 use std::sync::atomic::Ordering;
@@ -60,6 +61,25 @@ enum DockPopup {
     Workspace,
 }
 
+#[derive(Clone, Copy)]
+struct MenuHover {
+    context: u64,
+    position: Point<f64, Logical>,
+    origin: Point<f64, Logical>,
+    time: u32,
+}
+
+impl MenuHover {
+    fn needs_update(
+        self,
+        context: u64,
+        position: Point<f64, Logical>,
+        origin: Point<f64, Logical>,
+    ) -> bool {
+        self.context == context && self.position == position && self.origin != origin
+    }
+}
+
 struct Context {
     id: u64,
     binding: Binding,
@@ -79,6 +99,7 @@ struct PrimaryRelease {
 pub(super) struct PopupAuthority {
     pending: VecDeque<Binding>,
     contexts: Vec<Context>,
+    hover: Option<MenuHover>,
     primary_releases: VecDeque<PrimaryRelease>,
     last_context: u64,
     sealed: Vec<Weak<XdgPopup>>,
@@ -92,8 +113,10 @@ impl PopupAuthority {
         self.pending.clear();
         self.contexts.clear();
         self.primary_releases.clear();
+        self.hover = None;
     }
     pub(super) fn revoke_root(&mut self, surface: &WlSurface) {
+        self.hover = None;
         self.pending
             .retain(|binding| binding.root.wl_surface() != surface);
         self.contexts
@@ -231,6 +254,83 @@ impl Luma {
                     && context.binding.popup.wl_surface() == grabbed.surface()
                     && context.binding.role_alive()
             })
+    }
+
+    // Only an unpressed host motion can arm this. Any later host event,
+    // including a key or scroll, takes precedence over the old hover.
+    pub(crate) fn cancel_dock_hover(&mut self) {
+        self.shell_input.popup_authority.hover = None;
+    }
+
+    pub(crate) fn remember_dock_hover(
+        &mut self,
+        surface: &WlSurface,
+        motion: &MotionEvent,
+        origin: Point<f64, Logical>,
+    ) {
+        let Some(menu) = self.active_shell_popup_context() else {
+            return;
+        };
+        if menu.dock_popup == Some(DockPopup::Window) && menu.binding.popup.wl_surface() == surface
+        {
+            self.shell_input.popup_authority.hover = Some(MenuHover {
+                context: menu.id,
+                position: motion.location,
+                origin,
+                time: motion.time,
+            });
+        }
+    }
+
+    pub(crate) fn refresh_dock_hover(&mut self, surface: &WlSurface) {
+        let Some(hover) = self.shell_input.popup_authority.hover else {
+            return;
+        };
+        let Some(menu) = self.active_shell_popup_context() else {
+            return;
+        };
+        if menu.dock_popup != Some(DockPopup::Window)
+            || menu.binding.popup.wl_surface() != surface
+            || self.session_locked()
+            || !self.remote_input.allows_input()
+            || self.has_deferred_pointer_motion()
+        {
+            return;
+        }
+        let Some(pointer) = self.seat.get_pointer() else {
+            return;
+        };
+        if !self
+            .popup_grab
+            .as_ref()
+            .is_some_and(|grab| pointer.has_grab(grab.serial()))
+            || !pointer.pressed_buttons().is_empty()
+            || pointer
+                .current_focus()
+                .is_none_or(|focus| focus.surface != *surface)
+        {
+            return;
+        }
+        let location = pointer.current_location();
+        let Some((target, origin)) = self.surface_under(location) else {
+            return;
+        };
+        if target.surface != *surface || !hover.needs_update(menu.id, location, origin) {
+            return;
+        }
+        // Reproject this motion once when the same popup commits its new
+        // origin. Preserve the host clock and never issue a button event.
+        self.cancel_dock_hover();
+        pointer.motion(
+            self,
+            Some((target, origin)),
+            &MotionEvent {
+                location,
+                serial: SERIAL_COUNTER.next_serial(),
+                time: hover.time,
+            },
+        );
+        pointer.frame(self);
     }
 
     pub(crate) fn shell_popup_geometry(&self) -> Option<Value> {
@@ -761,6 +861,7 @@ impl Luma {
             (grant.context_id >> 32) as u32,
             grant.context_id as u32,
         );
+        self.cancel_dock_hover();
         self.shell_input.popup_authority.contexts.push(Context {
             id: grant.context_id,
             binding,
@@ -769,6 +870,7 @@ impl Luma {
         });
     }
     pub(crate) fn cancel_popup_context(&mut self, surface: &WlSurface) {
+        self.cancel_dock_hover();
         let authority = &mut self.shell_input.popup_authority;
         authority
             .contexts
@@ -1117,5 +1219,31 @@ impl Luma {
             return None;
         }
         Some((context.binding.root.clone(), popup.clone()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hover_follows_only_the_same_menu_at_a_stationary_pointer() {
+        let hover = MenuHover {
+            context: 3,
+            position: (574.0, 573.0).into(),
+            origin: (434.0, 190.0).into(),
+            time: 123,
+        };
+        let new_origin = (434.0, 298.0).into();
+        assert!(hover.needs_update(3, hover.position, new_origin));
+        assert!(!hover.needs_update(3, hover.position, hover.origin));
+        assert!(!hover.needs_update(4, hover.position, new_origin));
+        assert!(!hover.needs_update(3, (575.0, 573.0).into(), new_origin));
+        let mut authority = PopupAuthority {
+            hover: Some(hover),
+            ..Default::default()
+        };
+        authority.revoke();
+        assert!(authority.hover.is_none());
     }
 }

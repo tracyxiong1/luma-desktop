@@ -558,6 +558,7 @@ impl Luma {
     }
 
     pub(crate) fn retire_dock_pointer(&mut self) {
+        self.cancel_dock_hover();
         self.update_menu_bar_reveal(None);
         if !self.cancel_held_dock_press(None) {
             self.update_dock_reveal(None);

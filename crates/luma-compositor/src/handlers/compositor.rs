@@ -178,10 +178,12 @@ impl CompositorHandler for Luma {
             direct_toplevel.as_ref().and_then(|w| w.toplevel()),
             surface,
         );
-        if let Some(smithay::desktop::PopupKind::InputMethod(popup)) =
-            self.popups.find_popup(surface)
-        {
-            self.position_input_popup(&popup);
+        match self.popups.find_popup(surface) {
+            Some(smithay::desktop::PopupKind::InputMethod(popup)) => {
+                self.position_input_popup(&popup)
+            }
+            Some(smithay::desktop::PopupKind::Xdg(_)) => self.refresh_dock_hover(surface),
+            None => {}
         }
         if let Some(window) = direct_toplevel {
             resize_grab::handle_commit(self, window, root_contents_committed);

@@ -6255,6 +6255,22 @@ ApplicationWindow {
                                             }
                                             return
                                         }
+                                        // A reposition can put an action under a footer hover.
+                                        // Keep following the pointer across action rows, without
+                                        // replacing focus chosen by keyboard navigation.
+                                        if (!held) {
+                                            const controls = windowsMenu.windowStateControls()
+                                            const byMouse = item => item.activeFocus && item.focusReason === Qt.MouseFocusReason
+                                            if (windowsMenu.footerControls().some(byMouse) || controls.some(byMouse)) {
+                                                for (const control of controls) {
+                                                    if (control.enabled && control.contains(control.mapFromGlobal(x, y))
+                                                            && windowsMenu.actionInView(control)) {
+                                                        control.forceActiveFocus(Qt.MouseFocusReason)
+                                                        return
+                                                    }
+                                                }
+                                            }
+                                        }
                                         if (!windowFlick.visible) return
                                         const at = windowFlick.mapFromGlobal(x, y)
                                         if (at.x < 0 || at.y < 0 || at.x >= windowFlick.width || at.y >= windowFlick.height)
