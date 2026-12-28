@@ -31,10 +31,6 @@ jobs:
             BASE=$(git log --first-parent --reverse --diff-filter=A --format=%H HEAD -- LICENSE | sed -n '1p')
             test -n "$BASE"
           fi
-          if [[ -n "$(git ls-files --cached --ignored --exclude-from=.gitignore)" ]]; then
-            echo 'Remove tracked build output or local configuration from the change.'
-            exit 1
-          fi
           git diff --check "$BASE" HEAD
           python3 -B scripts/check_changes.py "$BASE"
       - name: Prepare build tools and pinned dependencies

@@ -43,38 +43,38 @@ class ArchitectureChecks(unittest.TestCase):
             self.assertTrue(list(errors(path, old, old + addition)))
         self.assertFalse(list(errors(Path('scripts/verify-shell.py'), None, old)))
 
-    def test_whole_change_checks_patch_and_evidence_from_index(self):
+    def test_whole_change_checks_patches_and_tracked_local_files(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             def git(*args):
                 subprocess.run(['git', *args], cwd=root, check=True, capture_output=True)
             git('init', '-q')
+            (root/'.gitignore').write_bytes((Path(__file__).resolve().parents[1]/'.gitignore').read_bytes())
             patch = root/'old.patch'
             patch.write_text('previous')
             git('add', '.')
             git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid',
                 'commit', '--no-gpg-sign', '-m', 'base')
             patch.rename(root/'new.patch')
-            note = root/'docs/verification/browser.md'
-            note.parent.mkdir(parents=True)
-            note.write_text('verification')
-            index = root/'HANDOFF.md'
-            index.write_text('[unrelated](docs/verification/old-browser.md)')
             git('add', '-A')
-            issues = list(check(root, 'HEAD'))
-            self.assertEqual(len(issues), 2)
-            self.assertIn('new.patch', str(issues))
-            self.assertIn('browser.md', str(issues))
+            self.assertIn('new.patch', str(list(check(root, 'HEAD'))))
             (root/'new.patch').unlink()
-            index.write_text('[report](docs/verification/browser.md#details)')
+            for name in ('.local/session/remote-url', 'target/debug/app', '.env.local',
+                         'docs/verification/raw/samples.jsonl', 'docs/progress/status.md'):
+                with self.subTest(path=name):
+                    local = root/name
+                    local.parent.mkdir(parents=True, exist_ok=True)
+                    local.write_text('test')
+                    git('add', '-A')
+                    self.assertEqual(list(check(root, 'HEAD')), [])
+                    git('add', '-f', name)
+                    issues = list(check(root, 'HEAD'))
+                    self.assertEqual(len(issues), 1)
+                    self.assertIn(name, issues[0])
+                    git('rm', '--cached', name)
+            for name in ('.env.example', 'docs/images/desktop.png', 'docs/guide.md'):
+                public = root/name
+                public.parent.mkdir(parents=True, exist_ok=True)
+                public.write_text('test')
+                git('add', name)
             self.assertEqual(list(check(root, 'HEAD')), [])
-            history = root/'docs/progress/handoff-through-2026-12-25.md'
-            history.parent.mkdir()
-            history.write_text('[report](../verification/browser.md)')
-            git('add', str(history.relative_to(root)))
-            index.write_text('No link to the archive')
-            self.assertEqual(len(list(check(root, 'HEAD'))), 1)
-            index.write_text(f'[history](docs/progress/{history.name})')
-            self.assertEqual(list(check(root, 'HEAD')), [])
-            history.write_text('[other](../verification/old-browser.md)')
-            self.assertEqual(len(list(check(root, 'HEAD'))), 1)

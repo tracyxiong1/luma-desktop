@@ -4,7 +4,6 @@ import argparse
 import ast
 from collections import Counter
 from pathlib import Path
-import re
 import subprocess
 import xml.etree.ElementTree as ET
 
@@ -96,7 +95,11 @@ def check(root, base):
 
     base = git('rev-parse', '--verify', '--end-of-options', base + '^{commit}').decode().strip()
     changed = git('diff', '--name-status', '--no-renames', '-z', base, '--').decode().split('\0')
-    index = None
+    # Apply only the project's ignore rules, independent of the user's Git config.
+    ignored = git('ls-files', '-z', '--cached', '--ignored', '--exclude-from=.gitignore')
+    for name in ignored.decode().split('\0'):
+        if name:
+            yield f'{name}: remove tracked local files or build output from the index'
     for status, name in zip(changed[::2], changed[1::2]):
         path = Path(name)
         if path.suffix in ('.patch', '.diff', '.py', '.xml'):
@@ -107,20 +110,6 @@ def check(root, base):
             after = None if status == 'D' else (root/path).read_bytes()
             for error in errors(path, before, after):
                 yield f'{name}: {error}'
-        if status == 'A' and path.parent == Path('docs/verification') and path.suffix == '.md':
-            if index is None:
-                paths = ['HANDOFF.md', 'docs/guide.md', 'README.md', 'docs/verification/README.md',
-                         'docs/progress/status.md', 'docs/progress/features.csv']
-                paths += [str(p.relative_to(root)) for p in (root/'docs/tasks').glob('*.md')]
-                index = '\n'.join((root/p).read_text() for p in paths if (root/p).is_file())
-                # A comparison spanning a handoff rotation may include notes
-                # whose only index moved to one of the linked history pages.
-                archives = (root/'docs/progress').glob('*-through-*.md')
-                linked = [p for p in archives if p.is_file() and not p.is_symlink()
-                          and re.search(r'\]\((?:docs/progress/)?' + re.escape(p.name) + r'[#)]', index)]
-                index += ''.join('\n' + p.read_text() for p in linked)
-            if not re.search(r'(?:^|[(/;\s])' + re.escape(path.name) + r'(?=[#)\s;,]|$)', index):
-                yield f'{name}: link this verification from the progress, task or handoff index'
 
 
 def main():
@@ -129,7 +118,7 @@ def main():
     problems = list(check(ROOT, parser.parse_args().base))
     if problems:
         raise SystemExit('\n'.join(problems))
-    print('No new dependency patches, protocol breaks, runtime path edits or unindexed verification notes')
+    print('No new dependency patches, protocol breaks, runtime path edits or tracked local files')
 
 
 if __name__ == '__main__':

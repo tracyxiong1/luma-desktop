@@ -23,3 +23,10 @@ __pycache__/
 .env
 .env.*
 !.env.example
+
+# Local project notes and raw verification runs
+/HANDOFF.md
+/docs/tasks/
+/docs/progress/
+/docs/research/
+/docs/verification/
