@@ -340,7 +340,7 @@ def verify(version):
     decoder += f"const {{ViewerKeyGuard}} = require({json.dumps(str(ROOT/'remote/text-input.js'))});\n"
     wheel = viewer.index('  _handleWheel(event)')
     mouse = viewer.index('  _handleMouse(event)')
-    release = viewer.index('  releaseInput(')
+    release = viewer.index('  clearPendingMouseMove() {')
     decoder += '''
 function clientToElement(x, y) { return {x, y}; }
 class PointerProbe extends class {
@@ -1190,6 +1190,16 @@ for (const override of [{deltaY:100}, {ctrlKey:true}, {deltaMode:1,deltaY:3}]) {
 function sample(x, y, dy, shiftKey=false) {
   pad._handleWheel({clientX:x, clientY:y, deltaMode:0, deltaX:0, deltaY:dy, shiftKey});
 }
+// A pixel packet places the pointer itself. An older delayed move would
+// otherwise end the finger gesture and pull an in-progress selection back.
+const staleMove = pad._mouseMoveTimer = setTimeout(() => {}, 12);
+sample(24, 42, .5);
+assert.ok(timers.has(staleMove)); // no whole pixel sent yet
+sample(24, 42, .5);
+assert.deepEqual(packets.splice(0), [[254,0,24,0,42,0,0,0,16]]);
+assert.equal(pad._mouseMoveTimer, null);
+assert.ok(!timers.has(staleMove));
+assert.deepEqual(pad.lastPointer, [24,42]);
 for (let i=0; i<4; ++i) sample(10+i%2, 20+i%2, .25);
 assert.deepEqual(packets.splice(0), [[254,0,11,0,21,0,0,0,16]]);
 sample(10,20,.5);

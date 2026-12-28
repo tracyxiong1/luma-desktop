@@ -684,6 +684,12 @@ ApplicationWindow {
                 target: noteScroll.contentItem
                 function onContentYChanged() { root.editorViewChanged() }
             }
+            Luma.PixelScroll {
+                view: noteScroll.contentItem
+                enabled: bottom > view.originY
+                reduceMotion: theme.reduceMotion
+                stretchLimit: 0
+            }
             TextArea {
                 id: editor
                 objectName: "editor"
@@ -703,6 +709,38 @@ ApplicationWindow {
                 textFormat: TextEdit.PlainText
                 wrapMode: TextEdit.Wrap
                 persistentSelection: root.documentMode
+                // Observe the native selection without taking the grab from TextArea.
+                // The pointer stops generating moves when held at the viewport edge.
+                PointHandler {
+                    id: selectionDrag
+                    acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
+                    acceptedButtons: Qt.LeftButton
+                    readonly property real travel: Math.abs(point.scenePosition.y - point.scenePressPosition.y)
+                }
+                Timer {
+                    interval: 32
+                    repeat: true
+                    readonly property var viewport: noteScroll.contentItem
+                    readonly property point pointer: viewport.mapFromItem(null, selectionDrag.point.scenePosition)
+                    readonly property real edge: Math.min(16, viewport.height / 4)
+                    readonly property real distance: pointer.y < edge ? pointer.y - edge
+                        : Math.max(0, pointer.y - viewport.height + edge)
+                    readonly property real bottom: viewport.originY + Math.max(0, viewport.contentHeight - viewport.height)
+                    running: selectionDrag.active && selectionDrag.travel >= Qt.styleHints.startDragDistance
+                        && root.active && editor.activeFocus && !root.applyingEditorView
+                        && (distance < 0 ? viewport.contentY > viewport.originY
+                            : distance > 0 && viewport.contentY < bottom)
+                    onTriggered: {
+                        const step = Math.sign(distance) * Math.min(24, Math.ceil(Math.abs(distance) / 2))
+                        const target = Math.max(viewport.originY, Math.min(bottom, viewport.contentY + step))
+                        const y = Math.max(0, Math.min(viewport.height, pointer.y)) + target - viewport.contentY
+                        const hit = editor.mapFromItem(viewport, pointer.x, y)
+                        editor.moveCursorSelection(editor.positionAt(hit.x, hit.y))
+                        // TextArea also reveals its caret with padding. Keep one
+                        // bounded step per tick, including on a line transition.
+                        viewport.contentY = target
+                    }
+                }
                 Keys.onPressed: event => {
                     // AT-SPI can replay the title menu shortcut after returning focus to the editor.
                     if (event.key === Qt.Key_Space && event.modifiers === Qt.AltModifier)

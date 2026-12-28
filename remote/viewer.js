@@ -1513,6 +1513,9 @@ class ClearRFB extends RFB {
       if (!dx && !dy) return;
       const pos = clientToElement(event.clientX, event.clientY, this._canvas);
       const x = this._display.absX(pos.x), y = this._display.absY(pos.y);
+      // The scroll packet also positions the seat. A throttled older move
+      // must not end this gesture or move a held selection back afterwards.
+      this.clearPendingMouseMove();
       // Sustained scrolling needs frequent pulls to reuse small shifted strips.
       // Once movement leaves the initial slop, keep them through reversals.
       if (!carry.scrolling) {
