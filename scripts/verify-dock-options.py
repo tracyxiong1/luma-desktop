@@ -50,14 +50,17 @@ def exercise(desk, base, profile, record):
     assert not options['pin_action']['truncated'] and entry['pin_candidate_name'] in options['pin_action']['name']
     capture('options')
     desk.send('key', 'Escape')
-    wait(lambda: (m := menu()).get('opening') == opening and m['options_action']['focused'],
-         'Escape returns to Options')
+    wait(lambda: (m := menu()).get('opening') == opening and m['options_action']['focused']
+         and desk.control.request('metrics').get('shell_popup_geometry'),
+         'Escape returns to Options with a live popup')
     desk.send('key', 'Up')
     wait(lambda: menu()['window_actions_page']['focused'], 'move to Window actions')
     desk.send('key', 'Return')
     wait(lambda: (m := menu()).get('page') == 'window' and m['opening'] == opening and m['thumbnail_enabled']
          and any(action['focused'] and action['window'] == opened['items'][0]['window']
                  for action in m['state_controls']), 'the same window has a focused command and preview')
+    wait(lambda: str((desk.state().get('dock_thumbnail') or {}).get('window')) == opened['items'][0]['window'],
+         'the compositor presents the selected window preview after Escape')
     capture('window')
     desk.send('key', 'Left')
     current = wait(lambda: m if (m := menu()).get('opening') == opening and m['window_actions_page']['focused']

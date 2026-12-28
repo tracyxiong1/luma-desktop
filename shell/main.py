@@ -2296,7 +2296,10 @@ class Desktop(QObject):
         context = self._popups.menu_item_context(popup, popup.property('contentItem'))
         pending = self._dock_popup_layout_request
         if context and context != self._dock_popup_layout_context and (not pending or context != pending[1]):
-            self._dock_popup_layout_request = self.command(command, popup_context=context), context
+            options = {}
+            if command == 'dock_window_menu' and popup.property('page') in ('main', 'options', 'window'):
+                options['paged'] = True
+            self._dock_popup_layout_request = self.command(command, popup_context=context, **options), context
 
     @Slot(QObject, QObject, str, str)
     def showDockThumbnail(self, popup, item, application, window):

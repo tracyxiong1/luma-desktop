@@ -191,6 +191,22 @@ def exercise(desk, profile, entry, phase, record, *, from_launcher=False, reorde
                           'Left returns to Window actions in the same compact menu')
         if action.startswith('pin_'):
             opened = open_dock_options(desk, menu, opened)
+        elif action == 'open_action' and 'options_action' in opened:
+            original = pin_file.read_bytes()
+            opening = opened['opening']
+            count = desk.state()['launch_intents']['total_accepted']
+            open_dock_options(desk, menu, opened)
+            desk.send('keydown', 'Return')
+            try:
+                wait(lambda: menu()['pin_action']['down'], 'hold Remove from Dock in Options')
+                desk.send('key', 'Escape')
+                opened = wait(lambda: m if (m := menu()).get('opening') == opening and m['options_action']['focused']
+                              and m['page'] == 'main' and desk.control.request('metrics').get('shell_popup_geometry')
+                              else None, 'Escape returns to the active main menu')
+            finally:
+                desk.send('keyup', 'Return')
+            assert pin_file.read_bytes() == original
+            assert desk.state()['launch_intents']['total_accepted'] == count
         button = opened.get(action, {})
         assert button.get('visible') and button.get('name') == label, f'Dock menu does not offer {label}'
         if moves is not None:
@@ -247,6 +263,12 @@ def exercise(desk, profile, entry, phase, record, *, from_launcher=False, reorde
                  and m['options_action']['focused'], 'Escape returns to Options without executing the held command')
             desk.send('key', 'Escape')
         wait(lambda: not menu().get('visible'), 'the original Dock menu closes')
+        if action == 'open_action' and 'options_action' in opened:
+            wait(lambda: not desk.control.request('metrics').get('shell_popup_geometry')
+                 and not desk.control.request('metrics').get('pointer_grabbed'),
+                 'the original popup and grab retire when the parent menu closes')
+            assert pin_file.read_bytes() == original
+            record('Escape disarms held Remove, preserves fresh Open and retires the grab on dismissal')
         return dock_id
 
     def change_pin(desktop_id, pinned, **options):

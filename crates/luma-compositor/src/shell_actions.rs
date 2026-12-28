@@ -1251,7 +1251,7 @@ impl Luma {
                             )?;
                         }
                     } else if let Some(context) = popup_context {
-                        self.validate_launch_popup_surface(context, origin, &p.surface)?;
+                        self.validate_launch_popup_surface(context, origin, &p.surface, Some(&p))?;
                     } else if !self.space.elements().any(|w| {
                         self.is_shell(w)
                             && w.toplevel().is_some_and(|t| t.wl_surface() == &p.surface)
@@ -1266,7 +1266,7 @@ impl Luma {
                     Some(context),
                 ) = (&request.action, popup_context)
                 {
-                    self.validate_launch_popup_surface(context, origin, &p.surface)?;
+                    self.validate_launch_popup_surface(context, origin, &p.surface, None)?;
                 } else if let (Action::LockSession(entry), Some(context)) =
                     (&request.action, popup_context)
                 {

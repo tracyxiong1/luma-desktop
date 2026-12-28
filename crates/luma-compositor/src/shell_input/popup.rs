@@ -85,6 +85,8 @@ struct Context {
     binding: Binding,
     focus_order: u64,
     dock_popup: Option<DockPopup>,
+    paged_dock_menu: bool,
+    escaped: bool,
 }
 const MAX_CONTEXTS: usize = 64;
 // Actual host observations only: cancellation may race the Shell's queued arm.
@@ -867,14 +869,23 @@ impl Luma {
             binding,
             focus_order: order,
             dock_popup: None,
+            paged_dock_menu: false,
+            escaped: false,
         });
     }
     pub(crate) fn cancel_popup_context(&mut self, surface: &WlSurface) {
         self.cancel_dock_hover();
         let authority = &mut self.shell_input.popup_authority;
-        authority
-            .contexts
-            .retain(|c| c.binding.popup.wl_surface() != surface);
+        authority.contexts.retain_mut(|context| {
+            if context.binding.popup.wl_surface() != surface {
+                return true;
+            }
+            // Escape may go back one page inside the exact same live Dock
+            // grab. Keep its layout anchor but retire command authority.
+            // A subsequent launch requires a fresh physical gesture below.
+            context.escaped = true;
+            context.paged_dock_menu && context.dock_popup == Some(DockPopup::Window)
+        });
         // Any already-bound but not yet accepted popup intent is older than Esc.
         authority.pending.clear();
     }
@@ -902,7 +913,17 @@ impl Luma {
         id: u64,
         origin: InputOrigin,
     ) -> Result<(), &'static str> {
+        self.validate_popup_binding(id, origin, None)
+    }
+
+    fn validate_popup_binding(
+        &mut self,
+        id: u64,
+        origin: InputOrigin,
+        launch: Option<&GesturePermit>,
+    ) -> Result<(), &'static str> {
         let order = self.focus_choice_order();
+        let cancelled = self.window_menu_cancel_order();
         let authority = &mut self.shell_input.popup_authority;
         authority.contexts.retain(|c| {
             c.binding.role_alive() && c.binding.origin == origin && c.focus_order == order
@@ -914,6 +935,13 @@ impl Luma {
             .ok_or("popup_context_unavailable")?;
         let root = context.binding.root.clone();
         let popup = context.binding.popup.clone();
+        if context.escaped
+            && !launch.is_some_and(|permit| {
+                permit.press_order > cancelled && permit.surface == *popup.wl_surface()
+            })
+        {
+            return Err("popup_context_unavailable");
+        }
         // A resource may outlive server dismissal/ungrab. Check the actual
         // managed role and current grab root, without consulting a seat lock.
         let managed = matches!(self.popups.find_popup(popup.wl_surface()),
@@ -1082,8 +1110,9 @@ impl Luma {
         id: u64,
         origin: InputOrigin,
         surface: &WlSurface,
+        launch: Option<&GesturePermit>,
     ) -> Result<(), &'static str> {
-        self.validate_popup_context(id, origin)?;
+        self.validate_popup_binding(id, origin, launch)?;
         if self
             .shell_input
             .popup_authority
@@ -1180,6 +1209,7 @@ impl Luma {
             .iter_mut()
             .find(|context| context.id == id)
             .ok_or("popup_context_unavailable")?;
+        context.paged_dock_menu = command == "dock_window_menu" && request["paged"] == true;
         context.dock_popup = Some(match command {
             "dock_launcher" => DockPopup::Launcher,
             "dock_workspace_menu" => DockPopup::Workspace,
