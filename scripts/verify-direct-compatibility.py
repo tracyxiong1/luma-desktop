@@ -68,9 +68,11 @@ def verified_path(log, parent, prefix, seen):
 
 def recovery_viewers(case):
     """Replay the complete recovery path, including the second compositor generation."""
+    assert not case.get('held_key_recovery'), 'held-key diagnostics change the recovery workload'
     checks = case['checks']
     steps = ('initial', 'original_page', 'gateway', 'shell', 'stalled_lock', 'core')
     assert set(checks) == {*steps, 'exporter_blocked'}
+    assert 'held_key_events' not in checks['original_page']
     initial = checks['initial']
     assert initial['core_sha256'] == checks['core']['core_sha256']
     assert initial['capture'] == checks['core']['capture']

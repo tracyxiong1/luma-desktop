@@ -122,7 +122,9 @@ def exercise(base, session, run, home, result, record, extended):
                         for (const type of ['keydown', 'keyup']) {
                             window.addEventListener(type, e => {
                                 if (e.code === 'Enter') window.lumaTestEnter?.push(
-                                    [type, e.target.id, document.activeElement.id, e.repeat, e.isTrusted]);
+                                    [type, e.target.id || e.target.tagName,
+                                     document.activeElement.id || document.activeElement.tagName,
+                                     e.repeat, e.isTrusted]);
                             }, {capture: true, passive: true});
                         }
                     })()""")
@@ -452,6 +454,58 @@ def exercise(base, session, run, home, result, record, extended):
                     assert all(sym == CANCEL for sym, _ in frames[start:]) and clean()
                     assert remote_context.pages == [original_tab] and guest_window()['active'] and not desk.errors
                     record('HD stays disconnected through held Enter and its release, then one new press reconnects')
+
+                    # This time Enter starts on the desktop. Disconnect with the
+                    # mouse and keep the key down through an explicit reconnect.
+                    focus()
+                    before = desk.owner()
+                    sockets = len(desk.leases)
+                    held = result['held_canvas'] = dict(lease_generation=before['lease_generation'])
+                    retry = page.locator('#reconnect')
+                    measure = ViewerMeasurement(page)
+                    page.evaluate('() => { window.lumaTestEnter = []; }')
+                    page.keyboard.down('Enter')
+                    try:
+                        wait(lambda: control.request('metrics')['keyboard_pressed_count'] == 1,
+                             'the first desktop actually received Enter')
+                        disconnect.click()
+                        expect(body).to_have_attribute('data-state', 'disconnected')
+                        expect(retry).to_be_focused()
+                        fenced = wait(lambda: owner if (owner := desk.owner())['phase'] == 'fenced' else None,
+                                      'HD retires the desktop while Enter is still held')
+                        assert not fenced['allows_input'] and fenced['lease_generation'] == before['lease_generation']
+                        assert fenced['terminal_count'] == before['expected_terminal'] and clean()
+                        page.keyboard.down('Enter')
+                        held['while_held'] = body.get_attribute('data-state')
+                        assert held['while_held'] == 'disconnected' and len(desk.leases) == sockets
+                        retry.click()
+                        desk.ready()
+                        expect(page.locator('#desktop canvas')).to_be_focused()
+                        owner = desk.owner()
+                        held['reconnected'] = measure.hd_connection(session, control, owner, desk.leases[-1], scale=2)
+                        assert len(desk.leases) == sockets + 1 and owner['browser_lease'] != before['browser_lease']
+                        assert owner['lease_generation'] == before['lease_generation'] + 1
+                        start = len(frames)
+                        page.keyboard.down('Enter')
+                    finally:
+                        page.keyboard.up('Enter')
+                        held['events'] = page.evaluate('window.lumaTestEnter')
+                        measure.close()
+                    assert held['events'] == [
+                        ['keydown', 'CANVAS', 'CANVAS', False, True],
+                        ['keydown', 'reconnect', 'reconnect', True, True],
+                        ['keydown', 'CANVAS', 'CANVAS', True, True],
+                        ['keyup', 'CANVAS', 'CANVAS', False, True],
+                    ], held
+                    held['old_key_edges'] = [e for e in frames[start:] if e[0] != CANCEL]
+                    assert not held['old_key_edges'] and clean(), held
+                    page.keyboard.press('Enter')
+                    expect(page.locator('#desktop canvas')).to_be_focused()
+                    held['fresh_key_edges'] = [e for e in frames[start:] if e[0] != CANCEL]
+                    assert held['fresh_key_edges'] == [(0xff0d, True), (0xff0d, False)], held
+                    wait(clean, 'only a fresh Enter is delivered to the replacement desktop')
+                    assert remote_context.pages == [original_tab] and guest_window()['active'] and not desk.errors
+                    record('held desktop Enter cannot reconnect or type on a replacement HD canvas')
             finally:
                 viewer.close()
                 remote.close()

@@ -113,6 +113,10 @@ class CompatibilityTests(unittest.TestCase):
             return suite['observation']('chromium-recovery', raw, self.bundle, 'driver', 'browser')
 
         self.assertEqual(observe()['viewer_records'], 5)
+        with patch.dict(raw['cases'][0], held_key_recovery=True), self.assertRaises(AssertionError):
+            observe()
+        with patch.dict(checks['original_page'], held_key_events=[]), self.assertRaises(AssertionError):
+            observe()
         for name in list(checks):
             with self.subTest(missing=name), patch.dict(checks):
                 del checks[name]

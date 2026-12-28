@@ -196,6 +196,21 @@ class Desktop:
         self.viewer = stack.enter_context(closing(ViewerMeasurement(self.page)))
         self.page.on('response', self.response)
         self.page.on('websocket', self.socket_created)
+        if result.get('held_key_recovery'):
+            # Observe just the fixture key, before viewer capture and at the
+            # document on the way to the canvas. Never inspect text or URLs.
+            self.page.add_init_script("""(() => {
+                for (const type of ['keydown', 'keyup']) {
+                    for (const [root, stage] of [[window, 'window'], [document, 'document']]) {
+                        root.addEventListener(type, event => {
+                            if (event.code !== 'KeyN' || !window.lumaHeldN) return;
+                            const canvas = document.querySelector('#desktop canvas');
+                            window.lumaHeldN.push([stage, type, event.repeat, event.isTrusted,
+                                event.target === canvas && document.activeElement === canvas]);
+                        }, {capture: true, passive: true});
+                    }
+                }
+            })()""")
 
     def socket_created(self, socket):
         if 'handoff' in self.step and urlsplit(socket.url).path == '/websocket':
@@ -350,6 +365,7 @@ class Desktop:
         self.start_viewer()
         self.begin('stalled_lock' if lock else 'original_page')
         self.step['handoff'] = {}
+        hold = not lock and self.result.get('held_key_recovery')
         stream['blocked'].add('down')
         if lock:
             self.page.keyboard.press('Meta+l')
@@ -364,10 +380,23 @@ class Desktop:
             self.page.mouse.up()
             self.page.keyboard.press('z')
             wait(lambda: stream['queued_up'] > 0, 'input held on obsolete connection')
+            if hold:
+                self.page.evaluate('() => { window.lumaHeldN = []; }')
+                self.page.keyboard.down('n')
         self.page.wait_for_function("() => document.body.dataset.state === 'retrying'", timeout=10000)
         self.mark('detected')
         self.connected(previous, locked=lock)
         assert self.proxy.latest() is not stream and self.page.evaluate('performance.timeOrigin') == origin
+        if hold:
+            try:
+                self.page.keyboard.down('n')
+            finally:
+                self.page.keyboard.up('n')
+                self.step['held_key_events'] = self.page.evaluate("""() => {
+                    const events = window.lumaHeldN;
+                    delete window.lumaHeldN;
+                    return events;
+                }""")
         stream['blocked'].clear()
         wait(lambda: stream['closed'], 'old connection drained')
         self.step.update(relay_queued_down_max=stream['peak_queued_down'], relay_queued_up_max=stream['peak_queued_up'],
@@ -381,6 +410,13 @@ class Desktop:
         if lock:
             self.unlock()
         self.type_key('l' if lock else 'n')
+        if hold:
+            assert self.step['held_key_events'] == [
+                ['window', 'keydown', False, True, True],
+                ['document', 'keydown', False, True, True],
+                ['window', 'keydown', True, True, True],
+                ['window', 'keyup', False, True, True],
+            ], 'stale repeat must reach viewer capture only, and a fresh n must edit Notes exactly once'
         self.step['handoff']['page_from_retry_ms'] = clock.evaluate('read => read()')
         clock.dispose()
 
@@ -516,6 +552,8 @@ def main():
     target.add_argument('--profile', choices=('debug', 'release'), default='release')
     parser.add_argument('--browser', choices=('chromium', 'firefox', 'both'), default='both')
     parser.add_argument('--dpr', type=int, choices=(1, 2), default=2)
+    parser.add_argument('--held-key-recovery', action='store_true',
+                        help='hold a desktop key through automatic reconnect (functional check only)')
     parser.add_argument('--chromium-executable', default='/usr/bin/chromium')
     parser.add_argument('--firefox-executable', type=Path)
     args = parser.parse_args()
@@ -541,6 +579,8 @@ def main():
         with browser_driver(sync_playwright) as (driver, driver_pid):
             for kind in (('chromium', 'firefox') if args.browser == 'both' else (args.browser,)):
                 case = dict(browser=kind, dpr=args.dpr, passed=False, checks={})
+                if args.held_key_recovery:
+                    case['held_key_recovery'] = True
                 result['cases'].append(case)
                 try:
                     exercise(driver, driver_pid, kind, args, base, binary, launch, product, manifest, case)
