@@ -78,6 +78,8 @@ class DesktopItems(QObject):
             self.refresh()
         else:
             self.rescan.stop()
+            # Icons can be enabled again before the killed reader emits finished.
+            self.scan_retired = True
             self.stop_scan()
             self.complete = True
             self.publish({}, '')
