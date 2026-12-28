@@ -24,10 +24,11 @@ jobs:
       - name: Check the entire change before preparing dependencies
         env:
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          FORCED: ${{ github.event_name == 'push' && github.event.forced }}
         run: |
-          # On the first push, historical patches predate the licensing
-          # import. Check every change since that import, including this push.
-          if [[ "$BASE" == 0000000000000000000000000000000000000000 ]]; then
+          # A force push can replace the entire history. Its previous tip may
+          # be unreachable. Check all changes since the license was introduced.
+          if [[ "$BASE" == 0000000000000000000000000000000000000000 || "$FORCED" == true ]]; then
             BASE=$(git log --first-parent --reverse --diff-filter=A --format=%H HEAD -- LICENSE | sed -n '1p')
             test -n "$BASE"
           fi
