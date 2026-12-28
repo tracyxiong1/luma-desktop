@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise native and authenticated-RFB desktop items through actual input."""
+"""Exercise desktop items with native, RFB and Headless HD input."""
 import argparse
 import hashlib
 import importlib.util
@@ -14,9 +14,9 @@ from capture import capture
 from control_client import ControlClient
 from profile_record import write_private_json
 from session_profile import SessionProfile
-from validation import wait
+from validation import record_bundle_seal, wait
 from validation_dock import activate_window_menu
-from validation_remote import RemoteInput
+from validation_remote import RemoteInput, desktop_input
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -68,24 +68,26 @@ def presented_chooser(desk):
                  and w['visible'] and w['buffer']), None)
 
 
-def directory_watcher(session, product=ROOT):
+def directory_watcher(session, product=ROOT, *, polling=False):
     shell = session['shell_pid']
     children = Path(f'/proc/{shell}/task/{shell}/children').read_text().split()
     scanner = os.fsencode(product/'scripts/desktop_items_scan.py')
     for child in children:
         proc = Path('/proc')/child
         try:
-            if scanner not in (proc/'cmdline').read_bytes().split(b'\0'):
+            argv = (proc/'cmdline').read_bytes().split(b'\0')
+            if scanner not in argv or (polling and b'--poll' not in argv):
                 continue
             start = (proc/'stat').read_text().rsplit(') ', 1)[1].split()[19]
-            if any(os.readlink(fd) == 'anon_inode:inotify' for fd in (proc/'fd').iterdir()):
+            watched = any(os.readlink(fd) == 'anon_inode:inotify' for fd in (proc/'fd').iterdir())
+            if watched != polling:
                 return int(child), int(start)
         except FileNotFoundError:
             continue
     return None
 
 
-def exercise_polling(desk, product, directory, folder, document, record):
+def exercise_polling(desk, product, directory, folder, document, record, *, check_reuse=False):
     """Exercise the installed retry path on a host without usable inotify watches."""
     def check_reader():
         # A working watch waits for events and exits 0. Require the packaged
@@ -100,12 +102,25 @@ def exercise_polling(desk, product, directory, folder, document, record):
 
     check_reader()
     elapsed = {}
+    readers = {}
+
+    def observe_reader(label):
+        if check_reuse:
+            readers[label] = directory_watcher(desk.session, product, polling=True)
+            assert readers[label] and readers[label] == readers['initial'], ('polling reader changed', readers)
+
+    if check_reuse:
+        observe_reader('initial')
+        time.sleep(3.1)
+        observe_reader('idle')
+
     def observed(label, action, ready):
         start = time.monotonic()
         action()
         wait(ready, label+' reaches the desktop through the retry path')
         elapsed[label] = round((time.monotonic()-start)*1000, 2)
         assert not directory_watcher(desk.session, product)
+        observe_reader(label)
 
     event = directory/'Polling event.txt'
     renamed = directory/'Renamed event.txt'
@@ -119,13 +134,23 @@ def exercise_polling(desk, product, directory, folder, document, record):
              lambda: panel(desk, 'desktop_items') and row(desk, document.name) and row(desk, folder.name))
     check_reader()
     record('the polling fallback follows file changes and the return of the desktop directory',
-           reader_status=2, elapsed_ms=elapsed)
+           reader_status=2, elapsed_ms=elapsed, readers=readers)
     click_item(desk, document.name)
     dialog, ui = chooser(desk, document, documents.DESKTOP)
     desk.click(dialog, ui['cancel'])
     wait(lambda: not presented_chooser(desk), 'Cancel closes the chooser on the restored desktop')
     assert desk.window(documents.APP) is None
     record('the restored desktop opens the selected file chooser and honors Cancel')
+    if check_reuse:
+        if workspace.model(desk)['desktop_shown']:
+            wallpaper.key(desk, 'd')
+            wait(lambda: not workspace.model(desk)['desktop_shown'], 'exit Show Desktop')
+        toggled(desk, False)
+        wait(lambda: not panel(desk, 'desktop_items'), 'the checkbox hides the restored desktop')
+        wait(lambda: not Path('/proc', str(readers['initial'][0])).exists(), 'polling reader exits')
+        assert not directory_watcher(desk.session, product, polling=True)
+        assert not directory_watcher(desk.session, product)
+        record('the same reader survives idle and all five changes, then exits on disable')
 
 
 def grid_order(desk):
@@ -482,7 +507,12 @@ def exercise_captions(desk, folder, document, appearance, record):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument('--remote-input', action='store_true')
+    transport = parser.add_mutually_exclusive_group()
+    transport.add_argument('--remote-input', action='store_true')
+    transport.add_argument('--direct-desktop', action='store_true',
+                           help='exercise installed polling through an isolated HD browser')
+    parser.add_argument('--check-poll-reuse', action='store_true',
+                        help='also require the same reader across retries and verify retirement')
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     parser.add_argument('--item-order', action='store_true', help='verify live and persisted Desktop sort preferences')
@@ -490,6 +520,8 @@ def main():
     parser.add_argument('--polling-fallback', action='store_true',
                         help='verify installed polling separately when both inotify watches are unavailable')
     args = parser.parse_args()
+    if (args.direct_desktop or args.check_poll_reuse) and not args.polling_fallback:
+        parser.error('--direct-desktop and --check-poll-reuse each require --polling-fallback')
     if args.polling_fallback and (not args.installed_bundle or args.captions_only or args.item_order):
         parser.error('--polling-fallback requires an installed bundle and default desktop options')
     if args.captions_only and (args.installed_bundle or args.item_order):
@@ -522,10 +554,20 @@ def main():
     sources.update({str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest() for p in paths})
     result = dict(passed=False, remote=args.remote_input, item_order=args.item_order,
                   checks=[], core_builds=[], source_sha256=sources)
-    product, launch = ROOT, helpers.launch
+    product, bundle, launch = ROOT, None, helpers.launch
+    result['direct_desktop'] = args.direct_desktop
+    if args.direct_desktop:
+        for name in ('validation_remote.py', 'browser_fixture.py', 'remote_measurement.py'):
+            sources['scripts/'+name] = hashlib.sha256((ROOT/'scripts'/name).read_bytes()).hexdigest()
     if args.installed_bundle:
         product, bundle, launch = helpers.installed_launch(*args.installed_bundle)
         result['bundle'] = {key: bundle[key] for key in ('name', 'commit', 'payload')}
+        if args.polling_fallback:
+            runtime = ['shell/desktop_items.py', 'scripts/desktop_items_scan.py']
+            if args.direct_desktop:
+                runtime.append('remote/viewer.js')
+            result['installed_sources'] = {name: hashlib.sha256((product/name).read_bytes()).hexdigest()
+                                           for name in runtime}
 
     def record(name, **details):
         result['checks'].append(dict(name=name, passed=True, **details))
@@ -539,12 +581,14 @@ def main():
             for index in range(25):
                 ext = TYPE_SAMPLES.get(index, 'txt')
                 (directory/f'Example {index:02d}.{ext}').touch()
-        with launch(run, home, profile, remote=args.remote_input, extra_args=('--profile', args.profile)) as (_, session):
+        flags = ('--profile', args.profile)
+        if args.direct_desktop:
+            flags += ('--direct-desktop', '--remote-fixed-size')
+        with launch(run, home, profile, remote=args.remote_input, extra_args=flags) as (_, session):
             result['core_builds'].append(session['compositor_build']['sha256'])
             documents.install_reader(base, profile, 'wayland', product=product)
             with ControlClient(session['runtime']) as control:
-                client = RemoteInput(session, run, control) if args.remote_input else None
-                try:
+                with desktop_input(args, run, session, product, bundle, control, result) as client:
                     desk = helpers.Desktop(run, session, control, client)
                     if args.captions_only:
                         exercise_captions(desk, folder, document, appearance, record)
@@ -572,12 +616,16 @@ def main():
                                             for item in (short, long)))
                         wait(captions_fit, 'the mixed-script filename fits two lines including the extension')
                         record('short and wrapped desktop labels fit inside their separate click targets')
-                    capture(session['display'], session['xauthority'], run/'desktop-items.png', session['host_window'])
+                    if args.direct_desktop:
+                        client.canvas.screenshot(path=str(run/'desktop-items.png'))
+                    else:
+                        capture(session['display'], session['xauthority'], run/'desktop-items.png', session['host_window'])
                     record('the actual checkbox displays the configured folder items on Show Desktop')
 
                     if args.polling_fallback:
                         result['polling_fallback'] = True
-                        exercise_polling(desk, product, directory, folder, document, record)
+                        exercise_polling(desk, product, directory, folder, document, record,
+                                         check_reuse=args.check_poll_reuse)
                         result['passed'] = True
                         return
 
@@ -699,9 +747,6 @@ def main():
                     wait(lambda: row(desk, renamed.name) and not row(desk, document.name),
                          'a real directory change refreshes the displayed entries')
                     record('renaming a file refreshes the real desktop listing')
-                finally:
-                    if client:
-                        client.close(control)
 
         second = base/'reopened'
         with launch(second, home, profile, remote=not args.remote_input, demo=False,
@@ -727,9 +772,17 @@ def main():
                     if client:
                         client.close(control)
         result['passed'] = True
+    except BaseException:
+        result['passed'] = False
+        raise
     finally:
+        completed = result['passed']
+        if bundle:
+            record_bundle_seal(result, *args.installed_bundle, product, bundle)
         (base/'result.json').write_text(json.dumps(result, ensure_ascii=False, indent=2)+'\n')
         print(base, flush=True)
+        if completed and not result['passed']:
+            raise AssertionError('the installed bundle changed during verification')
 
 
 if __name__ == '__main__':
