@@ -17,7 +17,7 @@ from validation_remote import RemoteInput
 ROOT = Path(__file__).resolve().parents[1]
 HEADLESS = runpy.run_path(str(ROOT/'scripts/verify-headless.py'))
 TITLES = (
-    'Luma Desktop Background', 'Luma Desktop Background: HEADLESS-1', 'Luma Desktop Items',
+    'Luma Desktop Background', 'Luma Desktop Items',
     'Luma Menu Bar', 'Luma Overview', 'Luma Switcher Preview', 'Luma Work Rail Status',
     'Luma Notification', 'Luma Screen Sharing', 'Luma Screen Keyboard', 'Luma Open With',
     'Luma Desktop Open With', 'Luma Search Open With', 'Luma', 'Luma Dock',
@@ -42,6 +42,9 @@ def exercise(product, control, run, session, result):
     shell = session['shell_pid']
     original = wait(lambda: real_panels(control.state()['state']['windows'], shell),
                     'the real Dock, menu bar and wallpaper are mapped')
+    initial, = control.state()['state']['outputs']
+    wallpaper = 'Luma Desktop Background: ' + initial['name']
+    titles = TITLES + (wallpaper, wallpaper + '-disconnected')
     with ExitStack() as stack:
         remote = RemoteInput(session, run, control)
         stack.callback(remote.close, control)
@@ -54,26 +57,35 @@ def exercise(product, control, run, session, result):
         fixture = launch_fifo_fixture(
             control, session, run, remote.input, open_launcher=open_launcher,
             desktop_id='org.luma.SwitcherBudget.desktop', name='Panel Title Probe',
-            argv=[product/'.local/venv/bin/python', ROOT/'tests/clients/switcher_budget.py', *TITLES],
+            argv=[product/'.local/venv/bin/python', ROOT/'tests/clients/switcher_budget.py', *titles],
             app_ids=['org.luma.SwitcherBudget'],
             environment={'LUMA_SWITCHER_BUDGET_LOG': run/'applications.json',
-                         'LUMA_SWITCHER_BUDGET_WINDOWS': len(TITLES)})
+                         'LUMA_SWITCHER_BUDGET_WINDOWS': len(titles)})
         stack.callback(fixture.close)
         stack.callback(fixture.wait)
         stack.callback(fixture.terminate)
         assert fixture.pid != shell
 
         def ready():
-            windows = control.state()['state']['windows']
+            state = control.state()['state']
+            windows = state['windows']
             apps = [w for w in windows if w['pid'] == fixture.pid and w['mapped'] and w['buffer']]
-            if len(apps) == len(TITLES) and all(w['visible'] for w in apps):
-                return windows, apps
+            if len(apps) == len(titles) and all(w['visible'] and not w['layout_pending'] for w in apps):
+                return state, apps
 
-        windows, apps = wait(ready, 'all application windows with matching titles are visible')
+        state, apps = wait(ready, 'all application windows with matching titles are visible')
+        windows = state['windows']
+        output, = state['outputs']
+        assert output['name'] == initial['name']
+        result['output'] = output['name']
+        result['arrange_output'] = {w['title']: w['arrange_output'] for w in apps}
+        result['transferable'] = [w['id'] for w in windows if w['can_move_to_other_display']]
+        assert all(w['can_center'] and w['arrange_output'] == output['name'] for w in apps)
+        assert not result['transferable']
         result['applications'] = {w['title']: [w['backend'], w['role'], w['shell_panel']] for w in apps}
         result['visible_windows'] = {w['title']: w['id'] for w in apps}
-        assert len({w['id'] for w in apps}) == len(TITLES)
-        assert result['applications'] == {title: ['wayland', 'application', None] for title in TITLES}
+        assert len({w['id'] for w in apps}) == len(titles)
+        assert result['applications'] == {title: ['wayland', 'application', None] for title in titles}
         assert real_panels(windows, shell) == original
         result['panels'] = original
     wait(lambda: not any(w['pid'] == fixture.pid for w in control.state()['state']['windows']),
@@ -121,7 +133,7 @@ def main():
         (base/'result.json').write_text(json.dumps(result, indent=2) + '\n')
     if not result['passed']:
         raise SystemExit(result.get('seal_error', 'Installed bundle changed during verification'))
-    print(f'{len(TITLES)} matching titles kept ordinary application roles')
+    print(f"{len(result['applications'])} matching titles kept ordinary application roles")
 
 
 if __name__ == '__main__':
