@@ -1603,6 +1603,21 @@ ApplicationWindow {
             }
         }
     }
+    // Static mode acknowledges entry without moving the icon, shifting a
+    // neighbour or waiting for the name hint. Only the current anchor lights up.
+    component DockHoverPlate: Rectangle {
+        required property Item anchorItem
+        visible: shellWindow.iconStrip && !theme.dockMagnification
+            && !dockHint.menuOpen && !dockHint.keyboardAnchor
+            && dockHint.pointerAnchor === anchorItem
+        anchors.fill: parent
+        anchors.margins: -shellWindow.dockMetric(2)
+        z: -2
+        radius: width * 0.29
+        color: theme.scheme === "dark" ? "#38ffffff" : "#26092d54"
+        border.color: theme.highContrast ? theme.tokens.colors.focus : "#42ffffff"
+        border.width: theme.highContrast ? 2 : 1
+    }
     component ToolArtwork: DockArtwork {
         id: toolArtwork
         // Qt can still report 1× when the compositor presents a 2× output.
@@ -1634,6 +1649,7 @@ ApplicationWindow {
         readonly property real spread: toolSpread.value
         transform: Translate { x: toolArtwork.spread }
         scale: hoverMotion.value
+        DockHoverPlate { anchorItem: toolArtwork }
         DockContactShadow {
             artwork: toolArtwork
             prewarm: desktop.headlessPreview && desktop.panelDisplays[0]?.scale === 2
@@ -5339,6 +5355,10 @@ ApplicationWindow {
                                     }
                                     ApplicationIcon {
                                         id: dockIcon
+                                        DockHoverPlate {
+                                            anchorItem: applicationButton
+                                            opacity: applicationButton.down ? 0 : 1
+                                        }
                                         // Keep the monogram's vector paths inside the
                                         // scrolling sidebar even on the software renderer.
                                         visible: !applicationButton.sideArtwork || !monogram
