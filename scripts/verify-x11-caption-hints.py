@@ -20,14 +20,31 @@ from x11_test_client import X11Windows
 ROOT = Path(__file__).resolve().parents[1]
 SESSION = runpy.run_path(str(ROOT/'scripts/verify-session-profile.py'))
 CLIENT_COLOR = (34, 102, 153)
-CAPTION_COLOR = (219, 225, 233)
-CLOSE_COLOR = (32, 40, 56)
-CLOSE_DISABLED_COLOR = (135, 146, 163)
+GREEN = (40, 200, 64)
+RED = (255, 95, 87)
+
+
+def gray_button(crop):
+    # Disabled controls are drawn at half alpha over the light caption.
+    return sum(count for count, (r, g, b) in crop.getcolors(crop.width*crop.height)
+               if 201 <= r <= 211 and 203 <= g <= 213 and 207 <= b <= 217) >= 30
 
 
 def exercise(desk, client, result, *, mixed_dpi=False, resize_edges=False,
              resize_cancel=False, resize_hints=False, resize_reflow=False):
+    legacy = result['legacy_caption']
+    caption_color = (219, 225, 233) if legacy else (250, 250, 252)
     session = desk.session
+
+    def zoom_click():
+        if not legacy:
+            desk.send('keydown', 'alt')
+        try:
+            desk.send('click', 1)
+        finally:
+            if not legacy:
+                desk.send('keyup', 'alt')
+
     x11 = dict(os.environ, DISPLAY=session['xwayland_display'], XAUTHORITY=session['xwayland_authority'])
     xid = client.create('Luma Live Decoration Probe')
     client.map(xid)
@@ -95,8 +112,8 @@ def exercise(desk, client, result, *, mixed_dpi=False, resize_edges=False,
                 return None
             snapshot = frame()
             x, y = rect[:2]
-            color = CAPTION_COLOR if inset else CLIENT_COLOR
-            if (snapshot.getpixel(pixel(x+4, y+4)) != color
+            color = caption_color if inset else CLIENT_COLOR
+            if (snapshot.getpixel(pixel(x+40, y+4)) != color
                     or snapshot.getpixel(pixel(x+4, y+inset+4)) != CLIENT_COLOR):
                 return None
             return dict(window=w, properties=attrs, client_size=size)
@@ -437,7 +454,7 @@ def exercise(desk, client, result, *, mixed_dpi=False, resize_edges=False,
 
         def drag_to(target):
             nonlocal position
-            start = pixel(position[0]+70, position[1]+15)
+            start = pixel(position[0]+100, position[1]+15)
             end = pixel(target['x']+145, target['work_area']['y']+140)
             desk.send('mousemove', *start)
             wait(lambda: desk.control.request('metrics')['pointer_window'] == original['id'],
@@ -458,17 +475,19 @@ def exercise(desk, client, result, *, mixed_dpi=False, resize_edges=False,
             position = [w['x'], w['y']]
 
         def click_maximize(rect, label):
-            x = rect[0]+rect[2]-45
+            x = rect[0]+(rect[2]-45 if legacy else 62)
             y = rect[1]+15
             px, py = pixel(x, y)
             def button():
                 crop = frame().crop((px-8, py-8, px+9, py+9))
+                if not legacy:
+                    return any(color == GREEN for _, color in crop.getcolors(289))
                 return any(max(color) < 120 for _, color in crop.getcolors(289))
             wait(button, label)
             desk.send('mousemove', px, py)
             wait(lambda: desk.control.request('metrics')['pointer_window'] == original['id'],
                  'the scaled maximize button is inside the original window')
-            desk.send('click', 1)
+            zoom_click()
 
         primary, secondary = outputs
         drag_to(secondary)
@@ -478,9 +497,11 @@ def exercise(desk, client, result, *, mixed_dpi=False, resize_edges=False,
             resize_by_edges()
         x, y = position
         image = frame()
-        left, top = pixel(x+4, y)
-        _, bottom = pixel(x+4, y+30)
-        band = [row for row in range(top-2, bottom+2) if image.getpixel((left, row)) == CAPTION_COLOR]
+        left, top = pixel(x+12, y)
+        _, bottom = pixel(x+12, y+30)
+        # The new face includes a one-device-pixel separator at its lower edge.
+        colors = {caption_color} if legacy else {caption_color, (214, 219, 227)}
+        band = [row for row in range(top-2, bottom+2) if image.getpixel((left, row)) in colors]
         assert abs(len(band) - 45) <= 2, band
         result['secondary_caption_rows'] = len(band)
         a = pixel(x, y)
@@ -514,14 +535,16 @@ def exercise(desk, client, result, *, mixed_dpi=False, resize_edges=False,
     if resize_edges:
         resize_by_edges()
     title_zoom(work_rect)
-    button = position[0]+width-45, position[1]+15
+    button = pixel(position[0]+(width-45 if legacy else 62), position[1]+15)
 
-    def button_ink():
+    def button_painted(enabled):
         x, y = button
         crop = frame().crop((x-6, y-6, x+7, y+7))
-        return sum(count for count, pixel in crop.getcolors(169) if pixel != CAPTION_COLOR)
+        if not legacy:
+            return any(color == GREEN for _, color in crop.getcolors(169)) if enabled else gray_button(crop)
+        return any(pixel != caption_color for _, pixel in crop.getcolors(169)) == enabled
 
-    wait(lambda: button_ink() > 0, 'the original maximize button is visible')
+    wait(lambda: button_painted(True), 'the original maximize button is visible')
     def caption_controls(enabled):
         if 'installed_bundle' in result and 'can_maximize' not in original:
             return
@@ -534,7 +557,13 @@ def exercise(desk, client, result, *, mixed_dpi=False, resize_edges=False,
 
     decorations(8)
     caption_controls(False)
-    wait(lambda: button_ink() == 0, 'the title-only hint has removed the maximize glyph')
+    if not legacy:
+        for offset, label in ((42, 'yellow'), (62, 'green')):
+            x, y = pixel(position[0]+offset, position[1]+15)
+            wait(lambda: gray_button(frame().crop((x-6, y-6, x+7, y+7))), label+' button is gray')
+            desk.send('mousemove', x, y, 'click', 1, 'sleep', .15)
+            floating(30, 'the title-only hint blocks '+label)
+    wait(lambda: button_painted(False), 'the title-only hint disables maximize')
     desk.send('mousemove', *pixel(position[0]+100, position[1]+15),
               'click', 1, 'sleep', .08, 'click', 1)
     wait(lambda: desk.control.request('metrics')['pointer_buttons_pressed'] == 0,
@@ -542,7 +571,7 @@ def exercise(desk, client, result, *, mixed_dpi=False, resize_edges=False,
     floating(30, 'a title-only hint disallows maximizing by double-click')
     decorations(1)
     caption_controls(True)
-    wait(lambda: button_ink() > 0, 'the full hint restores the maximize glyph')
+    wait(lambda: button_painted(True), 'the full hint restores the maximize glyph')
     desk.send('mousemove', *button)
     wait(lambda: desk.control.request('metrics')['pointer_window'] == original['id'], 'pointer enters caption')
     desk.send('mousedown', 1)
@@ -550,15 +579,15 @@ def exercise(desk, client, result, *, mixed_dpi=False, resize_edges=False,
         wait(lambda: desk.control.request('metrics')['pointer_buttons_pressed'] == 1, 'caption press reaches Luma')
         desk.send('mousemove', position[0]+100, position[1]+80)
         decorations(8)
-        wait(lambda: button_ink() == 0, 'title-only hint removes the maximize button without resizing')
+        wait(lambda: button_painted(False), 'title-only hint disables maximize without resizing')
         decorations(1)
-        wait(lambda: button_ink() > 0, 'the maximize button has been repainted')
+        wait(lambda: button_painted(True), 'the maximize button has been repainted')
     finally:
         desk.send('mousemove', *button)
         desk.send('mouseup', 1)
     wait(lambda: desk.control.request('metrics')['pointer_buttons_pressed'] == 0, 'caption release reaches Luma')
     floating(30, 'a press predating the button change does not maximize')
-    desk.send('click', 1)
+    zoom_click()
     presented(30, work_rect, 'a new click uses the repainted maximize button', maximized=True)
     state('remove', 'horizontal', '--second', 'vertical')
     floating(30, 'the new caption controls preserve the floating restore geometry')
@@ -574,6 +603,11 @@ def exercise(desk, client, result, *, mixed_dpi=False, resize_edges=False,
     floating(30, 'restoring from maximized preserves the original floating client size')
 
     output_rect = [output[k] for k in ('x', 'y', 'width', 'height')]
+    if not legacy:
+        desk.send('mousemove', *button, 'click', 1)
+        presented(0, output_rect, 'plain green enters fullscreen and removes the frame', fullscreen=True)
+        state('remove', 'fullscreen')
+        floating(30, 'leaving green fullscreen returns to the original frame')
     state('add', 'fullscreen')
     presented(0, output_rect, 'decorated client enters fullscreen', fullscreen=True)
     decorations(None)
@@ -583,7 +617,7 @@ def exercise(desk, client, result, *, mixed_dpi=False, resize_edges=False,
 
     decorations(1)
     floating(30, 'the restored window can request decoration again')
-    x, y = position[0]+70, position[1]+15
+    x, y = position[0]+100, position[1]+15
     desk.send('mousemove', x, y)
     wait(lambda: desk.control.request('metrics')['pointer_window'] == original['id'], 'pointer enters title')
     desk.send('mousedown', 1)
@@ -601,22 +635,25 @@ def exercise(desk, client, result, *, mixed_dpi=False, resize_edges=False,
 
     decorations(1)
     floating(30, 'a decorated client without a close protocol is painted')
-    close = pixel(position[0]+width-15, position[1]+15)
+    close = pixel(position[0]+(width-15 if legacy else 22), position[1]+15)
 
-    def close_ink(color):
+    def close_ink(enabled):
         x, y = close
-        colors = frame().crop((x-6, y-6, x+7, y+7)).getcolors(169)
-        return any(pixel == color for _, pixel in colors)
+        crop = frame().crop((x-6, y-6, x+7, y+7))
+        if not legacy:
+            return any(color == RED for _, color in crop.getcolors(169)) if enabled else gray_button(crop)
+        color = (32, 40, 56) if enabled else (135, 146, 163)
+        return any(pixel == color for _, pixel in crop.getcolors(169))
 
     def set_close(enabled):
         client.set_close_protocol(xid, enabled)
-        color = CLOSE_COLOR if enabled else CLOSE_DISABLED_COLOR
-        wait(lambda: (w := current()) and w['can_close'] == enabled and close_ink(color),
+        wait(lambda: (w := current()) and w['can_close'] == enabled and close_ink(enabled),
              f'the same caption repaints Close enabled={enabled}')
 
     def capture_close(label):
         x, y = close
-        frame().crop((x-76, y-15, x+15, y+15)).save(desk.run.parent/f'close-{label}.png')
+        left = x-76 if legacy else x-22
+        frame().crop((left, y-15, left+91, y+15)).save(desk.run.parent/f'close-{label}.png')
 
     def press_close():
         desk.send('mousemove', *close)
@@ -636,7 +673,7 @@ def exercise(desk, client, result, *, mixed_dpi=False, resize_edges=False,
     desk.send('sleep', .4)
     result['legacy_after_caption_click'] = current()
     floating(30, 'clicking unavailable Close leaves the original X11 window open')
-    assert close_ink(CLOSE_DISABLED_COLOR)
+    assert close_ink(False)
     capture_close('disabled')
     assert client.close_requests(xid) == 0
     input_letter('f', 30)
@@ -674,6 +711,7 @@ def main():
     parser.add_argument('--remote', action='store_true')
     parser.add_argument('--profile', choices=('debug', 'release'), default='release')
     parser.add_argument('--mixed-dpi', action='store_true')
+    parser.add_argument('--legacy-caption', action='store_true', help='check historical right-side X11 glyphs')
     parser.add_argument('--resize-edges', action='store_true')
     parser.add_argument('--resize-cancel', action='store_true')
     parser.add_argument('--resize-hints', action='store_true')
@@ -685,7 +723,7 @@ def main():
         parser.error('--resize-reflow requires a single output')
     report = args.report_dir.resolve()
     report.mkdir(mode=0o700)
-    result = dict(passed=False, remote=args.remote, mixed_dpi=args.mixed_dpi, checks={})
+    result = dict(passed=False, legacy_caption=args.legacy_caption, remote=args.remote, mixed_dpi=args.mixed_dpi, checks={})
     launch = SESSION['launch']
     profile = args.profile
     if args.installed_bundle:

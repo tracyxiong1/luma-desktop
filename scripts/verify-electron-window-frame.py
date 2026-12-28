@@ -51,11 +51,11 @@ def configure_scale(desk, scale):
     return output
 
 
-def caption_pixels(image, window, inset, scale):
-    x = round((window['x'] + 4) * scale)
+def caption_pixels(image, window, inset, scale, legacy):
+    x = round((window['x'] + (4 if legacy else 12)) * scale)
     top = round(window['y'] * scale)
     content = round((window['y'] + inset) * scale)
-    color = (219, 225, 233)
+    color = (219, 225, 233) if legacy else (250, 250, 252)
     rows = [y for y in range(top-2, content+2) if image.getpixel((x, y)) == color]
     assert rows and rows == list(range(rows[0], rows[-1]+1)), (top, content, rows)
     assert abs(rows[0]-top) <= 2 and abs(rows[-1]+1-content) <= 2, (top, content, rows)
@@ -63,14 +63,17 @@ def caption_pixels(image, window, inset, scale):
     return len(rows)
 
 
-def unicode_caption(desk, window, scale, inset, current, directory):
+def unicode_caption(desk, window, scale, inset, current, directory, legacy):
     session = desk.session
     env = dict(os.environ, DISPLAY=session['xwayland_display'], XAUTHORITY=session['xwayland_authority'])
     left, top = round(window['x']*scale), round(window['y']*scale)
     right = round((window['x']+window['width'])*scale)
     bottom = round((window['y']+inset)*scale)
     button_left = round((window['x']+window['width']-3*inset)*scale)
-    controls = (button_left-left+2, 2, right-left-2, bottom-top-2)
+    if legacy:
+        controls = (button_left-left+2, 2, right-left-2, bottom-top-2)
+    else:
+        controls = (round(12*scale), 2, round(72*scale), bottom-top-2)
 
     def snapshot():
         image = capture(session['display'], session['xauthority'], None, session['host_window'])
@@ -79,6 +82,11 @@ def unicode_caption(desk, window, scale, inset, current, directory):
     def painted_caption():
         image = snapshot()
         strip = image.crop(controls)
+        if not legacy:
+            colors = dict((color, n) for n, color in strip.getcolors(strip.width*strip.height))
+            if all(colors.get(rgb, 0) >= 8 for rgb in ((255, 95, 87), (254, 188, 46), (40, 200, 64))):
+                return image
+            return None
         background = (219, 225, 233)
         if image.getpixel((4, 3)) == background and strip.getpixel((0, 0)) == background:
             if any(max(strip.getpixel((x, y))) <= 180 for y in range(strip.height) for x in range(strip.width)):
@@ -124,7 +132,7 @@ def unicode_caption(desk, window, scale, inset, current, directory):
     }
 
 
-def exercise(desk, electron, backend, report, directory, *, cycle_scales=False, verify_unicode=False):
+def exercise(desk, electron, backend, report, directory, *, legacy=False, cycle_scales=False, verify_unicode=False):
     original, state = ELECTRON_PROBE['open_probe'](
         desk, electron, backend, 'org.luma.ElectronFrame.' + backend)
     identity = original['id']
@@ -158,8 +166,10 @@ def exercise(desk, electron, backend, report, directory, *, cycle_scales=False, 
         wait(lambda: desk.control.request('metrics')['pointer_window'] == identity, 'pointer enters the caption')
         desk.send('sleep', .12, 'click', 1, 'sleep', .12, 'click', 1)
 
+    drag_offset = 100 if backend == 'x11' else 72
+
     def drag_caption():
-        x, y = original['x'] + 72, original['y'] + inset//2
+        x, y = original['x'] + drag_offset, original['y'] + inset//2
         desk.send(*point(x, y), 'sleep', .12, 'mousedown', 1)
         try:
             for dx in (12, 28, 48, 64, 82, 96):
@@ -185,11 +195,13 @@ def exercise(desk, electron, backend, report, directory, *, cycle_scales=False, 
         check('caption drag keeps the original size', rect=rect(floating))
         return floating
 
-    def caption_click(window, slots):
+    def caption_click(window, action):
         # Electron's native Wayland caption follows the session's
         # close,minimize,maximize: preference. X11 uses the server frame.
-        offset = slots * inset
-        x = round(window['x'] + (offset if backend == 'wayland' else window['width'] - offset))
+        offset = {'close': .5, 'minimize': 2.5}[action] * inset
+        if backend == 'x11':
+            offset = window['width'] - offset if legacy else {'close': 22, 'minimize': 42}[action]
+        x = round(window['x'] + offset)
         y = window['y'] + inset//2
         desk.send(*point(x, y), 'sleep', .12, 'click', 1)
 
@@ -215,7 +227,7 @@ def exercise(desk, electron, backend, report, directory, *, cycle_scales=False, 
         assert 20 <= inset <= 64, inset
         check('client caption above WebContents', inset=inset)
         floating = drag_caption()
-        double_click(floating['x']+72, floating['y']+inset//2)
+        double_click(floating['x']+drag_offset, floating['y']+inset//2)
     else:
         props = x11_properties(session, original)
         assert '_NET_WM_WINDOW_TYPE_NORMAL' in props
@@ -228,9 +240,9 @@ def exercise(desk, electron, backend, report, directory, *, cycle_scales=False, 
         if inset:
             assert initial['content']['y'] == original['y'] + inset
             assert initial['content']['height'] + inset == original['height']
-            report['presented_caption_pixels'] = caption_pixels(image, original, inset, scale)
+            report['presented_caption_pixels'] = caption_pixels(image, original, inset, scale, legacy)
             if verify_unicode:
-                text = unicode_caption(desk, original, scale, inset, current, directory)
+                text = unicode_caption(desk, original, scale, inset, current, directory, legacy)
                 check('multilingual caption repaints and fits before the original buttons',
                       passed=all(value for key, value in text.items() if key != 'title_sha256'), **text)
             floating = drag_caption()
@@ -238,7 +250,7 @@ def exercise(desk, electron, backend, report, directory, *, cycle_scales=False, 
             assert rect(resize_outer_corner(enlarged, -40, -32)) == rect(floating)
             check('the server frame corner resizes and restores the original Electron content',
                   enlarged=rect(enlarged), restored=rect(floating))
-            double_click(floating['x']+72, floating['y']+inset//2)
+            double_click(floating['x']+drag_offset, floating['y']+inset//2)
         else:
             floating = original
             activate_window_menu(desk.control, desk.run, identity, desk.send, operation='maximize')
@@ -250,9 +262,9 @@ def exercise(desk, electron, backend, report, directory, *, cycle_scales=False, 
         filled_app = wait(lambda: (s if (s:=state())['frame']['width']==filled['width'] else None),
                           'Electron reports the filled frame')
         filled_inset = filled_app['content']['y'] - filled_app['frame']['y']
-        double_click(filled['x']+72, filled['y']+filled_inset//2)
+        double_click(filled['x']+drag_offset, filled['y']+filled_inset//2)
     elif inset:
-        double_click(filled['x']+72, filled['y']+inset//2)
+        double_click(filled['x']+drag_offset, filled['y']+inset//2)
     else:
         activate_window_menu(desk.control, desk.run, identity, desk.send, operation='unmaximize')
     restored = wait(lambda: (w if not (w:=current())['maximized'] and not w['layout_pending']
@@ -267,7 +279,7 @@ def exercise(desk, electron, backend, report, directory, *, cycle_scales=False, 
              'fullscreen exit restores the floating frame')
         assert top_extent(x11_properties(session, current())) == inset
         check('fullscreen removes the caption and restores its original extents')
-        caption_click(restored, 2.5)
+        caption_click(restored, 'minimize')
         wait(lambda: current()['minimized'], 'caption minimizes the original window')
         activate_window(desk.control, desk.run, identity, desk.send, overflow='keyboard')
         wait(lambda: current()['active'] and not current()['minimized'], 'Dock restores the original window')
@@ -297,7 +309,7 @@ def exercise(desk, electron, backend, report, directory, *, cycle_scales=False, 
             assert top_extent(x11_properties(session, same)) == inset
             assert state()['text'] == expected_text
             snapshot = capture(session['display'], session['xauthority'], None, session['host_window'])
-            rows = caption_pixels(snapshot, same, inset, scale)
+            rows = caption_pixels(snapshot, same, inset, scale, legacy)
             desk.send(*point(x, y), 'click', 1, 'key', 'ctrl+End', suffix)
             expected_text += suffix
             wait(lambda: state()['text']==expected_text, 'original editor accepts typing at the new scale')
@@ -306,12 +318,12 @@ def exercise(desk, electron, backend, report, directory, *, cycle_scales=False, 
                   caption_pixels=rows, text=expected_text)
     if inset:
         if backend == 'x11':
-            x, y = restored['x']+restored['width']-inset//2, restored['y']+inset//2
+            x, y = restored['x']+(restored['width']-inset//2 if legacy else 22), restored['y']+inset//2
             desk.send(*point(x, y), 'sleep', .12, 'mousedown', 1,
                       *point(x, y+2*inset), 'sleep', .12, 'mouseup', 1, 'sleep', .12)
             assert current() is not None
             check('releasing outside Close keeps the original window')
-        caption_click(restored, .5)
+        caption_click(restored, 'close')
         wait(lambda: current() is None, 'caption close removes the original window')
         check('pointer closes the original window from its caption')
         # The next probe uses the launcher on a recentered Dock.
@@ -332,6 +344,8 @@ def exercise(desk, electron, backend, report, directory, *, cycle_scales=False, 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('electron', type=Path, help='path to the Electron binary')
+    parser.add_argument('--profile', choices=('debug', 'release'), default='release')
+    parser.add_argument('--legacy-caption', action='store_true', help='check historical right-side X11 glyphs')
     parser.add_argument('--remote', action='store_true', help='send input over authenticated RFB')
     parser.add_argument('--backend', choices=('wayland', 'x11', 'both'), default='both')
     parser.add_argument('--scale', type=float, choices=(1, 1.25, 1.5, 2), default=1,
@@ -357,11 +371,11 @@ def main():
     run = directory/'session'
     with electron.open('rb') as stream:
         digest = hashlib.file_digest(stream, 'sha256').hexdigest()
-    result = dict(passed=False, input='RFB' if args.remote else 'XTEST', electron_sha256=digest, backends={})
+    result = dict(passed=False, legacy_caption=args.legacy_caption, input='RFB' if args.remote else 'XTEST', electron_sha256=digest, backends={})
     support = ELECTRON_PROBE['SUPPORT']
     launch = support['launch']
     product = ROOT
-    profile = 'release'
+    profile = args.profile
     if args.installed_bundle:
         product, manifest, launch = support['installed_launch'](*args.installed_bundle)
         profile = manifest['profile']
@@ -387,7 +401,7 @@ def main():
                     for backend in ('wayland', 'x11') if args.backend == 'both' else (args.backend,):
                         report = result['backends'][backend] = {'checks': []}
                         exercise(desk, electron, backend, report, directory, cycle_scales=args.cycle_scales,
-                                 verify_unicode=args.verify_unicode)
+                                 legacy=args.legacy_caption, verify_unicode=args.verify_unicode)
                 finally:
                     if peer:
                         assert peer.close(control)['phase'] == 'fenced'

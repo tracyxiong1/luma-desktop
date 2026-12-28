@@ -9,10 +9,12 @@ import subprocess
 import tempfile
 import time
 
+from PIL import ImageChops
+
 from capture import capture
 from control_client import ControlClient
 from validation import wait
-from validation_dock import activate_window
+from validation_dock import activate_window, activate_window_menu
 
 ROOT = Path(__file__).resolve().parents[1]
 SESSION = runpy.run_path(str(ROOT / 'scripts/verify-session-profile.py'))
@@ -53,22 +55,81 @@ def exercise(desk, home, browser, directory, result):
         capture(live['display'], live['xauthority'], directory / 'two-tabs.png', live['host_window'])
         desk.send('key', 'ctrl+w')
         wait(lambda: (x := current()) and x['id'] == w['id'] and x['title'] == w['title'], 'original tab')
-        def click_button(window, offset):
-            desk.send('mousemove', window['x'] + window['width'] - offset, window['y'] + 15, 'click', 1)
 
-        click_button(w, 45)
-        filled = wait(lambda: x if (x := current()) and x['maximized'] else None, 'X11 maximize')
-        click_button(filled, 45)
-        wait(lambda: (x := current()) and not x['maximized'] and
-             all(x[k] == w[k] for k in ('x', 'y', 'width', 'height')), 'restore original geometry')
-        click_button(w, 75)
+        legacy = result['legacy_caption']
+        result['checks'] = ['second tab', 'first tab']
+
+        def click_button(window, action):
+            offset = {'red': 22, 'yellow': 42, 'green': 62}[action]
+            if legacy:
+                offset = window['width'] - {'red': 15, 'yellow': 75, 'green': 45}[action]
+            desk.send('mousemove', window['x'] + offset, window['y'] + 15, 'click', 1)
+
+        def zoom(window):
+            if not legacy:
+                desk.send('keydown', 'alt')
+            try:
+                click_button(window, 'green')
+            finally:
+                if not legacy:
+                    desk.send('keyup', 'alt')
+
+        def restored():
+            x = current()
+            return x and (legacy or x['active']) and x['id'] == w['id'] and not x['maximized'] and not x['fullscreen'] and all(
+                x[k] == w[k] for k in ('x', 'y', 'width', 'height'))
+
+        if not legacy:
+            x, y = w['x'], w['y']
+            desk.send('mousemove', x + 100, y + 100)
+            def frame():
+                return capture(live['display'], live['xauthority'], None, live['host_window']).convert('RGB')
+
+            def painted():
+                image = frame()
+                rgb = [image.getpixel((x + i, y + 15)) for i in (22, 42, 62)]
+                return image if rgb == [(255, 95, 87), (254, 188, 46), (40, 200, 64)] else None
+
+            initial = wait(painted, 'three system buttons painted at the X11 inset')
+            desk.send('mousemove', x + 22, y + 15)
+
+            def hovered():
+                image = frame()
+                diff = ImageChops.difference(initial, image).convert('L')
+                for i in (22, 42, 62):
+                    crop = diff.crop((x+i-5, y+10, x+i+5, y+20))
+                    if sum(n for n, delta in crop.getcolors(100) if delta > 25) < 7:
+                        return None
+                return image
+
+            wait(hovered, 'all buttons show hover glyphs').save(directory / 'hover.png')
+            desk.send('mousedown', 1)
+            try:
+                desk.send('mousemove', x + 100, y + 100)
+            finally:
+                desk.send('mouseup', 1)
+            time.sleep(.15)
+            assert restored()
+            result['checks'] += ['traffic lights', 'group hover', 'close cancels outside']
+            click_button(w, 'green')
+            wait(lambda: (x := current()) and x['fullscreen'] and x['active'], 'plain green enters fullscreen')
+            activate_window_menu(desk.control, desk.run, w['id'], desk.send, operation='unfullscreen')
+            wait(restored, 'leave fullscreen with original geometry')
+            result['checks'].append('fullscreen and restore')
+
+        zoom(w)
+        filled = wait(lambda: x if (x := current()) and x['maximized'] and (legacy or x['active']) else None, 'X11 maximize')
+        zoom(filled)
+        wait(restored, 'restore original geometry')
+        result['checks'].append('maximize and restore')
+        click_button(w, 'yellow')
         wait(lambda: any(x['id'] == w['id'] and x['minimized'] for x in desk.state()['windows']), 'minimize')
         activate_window(desk.control, desk.run, w['id'], desk.send, overflow='keyboard')
         wait(lambda: (x := current()) and x['active'] and x['id'] == w['id'], 'Dock restores X11 window')
-        click_button(w, 15)
+        click_button(w, 'red')
         wait(lambda: not any(x['id'] == w['id'] and x['mapped'] for x in desk.state()['windows']), 'close')
         print(result['version'], result['properties'])
-        result['checks'] = ['second tab', 'first tab', 'maximize and restore', 'minimize and Dock', 'close']
+        result['checks'] += ['minimize and Dock', 'close']
     finally:
         if app.poll() is None:
             app.terminate()
@@ -83,13 +144,14 @@ def exercise(desk, home, browser, directory, result):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--browser', type=Path, default=Path('/usr/bin/google-chrome-stable'))
+    parser.add_argument('--legacy-caption', action='store_true', help='check historical right-side X11 glyphs')
     args = parser.parse_args()
     base = ROOT / '.local/verification'
     base.mkdir(exist_ok=True, parents=True)
     directory = Path(tempfile.mkdtemp(prefix='chrome-x11-frame-', dir=base))
     print(directory, flush=True)
     run = directory / 'live'
-    result = {'completed': False}
+    result = {'completed': False, 'legacy_caption': args.legacy_caption}
     try:
         with tempfile.TemporaryDirectory(prefix='luma-chrome-x11-') as tmp:
             home = Path(tmp)

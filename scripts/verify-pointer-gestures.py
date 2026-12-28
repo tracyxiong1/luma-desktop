@@ -184,8 +184,20 @@ def exercise_scroll(send, log, control, record, interleaved_checks):
 def exercise_touch(send, clients, host_target, switch_desktop, record):
     (first, first_log), (second, second_log) = clients
     offset = host_target['geometry_offset']
-    # The first window's top left is exposed. The second window is in front.
-    assert second['x'] > first['x']+20 or second['y'] > first['y']+20
+    # Scale restoration can place the older window on either side. Pick
+    # exposed client pixels for both windows before changing their stacking.
+    def exposed(window, other, dx, dy):
+        offset = window['geometry_offset']
+        for x in (dx, window['width']-dx):
+            for y in (dy, window['height']-dy):
+                if not (other['x'] <= window['x']+x < other['x']+other['width']
+                        and other['y'] <= window['y']+y < other['y']+other['height']):
+                    return x + offset['x'], y + offset['y']
+        raise AssertionError('no exposed client corner at the requested inset')
+
+    first_point = exposed(first, second, 10, 12)
+    second_point = exposed(second, first, 35, 60)
+    next_point = exposed(second, first, 20, 52)
 
     def contact(operation, window, ident, x, y):
         # Translate window-local coordinates through the outer Wayland surface.
@@ -205,9 +217,9 @@ def exercise_touch(send, clients, host_target, switch_desktop, record):
     after(second_log, 0, 'touch down 7 100.250 205.500')
     contact('touch_motion', second, 7, 112.5, 210.25)
     after(second_log, 0, 'touch motion 7 112.500 210.250')
-    contact('touch_down', first, 8, 10, 12)
-    first_x = first['x']-first['geometry_offset']['x']+10
-    first_y = first['y']-first['geometry_offset']['y']+12
+    contact('touch_down', first, 8, *first_point)
+    first_x = first['x']-first['geometry_offset']['x']+first_point[0]
+    first_y = first['y']-first['geometry_offset']['y']+first_point[1]
     second_x = second['x']-second['geometry_offset']['x']
     second_y = second['y']-second['geometry_offset']['y']
     after(second_log, 0, f'touch down 8 {first_x-second_x:.3f} {first_y-second_y:.3f}')
@@ -225,8 +237,8 @@ def exercise_touch(send, clients, host_target, switch_desktop, record):
     send('touch_cancel')
     after(second_log, start, 'touch cancel')
     end = len(events(second_log))
-    contact('touch_down', first, 7, 10, 12)
-    after(first_log, 0, 'touch down 7 10.000 12.000')
+    contact('touch_down', first, 7, *first_point)
+    after(first_log, 0, f'touch down 7 {first_point[0]:.3f} {first_point[1]:.3f}')
     send('touch_up', id=7)
     after(first_log, 0, 'touch up 7')
     assert events(second_log)[start:].count('touch cancel') == 1 and len(events(second_log)) == end
@@ -234,16 +246,16 @@ def exercise_touch(send, clients, host_target, switch_desktop, record):
 
     start = len(events(second_log))
     # The first window was raised by the previous touch. Use the exposed edge.
-    contact('touch_down', second, 9, 365, 190)
-    after(second_log, start, 'touch down 9 365.000 190.000')
+    contact('touch_down', second, 9, *second_point)
+    after(second_log, start, f'touch down 9 {second_point[0]:.3f} {second_point[1]:.3f}')
     switch_desktop('2')
     after(second_log, start, 'touch cancel')
     contact('touch_motion', second, 9, 375, 195)
     send('touch_up', id=9)
     switch_desktop('1')
     end = len(events(second_log))
-    contact('touch_down', second, 9, 380, 198)
-    after(second_log, end, 'touch down 9 380.000 198.000')
+    contact('touch_down', second, 9, *next_point)
+    after(second_log, end, f'touch down 9 {next_point[0]:.3f} {next_point[1]:.3f}')
     assert end == start+3, events(second_log)[start:end]
     record('workspace change cancels the original stream and discards the still-physical release')
 
@@ -252,11 +264,11 @@ def exercise_touch(send, clients, host_target, switch_desktop, record):
     contact('touch_motion', second, 9, 385, 200)
     send('touch_up', id=9)
     start = len(events(first_log))
-    contact('touch_down', first, 9, 10, 12)
-    after(first_log, start, 'touch down 9 10.000 12.000')
+    contact('touch_down', first, 9, *first_point)
+    after(first_log, start, f'touch down 9 {first_point[0]:.3f} {first_point[1]:.3f}')
     send('touch_up', id=9)
     after(first_log, start, 'touch up 9')
-    assert events(second_log)[end:] == ['touch down 9 380.000 198.000', 'touch frame', 'touch cancel']
+    assert events(second_log)[end:] == [f'touch down 9 {next_point[0]:.3f} {next_point[1]:.3f}', 'touch frame', 'touch cancel']
     record('host keyboard focus loss sends cancellation and the next stream starts cleanly')
 
 
@@ -384,7 +396,7 @@ def exercise_modal_touch(send, move, keyboard, host, control, session, run, stac
         stop(fixture)
 
 
-def exercise_caption_touch(send, move, keyboard, host, control, session, result, record, *, dual=False):
+def exercise_caption_touch(send, move, keyboard, host, control, session, result, record, *, dual=False, legacy=False):
     display, authority = session['xwayland_display'], session['xwayland_authority']
     env = dict(os.environ, DISPLAY=display, XAUTHORITY=authority)
     client = X11Windows(display, authority)
@@ -421,8 +433,21 @@ def exercise_caption_touch(send, move, keyboard, host, control, session, result,
         contact('touch_down', ident, point)
         send('touch_up', id=ident)
 
-    def button(window, offset):
-        return window['x']+window['width']-offset, window['y']+15
+    def button(window, name):
+        if legacy:
+            offset = window['width'] - {'close': 15, 'minimize': 75, 'green': 45}[name]
+        else:
+            offset = {'close': 22, 'minimize': 42, 'green': 62}[name]
+        return window['x']+offset, window['y']+15
+
+    def zoom(ident, point):
+        if not legacy:
+            keyboard('keydown', 'alt')
+        try:
+            tap(ident, point)
+        finally:
+            if not legacy:
+                keyboard('keyup', 'alt')
 
     def settled(**properties):
         w = current()
@@ -442,17 +467,17 @@ def exercise_caption_touch(send, move, keyboard, host, control, session, result,
         decoration(1)
         client.map(xid)
         original = wait(lambda: settled(visible=True, height=230), 'the decorated X11 client maps')
-        trace = {'x11_id': xid, 'window': original['id'], 'before': original, 'outputs': outputs}
+        trace = {'legacy_caption': legacy, 'x11_id': xid, 'window': original['id'], 'before': original, 'outputs': outputs}
         result['caption_touch'] = trace
         if dual:
             primary, secondary = outputs
             width = original['width']
 
             def relocate(ident, window, output):
-                start = window['x']+70, window['y']+15
-                target = (output['x']+(output['width']-width)//2+70,
+                start = window['x']+100, window['y']+15
+                target = (output['x']+(output['width']-width)//2+100,
                           output['work_area']['y']+165)
-                final_x, final_y = target[0]-70, target[1]-15
+                final_x, final_y = target[0]-100, target[1]-15
                 contact('touch_down', ident, start)
                 contact('touch_motion', ident, target)
                 w = wait(lambda: settled(x=final_x, y=final_y, width=width, height=230),
@@ -460,7 +485,7 @@ def exercise_caption_touch(send, move, keyboard, host, control, session, result,
                 assert w['id'] == original['id'] and client_size() == (300, 200)
                 return w
 
-            move(*pixel((original['x']+70, original['y']+15)))
+            move(*pixel((original['x']+100, original['y']+15)))
             wait(lambda: control.request('metrics')['pointer_window'] == original['id'], 'the starting title is exposed')
             secondary_window = relocate(112, original, secondary)
             trace['secondary_held'] = secondary_window
@@ -481,12 +506,12 @@ def exercise_caption_touch(send, move, keyboard, host, control, session, result,
             decoration(1)
             secondary_window = wait(lambda: settled(height=230), 'the secondary title redraws')
             work = secondary['work_area']
-            tap(113, button(secondary_window, 45))
+            zoom(113, button(secondary_window, 'green'))
             filled = wait(lambda: settled(x=work['x'], y=work['y'], width=work['width'], height=work['height'],
                                             maximized_horizontal=True, maximized_vertical=True),
                           'a physical touch at the scaled button fills only the secondary work area')
             trace['secondary_filled'] = filled
-            tap(114, button(filled, 45))
+            zoom(114, button(filled, 'green'))
             restored = wait(lambda: settled(x=secondary_window['x'], y=secondary_window['y'], width=width,
                                                height=230, maximized_horizontal=False, maximized_vertical=False),
                             'the secondary restore button recovers the original floating bounds')
@@ -508,15 +533,23 @@ def exercise_caption_touch(send, move, keyboard, host, control, session, result,
             record('a fresh drag back to the primary ends normally and the original client still receives input')
             return
 
-        point = button(original, 45)
+        point = button(original, 'green')
         move(*pixel(point))
         wait(lambda: control.request('metrics')['pointer_window'] == original['id'], 'the caption is exposed')
-        tap(101, point)
+        if not legacy:
+            tap(119, point)
+            wait(lambda: settled(fullscreen=True), 'green touch enters fullscreen')
+            subprocess.run([sys.executable, str(ROOT/'scripts/x11-modal-state.py'), str(xid),
+                            'remove', '--state', 'fullscreen'], env=env, check=True, timeout=5)
+            wait(lambda: settled(fullscreen=False, x=original['x'], y=original['y'], width=300, height=230),
+                 'fullscreen exit restores the same frame')
+            record('the green touch enters fullscreen and exiting restores the X11 client')
+        zoom(101, point)
         filled = wait(lambda: settled(maximized_horizontal=True, maximized_vertical=True),
                       'native touch activates the X11 maximize button', 4)
         result['caption_touch']['filled'] = filled
         record('a native touch tap maximizes the original X11 window')
-        tap(102, button(filled, 45))
+        zoom(102, button(filled, 'green'))
         restored = wait(lambda: settled(x=original['x'], y=original['y'], width=300, height=230,
                                         maximized_horizontal=False, maximized_vertical=False),
                         'native touch restores the original floating bounds')
@@ -534,10 +567,10 @@ def exercise_caption_touch(send, move, keyboard, host, control, session, result,
         send('touch_up', id=106)
         send('touch_up', id=105)
         key('c')
-        assert settled(x=restored['x'], y=restored['y'], height=230, maximized_horizontal=False)
+        assert settled(x=restored['x'], y=restored['y'], height=230, maximized_horizontal=False, fullscreen=False)
         record('motion outside the button, host cancellation and a second contact cancel the caption tap')
 
-        start = restored['x']+70, restored['y']+15
+        start = restored['x']+100, restored['y']+15
         contact('touch_down', 107, start)
         contact('touch_motion', 107, (start[0]+62, start[1]+36))
         moved = wait(lambda: settled(x=restored['x']+62, y=restored['y']+36, height=230),
@@ -547,17 +580,17 @@ def exercise_caption_touch(send, move, keyboard, host, control, session, result,
         key('g')
         record('dragging an X11 title moves the frame while preserving client size and input')
 
-        contact('touch_down', 108, button(moved, 45))
+        contact('touch_down', 108, button(moved, 'green'))
         decoration(0)
         wait(lambda: settled(height=200), 'the original client becomes undecorated')
         decoration(1)
         wait(lambda: settled(height=230), 'the original client redraws its title bar')
         send('touch_up', id=108)
         key('h')
-        assert settled(maximized_horizontal=False, x=moved['x'], y=moved['y'])
+        assert settled(maximized_horizontal=False, fullscreen=False, x=moved['x'], y=moved['y'])
         record('a touch held across decoration replacement cannot activate the new button')
 
-        start = moved['x']+70, moved['y']+15
+        start = moved['x']+100, moved['y']+15
         contact('touch_down', 111, start)
         contact('touch_motion', 111, (start[0]+26, start[1]+24))
         wait(lambda: settled(x=moved['x']+26, y=moved['y']+24), 'the canceled drag first moves')
@@ -565,13 +598,13 @@ def exercise_caption_touch(send, move, keyboard, host, control, session, result,
         wait(lambda: settled(x=moved['x'], y=moved['y'], height=230), 'touch cancellation restores the floating position')
         record('canceling a held title drag restores the original floating position')
 
-        tap(109, button(moved, 75))
+        tap(109, button(moved, 'minimize'))
         wait(lambda: current() and current()['minimized'], 'native touch minimizes the original X11 client')
         subprocess.run(['xdotool', 'windowmap', str(xid)], env=env, check=True, timeout=5)
         wait(lambda: settled(visible=True, minimized=False), 'the original X11 client requests deiconification')
         record('the native minimize button hides the original client and it can be restored')
 
-        point = button(current(), 15)
+        point = button(current(), 'close')
         tap(110, point)
         key('j')
         assert settled(visible=True, minimized=False, can_close=False)
@@ -1231,6 +1264,7 @@ def main():
     parser.add_argument('--screen-keyboard', action='store_true', help='also tap the screen keyboard in the real session')
     parser.add_argument('--shell-touch', action='store_true', help='also tap actual Shell controls in the real session')
     parser.add_argument('--modal-touch', action='store_true', help='also exercise native touch with real GTK modal windows')
+    parser.add_argument('--legacy-caption', action='store_true', help='check historical right-side X11 glyphs')
     parser.add_argument('--caption-touch', action='store_true', help='also exercise XWayland title bar touch')
     parser.add_argument('--caption-touch-dual', action='store_true', help='drag an XWayland title across mixed-scale outputs')
     parser.add_argument('--workspace-touch', action='store_true', help='also switch workspaces with raw touchscreen contacts')
@@ -1768,7 +1802,9 @@ def verify(args, product, launcher, build_profile, bundle=None):
                     move(8, 100)
                     desktop_swipe([(-130 if target == '2' else 130, 0)])
                     wait(lambda: state()['active'] == target, 'touch fixture changes to desktop '+target)
-                exercise_touch(send, clients, host_target, switch_desktop, record)
+                live = {w['id']: w for w in guest_control.state()['state']['windows']}
+                exercise_touch(send, [(live[w['id']], log) for w, log in clients], host_target,
+                               switch_desktop, record)
 
                 fullscreen_log = run/'fullscreen-touch.log'
                 child = launch(stack, fullscreen_log, [probe, '--fullscreen-touch'],
@@ -2387,7 +2423,7 @@ def verify(args, product, launcher, build_profile, bundle=None):
 
                 if args.caption_touch:
                     exercise_caption_touch(send, move, native_keyboard, host_target, guest_control, model, result, record,
-                                           dual=args.caption_touch_dual)
+                                           dual=args.caption_touch_dual, legacy=args.legacy_caption)
 
                 if args.modal_touch:
                     exercise_modal_touch(send, move, native_keyboard, host_target, guest_control, model,
@@ -2563,6 +2599,11 @@ def verify(args, product, launcher, build_profile, bundle=None):
                     assert len(touch_wire(demo_log, '.down(')) == original_downs+1
                     record('direct Wayland touch opens the screen keyboard and types into Notes')
 
+                # Lock shortcuts require a registered Shell. On a mixed-scale
+                # display Notes can accept input before the Shell has mapped.
+                wait(lambda: any(w.get('shell_panel') == 'menu_bar' and w['visible'] and w['buffer']
+                                 for w in guest_control.state()['state']['windows']),
+                     'Shell is ready before the held-touch lock test', 25)
                 tap_notes(41)
                 wait(lambda: len(touch_wire(demo_log, '.down(')) == original_downs+2,
                      'Qt sees a new held touch before lock')
