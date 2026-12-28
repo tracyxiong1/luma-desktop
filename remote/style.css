@@ -40,6 +40,11 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
   border: 1px solid #dce1ea; border-radius: 7px; }
 #fullscreen-status { inset-inline-end: 0; }
 #link-status { inset-inline-start: 10px; }
+/* Keep the viewport, focus and fullscreen controls unchanged during a slow reply. */
+#response-notice { position: fixed; bottom: clamp(3rem, 16vh, 8rem); inset-inline-end: min(12px, 3vw);
+  z-index: 1; pointer-events: none; width: max-content; max-width: 94vw; box-sizing: border-box; }
+#response-notice:not(:empty) { padding: 4px 8px; background: #fff6df; color: #643e05;
+  border: 1px solid #e2c78f; border-radius: 7px; }
 #desktop { flex: 1; min-height: 0; overflow: auto; background: #191919; }
 #desktop.file-drop-ready::after {
   content: "松开后确认上传到 Remote Inbox";

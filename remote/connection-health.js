@@ -62,6 +62,7 @@ export class ConnectionHealth {
     socket.addEventListener('message', event => {
       if (typeof event.data !== 'string') {
         this.receivedBytes += event.data.byteLength ?? event.data.size;
+        if (this.pending?.notified && this.receivedBytes > this.pending.received) this.clearNotice();
         if (limits.receipt_window_bytes && this.receivedBytes - this.acknowledgedBytes >= 32 * 1024) {
           // Let noVNC consume this event before another health check.
           queueMicrotask(() => this.acknowledgeReceived());
@@ -77,14 +78,22 @@ export class ConnectionHealth {
       this.confirmedSentBytes = Math.max(this.confirmedSentBytes, pending.sentThrough ?? 0);
       if (!this.check(null, 'response')) return;
       const roundTripMs = performance.now() - pending.started;
+      this.clearNotice();
       this.pending = null;
       // The browser can dispatch a queued echo late after a local long task.
       if (!pending.extra && roundTripMs < limits.probe_timeout_s * 1000) measuredRoundTrip(roundTripMs);
     });
   }
 
-  start(requestFrame) {
+  clearNotice() {
+    if (!this.pending?.notified) return;
+    this.pending.notified = false;
+    this.onDelay(false);
+  }
+
+  start(requestFrame, onDelay) {
     if (!this.check()) return;
+    this.onDelay = onDelay;
     this.requestFrame = requestFrame;
     this.tick();
   }
@@ -97,6 +106,7 @@ export class ConnectionHealth {
 
   frameDecoded(fullFrame = false) {
     if (!this.check(null, 'response')) return;
+    this.clearNotice();
     this.framePending = null;
     this.frameProgressAt = null;
     // A decoded update proves graphics progress. A forced one-pixel
@@ -235,7 +245,25 @@ export class ConnectionHealth {
         this.requestFrame();
       }
     }
-    if (this.stopped || this.pending) return;
+    if (this.stopped) return;
+    if (this.pending) {
+      const probe = this.pending;
+      if (!this.onDelay || probe.notified || this.framePending === null ||
+          this.receivedBytes !== probe.received || this.frameProgressAt !== null) return;
+      // Feedback only in the last half interval with both replies overdue.
+      // Let queued messages run on the first timer after a long task.
+      const gap = now - (probe.checkedAt ?? probe.started);
+      probe.checkedAt = now;
+      const interval = this.limits.probe_interval_s * 1000;
+      const deadline = Math.min(probe.started + this.limits.probe_timeout_s * 1000,
+        this.framePending + this.limits.graphics_timeout_s * 1000);
+      if (gap < 2 * CHECK_INTERVAL_MS && now >= deadline - interval / 2 &&
+          now - Math.max(probe.started, this.framePending) >= interval) {
+        probe.notified = true;
+        this.onDelay(true);
+      }
+      return;
+    }
     // While interacting, check the input path halfway between periodic
     // echoes. Never force another framebuffer update or reset a deadline.
     const interval = this.limits.probe_interval_s * 1000;
@@ -251,7 +279,8 @@ export class ConnectionHealth {
     this.inputProbeDue = false;
     // The echo acknowledges every write before the probe, including the
     // framebuffer request if the browser still reports it as buffered.
-    this.pending = { nonce: 'luma-health:' + crypto.randomUUID().replaceAll('-', ''), started: performance.now(), extra };
+    this.pending = { nonce: 'luma-health:' + crypto.randomUUID().replaceAll('-', ''),
+      started: performance.now(), extra, received: this.receivedBytes };
     this.socket.send(this.pending.nonce);
   }
 
@@ -263,6 +292,7 @@ export class ConnectionHealth {
 
   stop() {
     this.stopped = true;
+    this.clearNotice();
     clearInterval(this.timer);
     clearTimeout(this.sendAgeRecheck);
     this.sendAgeRecheck = null;

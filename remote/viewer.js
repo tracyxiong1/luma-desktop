@@ -2010,6 +2010,7 @@ class ClearRFB extends RFB {
 
 const status = document.querySelector('#status');
 const linkStatus = document.querySelector('#link-status');
+const responseNotice = document.querySelector('#response-notice');
 const reconnect = document.querySelector('#reconnect');
 const disconnect = document.querySelector('#disconnect');
 const ime = document.querySelector('#ime');
@@ -2189,6 +2190,7 @@ function updatePanButton() {
 }
 
 function state(name, text, canCancelConnect = false) {
+  responseNotice.textContent = '';
   document.body.dataset.state = name;
   status.textContent = text;
   reconnect.textContent = name === 'retrying' ? '立即重试' : '重新连接';
@@ -2638,7 +2640,10 @@ async function connect(recovering = false) {
       if (rfb !== client) return;
       client.transportConnected = true;
       showBandwidthSelection(client);
-      health.start(() => client.requestHealthFrame());
+      health.start(() => client.requestHealthFrame(), interactive ? delayed => {
+        if (rfb !== client || lease !== connectionLease || !connected || document.hidden) return;
+        responseNotice.textContent = delayed ? '等待桌面响应…' : '';
+      } : null);
     });
     client.addEventListener('continuousupdateschange', () => {
       if (rfb === client) showContinuousUpdates(client);
@@ -3447,8 +3452,10 @@ window.addEventListener('blur', event => release(event.target === window || even
 window.addEventListener('focus', focusReconnectOnReturn);
 document.addEventListener('visibilitychange', () => {
   const hidden = document.hidden;
-  if (hidden) release();
-  else focusReconnectOnReturn();
+  if (hidden) {
+    responseNotice.textContent = '';
+    release();
+  } else focusReconnectOnReturn();
   const client = rfb;
   if (!client) {
     if (!hidden) resumePreview();

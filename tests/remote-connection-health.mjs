@@ -435,6 +435,116 @@ test('a stalled browser can finish a fragmented frame after its last progress de
   }
 });
 
+test('the wait notice is advisory and cannot extend the outstanding probe', () => {
+  withSocket(({socket, health, at, lost, roundTrips, rechecks}) => {
+    const changes = [];
+    let frames = 0;
+    health.start(() => frames++, value => changes.push(value));
+    const probe = health.pending;
+    const sent = health.sentBytes;
+    socket.bufferedAmount = 0;
+    for (let t = 100; t < 3000; t += 100) {
+      at(t);
+      health.noteInput();
+      health.tick();
+      assert.equal(health.pending, probe);
+      assert.deepEqual(changes, t < 2500 ? [] : [true]);
+    }
+    socket.receive('unrelated');
+    socket.receive(new Uint8Array(0));
+    assert.deepEqual(changes, [true]);
+    assert.equal(frames, 1);
+    assert.equal(health.sentBytes, sent);
+    assert.equal(rechecks.size, 0);
+    at(3000);
+    socket.send(new Uint8Array(8));
+    assert.equal(health.sentBytes, sent);
+    assert.deepEqual(lost, ['probe_timeout']);
+    assert.deepEqual(changes, [true, false]);
+    assert.deepEqual(roundTrips, []);
+  });
+});
+
+test('acknowledgement, display progress and stop each clear the notice once', () => {
+  for (const cause of ['reply', 'bytes', 'decoded', 'stop']) {
+    withSocket(({socket, health, at, lost}) => {
+      const changes = [];
+      health.start(() => {}, value => changes.push(value));
+      socket.bufferedAmount = 0;
+      const probe = health.pending;
+      for (const t of [2400, 2500]) {
+        at(t);
+        health.tick();
+      }
+      assert.deepEqual(changes, [true]);
+      if (cause === 'reply') socket.receive(probe.nonce);
+      if (cause === 'bytes') socket.receive(new Uint8Array(1));
+      if (cause === 'decoded') health.frameDecoded();
+      if (cause === 'stop') health.stop();
+      assert.deepEqual(changes, [true, false]);
+      at(2600);
+      health.tick();
+      health.stop();
+      socket.receive(probe.nonce);
+      assert.deepEqual(changes, [true, false]);
+      assert.deepEqual(lost, []);
+    });
+  }
+});
+
+test('brief stalls, partial frames and queued replies do not announce a silent desktop', () => {
+  for (const cause of ['brief', 'fragment', 'task']) {
+    withSocket(({socket, health, at, lost}) => {
+      const changes = [];
+      health.start(() => {}, value => changes.push(value));
+      socket.bufferedAmount = 0;
+      const probe = health.pending;
+      for (let t = 100; t <= 2100; t += 100) {
+        at(t);
+        health.tick();
+      }
+      if (cause === 'fragment') {
+        socket.receive(new Uint8Array(1));
+        health.frameFragment();
+        at(2400);
+        health.tick();
+      }
+      if (cause !== 'brief') {
+        at(2600);
+        health.tick();
+      }
+      socket.receive(probe.nonce);
+      health.frameDecoded();
+      assert.deepEqual(changes, []);
+      assert.deepEqual(lost, []);
+    });
+  }
+});
+
+test('a silent display can expire first without changing the mid-interval input probe', () => {
+  withSocket(({socket, health, at, lost}) => {
+    const changes = [];
+    health.start(() => {}, value => changes.push(value));
+    at(90);
+    socket.bufferedAmount = 0;
+    socket.receive(health.pending.nonce);
+    health.noteInput();
+    at(500);
+    health.tick();
+    assert.equal(health.pending.extra, true);
+    socket.bufferedAmount = 0;
+    for (let t = 600; t < 3000; t += 100) {
+      at(t);
+      health.tick();
+      assert.deepEqual(changes, t < 2500 ? [] : [true]);
+    }
+    at(3000);
+    health.tick();
+    assert.deepEqual(lost, ['graphics_timeout']);
+    assert.deepEqual(changes, [true, false]);
+  });
+});
+
 test('interaction adds at most one echo without extra pixels or bandwidth samples', () => {
   withSocket(({socket, health, at, roundTrips, lost}) => {
     let frames = 0;
