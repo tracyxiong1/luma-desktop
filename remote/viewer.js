@@ -976,6 +976,7 @@ class ClearRFB extends RFB {
     } else {
       this._display.scale = native;
     }
+    if (this === rfb) showPreviewScale(this._display.scale / native);
     this._fixScrollbars();
   }
   updatePreviewRegions(primary, secondary) {
@@ -2057,6 +2058,20 @@ hd.addEventListener('change', () => {
   scheduleOutput(true);
 });
 const fit = document.querySelector('#fit');
+const previewScale = document.querySelector('#preview-scale');
+const fitDescription = fit.getAttribute('aria-description');
+
+function showPreviewScale(ratio) {
+  // Compare CSS pixels to logical desktop pixels, independent of HD rendering.
+  const percent = Math.round(ratio * 1000) / 10;
+  const text = percent > 0 && percent < 100 ? `${percent}%` : '';
+  if (previewScale.textContent === text) return;
+  previewScale.textContent = text;
+  const description = text ? `${fitDescription}当前预览为原尺寸的 ${text}。` : fitDescription;
+  fit.setAttribute('aria-description', description);
+  fit.parentElement.title = `缩放预览 · ${description}`;
+}
+
 const resizeDesktop = document.querySelector('#resize');
 const fixedSizeOpen = document.querySelector('#fixed-size-open');
 const fixedSizePanel = document.querySelector('#fixed-size-panel');
@@ -2230,6 +2245,7 @@ function state(name, text, canCancelConnect = false) {
   if (!connected && name !== 'resizing') {
     desktopSize.textContent = '';
     renderScale.textContent = '';
+    showPreviewScale(1);
   }
   const activeLease = connected || name === 'resizing' ? lease : null;
   const canSetFixedSize = Boolean(activeLease && rfb?.presentedSize);

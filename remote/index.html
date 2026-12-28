@@ -16,10 +16,10 @@
       <span>显示</span>
     </button>
     <div id="display-tools" class="tool-group" role="group" aria-label="显示选项">
-      <label class="view-option" title="缩放预览 · 窗口空间不足时，等比缩小预览画面。"><input id="fit" type="checkbox" aria-keyshortcuts="Control+Alt+Shift+P" disabled>
+      <label class="view-option" title="缩放预览 · 窗口空间不足时，等比缩小预览画面。"><input id="fit" type="checkbox" aria-keyshortcuts="Control+Alt+Shift+P" aria-description="窗口空间不足时，等比缩小预览画面。" disabled>
         <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 8V4h4m10 0h4v4M3 16v4h4m10 0h4v-4"/><rect x="7" y="8" width="10" height="8" rx="1"/></svg>
-        <span>缩放预览</span></label>
-      <label class="view-option" title="桌面随窗口调整 · 改变远端桌面的宽度和高度。"><input id="resize" type="checkbox" disabled>
+        <span>缩放预览</span><small id="preview-scale" aria-hidden="true"></small></label>
+      <label class="view-option" title="桌面随窗口调整 · 改变远端桌面的宽度和高度。"><input id="resize" type="checkbox" aria-description="按预览区域调整远端桌面的宽度和高度。" disabled>
         <svg aria-hidden="true" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="3"/><path d="M8 13v3h3m5-5V8h-3m3 0-8 8"/></svg>
         <span>桌面随窗口调整</span></label>
       <button id="fixed-size-open" type="button" aria-haspopup="dialog" disabled title="设置固定桌面尺寸">

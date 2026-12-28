@@ -63,6 +63,8 @@ footer { display: grid; grid-template-columns: min(12em, 54%) minmax(0, 1fr); ga
 .display-info { display: flex; align-items: start; gap: 8px; overflow: hidden; white-space: nowrap;
   font-variant-numeric: tabular-nums; }
 #render-scale { overflow: hidden; text-overflow: ellipsis; }
+#preview-scale { pointer-events: none; font: 600 12px system-ui, sans-serif; font-variant-numeric: tabular-nums; }
+#preview-scale:empty { display: none; }
 #input-hint { overflow-wrap: anywhere; }
 /* Keep the direct preview controls on one row without taking height
    from the desktop. Extra session controls can still scroll horizontally. */

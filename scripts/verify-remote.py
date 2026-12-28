@@ -569,7 +569,8 @@ try:
         assert page.locator('#resize').is_checked() is args.follow_window
         result['stage'] = 'display-controls-accessible-distinction'
         expect(page.locator('#fit')).to_have_accessible_name('缩放预览', timeout=2000)
-        expect(page.locator('#fit')).to_have_accessible_description('窗口空间不足时，等比缩小预览画面。', timeout=2000)
+        expect(page.locator('#fit')).to_have_accessible_description(
+            re.compile(r'^窗口空间不足时，等比缩小预览画面。(当前预览为原尺寸的 \d+(?:\.\d)?%。)?$'), timeout=2000)
         expect(page.locator('#resize')).to_have_accessible_name('桌面随窗口调整', timeout=2000)
         expect(page.locator('#resize')).to_have_accessible_description('按预览区域调整远端桌面的宽度和高度。', timeout=2000)
         record('display controls distinguish scaling the preview from changing the remote desktop size')
@@ -613,6 +614,13 @@ try:
             for width, height in ((900, 700), (520, 520), (1440, 1040)):
                 page.set_viewport_size({'width': width, 'height': height})
                 views.append(wait(fixed_fit, 'whole fixed desktop fits the browser without enlarging'))
+                percent = page.locator('#preview-scale').text_content()
+                width_ratio = views[-1]['fitted'][0] / 1280
+                if width_ratio < 1:
+                    assert percent.endswith('%') and abs(float(percent[:-1]) - width_ratio * 100) < .06, percent
+                    assert percent in page.locator('#fit').get_attribute('aria-description')
+                else:
+                    assert not percent
             assert views[-1]['fitted'] == [1280, 800]
             assert leases[-1] == default_lease and len(output_requests) == resize_requests
             current = control.state()['state']['outputs'][0]
@@ -635,6 +643,7 @@ try:
             wait(lambda: page.evaluate('document.activeElement.id') == 'fit', 'native browser shortcut focuses Fit')
             page.keyboard.press('Space')
             assert not fit.is_checked()
+            assert not page.locator('#preview-scale').text_content()
             native = preview_geometry()
             assert native['fitted'] == [1280, 800] and native['fitted'][0] > native['area'][0], native
             original_window = next(w['id'] for w in control.state()['state']['windows']
@@ -749,6 +758,8 @@ try:
             wait(lambda: not held_input()['keys'], 'preview shortcut releases the remote modifiers')
             page.keyboard.press('Tab')
             assert page.evaluate('document.activeElement.id') == 'resize'
+            page.keyboard.press('Tab')
+            assert page.evaluate('document.activeElement.id') == 'fixed-size-open'
             page.keyboard.press('Tab')
             result['keyboard_pan_entry'] = page.evaluate('document.activeElement.id')
             assert result['keyboard_pan_entry'] == 'preview-pan', result['keyboard_pan_entry']
