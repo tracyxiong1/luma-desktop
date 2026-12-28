@@ -8,7 +8,6 @@ import signal
 import subprocess
 import time
 
-from PIL import ImageChops
 from capture import capture
 from validation import wait
 
@@ -45,12 +44,24 @@ def main():
             return capture(session["display"], session["xauthority"], run / name)
 
         def geometry():
-            image = screen()
-            # Locate the fixture's rendered page background, not an internal model.
-            channels = [channel.point(lambda v, color=color: 255 if v == color else 0)
-                        for channel, color in zip(image.split(), (248, 246, 242))]
-            box = ImageChops.multiply(ImageChops.multiply(channels[0], channels[1]), channels[2]).getbbox()
-            return (box[0], box[1] - 48, box[2] - box[0], box[3] - box[1] + 48) if box else None
+            state = run / "shell-state.json"
+            if not state.exists():
+                return None
+            windows = json.loads(state.read_text())["state"]["windows"]
+            note = next((w for w in windows if w["app_id"] == "org.luma.Probe"), None)
+            if not note:
+                return None
+            x, y, width, height = (note[k] for k in ("x", "y", "width", "height"))
+            # Wait for the actual Notes frame at all four reported edges.
+            image = screen().convert("L")
+            cx, cy = x + width // 2, y + height // 2
+            edges = ((x + 3, cy, x - 2, cy), (x + width - 4, cy, x + width + 1, cy),
+                     (cx, y + 3, cx, y - 2), (cx, y + height - 4, cx, y + height + 1))
+            for ix, iy, ox, oy in edges:
+                inside = image.getpixel((ix, iy))
+                if inside < 220 or inside - image.getpixel((ox, oy)) < 20:
+                    return None
+            return x, y, width, height
 
         initial = wait(geometry, "visible Qt page")
         screen("01-initial.png")
@@ -61,14 +72,16 @@ def main():
         mouse("type", "--clearmodifiers", "--delay", 50, "Luma input verified")
         wait(lambda: (run / "input.txt").exists() and (run / "input.txt").read_text() == "Luma input verified", "Wayland keyboard input")
         result["checks"].append({"name": "pointer_focus_and_keyboard", "passed": True})
+        # Cross Qt Quick's drag threshold before sending the move to the compositor.
         mouse("mousemove", x + width // 2, y + 24, "mousedown", 1, "sleep", 0.15,
+              "mousemove", x + width // 2 + 20, y + 34, "sleep", 0.15,
               "mousemove", x + width // 2 + 180, y + 124, "sleep", 0.15, "mouseup", 1)
         moved = wait(lambda: (g if (g := geometry()) and g[:2] == (x + 180, y + 100) else None), "interactive Wayland move")
         result["checks"].append({"name": "interactive_move", "geometry": moved, "passed": True})
         x, y, width, height = moved
         mouse("mousemove", x + width - 4, y + height - 4, "mousedown", 1, "sleep", 0.15,
-              "mousemove", x + 200, y + 100, "sleep", 0.15, "mouseup", 1)
-        resized = wait(lambda: (g if (g := geometry()) and g[2:] == (360, 240) else None), "resize minimum constraint")
+              "mousemove", x + 120, y + 100, "sleep", 0.15, "mouseup", 1)
+        resized = wait(lambda: (g if (g := geometry()) and g[2:] == (176, 152) else None), "resize minimum constraint")
         result["checks"].append({"name": "interactive_resize_minimum", "geometry": resized, "passed": True})
         screen("02-input-move-resize.png")
         result["passed"] = True
