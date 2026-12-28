@@ -6,6 +6,8 @@ import json
 from pathlib import Path
 import runpy
 
+import validation_profile_roundtrip as profiles
+
 SUITE = runpy.run_path(str(Path(__file__).with_name('verify-direct-compatibility.py')))
 DIGEST = SUITE['digest']
 GROUPS = {
@@ -87,8 +89,20 @@ def rollback(raw, bundle):
     assert candidate['remote']['headless_capture_sha256'] == bundle['capture_sha256']
     assert raw['bundles'][old]['commit'] == 'bc8400fdf3e3f2d24f989c766018c9d00955f9b3'
     phases = ('compatibility', 'first', 'readonly', 'return-readonly', 'edited', 'return-edited')
+    sessions = raw['sessions']
+    extended = raw.get('profile_roundtrip', False)
+    assert type(extended) is bool and extended == ('profile_checks' in raw)
+    if extended:
+        phases = ('legacy', *phases)
+        profiles.check_evidence(raw, phases)
+        sessions = sessions[1:]
     for phase, session in zip(phases, raw['sessions'], strict=True):
         active, previous = (old, current) if phase in ('readonly', 'edited') else (current, old)
+        if phase == 'legacy':
+            active, previous = old, None
+            assert session['saved'] == dict(version=1, scheme='dark', reduce_motion=False)
+        elif extended and phase != 'compatibility':
+            assert session['saved']['scheme'] == 'dark'
         assert (session['phase'], session['active'], session['previous']) == (phase, active, previous)
         direct = active == current and phase != 'compatibility'
         assert session['profile_released'] is True and session['hd'] is (True if direct else None)
@@ -96,13 +110,13 @@ def rollback(raw, bundle):
         assert (session['mode'], session['backend'], session['dpr']) == expected
         exporter = 'headless_capture_sha256' if direct else 'exporter_sha256'
         assert session['exporter_sha256'] == raw['bundles'][active]['remote'][exporter]
-    initial = raw['sessions'][1]['saved']
+    initial = sessions[1]['saved']
     assert initial['dock_indicators'] is False and initial['reduce_motion'] is False
     assert set(raw['roundtrips']) == {'readonly', 'edited'}
     for key, edited, index in (('readonly', False, 3), ('edited', True, 5)):
         trip = raw['roundtrips'][key]
         assert trip['document_preserved'] is True and trip['merged'] == (['reduce_motion'] if edited else [])
-        assert trip['appearance'] == raw['sessions'][index]['saved'] == dict(initial, reduce_motion=edited)
+        assert trip['appearance'] == sessions[index]['saved'] == dict(initial, reduce_motion=edited)
     return dict(previous=old, sessions=len(phases), edited_fields=['reduce_motion'])
 
 def exporter(case, capture):
@@ -204,6 +218,8 @@ def summarize(directory, local):
             assert raw['chromium'] == chromium['version']
             if binary_proof or 'browser_sha256' in raw:
                 assert raw['browser_sha256'] == chromium['sha256']
+            if raw.get('profile_roundtrip') is True:
+                assert check_helper(raw, drivers/'validation_profile_roundtrip.py')
             entry.update(rollback(raw, bundle), binary_checked='browser_sha256' in raw)
         else:
             entry.update(browsers(raw, key, report, binary_proof))

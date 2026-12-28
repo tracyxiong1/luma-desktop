@@ -107,6 +107,28 @@ class DirectReportTest(unittest.TestCase):
             with self.subTest(change=change), patch.dict(target, change), self.assertRaises(AssertionError):
                 run(raw, self.bundle)
 
+        profiles = replay['profiles']
+        initial['scheme'] = edited['scheme'] = 'dark'
+        legacy = dict(raw['sessions'][2], phase='legacy', previous=None,
+                      saved=dict(version=1, scheme='dark', reduce_motion=False))
+        raw['sessions'].insert(0, legacy)
+        raw.update(profile_roundtrip=True, legacy_settings_preserved=True)
+        files = {name: 'ab'*32 for name in (*profiles.RECORDS, *profiles.TEXT, 'shortcuts.json')}
+        raw['profile_checks'] = {s['phase']: dict(
+            files=files.copy(), display_profile='disabled', scale=s['dpr'], ime_connected=True, ime_group='T14',
+            ime_sha256='cd'*32, layout=['us', 'intl'], bindings=profiles.BINDINGS,
+            desktop_item='Trip.txt', pins=profiles.PINS, calendar=True, restored_settings=True)
+            for s in raw['sessions'] if s['phase'] != 'compatibility'}
+        self.assertEqual(run(raw, self.bundle)['sessions'], 7)
+        checks = raw['profile_checks']
+        for target, change in [(legacy, dict(active='new')), (raw, dict(legacy_settings_preserved=False)),
+                               (checks['edited'], dict(ime_connected=False)), (checks['legacy'], dict(bindings={})),
+                               (checks['return-edited']['files'], {'display-virtual.json': 'ee'*32}),
+                               (checks['first'], dict(pins=[])), (checks['readonly'], dict(display_profile='loaded')),
+                               (raw['roundtrips']['readonly'], dict(merged=['reduce_motion']))]:
+            with self.subTest(change=change), patch.dict(target, change), self.assertRaises(AssertionError):
+                run(raw, self.bundle)
+
     def test_exporter_recovery_requires_a_fresh_frame_after_each_handoff(self):
         steps = {}
         for name in ('initial', 'active_replacement', 'original_page', 'gateway', 'locked_replacement'):

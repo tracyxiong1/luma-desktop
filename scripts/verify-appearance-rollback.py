@@ -13,9 +13,11 @@ from urllib.parse import urlsplit
 
 from playwright.sync_api import sync_playwright
 
+import validation_profile_roundtrip as profiles
 from appearance_rollback import APPEARANCE, merge, prepare
 from control_client import ControlClient
 from profile_record import write_private_json
+from profilectl import checkpoint
 from releasectl import Releases, bundle_lock, remove_worktree, version_name
 from session_profile import SessionProfile
 from validation import wait
@@ -59,7 +61,8 @@ def check_settings(run, desk, profile, product, expected, toggle):
     return {key: ui()[key] for key in expected}
 
 
-def exercise(releases, browser, root, proof, phase, name, profile, direct, *, motion=False, toggle=None):
+def exercise(releases, browser, root, proof, phase, name, profile, direct, *, motion=False, toggle=None,
+             baseline=None):
     print(phase, flush=True)
     run = root/phase
     state = releases.state()
@@ -69,8 +72,9 @@ def exercise(releases, browser, root, proof, phase, name, profile, direct, *, mo
     # No --bundle. The stored selection must resolve to the observed process.
     command = ['/usr/bin/python3', str(ROOT/'scripts/releasectl.py'), '--store', str(releases.store), 'launch', '--']
     mode = '--direct-desktop' if direct else '--with-remote'
+    flags = [mode] if baseline is None else [mode, '--with-ime']
     with SESSION['launch'](run, root/'home', profile, demo=False, session_root=product,
-                           launcher=command, extra_args=[mode]) as (process, session):
+                           launcher=command, extra_args=flags) as (process, session):
         assert session['session_profile'] == str(profile)
         assert session['host_backend'] == ('headless' if direct else 'x11')
         assert (run/'backend-display.json').exists() == (not direct)
@@ -96,13 +100,21 @@ def exercise(releases, browser, root, proof, phase, name, profile, direct, *, mo
                 return c && c.width && c.height && c.getContext('2d').getImageData(20,20,1,1).data[3] === 255;
             }""")
             desk = SESSION['Desktop'](run, session, control, SettingsInput(page))
+            if phase == 'legacy':
+                profiles.save_shortcuts(desk)
             expected = dict(reduce_motion=motion)
             if direct:
                 expected['dock_indicators'] = toggle == 'dock_indicators'
             ui = check_settings(run, desk, profile, product, expected, toggle)
+            if baseline is not None:
+                checks = profiles.check_live(desk, SESSION['read'], scale)
     assert process.returncode == 0 and state == releases.state()
     with closing(SessionProfile(profile, existing=True)):
         saved = SESSION['read'](profile/APPEARANCE)
+        if baseline is not None:
+            assert saved['scheme'] == 'dark'
+            proof['profile_checks'][phase] = checks
+            profiles.saved_config(profile, baseline, first=phase == 'legacy', evidence=checks)
     proof['sessions'].append(dict(phase=phase, active=name, previous=state['previous'], mode=mode, dpr=scale,
                                   backend=session['host_backend'], hd=True if direct else None, ui=ui, saved=saved,
                                   exporter_sha256=identity['exporter_sha256'], profile_released=True))
@@ -136,9 +148,25 @@ def verify(args, root, proof):
         proof['browser_sha256'] = digest
         proof['chromium'] = browser.version
         releases.select(old)
+        baseline = None
+        if args.profile_roundtrip:
+            legacy = root/'legacy-source'
+            proof['profile_checks'] = {}
+            seeded = profiles.seed(legacy, home)
+            original_legacy = (legacy/APPEARANCE).read_bytes()
+            exercise(releases, browser, root, proof, 'legacy', old, legacy, False, baseline=seeded)
+            assert (legacy/APPEARANCE).read_bytes() == original_legacy
+            baseline = proof['profile_checks']['legacy']['files']
+            checkpoint(legacy, current)
+            with closing(SessionProfile(current, existing=True)):
+                legacy_config = profiles.saved_config(current, baseline)
+                assert legacy_config['ime_sha256'] == proof['profile_checks']['legacy']['ime_sha256']
+                assert original_legacy == (current/APPEARANCE).read_bytes()
+                assert all(not list((current/key).iterdir()) for key in ('data', 'state'))
         releases.select(candidate)
         exercise(releases, browser, root, proof, 'compatibility', candidate, root/'compat', False)
-        exercise(releases, browser, root, proof, 'first', candidate, current, True, toggle='dock_indicators')
+        exercise(releases, browser, root, proof, 'first', candidate, current, True, toggle='dock_indicators',
+                 baseline=baseline)
         original = (current/APPEARANCE).read_bytes()
         initial = SESSION['read'](current/APPEARANCE)
         assert initial['dock_indicators'] is False
@@ -150,7 +178,7 @@ def verify(args, root, proof):
             rollback = releases.select(None)
             assert rollback['active'] == old and rollback['previous'] == candidate
             exercise(releases, browser, root, proof, case, old, branch, False,
-                     toggle='reduce_motion' if edit else None)
+                     toggle='reduce_motion' if edit else None, baseline=baseline)
             assert (current/APPEARANCE).read_bytes() == original
             if edit:
                 assert 'dock_indicators' not in SESSION['read'](branch/APPEARANCE)
@@ -161,12 +189,18 @@ def verify(args, root, proof):
             assert changes == (['reduce_motion'] if edit else [])
             upgrade = releases.select(candidate)
             assert upgrade['previous'] == old
-            exercise(releases, browser, root, proof, 'return-' + case, candidate, current, True, motion=edit)
+            exercise(releases, browser, root, proof, 'return-' + case, candidate, current, True, motion=edit,
+                     baseline=baseline)
             expected = dict(initial, reduce_motion=edit)
             assert SESSION['read'](current/APPEARANCE) == expected
             assert document.stat().st_ino == inode
             assert document.read_text() == ('updated during rollback\n' if edit else 'original content\n')
             proof['roundtrips'][case] = dict(merged=changes, document_preserved=True, appearance=expected)
+        if baseline is not None:
+            with closing(SessionProfile(legacy, existing=True)):
+                assert profiles.saved_config(legacy, baseline) == legacy_config
+                assert (legacy/APPEARANCE).read_bytes() == original_legacy
+            proof['legacy_settings_preserved'] = True
     for name, manifest in bundles.items():
         assert releases.validate(name)[1] == manifest
     proof['sealed_after_run'] = True
@@ -176,6 +210,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for role in ('installed', 'rollback'):
         parser.add_argument(f'--{role}-bundle', required=True, nargs=2, metavar=('STORE', 'NAME'))
+    parser.add_argument('--profile-roundtrip', action='store_true',
+                        help='start the old release first and upgrade a copy of its synthetic profile')
     args = parser.parse_args()
     if not __debug__:
         parser.error('Verification requires Python assertions')
@@ -185,8 +221,9 @@ def main():
     report = Path(tempfile.mkdtemp(prefix='t14-appearance-', dir=base)).resolve(strict=True)
     print(report, flush=True)
     sources = ('appearance_rollback.py', 'appearance_preferences.py', 'profilectl.py', 'releasectl.py',
+               'validation_profile_roundtrip.py', 'session_profile.py', 'profile_record.py',
                'verify-session-profile.py', 'verify-remote-release-bundle.py', 'verify-release-bundle.py')
-    proof = dict(passed=False, sessions=[], roundtrips={},
+    proof = dict(passed=False, sessions=[], roundtrips={}, profile_roundtrip=args.profile_roundtrip,
                  verifier_sha256=hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
                  source_sha256={name: hashlib.sha256((ROOT/'scripts'/name).read_bytes()).hexdigest()
                                 for name in sources})
