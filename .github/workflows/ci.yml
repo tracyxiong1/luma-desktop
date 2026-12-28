@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -28,7 +29,7 @@ jobs:
         run: |
           # A force push can replace the entire history. Its previous tip may
           # be unreachable. Check all changes since the license was introduced.
-          if [[ "$BASE" == 0000000000000000000000000000000000000000 || "$FORCED" == true ]]; then
+          if [[ -z "$BASE" || "$BASE" == 0000000000000000000000000000000000000000 || "$FORCED" == true ]]; then
             BASE=$(git log --first-parent --reverse --diff-filter=A --format=%H HEAD -- LICENSE | sed -n '1p')
             test -n "$BASE"
           fi
@@ -38,7 +39,7 @@ jobs:
       - name: Prepare build tools and pinned dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends python3-venv libwayland-dev libwayland-bin libxkbcommon-dev libegl-dev libgles-dev libgl1
+          sudo apt-get install -y --no-install-recommends python3-venv libwayland-dev libwayland-bin libxkbcommon-dev libegl-dev libgles-dev libgl1 libegl1 libgl1-mesa-dri
           python3 -m venv .local/venv
           source .local/venv/bin/activate
           python -m pip install --only-binary=:all: -r shell/requirements.txt -r dependencies/remote-test-requirements.txt
@@ -62,4 +63,55 @@ jobs:
           export RUSTUP_AUTO_INSTALL=0
           cargo fmt --version
           cargo clippy --version
-          scripts/check-ci.sh --portable
+          python .github/ci/prepare-debs.py unit
+          scripts/check-ci.sh --hosted
+
+  desktop:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      LIBGL_ALWAYS_SOFTWARE: '1'
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Restore sealed Qt runtime
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        id: qt
+        with:
+          path: .local/qt-wayland
+          key: qt-bookworm-${{ hashFiles('dependencies/qt*', 'dependencies/qt-wayland/**', 'dependencies/native-packages.*', 'dependencies/build-tools.txt', 'protocols/luma-shell-input-v1.xml', 'shell/requirements.txt', 'shell/*.cpp', 'shell/gui_notify.map', 'scripts/*qt*.sh', 'scripts/build-gui-notify.sh', 'scripts/qt_runtime.py', '.github/ci/build-qt.sh') }}
+      - name: Build pinned Qt Gui and Wayland client on Debian 12
+        if: steps.qt.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p .local/qt-wayland
+          docker run --rm -v "$PWD:/source:ro" -v "$PWD/.local/qt-wayland:/out" \
+            debian:bookworm bash /source/.github/ci/build-qt.sh
+      - name: Save only the sealed runtime
+        if: steps.qt.outputs.cache-hit != 'true'
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: .local/qt-wayland
+          key: ${{ steps.qt.outputs.cache-primary-key }}
+      - name: Prepare desktop and browser dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends python3-venv python3-pil dbus-daemon dbus-bin \
+            libegl1 libgl1-mesa-dri libgl1 libjpeg62 liblzo2-2 libxkbcommon0 xkb-data \
+            libwayland-client0 libwayland-cursor0 libwayland-egl1 libwayland-server0 \
+            libfontconfig1 libpangoft2-1.0-0 libpangocairo-1.0-0 xdotool
+          /usr/bin/python3 -m venv .local/venv
+          source .local/venv/bin/activate
+          python -m pip install --only-binary=:all: -r shell/requirements.txt -r dependencies/remote-test-requirements.txt
+          python -m pip install --require-hashes --only-binary=:all: --no-deps -r shell/search-requirements.txt
+          google-chrome --version
+          echo "LUMA_TEST_CHROMIUM=$(command -v google-chrome)" >> "$GITHUB_ENV"
+      - name: Build release compositor, native helpers and headless exporter
+        run: bash .github/ci/build-release.sh
+      - name: Start the release desktop and verify Shell and Notes
+        run: |
+          mkdir -p .local/verification
+          .local/venv/bin/python scripts/verify-desktop-startup.py
+      - name: Exercise browser input, resizing, screen lock and reconnection
+        run: .local/venv/bin/python scripts/verify-headless-remote.py --profile release

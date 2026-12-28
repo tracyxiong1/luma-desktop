@@ -4,7 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 export PYTHONDONTWRITEBYTECODE=1
 case "$*" in
-    --portable)
+    --portable|--hosted)
         scanner=wayland-scanner
         ;;
     ""|--devbox)
@@ -37,8 +37,20 @@ done
 cargo fmt --all --check
 cargo clippy --locked --workspace --all-targets -- -D warnings
 cargo build --locked --workspace
-cargo test --locked --workspace --all-targets
-python -m unittest discover -s tests -v
+if [[ ${1:-} == --hosted ]]; then
+    # Software EGL covers the pixel tests. Also exercise the Smithay compatibility probe.
+    LIBGL_ALWAYS_SOFTWARE=1 cargo test --locked --workspace --all-targets -- --include-ignored
+    python - <<'PY'
+import unittest
+suite = unittest.defaultTestLoader.discover('tests')
+result = unittest.TextTestRunner(verbosity=2).run(suite)
+if not result.wasSuccessful() or result.skipped:
+    raise SystemExit('Hosted Python checks must pass without skips')
+PY
+else
+    cargo test --locked --workspace --all-targets
+    python -m unittest discover -s tests -v
+fi
 node --test tests/*.mjs
 
 if [[ ${1:-} == --devbox ]]; then

@@ -14,7 +14,7 @@ import socket
 import tempfile
 from urllib.parse import parse_qs, urlsplit
 
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import Error as PlaywrightError, sync_playwright
 
 from control_client import ControlClient
 from validation import wait, path_identity
@@ -40,14 +40,19 @@ def private_exporter(session):
 
 def check_browser(base, run, control, result):
     with sync_playwright() as driver:
-        browser = driver.chromium.launch(executable_path='/usr/bin/chromium', chromium_sandbox=True,
+        browser = driver.chromium.launch(executable_path=os.environ.get('LUMA_TEST_CHROMIUM', '/usr/bin/chromium'),
+                                         chromium_sandbox=True,
                                          args=['--disable-gpu', '--disable-background-networking'])
         try:
             result['chromium'] = browser.version
             page = browser.new_page(viewport={'width': 1440, 'height': 1000})
             errors = []
             page.on('pageerror', lambda error: errors.append(str(error)))
-            page.goto((run/'remote-url').read_text().strip())
+            try:
+                page.goto((run/'remote-url').read_text().strip())
+            except PlaywrightError:
+                # Playwright includes the credential-bearing navigation URL in the call log.
+                raise RuntimeError('Unable to load the private desktop viewer') from None
             page.locator('body[data-state="connected"]').wait_for()
             wait_for_frame_encoding(run/'remote-exporter-1.log', 'hextile')
             lease = control.request('remote_input_status')['remote_input']
