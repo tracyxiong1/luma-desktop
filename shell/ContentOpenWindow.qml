@@ -210,7 +210,9 @@ Window {
             Layout.fillWidth: true
             Layout.fillHeight: true
             Layout.minimumHeight: count ? rowHeight : 0
-            Layout.preferredHeight: Math.min(count, 7) * rowHeight
+            // Reserve the first application row during discovery. A single
+            // result can then become actionable without moving the buttons.
+            Layout.preferredHeight: Math.min(7, Math.max(count, root.emptyChoice ? 0 : 1)) * rowHeight
             clip: true
             model: root.controller.handlers
             currentIndex: root.controller.selected
