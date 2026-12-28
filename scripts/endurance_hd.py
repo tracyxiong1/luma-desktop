@@ -250,6 +250,19 @@ def exercise_editor(page, control, run, session, cycle):
     return offset
 
 
+def start_viewer(stack, resources, directory, executable):
+    from browser_fixture import chromium_profile
+
+    # The Xvfb viewer is a sibling of the desktop. It does not inherit the
+    # desktop's private HOME. Close it before retiring this second directory.
+    home = stack.enter_context(chromium_profile(directory/'browser-home'))
+    environment = dict(HOME=str(home), XDG_CONFIG_HOME=str(home/'config'), XDG_CACHE_HOME=str(home/'cache'),
+                       XDG_DATA_HOME=str(home/'data'), XDG_STATE_HOME=str(home/'state'), XDG_RUNTIME_DIR=str(home),
+                       DBUS_SESSION_BUS_ADDRESS='', DBUS_STARTER_ADDRESS='', DBUS_STARTER_BUS_TYPE='',
+                       AT_SPI_BUS_ADDRESS='', SESSION_MANAGER='', WAYLAND_DISPLAY='', WAYLAND_SOCKET='')
+    return resources['start_browser'](stack, directory, {}, executable, environment=environment)
+
+
 def run_direct(args, run, home, result, product, launch_options, bundle, session_api, resources, log_sample):
     flags = ['--direct-desktop', '--remote-fixed-size']
     if not bundle:
@@ -265,7 +278,7 @@ def run_direct(args, run, home, result, product, launch_options, bundle, session
         roots = {role: session[role+'_pid'] for role in DESKTOP if role not in ('gateway', 'exporter')}
         roots.update(gateway=session['remote']['pid'], exporter=session['remote_exporter']['pid'])
         assert {roots['gateway'], roots['exporter']} == set(session['remote_pids'])
-        browser = resources['start_browser'](stack, run.parent, {}, args.chromium_executable)
+        browser = start_viewer(stack, resources, run.parent, args.chromium_executable)
         roots.update(viewer_browser=browser.children[-1].pid, viewer_display=browser.children[0].pid)
         assert len(set(roots.values())) == len(roots)
         original = identity(roots, resources['process_stat'])

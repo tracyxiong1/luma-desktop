@@ -1,10 +1,12 @@
 """Replay HD logs without running a desktop, browser or privileged process."""
+from contextlib import ExitStack, nullcontext
 from copy import deepcopy
 import json
 from pathlib import Path
 import runpy
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -12,7 +14,45 @@ from unittest.mock import patch
 SCRIPTS = Path(__file__).resolve().parents[1]/'scripts'
 with patch.object(sys, 'path', [str(SCRIPTS), *sys.path]):
     import endurance_hd as hd
-    audit_report = runpy.run_path(str(SCRIPTS/'verify-endurance.py'))['audit_report']
+    verifier = runpy.run_path(str(SCRIPTS/'verify-endurance.py'))
+    audit_report = verifier['audit_report']
+
+
+class ViewerHome(unittest.TestCase):
+    def test_hd_only_private_home_closes_after_browser_and_refuses_reuse(self):
+        driver = SimpleNamespace(expect=None, sync_playwright=nullcontext)
+        with (tempfile.TemporaryDirectory() as root,
+              patch.object(sys, 'path', [str(SCRIPTS), *sys.path]),
+              patch.dict(sys.modules, {'playwright.sync_api': driver})):
+            import browser_fixture
+            base = Path(root)
+            home = base/'browser-home'
+            (base/'browser-profile').mkdir()
+            (base/'browser-profile/DevToolsActivePort').write_text('1234')
+            resources = verifier['RESOURCE']
+            with patch.object(browser_fixture, 'BrowserFixture') as launch:
+                with ExitStack() as stack:
+                    browser = hd.start_viewer(stack, resources, base, '/test/chromium')
+                    self.assertEqual(home.stat().st_mode & 0o777, 0o700)
+                    self.assertEqual(launch.call_args.kwargs['chromium_executable'], '/test/chromium')
+                    env = launch.call_args.kwargs['environment']
+                    self.assertEqual(env['HOME'], str(home))
+                    self.assertEqual(env['XDG_RUNTIME_DIR'], str(home))
+                    for key in ('config', 'data', 'cache', 'state'):
+                        self.assertEqual(env[f'XDG_{key.upper()}_HOME'], str(home/key))
+                    for key in ('DBUS_SESSION_BUS_ADDRESS', 'DBUS_STARTER_ADDRESS', 'DBUS_STARTER_BUS_TYPE',
+                                'AT_SPI_BUS_ADDRESS', 'SESSION_MANAGER', 'WAYLAND_DISPLAY', 'WAYLAND_SOCKET'):
+                        self.assertEqual(env[key], '')
+                    browser.close.side_effect = lambda: self.assertTrue(home.is_dir())
+                    with self.assertRaises(FileExistsError):
+                        hd.start_viewer(stack, resources, base, '/test/chromium')
+                    launch.assert_called_once()
+                browser.close.assert_called_once()
+                self.assertFalse(home.exists())
+                browser.close.side_effect = None
+                with ExitStack() as stack:
+                    resources['start_browser'](stack, base, {}, '/test/chromium')
+                    self.assertIsNone(launch.call_args.kwargs.get('environment'))
 
 
 class DirectEndurance(unittest.TestCase):

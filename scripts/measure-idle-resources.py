@@ -235,13 +235,13 @@ def measure_period(control, roots, args, settle, records, *, observe=None, with_
     return summarize(records)
 
 
-def start_browser(stack, run, resources, chromium_executable):
+def start_browser(stack, run, resources, chromium_executable, *, environment=None):
     from playwright.sync_api import sync_playwright
 
     from browser_fixture import BrowserFixture
 
     browser = BrowserFixture(run, stack.enter_context(sync_playwright()),
-                             chromium_executable=chromium_executable)
+                             chromium_executable=chromium_executable, environment=environment)
     stack.callback(browser.close)
     resources.update(display=browser.display_lease.number, pids=[child.pid for child in browser.children])
     resources['port'] = int((run / 'browser-profile/DevToolsActivePort').read_text().splitlines()[0])
