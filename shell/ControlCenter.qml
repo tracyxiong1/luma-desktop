@@ -556,7 +556,7 @@ Popup {
     }
 
     readonly property var mainLabels: [controlTitle.text, soundTitle.text, displayTitle.text,
-        powerTitle.text, networkTitle.text, bluetoothButton.text, clipboardButton.text]
+        powerTitle.text, networkTitle.text, bluetoothTitle.text, clipboardButton.text]
     // Keep the outer arc concentric with the inset tiles, including the
     // compositor blur mask. Restore the shared menu radius on dismissal.
     readonly property int frameRadius: theme.highContrast ? theme.tokens.radius.panel
@@ -2826,6 +2826,7 @@ Popup {
                 StatusSymbol { alongside: controlPage.pairRadios; kind: "bluetooth"; activeStatus: controls.radio.status === "on" }
                 Layout.fillWidth: true
                 Label {
+                    id: bluetoothTitle
                     Accessible.ignored: bluetoothButton.visible
                     Layout.fillWidth: controlPage.pairRadios
                     text: qsTr("Bluetooth")

@@ -6,12 +6,14 @@ import math
 import os
 from pathlib import Path
 import runpy
+import struct
 import tempfile
 
 from PIL import Image, ImageChops, ImageColor, ImageStat
 
 from capture import capture
 from control_client import ControlClient
+from desktop_catalog import SESSION_BROWSER_ID
 from session_profile import SessionProfile
 from profile_record import read_private_json, write_private_json
 from validation import wait
@@ -24,11 +26,37 @@ PINS = ['org.luma.'+app+'.desktop' for app in ('Files', 'Terminal', 'Notes', 'Se
 CHROME = Path('/opt/google/chrome/chrome')
 
 
+def remote_frame(remote):
+    # Full requests can be answered repeatedly from the capture adapter's
+    # previous buffer. A normal incremental pull lets a paced adapter resume
+    # sampling. Keep exactly one outstanding pull when the desktop is idle.
+    if not hasattr(remote, 'dock_frame'):
+        frame = runpy.run_path(str(ROOT/'scripts/verify-menu-bar-material.py'))['remote_strip']
+        size = remote.handshake
+        remote.dock_frame = frame(remote, 0, size['width'], size['height'])
+        remote.dock_pull = False
+    canvas = remote.dock_frame
+    if not remote.dock_pull:
+        remote.send(struct.pack('!BBHHHH', 3, 1, 0, 0, *canvas.size), 'pull changed desktop pixels')
+        remote.dock_pull = True
+    connection = remote.socket
+    with connection.condition:
+        if not connection.condition.wait_for(lambda: connection.data or connection.error, timeout=.12):
+            return canvas
+    kind, _, count = struct.unpack('!BBH', connection.receive(4))
+    assert kind == 0
+    for _ in range(count):
+        x, y, w, h, encoding = struct.unpack('!HHHHi', connection.receive(12))
+        assert encoding == 0 and w and h and x+w <= canvas.width and y+h <= canvas.height
+        pixels = connection.receive(w*h*4)
+        canvas.paste(Image.frombytes('RGB', (w, h), pixels, 'raw', 'BGRX'), (x, y))
+    remote.dock_pull = False
+    return canvas
+
+
 def snapshot(desk, image):
     if desk.remote:
-        frame = runpy.run_path(str(ROOT/'scripts/verify-menu-bar-material.py'))['remote_strip']
-        size = desk.remote.handshake
-        frame(desk.remote, 0, size['width'], size['height']).save(image)
+        remote_frame(desk.remote).save(image)
     else:
         session = desk.session
         capture(session['display'], session['xauthority'], image, session['host_window'])
@@ -274,6 +302,8 @@ def exercise(desk, phase, path, base, record, system_chrome, *, home, installed=
         appearance = read_private_json(path.with_name('appearance.json'), 4096)
         assert all(appearance[key] is True for key in (
             'translucent_menu_bar', 'translucent_dock', 'translucent_popups', 'application_blur', 'dock_magnification'))
+        # --headless alone is also the opt-in RFB test route. Only a new
+        # --direct-desktop profile changes its default to static icons.
         assert ui()['dock_magnification']
         record('a new desktop enables translucent surfaces and Dock magnification')
         if not installed:
@@ -1763,6 +1793,15 @@ def exercise(desk, phase, path, base, record, system_chrome, *, home, installed=
                                      and m['visible'] and m.get('native_focused') and m['state_controls']), None)
 
                     active = wait(active_commands, 'running Files Dock menu')
+                    if 'window_actions_page' in active:
+                        opening = active['opening']
+                        assert active['window_actions_page']['name'] == '窗口操作'
+                        assert active['options_action']['name'] == '选项'
+                        assert not active['thumbnail_enabled']
+                        desk.send('key', 'Right')
+                        active = wait(lambda: m if (m := active_commands()) and m['opening'] == opening
+                                      and m['page'] == 'window' and m['action_heading']['visible'] else None,
+                                      'window actions in the same popup')
                     assert active['action_heading_text'] == f"“{window['title']}”的操作", active['action_heading_text']
                     commands = {r['operation']: r['name'] for r in active['state_controls'] if r['visible']}
                     assert commands.get('minimize') == '最小化' and commands.get('close') == '关闭窗口', commands
@@ -1784,6 +1823,15 @@ def exercise(desk, phase, path, base, record, system_chrome, *, home, installed=
                             low, high = area.convert('L').getextrema()
                             return high - low > 100
                     wait(painted_commands, 'running Files menu paints the Minimize command')
+                    if 'window_actions_page' in active:
+                        desk.send('key', 'Escape')
+                        def main_commands():
+                            current = active_commands()
+                            bounds = desk.control.request('metrics').get('shell_popup_geometry')
+                            return (current and current['opening'] == opening and current['page'] == 'main'
+                                    and not current['desktop_actions'] and bounds
+                                    and bounds['height'] == round(current['desktop_action_toggle']['pageHeight']))
+                        wait(main_commands, 'Esc returns to Window actions in the main menu')
                     if not installed:
                         popup = desk.control.request('metrics')['shell_popup_geometry']
                         current = active_commands()
@@ -1792,12 +1840,19 @@ def exercise(desk, phase, path, base, record, system_chrome, *, home, installed=
                         more = current['desktop_action_toggle']['popup_geometry']
                         assert len(quick) == 2 and more['width'] == 30, (quick, more)
                         assert all(button['width'] >= 108 for button in quick), quick
-                        with Image.open(base/'running-files.png') as frame:
-                            for button in quick:
-                                x = popup['x'] + button['x'] + 6
-                                y = popup['y'] + button['y'] + button['height']/2
-                                icon = frame.crop(tuple(round(v*scale) for v in (x, y-9, x+16, y+9)))
-                                assert sum(icon.convert('L').histogram()[:135]) >= 12, button
+                        def painted_quick_actions():
+                            # The Minimize image belongs to Window actions. Read
+                            # the shorter menu's frame after returning to main.
+                            snapshot(desk, base/'running-files-main.png')
+                            with Image.open(base/'running-files-main.png') as frame:
+                                for button in quick:
+                                    x = popup['x'] + button['x'] + 6
+                                    y = popup['y'] + button['y'] + button['height']/2
+                                    icon = frame.crop(tuple(round(v*scale) for v in (x, y-9, x+16, y+9)))
+                                    if sum(icon.convert('L').histogram()[:135]) < 12:
+                                        return False
+                            return True
+                        wait(painted_quick_actions, 'both quick commands paint their original icons on the main page')
                         def click_footer(box):
                             desk.send('mousemove', *(round((popup[k]+box[k]+box[size]/2)*scale)
                                       for k, size in [('x', 'width'), ('y', 'height')]), 'click', 1)
@@ -1817,20 +1872,26 @@ def exercise(desk, phase, path, base, record, system_chrome, *, home, installed=
                                     return button, bounds
                         back, popup = wait(back_button, 'More opens application actions with a full-width Back button')
                         click_footer(back)
-                        wait(painted_commands, 'Back restores the original Files commands')
+                        wait(main_commands if 'window_actions_page' in active else painted_commands, 'Back restores the original Files commands')
                         record('Files quick commands keep both symbols and More returns through Back')
                     desk.send('key', 'Escape')
                     wait(lambda: not active_commands() and not desk.control.request('metrics').get('shell_popup_geometry'),
                          'dismiss running Files commands')
                     record('running Files exports localized window actions to the Dock')
         if system_chrome:
-            browser = 'org.luma.Chromium.desktop'
+            browser = SESSION_BROWSER_ID
             chrome = desk.open_app('Chrome', 'google-chrome', desktop_id=browser)
             assert chrome['backend'] == 'wayland' and Path('/proc', str(chrome['pid']), 'exe').samefile(CHROME)
             wait(lambda: any(r['desktop_id'] == browser and r['name'] == 'Google Chrome'
                              and chrome['id'] in r['window_ids'] and not r['pinned'] for r in rows()),
                  'the installed browser owns the fifth Dock button')
             assert [r['pin_id'] for r in rows()] == [*PINS, browser]
+            if not installed:
+                managed = next(r for r in rows() if r['desktop_id'] == browser)
+                assert managed.get('pin_candidate_id') == 'google-chrome.desktop'
+                assert managed.get('pin_candidate_fingerprint') and managed['can_pin']
+                assert not next(b for b in ui()['dock_buttons'] if b['desktop_id'] == browser)['pin_grip']['visible']
+                record('the session browser can only offer the installed Google Chrome launcher through Options')
             state = desk.state()
             adaptive = not installed or 'dock_items' in state
             if adaptive:
@@ -1855,6 +1916,11 @@ def exercise(desk, phase, path, base, record, system_chrome, *, home, installed=
             wait(lambda: (w := desk.window('google-chrome')) and w['id'] == chrome['id'] and w['active'],
                  'the original Chrome window comes to the foreground')
             assert read_private_json(path, 4096)['entries'] == PINS
+            # Activation dismisses the parked pointer hint. Exercise a fresh
+            # hover, just as the other running applications do.
+            desk.send('mousemove', 100, 100)
+            wait(lambda: not any(b.get('hovered') for b in ui()['dock_buttons']), 'leave Chrome after activation')
+            desk.send('mousemove', *desk.hit_point(dock, target(browser)[1]))
             wait(lambda: named('Google Chrome', 'pointer'), 'Chrome name on hover')
             snapshot(desk, base/'chrome.png')
             record('the fifth button returns to the original system Chrome window and keeps all four pins')
@@ -1876,16 +1942,19 @@ def exercise(desk, phase, path, base, record, system_chrome, *, home, installed=
             return next((m for m in shell()['switcher_ui']['window_menus']
                          if m['dock_id'] == identity and m['visible']), {})
 
-        action = wait(lambda: m['pin_action'] if (m := menu()).get('native_focused')
-                      and m['pin_action']['in_view'] else None, 'visible pin action')
-        assert action['name'] == ('从程序坞中移除' if chinese else 'Remove from Dock')
+        original = wait(lambda: m if (m := menu()).get('native_focused') else None, 'original Dock menu')
+        pin_key = 'options_action' if 'options_action' in original else 'pin_action'
+        action = wait(lambda: m[pin_key] if (m := menu()).get('native_focused')
+                      and m[pin_key]['in_view'] else None, 'visible pin action')
+        label = '从程序坞中移除' if chinese else 'Remove from Dock'
+        assert action['name'] == (('选项' if chinese else 'Options') if pin_key == 'options_action' else label)
         if not installed:
             def first_command_painted(selected):
                 current = menu()
                 popup = desk.control.request('metrics').get('shell_popup_geometry')
                 if not popup or not current.get('native_focused'):
                     return False
-                item = (current['desktop_actions'] or [current['pin_action']])[0]
+                item = (current['desktop_actions'] or [current[pin_key]])[0]
                 if not item['focused'] or not item['in_view']:
                     return False
                 rect = item['popup_geometry']
@@ -1895,7 +1964,7 @@ def exercise(desk, phase, path, base, record, system_chrome, *, home, installed=
                 snapshot(desk, path)
                 with Image.open(path) as image:
                     low, high = image.crop((x+6, y-9, x+24, y+9)).convert('L').getextrema()
-                    r, g, b = image.getpixel((x+round((rect['width']-16)*scale), y))[:3]
+                    r, g, b = image.getpixel((x+round((rect['width']-32)*scale), y))[:3]
                     return high-low > 80 and (b-r > 100 if selected else r > 150 and b-r < 45)
 
             wait(lambda: first_command_painted(False), 'pointer opening leaves Dock commands unhighlighted')
@@ -1968,7 +2037,7 @@ def exercise(desk, phase, path, base, record, system_chrome, *, home, installed=
             wait(lambda: painted_trash(False), 'the recessed opening reappears after clearing Trash')
             record('Trash paints the paper and restores the empty opening')
             desk.send('key', 'Down')
-            wait(lambda: menu()['pin_action']['focused'], 'Down skips disabled review to the pin action')
+            wait(lambda: menu()[pin_key]['focused'], 'Down skips disabled review to the pin action')
             desk.send('key', 'Up')
             wait(lambda: review_state(False, 'OpenTrash'), 'Up skips disabled review from the pin action')
             desk.send('key', 'Home')
@@ -1982,8 +2051,10 @@ def exercise(desk, phase, path, base, record, system_chrome, *, home, installed=
                 # Focus can precede the compositor's final popup placement.
                 popup = desk.control.request('metrics').get('shell_popup_geometry')
                 current = menu()
-                item = current.get('pin_action', {})
+                item = current.get(pin_key, {})
                 if not popup or not current.get('native_focused') or not item.get('in_view'):
+                    return None
+                if current.get('page') == 'options' and popup['height'] != round(current['desktop_action_toggle']['pageHeight']):
                     return None
                 button = item['popup_geometry']
                 point = []
@@ -2011,7 +2082,7 @@ def exercise(desk, phase, path, base, record, system_chrome, *, home, installed=
                         return False
                     if any(c['visible'] for c in current['state_controls']):
                         return False
-                    items = [*current['desktop_actions'], current['pin_action'], current['open_action']]
+                    items = [*current['desktop_actions'], current[pin_key], current['open_action']]
                     path = base/(entry+'.png')
                     snapshot(desk, path)
                     with Image.open(path) as image:
@@ -2035,29 +2106,34 @@ def exercise(desk, phase, path, base, record, system_chrome, *, home, installed=
                 desk.send('key', 'Up')
                 wait(lambda: not menu()['open_action']['focused'], 'keyboard leaves stationary pointer')
                 if entry == PINS[-1]:
-                    # With one pin remaining the only rows are Remove and Open.
+                    # With one pin remaining the only rows are Options and Open.
                     def single_selection():
                         current = menu()
-                        if not current['pin_action']['focused']:
+                        if not current[pin_key]['focused']:
                             return False
                         path = base/'keyboard-over-hover.png'
                         snapshot(desk, path)
                         with Image.open(path) as image:
                             def blue(action):
                                 row = current[action]['popup_geometry']
-                                x = round(popup['x'] + row['x'] + row['width'] - 16)
+                                x = round(popup['x'] + row['x'] + row['width'] - 32)
                                 y = round(popup['y'] + row['y'] + row['height']/2)
                                 red, _, b = image.getpixel((x, y))[:3]
                                 return b - red > 70
-                            return blue('pin_action') and not blue('open_action')
-                    wait(single_selection, 'only Remove is highlighted with the pointer still on Open')
+                            return blue(pin_key) and not blue('open_action')
+                    wait(single_selection, 'only the first row is highlighted with the pointer still on Open')
                     record('keyboard selection replaces the hovered Dock command without a second highlight')
                 desk.send('key', 'Down')
                 wait(lambda: menu()['open_action']['focused'], 'keyboard returns to Open')
                 point = wait(pin_center, 'settled pin action inside mapped popup')
                 desk.send('mousemove', *point)
-                wait(lambda: menu()['pin_action']['focused'], 'pointer takes focus back on Remove from Dock')
+                wait(lambda: menu()[pin_key]['focused'], 'pointer takes focus back on pin preferences')
             desk.send('mousemove', *point, 'click', 1)
+            if pin_key == 'options_action':
+                pin_key = 'pin_action'
+                point = wait(pin_center, 'Remove from Dock is mapped inside Options')
+                assert menu()['opening'] == original['opening'] and menu()[pin_key]['name'] == label
+                desk.send('mousemove', *point, 'click', 1)
         else:
             desk.click(dock, action)
         wait(lambda: not menu(), 'closed pin menu')
@@ -2069,6 +2145,7 @@ def exercise(desk, phase, path, base, record, system_chrome, *, home, installed=
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--empty-only', action='store_true', help='start with an explicitly unpinned profile')
+    parser.add_argument('--remove-only', action='store_true', help='exercise the default pin menus in isolation')
     parser.add_argument('--menu-entry', action='store_true', help='exercise held Dock input and live contrast changes')
     parser.add_argument('--keyboard-export', action='store_true', help='focus Window before Files exports its menu')
     parser.add_argument('--headless', action='store_true', help='use remote input on a display-free session')
@@ -2100,6 +2177,8 @@ def main():
             if args.headless:
                 flags.append('--headless')
             phases = ('menu-entry',) if args.menu_entry else ('create', 'remove', 'empty', 'legacy')
+            if args.remove_only:
+                phases = ('remove',)
             if args.empty_only:
                 SessionProfile(profile).close()
                 path.parent.mkdir(mode=0o700, exist_ok=True)
