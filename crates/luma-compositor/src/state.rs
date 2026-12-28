@@ -111,6 +111,9 @@ pub struct Luma {
     pub(crate) remote_pointer_redraw: crate::backend::RemoteInputRedraw,
     pub remote_return_target: Option<Window>,
     pub mapped_windows: HashSet<Window>,
+    pub(crate) ssd_enabled: bool,
+    pub(crate) ssd_windows: HashSet<Window>,
+    pub(crate) ssd_input: crate::ssd_input::SsdInput,
     pub(crate) window_store: crate::window_state::WindowStore,
     pub(crate) startup_fits: HashMap<Window, crate::startup_fit::StartupFit>,
     pub window_layouts: HashMap<Window, crate::window_layout::WindowLayout>,
@@ -222,6 +225,10 @@ impl Luma {
         smithay::wayland::cursor_shape::CursorShapeManagerState::new::<Self>(&dh);
         smithay::wayland::pointer_gestures::PointerGesturesState::new::<Self>(&dh);
         let xdg_shell_state = XdgShellState::new::<Self>(&dh);
+        // Registration itself affects clients. Only opt in on a new test session.
+        let ssd_enabled = !cfg!(test)
+            && std::env::var_os("LUMA_EXPERIMENTAL_WAYLAND_SSD").as_deref()
+                == Some(std::ffi::OsStr::new("1"));
         let foreign_parents = ForeignParents::new(&dh);
         let xdg_activation_state =
             smithay::wayland::xdg_activation::XdgActivationState::new::<Self>(&dh);
@@ -340,6 +347,9 @@ impl Luma {
             tile_with_alt: true,
             pending_activation: None,
             pressed_pointer_buttons: HashSet::new(),
+            ssd_enabled,
+            ssd_windows: HashSet::new(),
+            ssd_input: Default::default(),
             x11_caption_press: None,
             x11_title_clicks: Default::default(),
             deferred_x11_captions: HashSet::new(),
@@ -522,8 +532,17 @@ impl Luma {
             .and_then(|(window, location)| {
                 let fit = self.presentation_fit(window);
                 let client_point = fit.map_or(pos, |fit| fit.unproject(pos));
-                let (surface, relative) = window
-                    .surface_under(client_point - location.to_f64(), WindowSurfaceType::ALL)?;
+                let types = if crate::xdg_decoration::frame_rect(self, window)
+                    .is_some_and(|rect| rect.to_f64().contains(pos))
+                {
+                    // A real popup can overlap the frame. Never route through
+                    // a client's invisible resize margin to the root surface.
+                    WindowSurfaceType::POPUP | WindowSurfaceType::SUBSURFACE
+                } else {
+                    WindowSurfaceType::ALL
+                };
+                let (surface, relative) =
+                    window.surface_under(client_point - location.to_f64(), types)?;
                 let origin = (relative + location).to_f64();
                 Some(if let Some(fit) = fit {
                     crate::pointer_focus::PointerFocus::fitted(

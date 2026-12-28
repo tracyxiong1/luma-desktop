@@ -214,6 +214,7 @@ impl Luma {
                 self.update_menu_bar_reveal(position);
                 self.wallpaper_click_motion(position);
                 let Some(pos) = position else {
+                    self.ssd_motion(None);
                     self.clear_tile_preview();
                     self.reset_hot_corner_visit();
                     return;
@@ -227,6 +228,7 @@ impl Luma {
 
                 let serial = SERIAL_COUNTER.next_serial();
                 let under = self.surface_under(pos);
+                self.ssd_motion(under.is_none().then_some(pos));
                 self.move_xwayland_file_drag(pos, serial, event.time_msec());
 
                 let motion = MotionEvent {
@@ -540,6 +542,12 @@ impl Luma {
             return;
         }
 
+        // Keep both edges of a frame-owned click out of any UI that appeared
+        // while it was held, including a newly mapped client or overview.
+        if !pressed && button == 0x110 && self.x11_caption_press.is_some() {
+            self.finish_frame_press(time, origin);
+            return;
+        }
         if self.wallpaper_click_button(button, button_state, pointer.current_location(), origin)
             || self.grouped_work_pointer(button, button_state, pointer.current_location())
         {
@@ -626,15 +634,21 @@ impl Luma {
 
         let location = pointer.current_location();
         let resize = if pressed && button == 0x110 && self.pressed_pointer_buttons.len() == 1 {
-            self.x11_resize_border_at(location)
+            self.frame_resize_border_at(location)
                 .map(|(window, edges)| (window.clone(), edges))
+        } else {
+            None
+        };
+        // Capture the original target before activation can raise a modal.
+        let frame = if pressed && button == 0x110 && !pointer.is_grabbed() && resize.is_none() {
+            self.frame_action_at(location)
         } else {
             None
         };
         if let Some((window, edges)) = resize {
             self.claim_window_workspace(&window);
             self.activate(&window);
-            self.begin_x11_resize(
+            self.begin_frame_resize(
                 window,
                 GrabStartData {
                     focus: None,
@@ -675,7 +689,7 @@ impl Luma {
             );
         };
 
-        if self.x11_caption_button(button, button_state, time, origin) {
+        if pressed && self.begin_frame_press(button, frame, time, origin) {
             return;
         }
 
@@ -727,7 +741,7 @@ impl Luma {
             self.update_menu_bar_reveal(self.cursor.inside.then(|| pointer.current_location()));
         }
         if button == 0x110 && !pressed {
-            self.finish_x11_title_click(time, origin);
+            self.finish_title_click(time, origin);
         }
         if dismiss_menu {
             if let Some(grab) = self.popup_grab.as_mut() {

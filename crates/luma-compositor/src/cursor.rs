@@ -57,7 +57,7 @@ impl Luma {
                 return None;
             }
             let pos = pointer.current_location();
-            self.x11_resize_border_at(pos)
+            self.frame_resize_border_at(pos)
                 .map(|(_, edges)| edges.cursor())
         };
         self.cursor

@@ -1977,6 +1977,10 @@ impl Luma {
                            "height":f64::from(geometry.size.h) * fit.scale})
                 });
                 let panel = self.shell_panel(window);
+                if self.ssd_enabled {
+                    let height = crate::xdg_decoration::frame_rect(self, window).map_or(0, |r| r.size.h);
+                    update_model_fields!(value, windows_changed, {"ssd_height":height});
+                }
                 let role = match panel {
                     Some(panel) => panel.role(),
                     None if window.x11_surface().is_some_and(|x| x.is_override_redirect()) => "popup",

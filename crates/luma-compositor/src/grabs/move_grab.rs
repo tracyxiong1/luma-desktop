@@ -216,7 +216,7 @@ impl Luma {
         let fitted_target = motion.anchor.and_then(|anchor| {
             self.output_at(location)
                 .and_then(|output| self.output_work_area(output))
-                .map(|area| (anchor, area))
+                .map(|area| (anchor, self.ssd_client_area(window, area)))
         });
         let new_location = match fitted_target {
             Some((anchor, area)) => {

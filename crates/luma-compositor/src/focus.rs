@@ -691,6 +691,8 @@ impl Luma {
 
     /// Remove focus, stacking and interactive operations for unmap or destruction.
     fn withdraw_window(&mut self, window: &Window, unmapped: Option<Point<i32, Logical>>) {
+        self.forget_ssd_window(window);
+        self.ssd_windows.remove(window);
         self.window_store.withdraw_position(window, unmapped);
         self.x11_title_clicks.forget(window);
         self.cancel_startup_fit(window);

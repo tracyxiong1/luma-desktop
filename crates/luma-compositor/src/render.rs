@@ -41,8 +41,13 @@ pub(crate) struct RetainedDockThumbnail {
 }
 
 mod backdrop;
+mod caption;
 mod shadow;
 use backdrop::{Backdrop, BackdropKind, BackdropShape};
+
+pub(crate) fn caption_available(renderer: &mut SceneRenderer) -> bool {
+    caption::program(renderer).is_some()
+}
 
 type CanvasSurface =
     RelocateRenderElement<RescaleRenderElement<WaylandSurfaceRenderElement<SceneRenderer>>>;
@@ -833,6 +838,7 @@ fn output_elements(
             }
         };
         let window_start = elements.len();
+        let caption = crate::xdg_decoration::frame_rect(state, window);
         let start;
         if desktop_popup.is_some_and(|(root, _)| root == window) {
             start = elements.len();
@@ -1003,6 +1009,24 @@ fn output_elements(
             paint_dock_previews(renderer, elements);
             append_window(state, window, logical, scale, clip, renderer, elements);
         }
+        if let Some(frame) = caption {
+            let pixels = output_pixels(frame, logical.loc, clip.loc, scale);
+            // Client popups and subsurfaces retain their original stacking.
+            // A caption sits behind its own surfaces but above the window's
+            // shadow and every lower window. It never enters a private
+            // window-only snapshot or a lock-screen scene.
+            let active =
+                state.active_window.as_ref() == Some(window) || menu_owner.as_ref() == Some(window);
+            caption::append(
+                state,
+                window,
+                pixels,
+                (clip, scale),
+                active,
+                renderer,
+                elements,
+            );
+        }
         let material = if state.menu_bar_material && state.is_menu_bar(window) {
             Some((BackdropKind::MenuBar, 0))
         } else {
@@ -1083,7 +1107,12 @@ fn output_elements(
                 shadow::append(
                     renderer,
                     window,
-                    output_pixels(geometry, logical.loc, clip.loc, scale),
+                    output_pixels(
+                        caption.map_or(geometry, |frame| geometry.merge(frame)),
+                        logical.loc,
+                        clip.loc,
+                        scale,
+                    ),
                     clip,
                     scale,
                     shadow::Style::Window(

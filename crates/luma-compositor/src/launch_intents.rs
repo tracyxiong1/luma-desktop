@@ -1943,7 +1943,7 @@ impl Luma {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::{remote_input::InputSource, shell_identity::ShellRegistration};
 
@@ -1957,7 +1957,7 @@ mod tests {
             },
         }
     }
-    fn ledger() -> (LaunchIntents, LaunchTarget) {
+    pub(crate) fn ledger() -> (LaunchIntents, LaunchTarget) {
         let mut l = LaunchIntents {
             worker: Some(Worker {
                 peer: 7,

@@ -148,6 +148,7 @@ impl Luma {
             pointer.frame(self);
         }
         self.pressed_pointer_buttons.clear();
+        self.ssd_input = Default::default();
         self.x11_caption_press = None;
         self.x11_title_clicks = Default::default();
         self.needs_redraw = true;

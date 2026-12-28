@@ -113,6 +113,7 @@ impl CompositorHandler for Luma {
                 // The same window can own a whole subsurface tree. Only its
                 // own commit can configure the role or finish a resize.
                 let direct = window.toplevel().filter(|top| top.wl_surface() == surface);
+                let frame_changed = direct.is_some_and(|top| self.commit_decoration(&window, top));
                 if let Some(top) = direct.filter(|top| !top.is_initial_configure_sent()) {
                     self.prepare_window_placement(&window);
                     self.update_window_scale(&window);
@@ -122,8 +123,17 @@ impl CompositorHandler for Luma {
                             .get(&window)
                             .and_then(|layout| self.layout_output(&window, layout))
                             .and_then(|output| self.output_work_area(&output))
-                            .or_else(|| self.window_work_area(&window))
-                            .map(|area| area.size);
+                            .or_else(|| {
+                                self.window_output(&window)
+                                    .and_then(|o| self.output_work_area(o))
+                            })
+                            .map(|area| {
+                                crate::xdg_decoration::client_area(
+                                    area,
+                                    crate::xdg_decoration::requested_height(self, &window),
+                                )
+                                .size
+                            });
                         top.with_pending_state(|state| state.bounds = bounds);
                     }
                     self.configure_initial_window_layout(&window, top);
@@ -139,6 +149,9 @@ impl CompositorHandler for Luma {
                 }
                 if !self.defer_startup_fit(&window) {
                     self.handle_first_map(&window);
+                    if frame_changed {
+                        self.reflow_decoration(&window);
+                    }
                     // A viewport change can prepare new contents using the
                     // same buffer. A commit on a child surface cannot do that
                     // for an acknowledged layout on the root.

@@ -1,4 +1,4 @@
-//! Shape X11 titles with a private font map and rasterize them in X11 pixel order.
+//! Shape window titles with a private font map and rasterize them in native RGB24.
 use std::{
     cell::OnceCell,
     ffi::{c_char, c_int, c_void, CString},
@@ -140,6 +140,29 @@ pub(super) fn rasterize(
     background: u32,
     foreground: u32,
 ) -> Option<Vec<u8>> {
+    rasterize_inner(title, width, height, background, foreground, None)
+}
+
+/// Center a system title in physical pixels. Preserve X11's left-aligned
+/// layout and its existing font size in the public callback above.
+pub(crate) fn system_title(
+    title: &str,
+    width: u16,
+    height: u16,
+    foreground: u32,
+    scale: f64,
+) -> Option<Vec<u8>> {
+    rasterize_inner(title, width, height, 0xfafafc, foreground, Some(scale))
+}
+
+fn rasterize_inner(
+    title: &str,
+    width: u16,
+    height: u16,
+    background: u32,
+    foreground: u32,
+    center_scale: Option<f64>,
+) -> Option<Vec<u8>> {
     if width == 0 || !(17..=120).contains(&height) {
         return None;
     }
@@ -169,11 +192,19 @@ pub(super) fn rasterize(
             let layout = Owned::new(pango_layout_new(context.as_ptr()), g_object_unref)?;
             let font = Owned::new(
                 pango_font_description_from_string(
-                    c"Inter Variable,Noto Sans CJK SC,DejaVu Sans,Noto Color Emoji 10".as_ptr(),
+                    if center_scale.is_some() {
+                        c"Inter Variable,Noto Sans CJK SC,DejaVu Sans,Noto Color Emoji Semi-Bold 10"
+                    } else {
+                        c"Inter Variable,Noto Sans CJK SC,DejaVu Sans,Noto Color Emoji 10"
+                    }
+                    .as_ptr(),
                 ),
                 pango_font_description_free,
             )?;
-            pango_font_description_set_absolute_size(font.as_ptr(), 13.0 * f64::from(PANGO_SCALE));
+            pango_font_description_set_absolute_size(
+                font.as_ptr(),
+                13.0 * center_scale.unwrap_or(1.0) * f64::from(PANGO_SCALE),
+            );
             pango_layout_set_font_description(layout.as_ptr(), font.as_ptr());
             pango_layout_set_width(layout.as_ptr(), width * PANGO_SCALE);
             pango_layout_set_single_paragraph_mode(layout.as_ptr(), 1);
@@ -194,11 +225,15 @@ pub(super) fn rasterize(
                 component(foreground, 8),
                 component(foreground, 0),
             );
-            let mut text_height = 0;
-            pango_layout_get_pixel_size(layout.as_ptr(), std::ptr::null_mut(), &mut text_height);
+            let (mut text_width, mut text_height) = (0, 0);
+            pango_layout_get_pixel_size(layout.as_ptr(), &mut text_width, &mut text_height);
             cairo_move_to(
                 cairo.as_ptr(),
-                0.0,
+                if center_scale.is_some() {
+                    f64::from((width - text_width).max(0) / 2)
+                } else {
+                    0.0
+                },
                 f64::from((height - text_height).max(0)) / 2.0,
             );
             pango_cairo_show_layout(cairo.as_ptr(), layout.as_ptr());

@@ -197,6 +197,7 @@ impl crate::Luma {
             HostKeyboardObservation::Focus { epoch, focused } => {
                 self.native_host_keys.focus(epoch, focused);
                 if !focused {
+                    self.ssd_input = Default::default();
                     self.x11_caption_press = None;
                     self.x11_title_clicks = Default::default();
                 }

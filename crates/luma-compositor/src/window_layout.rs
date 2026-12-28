@@ -171,7 +171,8 @@ impl LayoutFrame {
         let (was_maximized, was_fullscreen) = layout_mode(&self.source.states);
         let (maximized, fullscreen) = layout_mode(&acknowledged.states);
         let edges = tiled_edges(&acknowledged.states);
-        was_fullscreen == fullscreen
+        self.source.decoration_mode == acknowledged.decoration_mode
+            && was_fullscreen == fullscreen
             && tiled_edges(&self.source.states) == edges
             && self.source_size == acknowledged.size.unwrap_or(current_size)
             && (was_maximized == maximized
@@ -440,6 +441,7 @@ impl Luma {
 
     pub(crate) fn window_work_area(&self, window: &Window) -> Option<Rectangle<i32, Logical>> {
         self.output_work_area(self.window_output(window)?)
+            .map(|area| self.ssd_client_area(window, area))
     }
 
     pub(crate) fn layout_output(&self, window: &Window, layout: &WindowLayout) -> Option<Output> {
@@ -531,6 +533,7 @@ impl Luma {
             let previous = Rectangle::new(location, size);
             self.output_for_window_rect(window, previous)
                 .and_then(|output| self.output_work_area(output))
+                .map(|area| self.ssd_client_area(window, area))
                 .filter(|area| area.contains_rect(previous))
         } else {
             self.window_work_area(window)
@@ -1125,7 +1128,10 @@ impl Luma {
         } else {
             rect
         };
-        Some(LayoutDrag::new(pointer, anchor))
+        // The press on an SSD is above client y=0. Keep that negative
+        // offset when detaching a maximized or tiled window.
+        let height = crate::xdg_decoration::frame_rect(self, window).map_or(0, |bar| bar.size.h);
+        Some(LayoutDrag::new(pointer, anchor, height))
     }
 
     pub fn active_layout_drag(&self, window: &Window) -> bool {
@@ -1374,9 +1380,15 @@ impl Luma {
             return;
         };
         let output = self.layout_output(window, &layout);
-        let work_area = output
+        let outer_area = output
             .as_ref()
             .and_then(|output| self.output_work_area(output));
+        let work_area = outer_area.map(|area| {
+            crate::xdg_decoration::client_area(
+                area,
+                crate::xdg_decoration::requested_height(self, window),
+            )
+        });
         let floating = self.layout_floating_rect(window, &layout);
         let mut configured_tile = None;
         let mut configured_floating_fit = None;
@@ -1399,7 +1411,7 @@ impl Luma {
             })
         } else {
             if let Some(tile) = layout.tile.filter(|_| layout.drag_restore.is_none()) {
-                configured_tile = work_area
+                configured_tile = outer_area
                     .map(|area| self.tile_rect(window, tile, area))
                     .filter(|rect| size_refusal(window, rect.size).is_none())
                     .map(|rect| (tile, rect));
@@ -1947,11 +1959,11 @@ impl Luma {
             .map(|(window, location, _)| (window, location))
     }
 
-    pub(crate) fn x11_resize_border_at(
+    pub(crate) fn frame_resize_border_at(
         &self,
         pos: Point<f64, Logical>,
     ) -> Option<(&Window, ResizeEdge)> {
-        if self.xdisplay.is_none()
+        if (self.xdisplay.is_none() && self.ssd_windows.is_empty())
             || self.overview.scene.is_some()
             || self.switcher.active
             || self.screen_keyboard_visible()
@@ -2016,6 +2028,19 @@ impl Luma {
                 continue;
             };
             let location = origin - window.geometry().loc;
+            if let Some(bar) = crate::xdg_decoration::frame_rect(self, window) {
+                let edges = if resize_border {
+                    self.ssd_resize_edges(window, pos)
+                } else {
+                    ResizeEdge::empty()
+                };
+                if bar.to_f64().contains(pos) {
+                    return Some((window, location, edges));
+                }
+                if !edges.is_empty() && border.is_none() {
+                    border = Some((window, location, edges));
+                }
+            }
             let fit = self.presentation_fit(window);
             if fit.is_some_and(|fit| !fit.bounds.to_f64().contains(pos)) {
                 continue;

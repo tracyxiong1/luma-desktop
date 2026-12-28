@@ -43,12 +43,16 @@ pub(crate) enum DragLayout {
 }
 
 impl LayoutDrag {
-    pub fn new(pressed: Point<f64, Logical>, tiled: Rectangle<i32, Logical>) -> Self {
+    pub fn new(
+        pressed: Point<f64, Logical>,
+        tiled: Rectangle<i32, Logical>,
+        caption_height: i32,
+    ) -> Self {
         let local = pressed - tiled.loc.to_f64();
         Self {
             pointer: pressed,
             horizontal: (local.x / f64::from(tiled.size.w.max(1))).clamp(0.0, 1.0),
-            vertical: local.y.max(0.0),
+            vertical: local.y.max(-f64::from(caption_height)),
             released: false,
         }
     }
@@ -172,6 +176,22 @@ impl Tile {
         Rectangle::new(area.loc + Point::from((x, y)), (width, height).into())
     }
 
+    // Split the output first, then reserve exactly one caption per tile.
+    // Insets, minimum size checks and actual configure sizes must agree.
+    fn client_rect(
+        self,
+        area: Rectangle<i32, Logical>,
+        margins: bool,
+        height: i32,
+        check: impl FnOnce(Size<i32, Logical>) -> Option<&'static str>,
+    ) -> Rectangle<i32, Logical> {
+        let outer = self.fitted_rect(area, margins, |mut size| {
+            size.h = (size.h - height).max(1);
+            check(size)
+        });
+        crate::xdg_decoration::client_area(outer, height)
+    }
+
     fn fitted_rect(
         self,
         area: Rectangle<i32, Logical>,
@@ -201,7 +221,9 @@ pub struct TilePreview {
     pub output: smithay::output::Output,
 }
 
-fn wayland_size_limits(window: &Window) -> Option<(Size<i32, Logical>, Size<i32, Logical>)> {
+pub(crate) fn wayland_size_limits(
+    window: &Window,
+) -> Option<(Size<i32, Logical>, Size<i32, Logical>)> {
     let top = window.toplevel()?;
     Some(with_states(top.wl_surface(), |states| {
         let mut cached = states.cached_state.get::<SurfaceCachedState>();
@@ -313,7 +335,10 @@ impl Luma {
         tile: Tile,
         area: Rectangle<i32, Logical>,
     ) -> Rectangle<i32, Logical> {
-        tile.fitted_rect(area, self.tile_margins, |size| size_refusal(window, size))
+        let height = crate::xdg_decoration::requested_height(self, window);
+        tile.client_rect(area, self.tile_margins, height, |size| {
+            size_refusal(window, size)
+        })
     }
 
     // Read the committed Wayland limits once for all eight directions in a
@@ -322,12 +347,17 @@ impl Luma {
         &'a self,
         window: &'a Window,
     ) -> impl Fn(Tile) -> Option<&'static str> + 'a {
+        let height = crate::xdg_decoration::requested_height(self, window);
         let limits = self
-            .window_work_area(window)
+            .window_output(window)
+            .and_then(|output| self.output_work_area(output))
             .map(|area| (area, size_check(window)));
         move |tile| {
             let (area, check) = limits.as_ref()?;
-            check(tile.fitted_rect(*area, self.tile_margins, check).size)
+            check(
+                tile.client_rect(*area, self.tile_margins, height, check)
+                    .size,
+            )
         }
     }
 
@@ -431,7 +461,7 @@ impl Luma {
     ) -> Rectangle<i32, Logical> {
         match layout {
             DragLayout::Tile(tile) => self.tile_rect(window, tile, area),
-            DragLayout::Fill => area,
+            DragLayout::Fill => self.ssd_client_area(window, area),
         }
     }
 

@@ -1,18 +1,18 @@
+use crate::ssd_input::CaptionAction;
 use crate::{shell_input::InputOrigin, Luma};
 use serde::{Deserialize, Serialize};
 use smithay::{
-    backend::input::ButtonState,
     desktop::Window,
     input::pointer::GrabStartData,
     utils::{Logical, Point},
-    xwayland::xwm::X11CaptionAction,
 };
 
 pub(crate) struct CaptionPress {
     window: Window,
-    action: X11CaptionAction,
+    action: CaptionAction,
     origin: Option<InputOrigin>,
     armed: bool,
+    focus_epoch: u64,
 }
 
 const TITLE_CLICK_MS: u32 = 400;
@@ -114,22 +114,7 @@ impl Luma {
         let Some(delta) = surface.update_server_caption() else {
             return;
         };
-        if let Some(press) = self
-            .x11_caption_press
-            .as_mut()
-            .filter(|press| press.window == *window)
-        {
-            // Consume the old release even if a later update brings the button back.
-            press.armed = false;
-        }
-        if let Some(touch) = self
-            .touch_sequence
-            .caption
-            .as_mut()
-            .filter(|touch| touch.window == *window)
-        {
-            touch.armed = false;
-        }
+        self.disarm_frame_press(window);
         if delta == 0 {
             if let Err(error) = surface.draw_server_caption() {
                 tracing::warn!(%error, "X11 caption repaint failed");
@@ -149,10 +134,10 @@ impl Luma {
         self.configure_x11_layout(window);
     }
 
-    pub(super) fn x11_caption_at(
+    pub(crate) fn frame_action_at(
         &self,
         location: Point<f64, Logical>,
-    ) -> Option<(Window, X11CaptionAction)> {
+    ) -> Option<(Window, CaptionAction)> {
         let (window, origin) = self.window_under(location)?;
         if self.modal_target(window) != *window
             || self
@@ -162,6 +147,11 @@ impl Luma {
         {
             return None;
         }
+        if self.ssd_windows.contains(window) {
+            return self
+                .ssd_caption_action(window, location)
+                .map(|action| (window.clone(), action));
+        }
         let position = self
             .presentation_fit(window)
             .map_or(location, |fit| fit.unproject(location))
@@ -169,72 +159,127 @@ impl Luma {
         let action = window
             .x11_surface()?
             .server_caption_action(position.x, position.y)?;
-        Some((window.clone(), action))
+        use smithay::xwayland::xwm::X11CaptionAction as X;
+        Some((
+            window.clone(),
+            match action {
+                X::Move => CaptionAction::Move,
+                X::Close => CaptionAction::Close,
+                X::Minimize => CaptionAction::Minimize,
+                X::Maximize => CaptionAction::Maximize,
+            },
+        ))
     }
 
-    pub(super) fn activate_x11_caption(&mut self, window: &Window, action: X11CaptionAction) {
+    pub(super) fn activate_frame_action(&mut self, window: &Window, action: CaptionAction) {
+        use crate::placement_protocol::Control;
+        let allowed =
+            |control| window.x11_surface().is_some() || self.allows_control(window, control);
         match action {
-            X11CaptionAction::Close => {
+            CaptionAction::Fullscreen if self.allows_control(window, Control::Fullscreen) => {
+                self.set_window_layout(window, "fullscreen");
+            }
+            CaptionAction::Close => {
                 self.request_window_close(window);
             }
-            X11CaptionAction::Maximize => {
-                let action = if self.window_is_maximized(window) {
-                    "unmaximize"
+            CaptionAction::Maximize => {
+                let (action, control) = if self.window_is_maximized(window) {
+                    ("unmaximize", Control::Unmaximize)
                 } else {
-                    "maximize"
+                    ("maximize", Control::Maximize)
                 };
-                self.set_window_layout(window, action);
+                if allowed(control) {
+                    self.set_window_layout(window, action);
+                }
             }
-            X11CaptionAction::Minimize => {
+            CaptionAction::Minimize if allowed(Control::Minimize) => {
                 self.minimize_window(window);
             }
-            X11CaptionAction::Move => {}
+            _ => {}
         }
     }
 
-    pub(crate) fn x11_caption_button(
+    pub(crate) fn frame_action_held(&self, window: &Window, action: CaptionAction) -> bool {
+        self.x11_caption_press
+            .as_ref()
+            .is_some_and(|press| press.armed && press.window == *window && press.action == action)
+    }
+
+    // Keep ownership of the release even if a later update restores the button.
+    pub(crate) fn disarm_frame_press(&mut self, window: &Window) {
+        self.x11_title_clicks.forget(window);
+        if let Some(press) = self
+            .x11_caption_press
+            .as_mut()
+            .filter(|press| press.window == *window)
+        {
+            press.armed = false;
+        }
+        if let Some(touch) = self
+            .touch_sequence
+            .caption
+            .as_mut()
+            .filter(|touch| touch.window == *window)
+        {
+            touch.armed = false;
+        }
+    }
+
+    pub(crate) fn finish_frame_press(&mut self, time: u32, origin: Option<InputOrigin>) {
+        let Some(press) = self.x11_caption_press.take() else {
+            return;
+        };
+        if press.action == CaptionAction::Move {
+            self.finish_title_click(time, origin);
+            return;
+        }
+        self.needs_redraw |= press.window.toplevel().is_some();
+        let pointer = self.seat.get_pointer().unwrap();
+        if !press.armed
+            || origin != press.origin
+            || self.system_keys.remote_input_cleanup
+            || (press.window.toplevel().is_some()
+                && (self.ime_gate.focus_epoch() != press.focus_epoch
+                    || pointer.is_grabbed()
+                    || self.popup_grab.is_some()
+                    || !self.cursor.inside
+                    || self.overview.scene.is_some()
+                    || self.switcher.active))
+        {
+            return;
+        }
+        if self
+            .frame_action_at(pointer.current_location())
+            .is_some_and(|(window, action)| window == press.window && action == press.action)
+        {
+            self.activate_frame_action(&press.window, press.action);
+        }
+    }
+
+    pub(crate) fn begin_frame_press(
         &mut self,
         button: u32,
-        state: ButtonState,
+        hit: Option<(Window, CaptionAction)>,
         time: u32,
         origin: Option<InputOrigin>,
     ) -> bool {
         if button != 0x110 {
-            if state == ButtonState::Pressed {
-                self.x11_title_clicks = TitleClicks::default();
+            self.x11_title_clicks = TitleClicks::default();
+            if let Some(press) = self.x11_caption_press.as_mut() {
+                press.armed = false;
             }
             return false;
         }
-        if state == ButtonState::Pressed {
-            self.cancel_x11_caption_touch();
-        }
+        self.cancel_x11_caption_touch();
         let pointer = self.seat.get_pointer().unwrap();
         let location = pointer.current_location();
-        let hit = self.x11_caption_at(location);
-        if state == ButtonState::Released {
-            let Some(press) = self.x11_caption_press.take() else {
-                return false;
-            };
-            if press.action == X11CaptionAction::Move {
-                self.finish_x11_title_click(time, origin);
-                return true;
-            }
-            if press.armed
-                && origin == press.origin
-                && hit.is_some_and(|(window, action)| {
-                    window == press.window && action == press.action
-                })
-            {
-                self.activate_x11_caption(&press.window, press.action);
-            }
-            return true;
-        }
+        self.needs_redraw |= hit.as_ref().is_some_and(|(w, _)| w.toplevel().is_some());
         self.x11_caption_press = None;
         let Some((window, action)) = hit.filter(|_| !pointer.is_grabbed()) else {
             self.x11_title_clicks = TitleClicks::default();
             return false;
         };
-        if action == X11CaptionAction::Move && self.pressed_pointer_buttons.len() == 1 {
+        if action == CaptionAction::Move && self.pressed_pointer_buttons.len() == 1 {
             self.x11_title_clicks.held = Some(TitleClick {
                 window: window.clone(),
                 origin,
@@ -244,8 +289,8 @@ impl Luma {
         } else {
             self.x11_title_clicks = TitleClicks::default();
         }
-        if action == X11CaptionAction::Move
-            && self.begin_x11_move(
+        if action == CaptionAction::Move
+            && self.begin_frame_move(
                 window.clone(),
                 GrabStartData {
                     focus: None,
@@ -262,11 +307,12 @@ impl Luma {
             action,
             origin,
             armed: true,
+            focus_epoch: self.ime_gate.focus_epoch(),
         });
         true
     }
 
-    pub(crate) fn finish_x11_title_click(&mut self, time: u32, origin: Option<InputOrigin>) {
+    pub(crate) fn finish_title_click(&mut self, time: u32, origin: Option<InputOrigin>) {
         let Some(click) = self.x11_title_clicks.held.take() else {
             return;
         };
@@ -276,22 +322,24 @@ impl Luma {
             || time.wrapping_sub(click.time) > TITLE_CLICK_MS
             || !click.near(location)
             || !self
-                .x11_caption_at(location)
+                .frame_action_at(location)
                 .is_some_and(|(window, action)| {
-                    window == click.window && action == X11CaptionAction::Move
+                    window == click.window && action == CaptionAction::Move
                 })
         {
             return;
         }
-        let Some(surface) = click.window.x11_surface() else {
-            return;
-        };
+        let surface = click.window.x11_surface();
         let action = match self.title_bar_double_click {
-            TitleBarDoubleClick::Fill if surface.server_caption_can_maximize() => {
-                X11CaptionAction::Maximize
+            TitleBarDoubleClick::Fill
+                if surface.is_none_or(|s| s.server_caption_can_maximize()) =>
+            {
+                CaptionAction::Maximize
             }
-            TitleBarDoubleClick::Minimize if surface.server_caption_can_minimize() => {
-                X11CaptionAction::Minimize
+            TitleBarDoubleClick::Minimize
+                if surface.is_none_or(|s| s.server_caption_can_minimize()) =>
+            {
+                CaptionAction::Minimize
             }
             _ => return,
         };
@@ -301,7 +349,7 @@ impl Luma {
                 && time.wrapping_sub(last.time) <= TITLE_CLICK_MS
                 && last.near(click.position)
         }) {
-            self.activate_x11_caption(&click.window, action);
+            self.activate_frame_action(&click.window, action);
         } else {
             self.x11_title_clicks.previous = Some(click);
         }

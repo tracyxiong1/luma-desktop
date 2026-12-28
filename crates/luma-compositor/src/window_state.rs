@@ -430,6 +430,7 @@ impl Luma {
                     self.space.output_geometry(output)
                 } else {
                     self.output_work_area(output)
+                        .map(|area| self.ssd_client_area(window, area))
                 }
             });
         area.map_or(location, |area| {

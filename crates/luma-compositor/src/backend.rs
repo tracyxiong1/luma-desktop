@@ -98,6 +98,18 @@ pub fn init_output(
     let initial = InitialOutputs::load(state)?;
     let (mut backend, mut events) = OutputBackend::init(initial.saved_size, initial.dual_output)?;
 
+    // The listener has not yet been dispatched. Clients can select their
+    // native frame on seeing the global, so an unusable shader must keep
+    // the capability hidden for the entire session.
+    if state.ssd_enabled {
+        state.ssd_enabled = render::caption_available(backend.renderer());
+        if state.ssd_enabled {
+            smithay::wayland::shell::xdg::decoration::XdgDecorationState::new::<Luma>(
+                &state.display_handle,
+            );
+        }
+    }
+
     // The owned-session launcher selects one XTEST keyboard on its new Xvfb.
     // This opt-in is a launcher contract, not a client-provided input receipt.
     // Direct/shared-display launches and every remote mode remain unchanged.

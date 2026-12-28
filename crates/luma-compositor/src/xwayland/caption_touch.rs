@@ -1,8 +1,8 @@
+use crate::ssd_input::CaptionAction;
 use smithay::{
     backend::input::TouchSlot,
     desktop::Window,
     utils::{Logical, Point},
-    xwayland::xwm::X11CaptionAction,
 };
 
 use crate::{
@@ -11,7 +11,7 @@ use crate::{
     Luma,
 };
 
-use super::X11MoveGeometry;
+use super::FrameMoveGeometry;
 
 const DRAG_SLOP: f64 = 8.0;
 const TAP_SLOP: f64 = 12.0;
@@ -20,13 +20,13 @@ const TAP_MILLIS: u32 = 700;
 pub(crate) struct CaptionTouch {
     slot: TouchSlot,
     pub(super) window: Window,
-    action: X11CaptionAction,
+    action: CaptionAction,
     start: Point<f64, Logical>,
     current: Point<f64, Logical>,
     time: u32,
     focus_epoch: u64,
     pub(super) armed: bool,
-    drag: Option<X11MoveGeometry>,
+    drag: Option<FrameMoveGeometry>,
     alignment: WindowAlignment,
     moved: bool,
 }
@@ -61,15 +61,15 @@ impl Luma {
         location: Point<f64, Logical>,
         time: u32,
     ) -> bool {
-        let Some((window, action)) = self.x11_caption_at(location) else {
+        let Some((window, action)) = self.frame_action_at(location) else {
             return false;
         };
         if !self.x11_caption_touch_available() {
             return true;
         }
         self.focus_touched_window(&window);
-        let drag = (action == X11CaptionAction::Move)
-            .then(|| self.x11_move_geometry(&window, location))
+        let drag = (action == CaptionAction::Move)
+            .then(|| self.frame_move_geometry(&window, location))
             .flatten();
         self.touch_sequence.caption = Some(CaptionTouch {
             slot,
@@ -159,15 +159,15 @@ impl Luma {
         if touch.drag.is_some() {
             self.finish_caption_drag(touch, true);
         } else if touch.armed
-            && touch.action != X11CaptionAction::Move
+            && touch.action != CaptionAction::Move
             && time.wrapping_sub(touch.time) <= TAP_MILLIS
             && [touch.start, touch.current].into_iter().all(|point| {
-                self.x11_caption_at(point).is_some_and(|(window, action)| {
+                self.frame_action_at(point).is_some_and(|(window, action)| {
                     window == touch.window && action == touch.action
                 })
             })
         {
-            self.activate_x11_caption(&touch.window, touch.action);
+            self.activate_frame_action(&touch.window, touch.action);
         }
     }
 

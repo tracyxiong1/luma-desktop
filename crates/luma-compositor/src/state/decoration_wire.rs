@@ -1,14 +1,16 @@
-//! Protocol-only experiment on a private Luma display. No public SSD global.
+//! Standard SSD negotiation over anonymous sockets, without a renderer.
+mod input;
 use super::{
     input_popup_wire::{Event, Peer},
     Display, EventLoop, Luma,
 };
-use crate::xdg_decoration::{owns_frame, visible_frame};
+use crate::xdg_decoration::owns_frame;
 use smithay::{
     reexports::wayland_server::Client, wayland::shell::xdg::decoration::XdgDecorationState,
 };
 
 fn connect(state: &mut Luma) -> (Peer, Client) {
+    state.ssd_enabled = true;
     let (mut p, client) = super::foreign_wire::connect_with(
         state,
         1,
@@ -146,14 +148,8 @@ fn attach(p: &mut Peer, pool: u32, w: u32, h: u32) {
     p.request(ROOT, 1, &[pool + 1, 0, 0]);
 }
 
-#[test]
-fn mapped_window_drops_decoration_without_unmapping_and_restores_after_fullscreen() {
-    use smithay::{
-        output::{Mode as OutputMode, Output, PhysicalProperties, Subpixel},
-        reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::State,
-    };
-    let mut event_loop = EventLoop::try_new().unwrap();
-    let mut s = Luma::new(&mut event_loop, Display::new().unwrap(), Default::default()).unwrap();
+fn mapped_fixture(s: &mut Luma) -> (Peer, smithay::desktop::Window) {
+    use smithay::output::{Mode as OutputMode, Output, PhysicalProperties, Subpixel};
     let output = Output::new(
         "SSD".into(),
         PhysicalProperties {
@@ -174,27 +170,58 @@ fn mapped_window_drops_decoration_without_unmapping_and_restores_after_fullscree
     );
     s.space.map_output(&output, (0, 0));
     let _global = XdgDecorationState::new::<Luma>(&s.display_handle);
-    let (mut p, _client) = connect(&mut s);
+    let (mut p, client) = connect(s);
+    // Use the existing test launch ledger so workspace admission and hit
+    // testing run with their normal production checks.
+    s.launch_intents = crate::launch_intents::tests::ledger().0;
+    client
+        .get_data::<super::ClientState>()
+        .unwrap()
+        .launch_instance
+        .store(1, std::sync::atomic::Ordering::Relaxed);
     p.request(3, 0, &[ROOT]);
     p.request(5, 2, &[XDG, ROOT]);
     p.request(XDG, 1, &[TOP]);
     p.request(6, 1, &[DEC, TOP]);
     p.request(DEC, 1, &[2]);
     p.request(ROOT, 6, &[]);
-    let serial = configure(&p.events(&mut s));
+    let serial = configure(&p.events(s));
     p.request(XDG, 4, &[serial]);
     attach(&mut p, 11, 640, 480);
     p.request(ROOT, 6, &[]);
-    let mapped = p.events(&mut s);
+    let mapped = p.events(s);
     eprintln!("map {mapped:?}");
     let window = s.mapped_windows.iter().next().unwrap().clone();
+    (p, window)
+}
+
+#[test]
+fn mapped_window_drops_decoration_without_unmapping_and_restores_after_fullscreen() {
+    use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::State;
+    let mut event_loop = EventLoop::try_new().unwrap();
+    let mut s = Luma::new(&mut event_loop, Display::new().unwrap(), Default::default()).unwrap();
+    let (mut p, window) = mapped_fixture(&mut s);
     let top = window.toplevel().unwrap();
-    assert!(s.window_has_buffer(&window) && visible_frame(top));
+    assert!(s.window_has_buffer(&window) && owns_frame(top));
     let original = s.space.element_geometry(&window).unwrap();
     assert_eq!(original.size, (640, 480).into());
+    let area = s.work_area().unwrap();
+    let client_height = area.size.h - crate::xdg_decoration::HEIGHT;
+    let bar = crate::xdg_decoration::frame_rect(&s, &window).unwrap();
+    assert_eq!(bar.loc.y + bar.size.h, original.loc.y);
+    assert_eq!(s.window_under(bar.loc.to_f64()).unwrap().0, &window);
+    assert!(s.surface_under(bar.loc.to_f64()).is_none());
     for (command, full, w, h, pool) in [
         ("fullscreen", true, 940, 940, 13),
         ("unfullscreen", false, 640, 480, 15),
+        (
+            "maximize",
+            false,
+            area.size.w as u32,
+            client_height as u32,
+            17,
+        ),
+        ("unmaximize", false, 640, 480, 19),
     ] {
         assert!(s.set_window_layout(&window, command));
         let events = p.events(&mut s);
@@ -204,13 +231,41 @@ fn mapped_window_drops_decoration_without_unmapping_and_restores_after_fullscree
             .any(|(id, op, args)| (*id, *op) == (TOP, 0) && args[..2] == [w, h]));
         p.request(XDG, 4, &[configure(&events)]);
         p.events(&mut s);
-        assert_ne!(top.current_state().states.contains(State::Fullscreen), full);
+        assert_eq!(
+            top.current_state().states.contains(State::Fullscreen),
+            command == "unfullscreen"
+        );
+        assert_eq!(
+            top.current_state().states.contains(State::Maximized),
+            command == "unmaximize"
+        );
         attach(&mut p, pool, w, h);
         p.request(ROOT, 6, &[]);
         p.events(&mut s);
         assert_eq!(top.current_state().states.contains(State::Fullscreen), full);
+        assert_eq!(
+            top.current_state().states.contains(State::Maximized),
+            command == "maximize"
+        );
         assert!(owns_frame(top));
-        assert_eq!(visible_frame(top), !full);
+        let rect = crate::xdg_decoration::frame_rect(&s, &window);
+        assert_eq!(rect.is_none(), full);
+        if command == "maximize" {
+            let maximized_bar = rect.unwrap();
+            assert_eq!(maximized_bar.loc, area.loc);
+            let point = maximized_bar.loc.to_f64() + smithay::utils::Point::from((133., 19.));
+            let drag = s
+                .new_layout_drag(&window, point, s.space.element_geometry(&window).unwrap())
+                .unwrap();
+            assert_eq!(
+                drag.location(original.size).y,
+                area.loc.y + crate::xdg_decoration::HEIGHT
+            );
+            assert_eq!(
+                s.space.element_geometry(&window).unwrap().size.h,
+                client_height
+            );
+        }
         assert!(s
             .window_layouts
             .get(&window)
@@ -224,6 +279,8 @@ fn mapped_window_drops_decoration_without_unmapping_and_restores_after_fullscree
     p.events(&mut s);
     assert!(s.mapped_windows.contains(&window) && s.window_has_buffer(&window));
     assert!(!owns_frame(top));
+    assert!(crate::xdg_decoration::frame_rect(&s, &window).is_none());
+    assert!(s.window_under(bar.loc.to_f64()).is_none());
     eprintln!("restored {original:?}, mapped after decoration destroy");
 }
 
@@ -306,4 +363,28 @@ fn global_visibility_is_decided_before_creating_windows() {
     assert!(advertised(&mut s, 2));
     assert!(!advertised(&mut s, 3));
     assert!(s.window_ids.is_empty());
+}
+
+#[test]
+fn bottom_tile_reserves_the_caption_inside_its_own_half() {
+    let mut event_loop = EventLoop::try_new().unwrap();
+    let mut s = Luma::new(&mut event_loop, Display::new().unwrap(), Default::default()).unwrap();
+    let (mut p, window) = mapped_fixture(&mut s);
+    let work = s.work_area().unwrap();
+    s.set_tile_margins(false);
+    assert!(s.set_window_layout(&window, "tile_bottom"));
+    let events = p.events(&mut s);
+    let target = work.size.h - work.size.h / 2 - crate::xdg_decoration::HEIGHT;
+    assert!(events
+        .iter()
+        .any(|(id, op, args)| (*id, *op) == (TOP, 0)
+            && args[..2] == [work.size.w as u32, target as u32]));
+    p.request(XDG, 4, &[configure(&events)]);
+    attach(&mut p, 13, work.size.w as u32, target as u32);
+    p.request(ROOT, 6, &[]);
+    p.events(&mut s);
+    let bar = crate::xdg_decoration::frame_rect(&s, &window).unwrap();
+    assert_eq!(bar.loc.y, work.loc.y + work.size.h / 2);
+    let client = s.space.element_geometry(&window).unwrap();
+    assert_eq!(client.loc.y + client.size.h, work.loc.y + work.size.h);
 }

@@ -34,7 +34,7 @@ use smithay::{
 mod cancelled_click;
 mod caption;
 pub(crate) use caption::{CaptionPress, TitleBarDoubleClick, TitleClicks};
-mod caption_text;
+pub(crate) mod caption_text;
 mod caption_touch;
 pub(crate) use caption_touch::CaptionTouch;
 mod drag_barrier;
@@ -53,7 +53,7 @@ pub(crate) struct FileOffer {
 }
 
 #[derive(Clone, Copy)]
-struct X11MoveGeometry {
+struct FrameMoveGeometry {
     rect: Rectangle<i32, Logical>,
     anchor: Option<Point<f64, Logical>>,
     work_area: Option<Rectangle<i32, Logical>>,
@@ -455,10 +455,15 @@ impl Luma {
         Some((window, grab))
     }
 
-    fn begin_x11_move(&mut self, window: Window, start_data: GrabStartData<Self>) -> bool {
-        let Some(geometry) = self.x11_move_geometry(&window, start_data.location) else {
+    fn begin_frame_move(&mut self, window: Window, start_data: GrabStartData<Self>) -> bool {
+        let Some(geometry) = self.frame_move_geometry(&window, start_data.location) else {
             return false;
         };
+        if let Some(top) = window.toplevel() {
+            // Same rule as xdg_toplevel.move: a late resize cannot undo a move.
+            crate::grabs::resize_grab::cancel(top.wl_surface());
+            self.window_store.take_resize_output(&window);
+        }
         self.window_placements.cancel_secondary_restore(&window);
         let grab = MoveSurfaceGrab {
             start_data,
@@ -483,7 +488,7 @@ impl Luma {
         true
     }
 
-    pub(crate) fn begin_x11_resize(
+    pub(crate) fn begin_frame_resize(
         &mut self,
         window: Window,
         start_data: GrabStartData<Self>,
@@ -506,18 +511,18 @@ impl Luma {
         );
     }
 
-    fn x11_move_geometry(
+    fn frame_move_geometry(
         &self,
         window: &Window,
         location: Point<f64, Logical>,
-    ) -> Option<X11MoveGeometry> {
+    ) -> Option<FrameMoveGeometry> {
         let initial_window_rect =
             Rectangle::new(self.space.element_location(window)?, window.geometry().size);
         let layout_drag = self.new_layout_drag(window, location, initial_window_rect);
         if self.window_is_constrained(window) && layout_drag.is_none() {
             return None;
         }
-        Some(X11MoveGeometry {
+        Some(FrameMoveGeometry {
             rect: initial_window_rect,
             anchor: self
                 .presentation_fit(window)
@@ -991,7 +996,7 @@ impl XwmHandler for Luma {
         let Some((window, start_data)) = self.x11_grab(&surface) else {
             return;
         };
-        self.begin_x11_move(window, start_data);
+        self.begin_frame_move(window, start_data);
     }
     fn resize_request(&mut self, _: XwmId, surface: X11Surface, _: u32, edge: X11ResizeEdge) {
         let Some((window, start_data)) = self.x11_grab(&surface) else {
@@ -1007,7 +1012,7 @@ impl XwmHandler for Luma {
             X11ResizeEdge::BottomLeft => ResizeEdge::BOTTOM_LEFT,
             X11ResizeEdge::BottomRight => ResizeEdge::BOTTOM_RIGHT,
         };
-        self.begin_x11_resize(window, start_data, edges);
+        self.begin_frame_resize(window, start_data, edges);
     }
     fn disconnected(&mut self, xwm: XwmId) {
         self.cancel_pending_outgoing();

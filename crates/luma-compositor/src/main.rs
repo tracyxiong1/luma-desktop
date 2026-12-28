@@ -1,7 +1,7 @@
 // Adapted from Smithay Smallvil v0.7.0; see licenses/Smithay-MIT.txt.
 #![allow(irrefutable_let_patterns)]
 
-#[cfg(test)]
+mod ssd_input;
 mod xdg_decoration;
 
 mod applications;

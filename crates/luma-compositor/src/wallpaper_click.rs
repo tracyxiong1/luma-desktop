@@ -104,7 +104,7 @@ impl Luma {
         (self.foreground_fullscreen_on(output).is_none()
             && self.grouped_work_card_at(point).is_none()
             && self.window_under(point).is_none()
-            && self.x11_resize_border_at(point).is_none())
+            && self.frame_resize_border_at(point).is_none())
         .then_some(output)
     }
 
