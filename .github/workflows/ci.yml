@@ -40,4 +40,18 @@ jobs:
       - name: Build compositor and run protocol and unit checks
         run: |
           source .local/venv/bin/activate
+          # The hosted image can contain a partially installed version of this toolchain.
+          RUSTUP_HOME=$(mktemp -d "$RUNNER_TEMP/luma-rustup.XXXXXX")
+          export RUSTUP_HOME
+          read -r channel profile components < <(python - <<'PY'
+          import tomllib
+          with open("rust-toolchain.toml", "rb") as f:
+              spec = tomllib.load(f)["toolchain"]
+          print(spec["channel"], spec["profile"], ",".join(spec["components"]))
+          PY
+          )
+          rustup toolchain install "$channel" --profile "$profile" --component "$components" --no-self-update
+          export RUSTUP_AUTO_INSTALL=0
+          cargo fmt --version
+          cargo clippy --version
           scripts/check-ci.sh --portable
