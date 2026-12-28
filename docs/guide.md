@@ -20,7 +20,7 @@
 
 ### 构建依赖
 
-已验证主机为 veLinux 2 / Debian 12 兼容 x86_64。需要主机已有 C/C++ 编译器、patch、
+已在兼容 Debian 12 的 x86-64 Linux 上验证。构建和运行需要 C/C++ 编译器、patch、
 pkg-config、Python 3.11 与 pip、Xvfb、xauth、xdotool、xwd、dbus-daemon、dbus-send、setpriv、
 Mesa 软件渲染库，以及 Cairo、PangoCairo、PangoFT2、Fontconfig 和 GLib 运行库。
 截图验证使用系统 Python Pillow。首次构建会下载固定版本的工具和依赖并编译 Qt 组件。请预留磁盘空间和构建时间。脚本不替换现有桌面或安装系统包。
@@ -28,8 +28,18 @@ Mesa 软件渲染库，以及 Cairo、PangoCairo、PangoFT2、Fontconfig 和 GLi
 ```bash
 scripts/bootstrap.sh
 scripts/build.sh
-scripts/run-session.sh --desktop-preview
 ```
+
+### 选择显示方式
+
+首次体验建议使用浏览器。在同一台主机上打开会话目录中 `remote-url` 里的链接。请将链接保密，跨主机访问请参考[浏览器连接](#浏览器连接)。
+
+```bash
+scripts/bootstrap-remote.sh
+scripts/run-session.sh --desktop-preview --with-remote
+```
+
+只运行 `scripts/run-session.sh --desktop-preview` 会在独立的 Xvfb 虚拟显示器中启动桌面，适合自动化测试。宿主桌面不会弹出窗口，也不会创建浏览器链接。
 
 `--desktop-preview` 在本次运行目录创建初始外观和 Dock 固定项，不自动打开示例窗口。它与 `--session-profile` 互斥。要检查示例窗口与键盘输入，请换成 `--with-demo`。
 
@@ -88,10 +98,8 @@ Shell 的弹窗授权依赖匹配的 QtGui、WaylandClient 和 xdg-shell 插件�
 
 启动前会核对补丁、构建配置、Qt wheel 和组件的摘要；不匹配时要求重建，避免混用私有 ABI。
 
-启动后输出独立会话目录，包含 `session.json`、`compositor.log`、`shell.log`、
-`demo.log`。测试使用自动选择的 `:100`—`:199` Xvfb 显示，不占用现有 `:1`。
+启动后输出独立会话目录，包含 `session.json`、`compositor.log` 和 `shell.log`。启用示例应用时还会生成 `demo.log`。测试会自动选择 `:100`—`:199` 内的空闲 Xvfb 显示。
 显示号通过同用户共享的独占锁预留；XWayland 使用 200–299，浏览器验证使用 300–399。
-并发启动与清理证据见 。
 每次创建私有运行目录和 D-Bus 会话。按 Ctrl-C 停止并清理本次会话进程；再次执行启动脚本可重建。
 
 从 Launcher 打开系统安装的 Google Chrome、Chromium 或 Firefox。启用门户后，可在 **System Settings → Default Applications** 选择接收网页链接的浏览器。新桌面包使用系统浏览器，旧 Chromium 兼容实验记录可供复查。
@@ -570,8 +578,7 @@ scripts/bootstrap-video.sh
 ```
 
 现有无损链路的交互测量使用浏览器 `keydown` 到解码画布像素的同一时钟差值，
-包含经过校准的带宽/传播延迟代理。运行 `.local/venv/bin/python scripts/measure-latency.py`，
-结果与端点限制见 。
+包含经过校准的带宽/传播延迟代理。运行 `.local/venv/bin/python scripts/measure-latency.py` 可复现测量。
 这项测量不覆盖物理显示，不能替代完整 input-to-photon 验收。
 
 可用 `--tcp-loss-percent 0` 和 `--tcp-loss-percent 1` 在独立网络命名空间内对照 TCP 丢包。报告记录浏览器链路的实际内核丢包计数。
@@ -1206,7 +1213,7 @@ python3 -B -m unittest discover -s tests -p test_scroll_harness.py
 /usr/bin/python3 scripts/verify-supervision.py
 /usr/bin/python3 scripts/verify-scaling.py
 python3 scripts/measure-idle-resources.py --seconds 35
-.local/venvpython3 scripts/measure-idle-resources.py --profile release --remote --seconds 25
+.local/venv/bin/python scripts/measure-idle-resources.py --profile release --remote --seconds 25
 .local/venv/bin/python scripts/verify-ime-focus.py --cycles 40
 .local/venv/bin/python scripts/verify-ime-gate.py
 source scripts/env.sh

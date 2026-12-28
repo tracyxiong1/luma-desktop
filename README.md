@@ -6,12 +6,12 @@ Luma is a Linux desktop you can run in an isolated session and access from a bro
 
 ![Luma desktop with the menu bar and Dock](docs/images/desktop.png)
 
-**Developer preview** · Tested on x86-64 Linux with a Debian 12 compatible user space. Use a disposable session and test documents. Physical trackpads, GPU performance and long-running sessions still need testing.
+**Developer preview** · Tested on x86-64 Linux with a Debian 12 compatible user space. Use a disposable session and test documents. Remote clicks can lag in Firefox. Physical trackpads, GPU performance and long-running sessions still need testing.
 
 ## What you can do
 
-- **Organize windows.** Drag a window to a screen edge to tile it, or press Alt+Space to manage it from the keyboard.
-- **Browse files.** Press Space in Files for a [quick preview](files/README.md#快速预览). Open System Settings and press Ctrl+F to find a preference.
+- **Organize windows.** Drag a window to a screen edge to tile it, or press **Alt+Space** in a built-in app to open its window menu.
+- **Explore the built-in apps.** Press **Space** in Files for a [quick preview](files/README.md#快速预览). Use **Ctrl+F** in System Settings to find a preference.
 - **Reconnect from a browser.** Close the tab and return to the same running desktop. Clipboard, file transfer and audio are opt-in.
 
 ## Quick start
@@ -28,12 +28,6 @@ scripts/run-session.sh --desktop-preview --with-remote
 Keep the terminal open. The launcher prints a session directory. Open the link stored in its `remote-url` file in a browser on the same machine. **The link contains session credentials. Keep it private.** For another machine, use [SSH port forwarding](docs/guide.md#浏览器连接).
 
 Press **Ctrl+C** in the launcher terminal to end the session. Closing the browser leaves it running.
-
-For a local preview without browser access, run only the first two setup commands, then run the following command.
-
-```sh
-scripts/run-session.sh --desktop-preview
-```
 
 ## Documentation
 
