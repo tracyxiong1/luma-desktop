@@ -425,16 +425,39 @@ def exercise(desk, fixture, result, record):
 
         area = rect(output['work_area'])
         send(f'draw_size 0 {area[2]} {area[3]}')
-        shifted = layout(0,False)
-        assert rect(shifted)[2:] == area[2:] and rect(shifted)[:2] != area[:2], shifted
+        floating = layout(0,False)
+        assert rect(floating)[2:] == area[2:] and not floating['maximized'], floating
+        # Fitting after an output resize may leave the window at the work
+        # area's origin. Establish a real offset before testing a move-only
+        # Fill. Hold focus configures too, so activation cannot resize it.
         send('hold 0')
+        presses = client()['windows'][0]['presses']
+        x,y = floating['x']+160,floating['y']+24
+        desk.send('mousemove',x,y,'mousedown',1)
+        try:
+            wait(lambda: client()['windows'][0]['presses'] == presses+1,
+                 'the floating client receives the title drag')
+            send('move 0')
+            desk.send('mousemove',x+96,y+48)
+            wait(lambda: (w := window(0)) and rect(w)[:2] != rect(floating)[:2],
+                 'the real title drag moves the floating window')
+        finally:
+            desk.send('mouseup',1)
+        wait(lambda: desk.control.request('metrics')['pointer_buttons_pressed'] == 0,
+             'the floating title drag ends')
+        shifted = result['fill_start'] = layout(0,False)
+        assert shifted['id'] == original['id'] and not shifted['maximized'] and shifted['tile'] is None
+        assert rect(shifted)[2:] == area[2:] and rect(shifted)[:2] != area[:2], shifted
+        before = client()['windows'][0]['configures']
         send('maximize 0')
+        wait(lambda: client()['windows'][0]['configures'] > before, 'the client receives the Fill configure')
         send('ack_without_buffer 0')
         held = result['fill_move_without_frame'] = window(0)
         assert held['layout_pending'] and not held['maximized'] and rect(held) == rect(shifted), held
+        assert held['id'] == shifted['id'] and held['buffer'] == shifted['buffer'], held
         send('draw_held 0')
-        filled = layout(0,False)
-        assert filled['maximized'] and rect(filled) == area, filled
+        filled = result['fill_committed'] = layout(0,False)
+        assert filled['id'] == original['id'] and filled['maximized'] and rect(filled) == area, filled
         record('filling at the same size still waits for a buffer when the window needs to move')
         return
 
