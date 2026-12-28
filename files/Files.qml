@@ -3421,7 +3421,7 @@ ApplicationWindow {
                                 readonly property color tabInk: accented ? theme.tokens.colors.onAccent : theme.tokens.colors.text
                                 readonly property alias closeControl: tabClose
                                 // Two tabs still fit when Reopen takes a slot next to the picker.
-                                readonly property int minimumTabWidth: chrome.unified && tabButtons.count === 2 ? 96 : 112
+                                readonly property int minimumTabWidth: chrome.unified && tabButtons.count === 2 ? 80 : 112
                                 width: grouped
                                     ? Math.min(tabs.width, 220, Math.max(minimumTabWidth,
                                         Math.floor((tabs.width + tabRow.spacing) / tabButtons.count) - tabRow.spacing))

@@ -371,6 +371,10 @@ def main():
                                 return None
                     return image
 
+                def sidebar_blue(image, window, x, y):
+                    r, g, b = image.getpixel((window['x'] + x, window['y'] + y))[:3]
+                    return b - r
+
                 def files_painted():
                     image = controls_painted()
                     if image is None:
@@ -379,7 +383,9 @@ def main():
                     window = desk.window('org.luma.Files')
                     x, y = window['x'] + 18, window['y'] + 99
                     home = image.crop((x, y, x + 18, y + 18)).convert('RGB')
-                    if sum(b - r > 80 for r, g, b in home.get_flattened_data()) >= 50:
+                    # The Home glyph can paint before the selection tint settles.
+                    if (sum(b - r > 80 for r, g, b in home.get_flattened_data()) >= 50
+                            and all(sidebar_blue(image, window, dx, 108) > 25 for dx in (12, 157))):
                         return image
 
                 def check_column_join(image, width, height):
@@ -394,14 +400,10 @@ def main():
                 # The 170 px sidebar has a 4 px frame and 8 px of clear glass
                 # on both sides of Home. Its icon shares the close button axis.
                 window = desk.window('org.luma.Files')
-                def sidebar_blue(image, x, y):
-                    r, g, b = image.getpixel((window['x'] + x, window['y'] + y))[:3]
-                    return b - r
-
-                edges = [sidebar_blue(initial, x, 108) for x in (11, 12, 157, 158)]
+                edges = [sidebar_blue(initial, window, x, 108) for x in (11, 12, 157, 158)]
                 assert [v > 25 for v in edges] == [False, True, True, False], edges
                 columns = [x for x in range(14, 40)
-                           if any(sidebar_blue(initial, x, y) > 80 for y in range(99, 117))]
+                           if any(sidebar_blue(initial, window, x, y) > 80 for y in range(99, 117))]
                 assert abs(columns[0] + columns[-1] - files_ui()['chrome']['height']) <= 2, columns
                 if args.media_places:
                     def listing():
@@ -586,10 +588,10 @@ def main():
                 compact = wait(controls_painted, 'compact window controls')
                 compact.save(base/'compact.png')
                 # The separate toolbar must not shift the selected row sideways.
-                compact_edges = [sidebar_blue(compact, x, 148) for x in (11, 12, 157, 158)]
+                compact_edges = [sidebar_blue(compact, window, x, 148) for x in (11, 12, 157, 158)]
                 assert [v > 25 for v in compact_edges] == [False, True, True, False], compact_edges
                 compact_icon = [x for x in range(14, 40)
-                                if any(sidebar_blue(compact, x, y) > 80 for y in range(139, 157))]
+                                if any(sidebar_blue(compact, window, x, y) > 80 for y in range(139, 157))]
                 assert compact_icon == columns, (compact_icon, columns)
                 desk.click(desk.window('org.luma.Files'), files_ui()['chrome']['close'])
                 wait(lambda: not desk.window('org.luma.Files'), 'compact close button dismisses Files')
