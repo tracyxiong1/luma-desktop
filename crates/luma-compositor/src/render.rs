@@ -184,7 +184,7 @@ impl Canvas {
         let locked = state.session_locked();
         let clear = if locked { LOCKED_CLEAR } else { CLEAR };
         if let Some((surface, position, output)) = (host.draw_cursor && !locked)
-            .then(|| state.cursor.surface())
+            .then(|| state.cursor.scene_surface())
             .flatten()
             .zip(state.pointer_host_position())
             .zip(state.cursor_output())

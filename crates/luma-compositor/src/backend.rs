@@ -136,8 +136,9 @@ pub fn init_output(
 
     let capabilities = backend.capabilities();
     let retain_host = capabilities.damage_policy == target::DamagePolicy::RetainedScene;
-    let export_cursor = std::env::var_os("LUMA_HEADLESS_CURSOR").is_some();
     let exporter = frame_export::FrameExport::install(state, capabilities.frame_export)?;
+    state.cursor.viewer_local =
+        exporter.is_some() && std::env::var_os("LUMA_HEADLESS_CURSOR").is_some();
     // External locks and supervisor retire/EOF use separate event sources.
     // Let the ordinary loop order those transitions before audio queries.
     let audio_progress = state.remote_input.uses_control_events()
@@ -270,7 +271,7 @@ pub fn init_output(
                     state.cancel_wallpaper_click();
                     state.reset_hot_corner_visit();
                     state.retire_dock_pointer();
-                    state.needs_redraw |= state.cursor.surface().is_some();
+                    state.needs_redraw |= state.cursor.scene_surface().is_some();
                     state.cursor.inside = false;
                     state.cancel_host_pointer_gesture_with_recovery();
                     state.end_finger_scroll_delivery();
@@ -334,7 +335,8 @@ pub fn init_output(
                     } else {
                         state.host_cursor_icon()
                     };
-                    if let Some(exporter) = exporter.as_ref().filter(|_| export_cursor) {
+                    if let Some(exporter) = exporter.as_ref().filter(|_| state.cursor.viewer_local)
+                    {
                         if applied_cursor != icon || exporter.full_requested() {
                             exporter.cursor(icon.unwrap_or(CursorIcon::Default).name());
                         }
@@ -395,7 +397,7 @@ pub fn init_output(
                         .or_else(|| screencast.take_if(|request| request.window().is_some()));
                     let intermediate = screenshot
                         .take_if(|request| !request.omitted_clients().is_empty())
-                        .or_else(|| screencast.take_if(|_| state.cursor.surface().is_some()));
+                        .or_else(|| screencast.take_if(|_| state.cursor.scene_surface().is_some()));
                     let mut sent_window_frames = false;
                     let send_window_frames = |state: &Luma, elapsed: Duration| {
                         for window in &presented {

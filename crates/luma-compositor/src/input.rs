@@ -223,7 +223,7 @@ impl Luma {
                 let pointer = self.seat.get_pointer().unwrap();
                 // The host moves named cursors independently of the scene.
                 // Grabs and client cursor surfaces can change compositor pixels.
-                self.needs_redraw |= pointer.is_grabbed() || self.cursor.surface().is_some();
+                self.needs_redraw |= pointer.is_grabbed() || self.cursor.scene_surface().is_some();
                 let cursor_before_motion = self.host_cursor_icon();
 
                 let serial = SERIAL_COUNTER.next_serial();

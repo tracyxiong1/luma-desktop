@@ -11,6 +11,7 @@ pub(crate) struct Cursor {
     pub image: CursorImageStatus,
     pub operation: Option<CursorIcon>,
     pub inside: bool,
+    pub viewer_local: bool,
 }
 
 impl Default for Cursor {
@@ -19,11 +20,22 @@ impl Default for Cursor {
             image: CursorImageStatus::default_named(),
             operation: None,
             inside: false,
+            viewer_local: false,
         }
     }
 }
 
 impl Cursor {
+    // The interactive viewer owns the pointer. A client bitmap (including
+    // XWayland's ordinary arrow) must not trail it in the video. Keep
+    // surface() independent so clients still get scale and frame callbacks.
+    pub fn scene_surface(&self) -> Option<&WlSurface> {
+        if self.viewer_local {
+            return None;
+        }
+        self.surface()
+    }
+
     pub fn host_icon(&self) -> Option<CursorIcon> {
         if let Some(icon) = self.operation {
             return Some(icon);
