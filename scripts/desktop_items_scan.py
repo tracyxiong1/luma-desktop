@@ -7,6 +7,7 @@ import resource
 import select
 import stat
 import sys
+import time
 
 from application_content import FIELDS, current_identity
 from desktop_package import activate
@@ -19,6 +20,9 @@ MAX_ITEMS = 240
 MAX_DIRECTORY_ENTRIES = 8192
 EXTERNAL_REFRESH_SECONDS = 2.5
 IDLE_REFRESH_SECONDS = 60
+# RLIMIT_CPU is cumulative. Recycle between listings after at most 1/12
+# of the hard limit in previous scans, excluding interpreter startup.
+REUSE_CPU_SECONDS = 0.25
 
 
 def item_order(item, order):
@@ -65,11 +69,24 @@ def list_items(path, order='name'):
 
 
 def main():
-    parent, path, order = sys.argv[1:]
+    parent, path, order, *options = sys.argv[1:]
+    if options not in ([], ['--poll']):
+        return 1
     resource.setrlimit(resource.RLIMIT_CPU, (3, 3))
     resource.setrlimit(resource.RLIMIT_AS, (256 * 1024 * 1024,) * 2)
     if ctypes.CDLL(None).prctl(1, 9, 0, 0, 0) or os.getppid() != int(parent):
         return 1
+    reuse_until = time.process_time() + REUSE_CPU_SECONDS
+    while True:
+        status = scan(path, order, bool(options))
+        if status != 2 or not options or time.process_time() >= reuse_until:
+            return status
+        # Only the Shell requests another listing. EOF retires the reader.
+        if os.read(0, 1) != b'\n':
+            return 2
+
+
+def scan(path, order, poll):
     watched, _ = watch(path)
     watching_directory = watched is not None
     if watched is None:
@@ -82,6 +99,8 @@ def main():
             result = dict(rows=[], message='')
         except OSError:
             result = dict(rows=[], message='Could not read the desktop folder.')
+        if watched is None and poll:
+            result['watch_mode'] = 'poll'
         print(json.dumps(result, ensure_ascii=True), flush=True)
         if watched is not None:
             # An aliased Desktop path can be retargeted without changing the

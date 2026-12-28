@@ -37,7 +37,7 @@ class DesktopItems(QObject):
         self.process = None
         self.complete = False
         self.rescan = QTimer(self, singleShot=True)
-        self.rescan.timeout.connect(self.refresh)
+        self.rescan.timeout.connect(self.retry)
         self.deadline = QTimer(self, interval=5000, singleShot=True)
         self.deadline.timeout.connect(self.stop_scan)
         self.appearance.changed.connect(self.order_changed)
@@ -110,9 +110,20 @@ class DesktopItems(QObject):
             process.kill()
             process.waitForFinished(1000)
 
+    def retry(self):
+        if not self.process:
+            self.refresh()
+        elif self.complete and not self.scan_retired and self.preference.shown:
+            # Only a polling reply arms rescan while a reader is still running.
+            self.complete = False
+            self.deadline.start()
+            if self.process.write(b'\n') != 1:
+                self.stop_scan()
+
     def refresh(self):
         if self.process:
             return
+        self.rescan.stop()
         process = QProcess(self)
         process.readyReadStandardOutput.connect(lambda: self.receive(process))
         process.finished.connect(lambda code, status: self.finish(process, code == 0 and status == QProcess.NormalExit))
@@ -122,7 +133,7 @@ class DesktopItems(QObject):
         self.scan_retired = False
         self.deadline.start()
         worker = Path(__file__).resolve().parents[1]/'scripts/desktop_items_scan.py'
-        process.start(sys.executable, [str(worker), str(os.getpid()), self.path, self.order])
+        process.start(sys.executable, [str(worker), str(os.getpid()), self.path, self.order, '--poll'])
 
     def receive(self, process):
         if process is not self.process or self.complete or self.scan_retired or not self.preference.shown:
@@ -139,7 +150,10 @@ class DesktopItems(QObject):
             result = json.loads(data)
             items = {row['uri']: row for row in result['rows']}
             message = result['message']
+            if result.get('watch_mode') == 'poll':
+                self.rescan.start(2500)
         except (KeyError, TypeError, ValueError):
+            self.stop_scan()
             items = {}
             message = 'Could not read the desktop folder.'
         self.publish(items, message)
@@ -157,7 +171,8 @@ class DesktopItems(QObject):
                 return
             if not self.complete:
                 self.publish({}, 'Could not read the desktop folder.')
-            self.rescan.start(200 if changed else 2500)
+            if not self.rescan.isActive():
+                self.rescan.start(200 if changed else 2500)
 
     def publish(self, items, message):
         changed = items != self.items or tuple(items) != tuple(self.items)
