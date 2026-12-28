@@ -1,5 +1,6 @@
 @import url("resource:///org/gtk/libgtk/theme/Adwaita/gtk-dark.css");
 @import url("../controls.css");
+@import url("window-controls.css");
 @import url("../inactive-dark.css");
 /* GTK 3 paints the window background below its separate header bar. */
 window.csd:not(.maximized):not(.fullscreen) {
@@ -8,4 +9,7 @@ window.csd:not(.maximized):not(.fullscreen) {
 }
 window.csd headerbar.titlebar {
   border-bottom-color: transparent;
+}
+window.csd headerbar windowcontrols button.titlebutton:backdrop:not(:hover) {
+  background-image: radial-gradient(circle 6px, #575a63 80%, #4d5058 86%, #4d5058 96%, alpha(#4d5058, 0) 104%);
 }
