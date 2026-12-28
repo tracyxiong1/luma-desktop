@@ -3,6 +3,8 @@
 
 Keep using the original home for documents. Data, state and other configuration
 in the rollback profile stay there for separate review after the merge.
+The rollback copy omits the temporary browser pin that bc8400f could reopen
+with a different executable. The original retains its pin and position.
 """
 import argparse
 from contextlib import closing
@@ -12,12 +14,14 @@ from pathlib import Path
 import tempfile
 
 from appearance_preferences import Preferences, TOKENS_PATH, parse_preference
+from desktop_catalog import SESSION_BROWSER_ID
 from profile_record import read_private_json, write_private_json
 from profilectl import checkpoint_locked, publish
 from session_profile import DIRECTORY_FLAGS, SessionProfile
 
 
 APPEARANCE = Path('config/luma/appearance.json')
+DOCK_PINS = Path('config/luma/dock-pins.json')
 BASELINE = '.luma-appearance-rollback.json'
 SCHEMA = 'luma.appearance-rollback.bc8400f.v1'
 LIMIT = 64 * 1024
@@ -59,6 +63,22 @@ def canonical(document):
     return parse_preference(document, json.loads(TOKENS_PATH.read_bytes())).document()
 
 
+def filter_rollback_pins(profile):
+    # Only change the staged copy. Merge never imports Dock edits, so dropping
+    # the ambiguous alias here cannot be interpreted as an explicit unpin.
+    path = profile.path / DOCK_PINS
+    try:
+        doc = read_private_json(path, 2 * 1024 * 1024)
+    except FileNotFoundError:
+        return
+    if (not isinstance(doc, dict) or type(doc.get('version')) is not int or doc['version'] != 1
+            or not isinstance(doc.get('entries'), list) or not all(isinstance(pin, str) for pin in doc['entries'])):
+        raise ValueError('Invalid Dock preferences for rollback')
+    if SESSION_BROWSER_ID in doc['entries']:
+        doc['entries'] = [pin for pin in doc['entries'] if pin != SESSION_BROWSER_ID]
+        write_private_json(path, doc)
+
+
 def prepare(source, rollback):
     rollback = rollback.expanduser().absolute()
     with closing(SessionProfile(source, existing=True)) as current:
@@ -73,6 +93,7 @@ def prepare(source, rollback):
                 with closing(SessionProfile(branch, existing=True)) as copy:
                     document = read_document(copy)
                     baseline = canonical(document) if document is not None else None
+                    filter_rollback_pins(copy)
                     write_private_json(branch / BASELINE, dict(schema=SCHEMA, source=identity(current),
                                                               appearance=baseline))
                     publish(parent, Path(stage).name + '/profile', rollback.name)

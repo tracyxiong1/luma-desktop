@@ -7,7 +7,8 @@ import unittest
 from unittest.mock import patch
 
 with patch.object(sys, 'path', [str(Path(__file__).resolve().parents[1]/'scripts'), *sys.path]):
-    from appearance_rollback import APPEARANCE, BASELINE, merge, prepare
+    from appearance_rollback import APPEARANCE, BASELINE, DOCK_PINS, merge, prepare
+    from desktop_catalog import SESSION_BROWSER_ID
     from profile_record import write_private_json
     from profilectl import publish
     from session_profile import SessionProfile
@@ -40,6 +41,49 @@ class AppearanceRollbackTests(unittest.TestCase):
         self.assertEqual(merge(self.source, self.branch), [])
         self.assertEqual(self.current.stat().st_ino, inode)
         self.assertEqual((self.source/'data/document').read_text(), 'content')
+
+    def test_only_rollback_copy_omits_the_temporary_browser_pin(self):
+        pins = self.source/DOCK_PINS
+        stable = ['chromium.desktop', 'google-chrome.desktop', 'org.luma.Notes.desktop']
+        write_private_json(pins, dict(version=1, entries=[stable[0], SESSION_BROWSER_ID, *stable[1:]]))
+        original = pins.read_bytes()
+        prepare(self.source, self.branch)
+        copy = self.branch/DOCK_PINS
+        self.assertEqual(json.loads(copy.read_bytes()), dict(version=1, entries=stable))
+        self.assertEqual(pins.read_bytes(), original)
+        write_private_json(copy, dict(version=1, entries=[]))
+        write_private_json(self.old, self.edited)
+        self.assertEqual(merge(self.source, self.branch), ['reduce_motion'])
+        self.assertEqual(pins.read_bytes(), original)
+
+    def test_stable_pin_file_is_copied_byte_for_byte(self):
+        pins = self.source/DOCK_PINS
+        write_private_json(pins, dict(version=1, entries=['google-chrome.desktop']))
+        pins.write_text(json.dumps(json.loads(pins.read_bytes()), indent=2))
+        prepare(self.source, self.branch)
+        self.assertEqual((self.branch/DOCK_PINS).read_bytes(), pins.read_bytes())
+
+    def test_pin_filter_write_failure_never_publishes_a_branch(self):
+        pins = self.source/DOCK_PINS
+        write_private_json(pins, dict(version=1, entries=[SESSION_BROWSER_ID]))
+        original = pins.read_bytes()
+        with patch('appearance_rollback.write_private_json', side_effect=OSError('disk full')) as save:
+            with self.assertRaisesRegex(OSError, 'disk full'):
+                prepare(self.source, self.branch)
+        self.assertEqual(save.call_args.args[0].name, DOCK_PINS.name)
+        self.assertFalse(self.branch.exists())
+        self.assertEqual(pins.read_bytes(), original)
+        prepare(self.source, self.branch)
+        self.assertEqual(json.loads((self.branch/DOCK_PINS).read_bytes()), dict(version=1, entries=[]))
+
+    def test_unknown_pin_format_is_not_rewritten_as_version_one(self):
+        pins = self.source/DOCK_PINS
+        for doc in (dict(version=2, entries=[SESSION_BROWSER_ID]), dict(version=1, entries=SESSION_BROWSER_ID)):
+            write_private_json(pins, doc)
+            with self.assertRaisesRegex(ValueError, 'Dock preferences'):
+                prepare(self.source, self.branch)
+            self.assertFalse(self.branch.exists())
+            self.assertEqual(json.loads(pins.read_bytes()), doc)
 
     def test_prepare_holds_source_lock_until_published(self):
         def publish_while_locked(*args):
