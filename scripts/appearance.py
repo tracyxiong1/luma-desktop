@@ -51,6 +51,7 @@ class Appearance(QObject):
     changed = Signal()
     windowMaterialChanged = Signal()
     menuDecorationChanged = Signal(QObject, bool)
+    windowControlsChanged = Signal(QObject, int)
     titleAltChanged = Signal(QObject, bool)
 
     @Slot(QObject)
@@ -60,7 +61,18 @@ class Appearance(QObject):
             if self._menu_decorations is None:
                 self._menu_decorations = MenuDecorations(self.app)
                 self._menu_decorations.changed.connect(self.menuDecorationChanged)
+                self._menu_decorations.controlsChanged.connect(self.windowControlsChanged)
             self._menu_decorations.observe(window)
+
+    @Slot(QObject, int)
+    def offerWindowControls(self, window, controls):
+        if self._menu_decorations and isinstance(window, QWindow):
+            self._menu_decorations.set_controls(window, controls)
+
+    @Slot(QObject, bool, result=bool)
+    def requestWindowFullscreen(self, window, enabled):
+        return bool(self._menu_decorations and isinstance(window, QWindow)
+                    and self._menu_decorations.fullscreen(window, enabled))
 
     def eventFilter(self, window, event):
         kind = event.type()

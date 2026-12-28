@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <protocol name="luma_window_placement_v1">
-  <interface name="luma_window_placement_v1" version="5">
+  <interface name="luma_window_placement_v1" version="6">
     <description summary="stable positions for profiled application windows">
       The compositor uses a slot and its saved identity to look up placement.
       It only admits root windows from the registered Files and Notes profile instances.
@@ -55,5 +55,38 @@
       <arg name="cookie" type="uint"/>
       <arg name="presented" type="uint"/>
     </event>
+    <enum name="control" bitfield="true" since="6">
+      <entry name="minimize" value="1"/>
+      <entry name="maximize" value="2"/>
+      <entry name="fullscreen" value="4"/>
+      <entry name="unmaximize" value="8"/>
+      <entry name="unfullscreen" value="16"/>
+    </enum>
+    <request name="set_controls" since="6">
+      <description summary="narrow controls on the client's watched surface">
+        The first three bits declare the controls offered by the client.
+        They cannot add a capability or prevent leaving fullscreen or fill.
+        The hints apply to this surface until replaced or destroyed.
+      </description>
+      <arg name="surface" type="object" interface="wl_surface"/>
+      <arg name="offered" type="uint" enum="control"/>
+    </request>
+    <event name="controls" since="6">
+      <description summary="controls available on this watched window">
+        The cookie belongs to watch_menu. The compositor sends this event
+        after set_controls and whenever the available operations change.
+        It confers no authority to act on another surface.
+      </description>
+      <arg name="cookie" type="uint"/>
+      <arg name="available" type="uint" enum="control"/>
+    </event>
+    <request name="set_fullscreen" since="6">
+      <description summary="change only fullscreen on this client's focused window">
+        An explicit enter or exit preserves the compositor's underlying
+        geometry and tiling state. A stale request is ignored.
+      </description>
+      <arg name="surface" type="object" interface="wl_surface"/>
+      <arg name="enabled" type="uint"/>
+    </request>
   </interface>
 </protocol>

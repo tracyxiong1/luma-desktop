@@ -87,6 +87,12 @@ impl Luma {
             !self.minimized_windows.contains_key(window)
                 || self.window_store.restoring(window).is_some()
         });
+        // Check the entire set before moving any root out of the scene.
+        if roots.iter().any(|(window, _)| {
+            !self.allows_control(window, crate::placement_protocol::Control::Minimize)
+        }) {
+            return false;
+        }
         let active = self
             .active_window
             .as_ref()

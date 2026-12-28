@@ -313,7 +313,11 @@ impl Luma {
         }
         let operation = match self.shortcut_letter(code) {
             Some(b'c') => "center",
-            Some(b'f') if !self.window_is_maximized(&window) => "maximize",
+            Some(b'f')
+                if self.allows_control(&window, crate::placement_protocol::Control::Maximize) =>
+            {
+                "maximize"
+            }
             Some(b'r') if self.window_tile(&window).is_some() => "untile",
             Some(b'r')
                 if self.window_is_maximized(&window)

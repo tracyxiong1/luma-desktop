@@ -113,6 +113,21 @@ def menu_window_operations(window, tile_restrictions):
     enabled = ['activate']
     if window.get('can_close') and not window.get('restoring'):
         enabled.append('close')
+    if 'can_minimize' in window:
+        # New snapshots resolve client hints, X11 caption policy and pending
+        # transitions in Core. Missing bits never enable an additional action.
+        enabled.extend(name for name in ('minimize', 'maximize', 'unmaximize', 'fullscreen', 'unfullscreen')
+                       if window.get('can_' + name))
+        if not window['layout_pending'] and not window.get('restoring'):
+            if window.get('can_move_to_other_display'):
+                enabled.append('move_to_other_display')
+            if not window['minimized'] and not window['fullscreen']:
+                if window.get('can_center'):
+                    enabled.append('center')
+                if window.get('can_tile'):
+                    enabled.extend(operation for operation, reason in tile_restrictions.items() if not reason)
+        return enabled
+    # A pre-v6 compositor provides state but no control policy.
     if window.get('restoring'):
         # A new minimize cancels the in-flight restore even before a buffer arrives.
         enabled.append('minimize')

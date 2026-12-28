@@ -60,6 +60,22 @@ Rectangle {
     property bool canClose: true
     property bool canMinimize: true
     property bool canFullscreen: true
+    // luma_window_placement_v1.control. Hints only narrow this surface's
+    // operations. Do not feed a compositor reply back as an application hint.
+    enum Control { Minimize = 1, Maximize = 2, Fullscreen = 4, Unmaximize = 8, Unfullscreen = 16 }
+    readonly property int offeredControls: modalBlocked ? 0
+        : (canMinimize ? WindowTitleBar.Minimize : 0)
+          | (canFullscreen ? WindowTitleBar.Maximize | WindowTitleBar.Fullscreen : 0)
+    property int allowedControls: -1
+    readonly property bool fillEnabled: !modalBlocked && canFullscreen && targetWindow.visibility !== Window.FullScreen
+        && (allowedControls & (targetWindow.visibility === Window.Maximized
+                               ? WindowTitleBar.Unmaximize : WindowTitleBar.Maximize)) !== 0
+    readonly property bool fullscreenEnabled: !modalBlocked && canFullscreen
+        && (allowedControls & (targetWindow.visibility === Window.FullScreen
+                               ? WindowTitleBar.Unfullscreen : WindowTitleBar.Fullscreen)) !== 0
+    onOfferedControlsChanged: if (appearance && targetWindow)
+        appearance.offerWindowControls(targetWindow, offeredControls)
+    // Only used with pre-v6 compositors.
     property bool filledBeforeFullscreen: false
     property Menu windowMenu: null
     readonly property alias closeButton: closeControl
@@ -260,6 +276,7 @@ Rectangle {
     readonly property bool zoomModifier: altHeld && targetWindow.visibility !== Window.FullScreen
     Component.onCompleted: {
         appearance.observeTitleKeys(targetWindow)
+        appearance.offerWindowControls(targetWindow, offeredControls)
         Qt.callLater(updateMaterial)
     }
     onWidthChanged: Qt.callLater(updateMaterial)
@@ -272,6 +289,9 @@ Rectangle {
         target: chrome.appearance
         function onMenuDecorationChanged(window, presented) {
             if (window === chrome.targetWindow) chrome.menuBarOwner = presented
+        }
+        function onWindowControlsChanged(window, available) {
+            if (window === chrome.targetWindow) chrome.allowedControls = available
         }
         function onTitleAltChanged(window, held) {
             if (window === chrome.targetWindow) chrome.altHeld = held
@@ -289,7 +309,7 @@ Rectangle {
 
     function zoom() {
         layoutPopup.close()
-        if (modalBlocked || !canFullscreen || targetWindow.visibility === Window.FullScreen) return
+        if (!fillEnabled) return
         if (targetWindow.visibility === Window.Maximized) targetWindow.showNormal()
         else targetWindow.showMaximized()
     }
@@ -298,14 +318,15 @@ Rectangle {
         switch (appearance.titleBarDoubleClick) {
         case "none": return
         case "minimize":
-            if (canMinimize) targetWindow.showMinimized()
+            if (minimizeControl.enabled) targetWindow.showMinimized()
             return
         default: zoom()
         }
     }
     function fullscreen() {
         layoutPopup.close()
-        if (modalBlocked || !canFullscreen) return
+        if (!fullscreenEnabled) return
+        if (appearance.requestWindowFullscreen(targetWindow, targetWindow.visibility !== Window.FullScreen)) return
         if (targetWindow.visibility === Window.FullScreen) {
             if (filledBeforeFullscreen) targetWindow.showMaximized()
             else targetWindow.showNormal()
@@ -329,6 +350,7 @@ Rectangle {
             ? windowMenu.itemAt(windowMenu.currentIndex) : null
         const selectedOrigin = selected ? selected.mapToItem(targetWindow.contentItem, 0, 0) : null
         return {active: targetWindow.active, blocked: modalBlocked, caption: caption, visibility: targetWindow.visibility,
+            offeredControls: offeredControls, allowedControls: allowedControls,
             materialActive: materialActive, menuBarOwner: menuBarOwner, decoratedActive: decoratedActive,
             layoutShortcut: layoutPopup.opened && moveHeading.visible ? directionKey.symbol : "",
             layoutHeading: layoutPopup.opened && moveHeading.visible ? moveHeading.text : "",
@@ -397,7 +419,7 @@ Rectangle {
         enabled: !chrome.modalBlocked && !chrome.windowMenu && !chrome.popupHasFocus()
         onActivated: chrome.openWindowMenu(chrome, 0, chrome.height, true)
     }
-    Shortcut { sequence: "F11"; enabled: chrome.canFullscreen && !chrome.modalBlocked; onActivated: chrome.fullscreen() }
+    Shortcut { sequence: "F11"; enabled: chrome.fullscreenEnabled; onActivated: chrome.fullscreen() }
     Rectangle {
         visible: !chrome.blended
         anchors.bottom: parent.bottom
@@ -433,7 +455,8 @@ Rectangle {
             x: 21; appearance: chrome.appearance; indicatorColor: appearance.tokens.colors.chromeMinimize
             text: qsTr("Minimize %1").arg(chrome.caption); symbol: "minimize"
             activation: focusTransition; groupHovered: chrome.controlsHovered
-            enabled: chrome.canMinimize && !chrome.modalBlocked && chrome.targetWindow.visibility !== Window.FullScreen
+            enabled: chrome.canMinimize && !chrome.modalBlocked && (chrome.allowedControls & WindowTitleBar.Minimize) !== 0
+                && chrome.targetWindow.visibility !== Window.FullScreen
             onClicked: chrome.targetWindow.showMinimized()
         }
         ChromeButton {
@@ -448,7 +471,7 @@ Rectangle {
             activation: focusTransition
             // Keep the menu owner identifiable after the pointer enters the layout grid.
             groupHovered: chrome.controlsHovered || layoutPopup.visible
-            enabled: chrome.canFullscreen && !chrome.modalBlocked
+            enabled: chrome.zoomModifier ? chrome.fillEnabled : chrome.fullscreenEnabled
             // A modifier change must not turn a held zoom into fullscreen
             // (or vice versa). Keep the live glyph, cancel the old press.
             property bool actionChangedWhileHeld: false
@@ -1015,7 +1038,7 @@ Rectangle {
                 readonly property bool tiled: (popup.choices & 16) !== 0
                 expanding: !tiled && chrome.targetWindow.visibility !== Window.Maximized
                 text: expanding ? qsTr("Fill work area") : qsTr("Restore size")
-                enabled: chrome.canFullscreen && !chrome.modalBlocked && chrome.targetWindow.visibility !== Window.FullScreen
+                enabled: chrome.fillEnabled
                 onTriggered: tiled ? chrome.appearance.windowLayout(chrome.targetWindow, 16) : chrome.zoom()
             }
             WindowMenuItem {
@@ -1031,7 +1054,7 @@ Rectangle {
                 kind: "fullscreen"
                 expanding: chrome.targetWindow.visibility !== Window.FullScreen
                 text: expanding ? qsTr("Enter fullscreen") : qsTr("Exit fullscreen")
-                enabled: chrome.canFullscreen && !chrome.modalBlocked
+                enabled: chrome.fullscreenEnabled
                 onTriggered: chrome.fullscreen()
             }
             WindowMenuItem { kind: "minimize"; text: qsTr("Minimize"); enabled: minimizeControl.enabled; onTriggered: chrome.targetWindow.showMinimized() }

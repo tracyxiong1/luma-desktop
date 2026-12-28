@@ -70,6 +70,7 @@ mod tiling;
 mod touch;
 mod touch_workspace;
 mod wallpaper_click;
+mod window_controls;
 mod window_layout;
 mod window_owners;
 mod window_placement;

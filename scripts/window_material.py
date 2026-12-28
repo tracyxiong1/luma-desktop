@@ -124,11 +124,14 @@ class MenuDecorations(QObject):
     """Receive visual ownership on the Qt window's own Wayland connection."""
     received = Signal(int, bool)
     changed = Signal(QObject, bool)
+    controlsReceived = Signal(int, int)
+    controlsChanged = Signal(QObject, int)
 
     def __init__(self, app):
         super().__init__(app)
         self.context = None
         self.windows = {}
+        self.offered = {}
         self.serial = 0
         native = app.nativeInterface()
         if not isinstance(native, QNativeInterface.QWaylandApplication) or not native.display():
@@ -146,6 +149,15 @@ class MenuDecorations(QObject):
         self.library = library
         self.received.connect(self._deliver, Qt.ConnectionType.QueuedConnection)
         self.notify = MenuCallback(lambda cookie, value: self.received.emit(cookie, bool(value)))
+        self.supports_controls = hasattr(library, 'luma_window_controls') and hasattr(library, 'luma_window_fullscreen')
+        if self.supports_controls:
+            arguments = (ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint32)
+            library.luma_window_controls.argtypes = (*arguments, MenuCallback)
+            library.luma_window_controls.restype = None
+            library.luma_window_fullscreen.argtypes = arguments
+            library.luma_window_fullscreen.restype = ctypes.c_int
+            self.controlsReceived.connect(self._deliver_controls, Qt.ConnectionType.QueuedConnection)
+            self.controls_callback = MenuCallback(self.controlsReceived.emit)
         self.context = library.luma_menu_connect(int(native.display()), self.notify)
         app.aboutToQuit.connect(self.close)
 
@@ -154,7 +166,7 @@ class MenuDecorations(QObject):
             return
         self.windows[window] = None
         window.installEventFilter(self)
-        window.destroyed.connect(lambda _object=None, key=window: self.windows.pop(key, None))
+        window.destroyed.connect(lambda _object=None, key=window: self._remove(key))
         if window.isVisible():
             self._watch(window)
 
@@ -163,6 +175,25 @@ class MenuDecorations(QObject):
             self.serial += 1
             self.windows[window] = self.serial
             self.library.luma_menu_watch(self.context, surface, self.serial)
+            if window in self.offered:
+                self.library.luma_window_controls(self.context, surface, self.offered[window], self.controls_callback)
+
+    def _remove(self, window):
+        self.windows.pop(window, None)
+        self.offered.pop(window, None)
+
+    def set_controls(self, window, offered):
+        if not self.context or not self.supports_controls or window not in self.windows:
+            return
+        self.offered[window] = offered
+        if self.windows[window] and (surface := window.winId()):
+            self.library.luma_window_controls(self.context, surface, offered, self.controls_callback)
+
+    def fullscreen(self, window, enabled):
+        if not self.context or not self.supports_controls or not self.windows.get(window):
+            return False
+        surface = window.winId()
+        return bool(surface and self.library.luma_window_fullscreen(self.context, surface, enabled))
 
     def eventFilter(self, window, event):
         if self.context and window in self.windows:
@@ -172,6 +203,7 @@ class MenuDecorations(QObject):
                 if event.surfaceEventType() == QPlatformSurfaceEvent.SurfaceEventType.SurfaceAboutToBeDestroyed:
                     self.windows[window] = None
                     self.changed.emit(window, False)
+                    self.controlsChanged.emit(window, -1)
         return False
 
     def _deliver(self, cookie, presented):
@@ -182,8 +214,15 @@ class MenuDecorations(QObject):
                 self.changed.emit(window, presented)
                 return
 
+    def _deliver_controls(self, cookie, available):
+        for window, current in self.windows.items():
+            if current == cookie:
+                self.controlsChanged.emit(window, available)
+                return
+
     def close(self):
         self.windows.clear()
+        self.offered.clear()
         if self.context:
             self.library.luma_menu_disconnect(self.context)
             self.context = None

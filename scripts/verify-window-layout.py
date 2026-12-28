@@ -26,6 +26,7 @@ ROOT = Path(__file__).resolve().parents[1]
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input',action='store_true')
+    parser.add_argument('--legacy-controls', action='store_true', help='expect the current Qt title to run against a pre-v6 Core')
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     parser.add_argument('--rapid-restore', action='store_true', help='click Restore immediately after the Window menu gains focus')
@@ -36,7 +37,8 @@ def main():
     run = ROOT/'.local/verification'/f"window-layout-{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"
     result = {'scope':'native Qt Quick fill/fullscreen, software winit; no GPU acceptance','checks':[]}
     files=[Path(__file__),ROOT/'shell/Probe.qml',*sorted((ROOT/'shell').glob('*.py')),ROOT/'shell/Shell.qml',
-           ROOT/'scripts/appearance.py', ROOT/'protocols/luma-window-placement-v1.xml', ROOT/'ui/tokens.json', *sorted((ROOT/'ui/Luma').glob('*')),
+           ROOT/'scripts/appearance.py', ROOT/'scripts/window_material.py', ROOT/'files/window_placement_client.c',
+           ROOT/'protocols/luma-window-placement-v1.xml', ROOT/'ui/tokens.json', *sorted((ROOT/'ui/Luma').glob('*')),
            ROOT/'scripts/validation_dock.py',ROOT/'scripts/validation_remote.py',ROOT/'scripts/verify-remote-input-integration.py',
            ROOT/'scripts/run-session.py',ROOT/'scripts/run-session.sh',ROOT/'scripts/control_client.py',ROOT/'scripts/validation.py',
            ROOT/'scripts/x11_test_client.py',
@@ -123,6 +125,17 @@ def main():
             wait(lambda:note() and note()['visible'] and shell(),'mapped Qt windows')
             if not remote:ev('windowfocus','--sync',session['host_window'])
             text('geometry','geometry');original=note(); original_rect=rect(original)
+            # v6 keeps the pre-fullscreen fill in Core, independent of the exit route.
+            keeps_fill = not args.installed_bundle or 'allowedControls:' in title_bar
+            if args.legacy_controls:
+                assert 'can_minimize' not in original and chrome()['chrome']['allowedControls'] == -1
+                keeps_fill = False
+                record('v6 title uses its local compatibility path on a pre-v6 Core')
+            elif keeps_fill:
+                wait(lambda: chrome().get('chrome', {}).get('allowedControls') == 7,
+                     'mapped title receives minimize, maximize and fullscreen from Core')
+                assert all(original['can_' + action] for action in ('minimize', 'maximize', 'fullscreen'))
+                record('Core and the Qt title agree on floating window controls')
             initial_output = output()
             light = json.loads((product/'ui/tokens.json').read_text())['colors']['light']
             if args.title_keyboard_menu:
@@ -557,7 +570,7 @@ def main():
             wait(lambda: not control.request('metrics')['pointer_grabbed']
                  and control.request('metrics')['pointer_buttons_pressed'] == 0, 'cancelled move releases input')
             mode(True, False, fill_rect)
-            click_chrome('fullscreen'); mode(False,True,[0,0,output()['width'],output()['height']])
+            click_chrome('fullscreen'); mode(keeps_fill,True,[0,0,output()['width'],output()['height']])
             wait(lambda: not chrome().get('resizeFrame', {}).get('visible', True)
                  and not chrome()['chrome']['minimize']['enabled'], 'fullscreen chrome restricts resize and minimize')
             wait(lambda:presented([original['id']]),'fullscreen scene excludes Dock')
@@ -570,7 +583,25 @@ def main():
                 return image.getpixel((5,795)) == expected
             wait(full_pixel, 'fullscreen background renders through the lower edge')
             text('-full','geometry-fill-full')
+            if keeps_fill:
+                def return_from_dock():
+                    # Super+F6 borrows focus for navigation beyond a single menu.
+                    if control.state()['state']['dock_keyboard']['active']:
+                        ev('key', 'Escape')
+                    wait(lambda: note()['active'] and note()['id'] == original['id'],
+                         'Dock keyboard navigation returns focus to the same application window')
+                command('unfullscreen')
+                mode(True, False, fill_rect)
+                return_from_dock()
+                command('fullscreen')
+                mode(True, True)
+                return_from_dock()
+                wait(lambda: chrome()['chrome']['allowedControls'] & 16,
+                     'title receives Exit fullscreen after Dock entry')
             ev('key','F11');mode(True,False,fill_rect)
+            if keeps_fill:
+                assert note()['active'] and note()['id'] == original['id']
+                record('Qt green to Dock exit and Dock entry to Qt F11 both restore the original filled window')
             click_title();mode(False,False,original_rect)
             record('Escape cancels dragging out of fill; fullscreen covers output and exits through fill to the original rectangle')
 
@@ -840,7 +871,7 @@ def main():
             click_chrome('minimize');wait(lambda:note()['minimized'],'filled window minimized through its window button')
             result.setdefault('restores',[]).append(activate_window_menu(control,run,note()['id'],ev))
             mode(True,False,fill_rect);assert note()['active'] and not note()['minimized']
-            ev('key','F11');mode(False,True)
+            ev('key','F11');mode(keeps_fill,True)
             old_shell=session['shell_pid'];os.kill(old_shell,signal.SIGKILL)
             wait(lambda:manifest()['shell_pid']!=old_shell and shell() and shell()['pid']==manifest()['shell_pid'],'Shell restarts behind fullscreen')
             wait(lambda:manifest()['shell_status']=='running' and manifest()['shell_ready_ns'],
@@ -850,12 +881,12 @@ def main():
             command('minimize');wait(lambda:note()['minimized'] and shell()['visible'],'fullscreen minimize reveals Dock')
             result.setdefault('restores',[]).append(activate_window_menu(control,run,note()['id'],ev))
             wait(lambda:note()['active'] and not note()['minimized'],'Dock restore fullscreen')
-            mode(False,True);wait(lambda:presented([original['id']]),'restored fullscreen scene')
+            mode(keeps_fill,True);wait(lambda:presented([original['id']]),'restored fullscreen scene')
             record('filled/fullscreen minimization and Shell crash retain layout; actual Dock restores fullscreen')
 
             change=remote.configure_output(640,480,2) if remote else control.request('configure_output',width=640,height=480,scale=2)
             wait(lambda:output()['configuration_id']==change['configuration_id'],'2x smaller output')
-            mode(False,True,[0,0,640,480]);wait(lambda:note()['buffer']['width']==1280 and note()['buffer']['height']==960,'fullscreen native 2x buffer')
+            mode(keeps_fill,True,[0,0,640,480]);wait(lambda:note()['buffer']['width']==1280 and note()['buffer']['height']==960,'fullscreen native 2x buffer')
             text('-2x','geometry-fill-full-serial-2x',2)
             narrow_work = output()['work_area']
             narrow_fill = rect(narrow_work)

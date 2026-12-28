@@ -1299,7 +1299,8 @@ class Desktop(QObject):
                 mapped_roots = [w for w in windows if w['id'] in roots and w['mapped']]
                 if window['mapped'] and len(mapped_roots) > 1:
                     operations.append('application_overview')
-                    if any(not w['minimized'] or w.get('restoring') for w in mapped_roots):
+                    candidates = [w for w in mapped_roots if not w['minimized'] or w.get('restoring')]
+                    if candidates and all(w.get('can_minimize', True) for w in candidates):
                         operations.append('minimize_application')
                     if any(w['minimized'] and not w.get('restoring') for w in mapped_roots):
                         operations.append('restore_application')

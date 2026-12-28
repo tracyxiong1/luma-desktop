@@ -390,7 +390,12 @@ impl Luma {
         visible: impl FnOnce() -> bool,
         modal_target: impl FnOnce() -> Window,
     ) -> bool {
-        self.supports_toplevel_layout(window) && visible() && modal_target() == *window
+        self.supports_toplevel_layout(window)
+            && (window.toplevel().is_none()
+                || Self::offered_controls(window)
+                    .contains(crate::placement_protocol::Control::Maximize))
+            && visible()
+            && modal_target() == *window
     }
 
     fn drag_layout_at(

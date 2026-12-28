@@ -56,6 +56,17 @@ class WindowStateTests(unittest.TestCase):
 
 
 class WindowMenuAvailabilityTests(unittest.TestCase):
+    def test_core_controls_override_state_inference(self):
+        chooser = dict(mapped=True, minimized=False, layout_pending=False, fullscreen=False,
+                       can_close=True, can_minimize=False)
+        # Missing controls stay unavailable, even if local state would imply them.
+        self.assertEqual(set(menu_window_operations(chooser, {})), {'activate', 'close'})
+        pending = chooser | dict(layout_pending=True, can_unmaximize=True, can_fullscreen=True,
+                                 can_move_to_other_display=True, can_tile=True)
+        self.assertEqual(set(menu_window_operations(pending, {'tile_left': ''})),
+                         {'activate', 'close', 'unmaximize', 'fullscreen'})
+        self.assertFalse(menu_window_operations(pending | dict(mapped=False), {}))
+
     def test_graceful_close_requires_a_live_capable_window(self):
         window = dict(mapped=True, minimized=False, restoring=False, layout_pending=True,
                       fullscreen=False, can_close=True)

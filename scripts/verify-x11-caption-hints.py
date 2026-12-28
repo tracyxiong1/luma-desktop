@@ -522,7 +522,18 @@ def exercise(desk, client, result, *, mixed_dpi=False, resize_edges=False,
         return sum(count for count, pixel in crop.getcolors(169) if pixel != CAPTION_COLOR)
 
     wait(lambda: button_ink() > 0, 'the original maximize button is visible')
+    def caption_controls(enabled):
+        if 'installed_bundle' in result and 'can_maximize' not in original:
+            return
+        def settled():
+            w = current()
+            if w['can_minimize'] == w['can_maximize'] == enabled:
+                return {key: value for key, value in w.items() if key.startswith('can_')}
+        label = 'caption controls enabled' if enabled else 'caption controls disabled'
+        result['checks'][label] = wait(settled, label)
+
     decorations(8)
+    caption_controls(False)
     wait(lambda: button_ink() == 0, 'the title-only hint has removed the maximize glyph')
     desk.send('mousemove', *pixel(position[0]+100, position[1]+15),
               'click', 1, 'sleep', .08, 'click', 1)
@@ -530,6 +541,7 @@ def exercise(desk, client, result, *, mixed_dpi=False, resize_edges=False,
          'the title-only click pair reaches Luma')
     floating(30, 'a title-only hint disallows maximizing by double-click')
     decorations(1)
+    caption_controls(True)
     wait(lambda: button_ink() > 0, 'the full hint restores the maximize glyph')
     desk.send('mousemove', *button)
     wait(lambda: desk.control.request('metrics')['pointer_window'] == original['id'], 'pointer enters caption')
@@ -660,6 +672,7 @@ def exercise(desk, client, result, *, mixed_dpi=False, resize_edges=False,
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote', action='store_true')
+    parser.add_argument('--profile', choices=('debug', 'release'), default='release')
     parser.add_argument('--mixed-dpi', action='store_true')
     parser.add_argument('--resize-edges', action='store_true')
     parser.add_argument('--resize-cancel', action='store_true')
@@ -674,7 +687,7 @@ def main():
     report.mkdir(mode=0o700)
     result = dict(passed=False, remote=args.remote, mixed_dpi=args.mixed_dpi, checks={})
     launch = SESSION['launch']
-    profile = 'release'
+    profile = args.profile
     if args.installed_bundle:
         product, manifest, launch = SESSION['installed_launch'](*args.installed_bundle)
         profile = manifest['profile']

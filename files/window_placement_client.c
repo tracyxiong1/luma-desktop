@@ -378,6 +378,7 @@ void luma_titlebar_blur_disconnect(struct titlebar_blur *blur)
 struct menu_watch {
     struct luma_window_placement_v1 *manager;
     void (*notify)(uint32_t cookie, uint32_t presented);
+    void (*controls)(uint32_t cookie, uint32_t available);
 };
 
 static void menu_state(void *data, struct luma_window_placement_v1 *manager,
@@ -387,10 +388,20 @@ static void menu_state(void *data, struct luma_window_placement_v1 *manager,
     ((struct menu_watch *)data)->notify(cookie, presented);
 }
 
+static void controls(void *data, struct luma_window_placement_v1 *manager,
+                     uint32_t cookie, uint32_t available)
+{
+    (void)manager;
+    struct menu_watch *watch = data;
+    if (watch->controls) watch->controls(cookie, available);
+}
+
 struct menu_watch *luma_menu_connect(struct wl_display *display,
                                      void (*notify)(uint32_t, uint32_t))
 {
-    static const struct luma_window_placement_v1_listener listener = { .menu_state = menu_state };
+    static const struct luma_window_placement_v1_listener listener = {
+        .menu_state = menu_state, .controls = controls
+    };
     struct luma_window_placement_v1 *manager = files_placement_connect(display);
     if (!manager) return NULL;
     if (luma_window_placement_v1_get_version(manager) >= LUMA_WINDOW_PLACEMENT_V1_WATCH_MENU_SINCE_VERSION) {
@@ -409,6 +420,23 @@ struct menu_watch *luma_menu_connect(struct wl_display *display,
 void luma_menu_watch(struct menu_watch *watch, struct wl_surface *surface, uint32_t cookie)
 {
     luma_window_placement_v1_watch_menu(watch->manager, surface, cookie);
+}
+
+void luma_window_controls(struct menu_watch *watch, struct wl_surface *surface, uint32_t offered,
+                          void (*callback)(uint32_t, uint32_t))
+{
+    if (luma_window_placement_v1_get_version(watch->manager) <
+        LUMA_WINDOW_PLACEMENT_V1_SET_CONTROLS_SINCE_VERSION) return;
+    watch->controls = callback;
+    luma_window_placement_v1_set_controls(watch->manager, surface, offered);
+}
+
+int luma_window_fullscreen(struct menu_watch *watch, struct wl_surface *surface, uint32_t enabled)
+{
+    if (luma_window_placement_v1_get_version(watch->manager) <
+        LUMA_WINDOW_PLACEMENT_V1_SET_FULLSCREEN_SINCE_VERSION) return 0;
+    luma_window_placement_v1_set_fullscreen(watch->manager, surface, enabled);
+    return 1;
 }
 
 void luma_menu_disconnect(struct menu_watch *watch)

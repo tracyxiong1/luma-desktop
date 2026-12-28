@@ -1949,23 +1949,18 @@ impl Luma {
                         attributes.title.as_deref().unwrap_or_default(),
                     )
                 }) };
-                let maximized = self.window_is_maximized(window);
-                let fullscreen = self.window_is_fullscreen(window);
-                let (x11_maximized, _) = self.x11_applied_layout(window);
-                let maximized_axes = (maximized || x11_maximized.0, maximized || x11_maximized.1);
-                let pending_layout = self.window_layouts.get(window).filter(|layout| layout.is_pending());
-                // Menus can supersede an outstanding mode change. Transfers
-                // and size-only configures keep their existing restrictions.
-                let requested_mode = pending_layout.filter(|layout| {
-                    layout.fullscreen_transfer || (layout.transfer_output.is_none()
-                        && (layout.maximized != maximized_axes || layout.fullscreen != fullscreen))
-                }).map(|layout| json!({
-                    "maximized_horizontal":layout.maximized.0,
-                    "maximized_vertical":layout.maximized.1,
-                    "fullscreen":layout.fullscreen,
+                use crate::placement_protocol::Control;
+                let modal_target = self.modal_target(window);
+                let controls = self.window_controls(window, modal_target != *window);
+                let maximized_axes = controls.applied.axes;
+                let maximized = maximized_axes == (true, true);
+                let fullscreen = controls.applied.fullscreen;
+                let requested_mode = controls.requested.map(|mode| json!({
+                    "maximized_horizontal":mode.axes.0,
+                    "maximized_vertical":mode.axes.1,
+                    "fullscreen":mode.fullscreen,
                 }));
                 windows_changed |= update_tile_refusals(&mut value, self.tile_refusals(window));
-                let modal_target = self.modal_target(window);
                 let (files_receiver_version, showing_trash) = self.files_window_receiver(window);
                 let visible = fullscreen_by_output.iter().any(|(output, fullscreen)| {
                     self.window_is_presented_on(window, output, fullscreen.as_ref())
@@ -2017,7 +2012,12 @@ impl Luma {
                 "can_close": self.can_request_window_close(window),
                 "can_open_files_window": files_receiver_version >= 2,
                 "can_open_files_trash": files_receiver_version >= 3, "showing_trash": showing_trash,
-                "layout_pending":pending_layout.is_some(),
+                "can_minimize":controls.available.contains(Control::Minimize),
+                "can_maximize":controls.available.contains(Control::Maximize),
+                "can_unmaximize":controls.available.contains(Control::Unmaximize),
+                "can_fullscreen":controls.available.contains(Control::Fullscreen),
+                "can_unfullscreen":controls.available.contains(Control::Unfullscreen),
+                "layout_pending":controls.pending,
                 "active":self.active_window.as_ref() == Some(window)});
                 windows_changed |= update_record(&mut value, "geometry_offset",
                     [("x", json!(geometry.loc.x)), ("y", json!(geometry.loc.y))]);

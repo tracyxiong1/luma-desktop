@@ -1136,6 +1136,20 @@ impl Luma {
                 {
                     return Err("close_unavailable");
                 }
+                if let Action::SetWindowState { operation, .. } = action {
+                    use crate::placement_protocol::Control;
+                    let needed = match operation {
+                        WindowOperation::Minimize => Some(Control::Minimize),
+                        WindowOperation::Maximize => Some(Control::Maximize),
+                        WindowOperation::Unmaximize => Some(Control::Unmaximize),
+                        WindowOperation::Fullscreen => Some(Control::Fullscreen),
+                        WindowOperation::Unfullscreen => Some(Control::Unfullscreen),
+                        _ => None,
+                    };
+                    if needed.is_some_and(|control| !self.allows_control(&w, control)) {
+                        return Err("target_unavailable");
+                    }
+                }
                 if let Action::SetWindowState {
                     operation:
                         WindowOperation::MinimizeApplication(application)

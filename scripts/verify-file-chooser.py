@@ -348,6 +348,17 @@ def main():
                 uis[current['pid']]=_transport.identity(current['pid'])
                 if wait_for_frame:
                     wait(lambda:window()and window().get('buffer')and window().get('visible')and not window().get('layout_pending')and ui().get('ui',{}).get('visible'),'actual chooser frame',20)
+                    if not args.installed_bundle and 'chooser_controls' not in result:
+                        def restricted_controls():
+                            chrome = ui().get('ui', {}).get('chrome', {})
+                            if chrome.get('allowedControls') != 0:
+                                return None
+                            w = window()
+                            if w and w['can_close'] and not any(w['can_' + action] for action in
+                                    ('minimize', 'maximize', 'fullscreen', 'unmaximize', 'unfullscreen')):
+                                return {key: value for key, value in w.items() if key.startswith('can_')}
+                        result['chooser_controls'] = wait(restricted_controls, 'Core confirms close-only chooser')
+                        record('Chooser title and Core snapshot both deny minimize, fill and fullscreen')
                 return current
             def receive_response():
                 value=wait(lambda:read(current['client_state'])if'response'in read(current['client_state'])else None,'actual standard Response',20)
