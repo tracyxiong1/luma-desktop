@@ -1,0 +1,53 @@
+# Contributing to Luma
+
+Start with a single reproducible behavior. Include the revision, host distribution,
+display mode, renderer, scale, input method and steps. For remote issues, add
+the browser version and whether HD was enabled. Describe what happened and
+what you expected. Chinese and English reports are welcome.
+
+Use a fresh test session with synthetic data. Never attach a session directory,
+`remote-url`, browser profile, clipboard contents, private files or an unedited
+log. Omit credentials even for expired sessions. Keep security-sensitive
+reports out of public issues and pull requests. See [SECURITY.md](SECURITY.md) for the private reporting
+process.
+
+## Licensing
+
+Luma's own code uses [Apache-2.0](LICENSE) unless a file specifies another
+license. Preserve existing copyright and license notices. Identify the source
+and license of any third-party material you add.
+
+## Making changes
+
+- Keep window policy in the compositor, UI in the shell or app, and browser
+  integration in the viewer and gateway. Test changes at the affected boundary.
+- Use upstream releases and distribution packages for new integrations.
+  Preserve existing dependency locks. For a patch retirement, show the
+  same behavior before and after the change.
+- Include a focused regression test. Record the command, result and anything
+  you could not validate. Software rendering cannot establish GPU performance.
+- Keep commits focused. Use English Conventional Commits such as
+  `fix(shell): preserve focus when closing the launcher`.
+
+## Local checks
+
+After [setup](README.md), run the tests that cover your change. For example,
+the archive tests use only Python and local system tools.
+
+```sh
+python3 -B -m unittest discover -s tests -p 'test_release_source_archive.py'
+git diff --check
+```
+
+For the portable suite, use a Git checkout with the pinned Rust toolchain,
+the prepared Smithay and portal sources, Python test requirements, Node.js,
+Wayland scanner and the native development libraries. See
+[the CI workflow](.github/workflows/ci.yml) for the hosted setup.
+
+```sh
+scripts/check-ci.sh --portable
+```
+
+The additional desktop checks in `scripts/check-ci.sh --devbox` require a
+trusted checkout with the full local runtime. Run interactive checks in a
+separate session and keep the host desktop running.
