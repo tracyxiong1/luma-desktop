@@ -307,8 +307,8 @@ def sample_resources(start, session, roots):
                                   threads=len(os.listdir(f'/proc/{pid}/task'))) for name, pid in roots.items()})
 
 
-def memory_summary(samples):
-    comparable = [(r['elapsed_seconds'], r['pss_kib']) for r in samples if r['pss_kib'] is not None]
+def memory_summary(samples, *, field='pss_kib'):
+    comparable = [(r['elapsed_seconds'], r[field]) for r in samples if r[field] is not None]
     counts = dict(samples_with_total_pss=len(comparable), samples=len(samples))
     if len(comparable) != len(samples) or len(comparable) < 2:
         return dict(counts, budget_status='insufficient_samples')
@@ -353,6 +353,7 @@ def phase_growth(samples):
 def memory_trends(samples):
     window_seconds = 6 * 3600
     windows = []
+    rising_total_anon = None
     rising_roles = []
     rising_anon_roles = []
     if samples:
@@ -373,19 +374,23 @@ def memory_trends(samples):
             windows.append(dict(
                 start_seconds=index * window_seconds, samples=len(rows),
                 total_median_kib=complete_median([row['pss_kib'] for row in rows]),
+                total_anon_median_kib=complete_median([row.get('pss_anon_kib') for row in rows], minimum=0),
                 root_medians_kib={role: complete_median([row['roots'][role].get('pss_kib') for row in rows])
                                   for role in roles},
                 root_anon_medians_kib={
                     role: complete_median([row['roots'][role].get('pss_anon_kib') for row in rows], minimum=0)
                     for role in roles}))
         if len(windows) == full_windows and full_windows >= 3:
+            anonymous = [window['total_anon_median_kib'] for window in windows]
+            if None not in anonymous:
+                rising_total_anon = all(a < b for a, b in zip(anonymous, anonymous[1:]))
             for key, rising in (('root_medians_kib', rising_roles), ('root_anon_medians_kib', rising_anon_roles)):
                 for role in roles:
                     values = [window[key][role] for window in windows]
                     if None not in values and all(a < b for a, b in zip(values, values[1:])):
                         rising.append(role)
     return dict(window_seconds=window_seconds, windows=windows, rising_roles=rising_roles,
-                rising_anon_roles=rising_anon_roles)
+                rising_anon_roles=rising_anon_roles, rising_total_anon=rising_total_anon)
 
 
 def audit_samples(data, *, input_mode, warmup_cycles, running):
@@ -424,6 +429,9 @@ def audit_samples(data, *, input_mode, warmup_cycles, running):
         if (not isinstance(unreadable, list) or (total is None) != bool(unreadable)
                 or (total is not None and (type(total) is not int or total <= 0))):
             raise ValueError(f'Sample {cycle} has inconsistent total PSS')
+        # Only disjoint component groups include every descendant exactly once.
+        # A sum of the root processes alone understates browser memory.
+        sample['pss_anon_kib'] = None
         if 'components' in sample:
             components = sample['components']
             if not isinstance(components, dict) or components.keys() != expected_roots:
@@ -436,6 +444,12 @@ def audit_samples(data, *, input_mode, warmup_cycles, running):
                     value = component[field]
                     if value is not None and (type(value) is not int or value < 0):
                         raise ValueError(f'Sample {cycle} has invalid component memory')
+                size, anon = component['pss_kib'], component['pss_anon_kib']
+                if size is not None and anon is not None and anon > size:
+                    raise ValueError(f'Sample {cycle} anonymous PSS exceeds component PSS')
+            anonymous = [component['pss_anon_kib'] for component in components.values()]
+            if None not in anonymous:
+                sample['pss_anon_kib'] = sum(anonymous)
             sizes = [component['pss_kib'] for component in components.values()]
             if (sum(component['processes'] for component in components.values()) != sample['process_count']
                     or (None if None in sizes else sum(sizes)) != total):
@@ -513,6 +527,7 @@ def audit_report(directory):
         gaps = [later - earlier for earlier, later in zip(times, times[1:])]
         audit.update(steady_cycles=len(steady), first_sampled_seconds=times[0] if times else None,
                      sampled_seconds=times[-1] if times else None, memory=memory_summary(steady),
+                     anonymous_memory=memory_summary(steady, field='pss_anon_kib'),
                      memory_trends=memory_trends(steady), component_growth=component_growth(steady),
                      phase_growth=phase_growth(steady), max_sample_interval_seconds=round(max(gaps), 3) if gaps else None,
                      trailing_partial_record=partial)

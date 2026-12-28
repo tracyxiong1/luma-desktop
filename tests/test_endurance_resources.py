@@ -175,6 +175,34 @@ class EnduranceAuditTests(unittest.TestCase):
         self.records[3]['roots']['x11']['pss_kib'] = None
         self.assertEqual(self.audit()['memory_trends']['rising_roles'], [])
 
+    def test_anonymous_total_uses_complete_component_groups_including_children(self):
+        window = 6 * 3600
+        self.write_report(elapsed=3 * window, mode='native', totals=(650_000,) * 7)
+        for i, row in enumerate(self.records[1:]):
+            row.update(elapsed_seconds=i * window // 2, process_count=len(row['roots']) + 1)
+            row['roots']['chromium']['pss_anon_kib'] = 1
+            row['components'] = {role: dict(processes=1, pss_kib=65_000, pss_anon_kib=0)
+                                 for role in row['roots']}
+            row['components']['chromium'].update(processes=2, pss_anon_kib=1 + 100 * i)
+        audit = self.audit()
+        trends = audit['memory_trends']
+        self.assertTrue(audit['checks']['growth_budget'])
+        self.assertEqual(audit['memory']['growth_kib'], 0)
+        self.assertEqual(audit['anonymous_memory']['growth_kib'], 400)
+        self.assertEqual([w['total_anon_median_kib'] for w in trends['windows']], [51, 251, 451])
+        self.assertIs(trends['rising_total_anon'], True)
+        self.assertEqual(trends['rising_anon_roles'], [])
+        self.records[3]['components']['chromium']['pss_anon_kib'] = 65_001
+        with self.assertRaisesRegex(ValueError, 'exceeds component PSS'):
+            self.audit()
+        self.records[3]['components']['chromium']['pss_anon_kib'] = None
+        self.records[3]['pss_anon_kib'] = 201
+        missing = self.audit()
+        self.assertEqual(missing['anonymous_memory']['budget_status'], 'insufficient_samples')
+        self.assertIsNone(missing['memory_trends']['windows'][1]['total_anon_median_kib'])
+        self.assertIsNone(missing['memory_trends']['rising_total_anon'])
+        self.assertEqual(missing['checks'], audit['checks'])
+
     def test_audit_tracks_anonymous_pss_when_total_pss_is_flat(self):
         window = 6 * 3600
         self.write_report(elapsed=3 * window, totals=(650_000,) * 7)
@@ -185,6 +213,7 @@ class EnduranceAuditTests(unittest.TestCase):
         trends = self.audit()['memory_trends']
         self.assertEqual(trends['rising_roles'], [])
         self.assertEqual(trends['rising_anon_roles'], ['x11'])
+        self.assertIsNone(trends['rising_total_anon'])
         self.assertEqual([w['root_anon_medians_kib']['x11'] for w in trends['windows']], [250, 1250, 2250])
         self.assertEqual(trends['windows'][0]['root_anon_medians_kib']['gtk'], 0)
         self.records[3]['roots']['x11']['pss_anon_kib'] = None

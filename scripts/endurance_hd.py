@@ -146,8 +146,7 @@ def audit_direct(data, result, memory_summary, memory_trends):
     summaries = {}
     for name, rows in phases.items():
         memory = memory_summary(rows)
-        anonymous = memory_summary([dict(elapsed_seconds=s['elapsed_seconds'], pss_kib=s['pss_anon_kib'])
-                                    for s in rows])
+        anonymous = memory_summary(rows, field='pss_anon_kib')
         trends = memory_trends(rows)
         medians = [window['total_median_kib'] for window in trends['windows']]
         complete = bool(times) and len(medians) == int(times[-1] // trends['window_seconds'])

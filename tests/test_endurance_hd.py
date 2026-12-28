@@ -219,6 +219,19 @@ class DirectEndurance(unittest.TestCase):
         audit = self.audit()
         self.assertEqual(audit['status'], 'duration_met')
         self.assertEqual(audit['phases']['connected']['memory_trends']['rising_anon_roles'], ['shell'])
+        self.assertIsNone(audit['phases']['connected']['memory_trends']['rising_total_anon'])
+        for i, row in enumerate(self.rows):
+            state = row['connected']
+            for role, component in state['components'].items():
+                component['pss_anon_final_kib'] = i if role == 'shell' else 0
+            state['components']['viewer_browser']['pss_anon_final_kib'] = 1000 - i
+            state['desktop_totals']['pss_anon_final_kib'] = i
+        audit = self.audit()
+        self.assertEqual(audit['status'], 'duration_met')
+        trends = audit['phases']['connected']['memory_trends']
+        self.assertIs(trends['rising_total_anon'], True)
+        self.assertEqual(trends['windows'][0]['total_anon_median_kib'], 3)
+        self.assertIsNone(audit['phases']['disconnected']['memory_trends']['rising_total_anon'])
         for i, row in enumerate(self.rows):
             interval = row['connected']
             interval['components']['shell']['pss_final_kib'] += i
