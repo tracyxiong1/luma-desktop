@@ -3,6 +3,7 @@ import QtQuick.Controls
 
 ComboBox {
     id: choice
+    property bool pointerNavigation: true
     // indexOfValue can run before ComboBox has populated its delegate
     // model. Resolve the saved value directly on the first binding pass.
     function savedIndex(value) {
@@ -24,12 +25,13 @@ ComboBox {
         width: choice.popup.availableWidth
         text: choice.textAt(index)
         highlighted: choice.highlightedIndex === index
-        hoverEnabled: true
+        hoverEnabled: choice.pointerNavigation
         leftPadding: choice.optionLeft
         rightPadding: choice.optionRight
         verticalPadding: 5
         contentItem: Label {
             text: option.text
+            textFormat: Text.PlainText
             font: choice.font
             wrapMode: Text.Wrap
             color: option.highlighted ? theme.tokens.colors.onAccent : theme.tokens.colors.text
@@ -79,6 +81,7 @@ ComboBox {
     }
     contentItem: Label {
         text: choice.displayText
+        textFormat: Text.PlainText
         color: choice.enabled ? theme.tokens.colors.text : theme.tokens.colors.muted
         verticalAlignment: Text.AlignVCenter
         elide: Text.ElideRight

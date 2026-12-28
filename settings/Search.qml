@@ -21,7 +21,7 @@ ScrollView {
         }
     }
 
-    component LocationToggle: CheckBox {
+    component LocationToggle: PreferenceToggle {
         required property string location
         checked: searchLocations.enabledLocations.includes(location)
         Accessible.description: "Include this folder when searching for filenames and document text."
@@ -51,33 +51,21 @@ ScrollView {
             wrapMode: Text.WordWrap
             color: theme.tokens.colors.muted
         }
-        Pane {
-            Layout.fillWidth: true
-            Layout.leftMargin: theme.tokens.space.page
-            Layout.rightMargin: theme.tokens.space.page
-            padding: theme.tokens.space.section
-            background: Rectangle {
-                radius: theme.tokens.radius.large
-                color: theme.tokens.colors.surface
-                border.color: theme.tokens.colors.border
-            }
-            ColumnLayout {
-                anchors.fill: parent
-                spacing: theme.tokens.space.md
-                LocationToggle { id: desktopLocation; location: "desktop"; text: "Desktop" }
-                LocationToggle { id: documentsLocation; location: "documents"; text: "Documents" }
-                LocationToggle { id: downloadsLocation; location: "downloads"; text: "Downloads" }
-            }
+        PreferenceGroup {
+            LocationToggle { id: desktopLocation; location: "desktop"; text: "Desktop" }
+            LocationToggle { id: documentsLocation; location: "documents"; text: "Documents" }
+            LocationToggle { id: downloadsLocation; location: "downloads"; text: "Downloads" }
         }
-        CheckBox {
-            id: keepIndex
-            Layout.leftMargin: theme.tokens.space.page
-            text: "Keep a document index between searches"
-            checked: searchLocations.keepIndex
-            Accessible.description: "Save document text in this session profile to speed up future searches."
-            nextCheckState: function() {
-                searchLocations.setKeepIndex(!checked)
-                return searchLocations.keepIndex ? Qt.Checked : Qt.Unchecked
+        PreferenceGroup {
+            PreferenceToggle {
+                id: keepIndex
+                text: "Keep a document index between searches"
+                checked: searchLocations.keepIndex
+                Accessible.description: "Save document text in this session profile to speed up future searches."
+                nextCheckState: function() {
+                    searchLocations.setKeepIndex(!checked)
+                    return searchLocations.keepIndex ? Qt.Checked : Qt.Unchecked
+                }
             }
         }
         Label {

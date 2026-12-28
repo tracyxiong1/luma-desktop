@@ -79,7 +79,7 @@ ScrollView {
     }
     ColumnLayout {
         width: root.availableWidth
-        spacing: theme.tokens.space.panel
+        spacing: theme.tokens.space.control
         Item { Layout.preferredHeight: theme.tokens.space.xs }
         Label {
             Layout.leftMargin: theme.tokens.space.page
@@ -95,7 +95,7 @@ ScrollView {
             textFormat: Text.PlainText; wrapMode: Text.WordWrap
             color: theme.tokens.colors.muted
         }
-        TextField {
+        PreferenceSearchField {
             id: search
             Layout.fillWidth: true
             Layout.leftMargin: theme.tokens.space.page; Layout.rightMargin: theme.tokens.space.page
@@ -121,14 +121,14 @@ ScrollView {
         Rectangle {
             Layout.fillWidth: true
             Layout.leftMargin: theme.tokens.space.page; Layout.rightMargin: theme.tokens.space.page
-            Layout.preferredHeight: Math.min(168, Math.max(48, typeList.count * 48 + 4))
-            color: theme.tokens.colors.panel
-            radius: theme.tokens.radius.medium
+            Layout.preferredHeight: Math.max(1, Math.min(4, typeList.count)) * 44 + 8
+            color: theme.tokens.colors.surface
+            radius: 11
             border.color: typeList.activeFocus ? theme.tokens.colors.focus : theme.tokens.colors.border
             border.width: typeList.activeFocus ? 2 : 1
             ListView {
                 id: typeList
-                anchors { fill: parent; margins: 2 }
+                anchors { fill: parent; margins: 4 }
                 clip: true
                 model: preferences.types
                 onModelChanged: {
@@ -163,18 +163,44 @@ ScrollView {
                     required property var modelData
                     required property int index
                     width: typeList.width
-                    height: 48
+                    id: typeRow
+                    height: 44
                     activeFocusOnTab: false
                     highlighted: modelData.mime_type === preferences.mimeType
                     Accessible.name: root.typeName(modelData)
                     Accessible.role: Accessible.ListItem
                     Accessible.selected: highlighted
                     Accessible.onPressAction: if (settingsWindow.active) activate(Qt.OtherFocusReason)
-                    contentItem: Column {
-                        Text { width: parent.width; text: modelData.label; textFormat: Text.PlainText; elide: Text.ElideRight; color: theme.tokens.colors.text; font: theme.uiFont }
-                        Text { width: parent.width; visible: !modelData.grouped; text: modelData.mime_type; textFormat: Text.PlainText; elide: Text.ElideRight; color: theme.tokens.colors.muted; font: theme.uiFont }
+                    contentItem: Item {
+                        Column {
+                            anchors.verticalCenter: parent.verticalCenter
+                            x: 6
+                            width: parent.width - 18
+                            spacing: 1
+                            Text {
+                                width: parent.width
+                                text: typeRow.modelData.label
+                                textFormat: Text.PlainText
+                                elide: Text.ElideRight
+                                color: theme.tokens.colors.text
+                                font: theme.uiFont
+                            }
+                            Text {
+                                width: parent.width
+                                visible: !typeRow.modelData.grouped
+                                text: typeRow.modelData.mime_type
+                                textFormat: Text.PlainText
+                                elide: Text.ElideRight
+                                color: theme.tokens.colors.muted
+                                font.pixelSize: theme.tokens.font.small
+                            }
+                        }
                     }
-                    background: Rectangle { color: highlighted ? theme.tokens.colors.selection : theme.tokens.colors.transparent; radius: theme.tokens.radius.small }
+                    background: Rectangle {
+                        color: typeRow.highlighted ? theme.tokens.colors.selection
+                            : typeRow.hovered && !typeList.moving ? theme.tokens.colors.panel : "transparent"
+                        radius: 7
+                    }
                     onClicked: activate(Qt.MouseFocusReason)
 
                     function activate(reason) {
@@ -212,9 +238,11 @@ ScrollView {
             textFormat: Text.PlainText; wrapMode: Text.WordWrap
             color: theme.tokens.colors.muted
         }
-        ComboBox {
+        PreferenceChoice {
             id: applicationChoice
-            property bool pointerNavigation: true
+            Layout.minimumWidth: 0
+            Layout.preferredWidth: 1
+            Layout.minimumHeight: 30
             property point lastPointer: Qt.point(-1, -1)
             property point pointerAnchor
 
@@ -228,6 +256,7 @@ ScrollView {
             model: preferences.handlers
             textRole: "name"
             currentIndex: preferences.applicationIndex
+            onActivated: index => preferences.selectApplication(index)
             enabled: !preferences.busy && !preferences.closing && count > 0
             Accessible.name: "Application for " + (preferences.mimeTypes.length === 1 ? preferences.mimeType : preferences.typeLabel)
             Connections {
@@ -259,28 +288,6 @@ ScrollView {
                         applicationChoice.pointerNavigation = true
                 }
             }
-            contentItem: Text {
-                text: applicationChoice.displayText; textFormat: Text.PlainText
-                color: theme.tokens.colors.text; font: theme.uiFont; elide: Text.ElideRight
-                verticalAlignment: Text.AlignVCenter
-                leftPadding: applicationChoice.leftPadding; rightPadding: applicationChoice.indicator.width + applicationChoice.spacing
-            }
-            delegate: ItemDelegate {
-                required property var modelData
-                required property int index
-                width: applicationChoice.width
-                hoverEnabled: applicationChoice.pointerNavigation
-                highlighted: applicationChoice.highlightedIndex === index
-                contentItem: Text {
-                    text: modelData.name
-                    textFormat: Text.PlainText
-                    color: parent.highlighted && !parent.down ? parent.palette.highlightedText : parent.palette.text
-                    font: theme.uiFont
-                    elide: Text.ElideRight
-                }
-                Accessible.name: modelData.name
-            }
-            onActivated: index => preferences.selectApplication(index)
         }
         Label {
             Layout.fillWidth: true
@@ -303,19 +310,43 @@ ScrollView {
                 color: preferences.error ? theme.tokens.colors.error : theme.tokens.colors.muted
                 Accessible.role: preferences.error ? Accessible.AlertMessage : Accessible.StaticText
             }
-            RowLayout {
-                Layout.fillWidth: true
-                Button { id: saveButton; text: "Set as Default"; Accessible.name: "Set selected application as default"; enabled: preferences.canSave; onClicked: preferences.save() }
-                Button { id: reloadButton; text: "Reload"; Accessible.name: "Reload default applications"; enabled: !preferences.busy && !preferences.closing; onClicked: preferences.reload() }
-                Item { Layout.fillWidth: true }
-                BusyIndicator { running: preferences.busy; visible: running; Layout.preferredWidth: 24; Layout.preferredHeight: 24 }
-            }
-            Button {
-                id: clearButton
-                text: "Clear Override"
-                Accessible.name: "Clear default application override"
-                enabled: preferences.canClearOverride
-                onClicked: preferences.clearOverride()
+            GridLayout {
+                // Measure the available page, not the grid's current column layout.
+                readonly property real room: root.availableWidth - 2 * theme.tokens.space.page
+                readonly property real pair: Math.max(saveButton.implicitWidth, clearButton.implicitWidth)
+                    + reloadButton.implicitWidth + columnSpacing
+                columns: room >= saveButton.implicitWidth + reloadButton.implicitWidth
+                    + clearButton.implicitWidth + 24 + 3 * columnSpacing ? 4 : room >= pair ? 2 : 1
+                columnSpacing: theme.tokens.space.md
+                rowSpacing: theme.tokens.space.md
+                PreferenceButton {
+                    id: saveButton
+                    text: "Set as Default"
+                    highlighted: true
+                    Accessible.name: "Set selected application as default"
+                    enabled: preferences.canSave
+                    onClicked: preferences.save()
+                }
+                PreferenceButton {
+                    id: reloadButton
+                    text: "Reload"
+                    Accessible.name: "Reload default applications"
+                    enabled: !preferences.busy && !preferences.closing
+                    onClicked: preferences.reload()
+                }
+                PreferenceButton {
+                    id: clearButton
+                    text: "Clear Override"
+                    Accessible.name: "Clear default application override"
+                    enabled: preferences.canClearOverride
+                    onClicked: preferences.clearOverride()
+                }
+                BusyIndicator {
+                    running: preferences.busy
+                    visible: running
+                    Layout.preferredWidth: 24
+                    Layout.preferredHeight: 24
+                }
             }
         }
         Item { Layout.preferredHeight: theme.tokens.space.section }

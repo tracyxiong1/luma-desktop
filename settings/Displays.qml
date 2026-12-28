@@ -68,35 +68,6 @@ ApplicationWindow {
     Shortcut { sequence: "Ctrl+F"; enabled: !sectionsDrawer.visible; onActivated: finder.focusSearch() }
     Shortcut { sequence: "Ctrl+W"; enabled: !sectionsDrawer.visible; onActivated: window.close() }
 
-    component DisplayButton: Button {
-        id: action
-        implicitWidth: Math.max(80, contentItem.implicitWidth + 28)
-        implicitHeight: Math.max(30, contentItem.implicitHeight + 10)
-        readonly property bool primary: highlighted && enabled
-        contentItem: Label {
-            text: action.text
-            horizontalAlignment: Text.AlignHCenter
-            verticalAlignment: Text.AlignVCenter
-            color: action.primary ? theme.tokens.colors.onAccent
-                : action.enabled ? theme.tokens.colors.text : theme.tokens.colors.disabled
-        }
-        background: Rectangle {
-            radius: height / 2
-            color: action.primary ? (action.down ? theme.tokens.colors.accentPressed : theme.tokens.colors.accent)
-                : action.down || action.hovered ? theme.tokens.colors.selection : theme.tokens.colors.surface
-            border.width: action.primary ? 0 : 1
-            border.color: theme.tokens.colors.border
-            Rectangle {
-                visible: action.visualFocus
-                anchors.fill: parent
-                anchors.margins: -3
-                radius: height / 2
-                color: "transparent"
-                border.width: 2
-                border.color: theme.tokens.colors.focus
-            }
-        }
-    }
     // The sidebar is inside a closed drawer on narrow screens. Keep menu
     // availability tied to the service, not the drawer's inherited visibility.
     component SectionCommand: Platform.MenuItem {
@@ -161,7 +132,7 @@ ApplicationWindow {
         required property string mode
         Layout.fillWidth: true
         Layout.preferredWidth: 1
-        implicitHeight: window.height < 300 ? 32 : 98
+        implicitHeight: window.height < 300 ? 32 : 112
         padding: 0
         checked: theme.mode === mode
         onClicked: window.chooseAppearance(mode, scheme)
@@ -186,8 +157,8 @@ ApplicationWindow {
                 layer.enabled: visible && appearancePage.visible && !scheme.down
                     && Screen.devicePixelRatio === 1 && (window.displayState.output.scale || 1) === 1
                 visible: height > 0
-                width: Math.min(132, parent.width - 12)
-                height: parent.height < 64 ? 0 : 68
+                width: Math.min(140, parent.width - 14)
+                height: parent.height < 64 ? 0 : 78
                 anchors.horizontalCenter: parent.horizontalCenter
                 y: 4
                 Image {
@@ -216,14 +187,14 @@ ApplicationWindow {
                             // The menu and Dock share the window's split in Auto.
                             Rectangle {
                                 width: parent.width
-                                height: 6
+                                height: 8
                                 color: slice.dark ? "#cc15181f" : "#d9f7f9ff"
                                 Repeater {
                                     model: [0.08, 0.17, 0.27, 0.77, 0.87]
                                     Rectangle {
                                         required property real modelData
                                         x: Math.round(parent.width * modelData)
-                                        y: 2
+                                        y: 3
                                         width: Math.max(2, Math.round(parent.width * 0.055))
                                         height: 2
                                         radius: 1
@@ -233,10 +204,10 @@ ApplicationWindow {
                             }
                             Rectangle {
                                 anchors.horizontalCenter: parent.horizontalCenter
-                                y: 59
-                                width: Math.min(38, parent.width - 10)
-                                height: 7
-                                radius: 3
+                                y: parent.height - 12
+                                width: Math.min(42, parent.width - 10)
+                                height: 9
+                                radius: 4
                                 color: slice.dark ? "#cc323744" : "#d9edf1fa"
                                 Row {
                                     anchors.centerIn: parent
@@ -249,7 +220,7 @@ ApplicationWindow {
                             }
                             Rectangle {
                                 x: Math.round(parent.width * 0.10)
-                                y: 10
+                                y: 13
                                 width: Math.round(parent.width * 0.62)
                                 height: 36
                                 radius: 5
@@ -258,7 +229,7 @@ ApplicationWindow {
                             }
                             Rectangle {
                                 x: Math.round(parent.width * 0.22)
-                                y: 19
+                                y: 22
                                 width: Math.round(parent.width * 0.67)
                                 height: 39
                                 radius: 5
@@ -316,13 +287,21 @@ ApplicationWindow {
                     anchors.fill: parent
                     color: "transparent"
                     radius: 9
-                    border.width: scheme.checked ? 3 : 1
-                    border.color: scheme.checked ? theme.tokens.colors.accent : theme.tokens.colors.border
+                    border.color: theme.highContrast ? theme.tokens.colors.text : "#380e1830"
+                }
+                Rectangle {
+                    visible: scheme.checked || scheme.hovered
+                    anchors.fill: parent
+                    anchors.margins: -4
+                    color: "transparent"
+                    radius: 12
+                    border.width: scheme.checked ? 2 : 1
+                    border.color: scheme.checked ? theme.tokens.colors.accent : theme.tokens.colors.muted
                 }
             }
             Label {
                 anchors.horizontalCenter: parent.horizontalCenter
-                y: preview.visible ? 75 : (parent.height - height) / 2
+                y: preview.visible ? preview.y + preview.height + 8 : (parent.height - height) / 2
                 text: scheme.text
                 color: theme.tokens.colors.text
                 font.weight: scheme.checked ? Font.DemiBold : Font.Normal
@@ -1400,6 +1379,7 @@ ApplicationWindow {
                     RowLayout {
                         anchors.fill: parent
                         spacing: theme.tokens.space.md
+                        uniformCellSizes: true
                         SchemeButton {
                             id: lightAppearance
                             mode: "light"
@@ -1969,19 +1949,20 @@ ApplicationWindow {
                     visible: !window.displayState.multiple_outputs
                     Layout.fillWidth: true
                     Layout.leftMargin: theme.tokens.space.page; Layout.rightMargin: theme.tokens.space.page
-                    implicitHeight: displaySummary.implicitHeight + (window.compactWidth ? 16 : 28)
-                    radius: theme.tokens.radius.large
+                    implicitHeight: displaySummary.implicitHeight + (window.compactWidth ? 24 : 36)
+                    radius: 11
                     color: theme.tokens.colors.surface
-                    border.color: theme.tokens.colors.border
-                    Column {
+                    border.color: theme.highContrast ? theme.tokens.colors.text : Qt.alpha(theme.tokens.colors.text, 0.10)
+                    Row {
                         id: displaySummary
                         anchors.centerIn: parent
-                        spacing: theme.tokens.space.xs
+                        spacing: theme.tokens.space.page
                         Item {
                             id: monitor
-                            visible: !window.compactWidth
-                            width: 152; height: 81
-                            anchors.horizontalCenter: parent.horizontalCenter
+                            visible: !window.compactWidth && parent.parent.width >= 364
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: bezel.width
+                            height: bezel.height + 15
                             readonly property var desktop: visible && wallpapers.displays.length === 1
                                 ? wallpapers.get(wallpapers.displays[0].name) : null
                             readonly property real ratio: window.displayState.ready
@@ -1989,16 +1970,20 @@ ApplicationWindow {
                             Rectangle {
                                 anchors.horizontalCenter: parent.horizontalCenter
                                 anchors.top: bezel.bottom
-                                width: Math.min(26, bezel.width * 0.34); height: 10
+                                width: Math.min(24, bezel.width * 0.30)
+                                height: 13
                                 gradient: Gradient {
-                                    GradientStop { position: 0; color: "#555860" }
-                                    GradientStop { position: 1; color: "#d9dce2" }
+                                    GradientStop { position: 0; color: "#767c87" }
+                                    GradientStop { position: 0.35; color: "#b1b7bf" }
+                                    GradientStop { position: 1; color: "#e2e6eb" }
                                 }
                             }
                             Rectangle {
                                 anchors.horizontalCenter: parent.horizontalCenter
-                                y: bezel.y + bezel.height + 9
-                                width: Math.min(46, bezel.width * 0.55); height: 3; radius: 1.5
+                                anchors.bottom: parent.bottom
+                                width: Math.min(48, bezel.width * 0.55)
+                                height: 3
+                                radius: 1.5
                                 gradient: Gradient {
                                     GradientStop { position: 0; color: "#e4e7ed" }
                                     GradientStop { position: 1; color: "#777b85" }
@@ -2006,13 +1991,10 @@ ApplicationWindow {
                             }
                             Rectangle {
                                 id: bezel
-                                anchors.horizontalCenter: parent.horizontalCenter
-                                anchors.verticalCenter: parent.verticalCenter
-                                anchors.verticalCenterOffset: -6
-                                width: Math.round(Math.min(144, 61 * monitor.ratio)) + 8
-                                height: Math.round(Math.min(61, 144 / monitor.ratio)) + 8
-                                radius: 6
-                                color: "#17181b"
+                                width: Math.round(Math.min(140, 76 * monitor.ratio)) + 8
+                                height: Math.round(Math.min(76, 140 / monitor.ratio)) + 8
+                                radius: 7
+                                color: "#141619"
                                 border.color: theme.highContrast ? theme.tokens.colors.text
                                     : theme.scheme === "dark" ? "#858790" : "#54565c"
                                 Rectangle {
@@ -2029,26 +2011,48 @@ ApplicationWindow {
                                         sourceSize.width: 320
                                         Accessible.ignored: true
                                     }
+                                    Rectangle {
+                                        anchors.fill: parent
+                                        anchors.margins: -2
+                                        radius: 5
+                                        color: "transparent"
+                                        border.width: 2
+                                        border.color: bezel.color
+                                    }
                                 }
                             }
                         }
-                        Label {
-                            anchors.horizontalCenter: parent.horizontalCenter
-                            text: window.displayState.ready ? window.displayState.output.width + " × " + window.displayState.output.height + " · "
-                                + Math.round(window.displayState.output.scale * 100) + "%" : qsTr("Connecting…")
-                            font.pixelSize: theme.tokens.font.control
-                        }
-                        Label {
-                            anchors.horizontalCenter: parent.horizontalCenter
-                            text: window.displayState.ready ? qsTr("%1 × %2 rendered pixels").arg(window.displayState.output.physical_width).arg(window.displayState.output.physical_height) : ""
-                            color: theme.tokens.colors.muted; font.pixelSize: theme.tokens.font.small
-                        }
-                        Label {
-                            anchors.horizontalCenter: parent.horizontalCenter
-                            text: window.outputEncoding(window.displayState.output)
-                            visible: !window.displayState.multiple_outputs && text.length > 0
-                            color: theme.tokens.colors.muted
-                            font.pixelSize: theme.tokens.font.small
+                        Column {
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: Math.min(Math.max(resolution.implicitWidth, pixels.implicitWidth, encoding.implicitWidth), displaySummary.parent.width - 28
+                                - (monitor.visible ? monitor.width + displaySummary.spacing : 0))
+                            spacing: theme.tokens.space.sm
+                            Label {
+                                id: resolution
+                                width: parent.width
+                                text: window.displayState.ready ? window.displayState.output.width + " × " + window.displayState.output.height + " · "
+                                    + Math.round(window.displayState.output.scale * 100) + "%" : qsTr("Connecting…")
+                                font.pixelSize: theme.tokens.font.subtitle
+                                font.weight: Font.DemiBold
+                                wrapMode: Text.WordWrap
+                            }
+                            Label {
+                                id: pixels
+                                width: parent.width
+                                text: window.displayState.ready ? qsTr("%1 × %2 rendered pixels").arg(window.displayState.output.physical_width).arg(window.displayState.output.physical_height) : ""
+                                color: theme.tokens.colors.muted
+                                font.pixelSize: theme.tokens.font.small
+                                wrapMode: Text.WordWrap
+                            }
+                            Label {
+                                id: encoding
+                                width: parent.width
+                                text: window.outputEncoding(window.displayState.output)
+                                visible: !window.displayState.multiple_outputs && text.length > 0
+                                color: theme.tokens.colors.muted
+                                font.pixelSize: theme.tokens.font.small
+                                wrapMode: Text.WordWrap
+                            }
                         }
                     }
                 }
@@ -2223,13 +2227,13 @@ ApplicationWindow {
                     Layout.leftMargin: theme.tokens.space.page; Layout.rightMargin: theme.tokens.space.page
                     Item { Layout.fillWidth: true }
                     BusyIndicator { running: window.displayState.busy; visible: running; implicitWidth: 28; implicitHeight: 28 }
-                    DisplayButton {
+                    PreferenceButton {
                         id: resetButton
                         text: qsTr("Reset")
                         enabled: window.displayState.can_reset
                         onClicked: displays.reset()
                     }
-                    DisplayButton {
+                    PreferenceButton {
                         id: applyButton
                         text: qsTr("Apply")
                         highlighted: true
