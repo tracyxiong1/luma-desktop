@@ -17,7 +17,7 @@ from control_client import ControlClient
 from profile_record import write_private_json
 from session_profile import SessionProfile
 from validation import wait
-from validation_dock import side_dock_height
+from validation_dock import side_dock_height, open_dock_options
 from validation_remote import RemoteInput
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -631,13 +631,19 @@ def exercise(desk, position, size, scale, report, record, *, cycle_output, point
         assert current_menu().get('native_focused') and not hint(), hint()
         frame(report/'dock-menu-after-crossing.png')
         menu = current_menu()
-        commands = [menu[k] for k in ('pin_action', 'pin_move_left', 'open_action')]
+        commands = [menu[k] for k in ('options_action', 'open_action')]
         bounds = desk.control.request('metrics')['shell_popup_geometry']
-        record('a stopped pin only needs space for its three complete commands', rows=commands, bounds=bounds)
+        record('a stopped pin shows Options and Open without exposing reordering', rows=commands, bounds=bounds)
         assert all(row['visible'] and row['in_view'] and not row['truncated'] for row in commands), commands
         assert len({row['width'] for row in commands}) == 1 and 168 <= bounds['width'] < 220, bounds
         axis, extent, aim = ('x', 'width', original_point[0]) if position == 'bottom' else ('y', 'height', original_point[1])
         assert abs(bounds[axis] + bounds[extent]/2 - aim) <= 1, (bounds, original_point)
+        options = open_dock_options(desk, current_menu, menu)
+        for key in ('pin_action', 'pin_move_left', 'back_action'):
+            assert options[key]['visible'] and options[key]['in_view'] and not options[key]['truncated']
+        desk.send('key', 'Escape')
+        wait(lambda: (m := current_menu()) and m['opening'] == menu['opening']
+             and m['options_action']['focused'], 'Escape returns to the original Options control')
     desk.send('key', 'Escape')
     wait(lambda: not current_menu().get('visible') and not desk.control.request('metrics')['pointer_grabbed'],
          'Escape closes the actual menu and releases its pointer grab')

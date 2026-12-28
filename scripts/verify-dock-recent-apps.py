@@ -17,7 +17,7 @@ from control_client import ControlClient
 from profile_record import write_private_json
 from session_profile import SessionProfile
 from validation import path_identity, wait
-from validation_dock import activate_window_menu, side_dock_height
+from validation_dock import activate_window_menu, side_dock_height, open_dock_options
 from validation_remote import RemoteInput
 from validation_shell_supervision import presented_shell, send_owned
 
@@ -571,9 +571,10 @@ def exercise(desk, preferences, pin_file, record, *, dock_position, separator_co
                          if item['dock_id'] == row['id'] and item['native_focused']), None)
 
         opened = wait(menu, 'the recent app menu opens')
-        assert opened['open_action']['visible'] and opened['pin_action']['visible']
-        if 'truncated' in opened['pin_action']:
-            for name in ('pin_action', 'open_action'):
+        pin_key = 'options_action' if 'options_action' in opened else 'pin_action'
+        assert opened['open_action']['visible'] and opened[pin_key]['visible']
+        if 'truncated' in opened[pin_key]:
+            for name in (pin_key, 'open_action'):
                 assert not opened[name]['truncated'] and opened[name]['in_view'], opened[name]
             def mapped_bounds():
                 geometry = desk.control.request('metrics')['shell_popup_geometry']
@@ -598,13 +599,15 @@ def exercise(desk, preferences, pin_file, record, *, dock_position, separator_co
             capture(desk.session['display'], desk.session['xauthority'], desk.run/(action+'.png'),
                     desk.session['host_window'])
             record('one right click marks the intended menu owner', action=action, pointer_path=points)
+        if action == 'pin_action':
+            open_dock_options(desk, menu, opened)
         for _ in range(4):
             current = menu()
             if current and current[action]['focused']:
                 break
             desk.send('key', 'Tab')
             wait(lambda: (item := menu()) and any(item[key]['focused'] != current[key]['focused']
-                 for key in ('open_action', 'pin_action')), 'the next menu action gets focus')
+                 for key in ('open_action', pin_key)), 'the next menu action gets focus')
         wait(lambda: (item := menu()) and item[action]['focused'], f'{action} has focus')
         desk.send('key', 'Return')
         wait(lambda: not menu() and not marked(), 'closing the menu restores the Dock artwork')

@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import "../ui/Luma" as Luma
 
 // Shared by application and Trash menus. The menu owns pending requests.
 // Each control keeps its own press until release, cancellation or teardown.
@@ -315,7 +316,9 @@ QtObject {
         }
         Keys.priority: Keys.BeforeItem
         Keys.onPressed: event => {
-            if (event.key === Qt.Key_Left || event.key === Qt.Key_Up) {
+            if (event.key === Qt.Key_Left && menu.page === "window") {
+                event.accepted = menu.handleKey(event)
+            } else if (event.key === Qt.Key_Left || event.key === Qt.Key_Up) {
                 event.accepted = true
                 menu.moveStateFocus(windowStateButton, -1)
             } else if (event.key === Qt.Key_Right || event.key === Qt.Key_Down) {
@@ -344,13 +347,23 @@ QtObject {
             color: preference.selected ? preference.appearance.menuSelection.fill : "transparent"
         }
         required property string symbol
+        property string destination: ""
         contentItem: ActionLabel {
             verticalDock: preference.controls.verticalDock
             text: preference.text
             symbol: preference.symbol
             color: preference.selected ? preference.appearance.menuSelection.ink : preference.colors.text
+            rightPadding: preference.destination && preference.destination !== "main" ? 20 : 0
+            leftPadding: preference.destination === "main" || preference.symbol ? 26 : 0
+            Luma.SubmenuChevron {
+                visible: preference.destination.length > 0
+                x: preference.destination === "main" ? 4 : parent.width - width - 4
+                rotation: preference.destination === "main" ? 180 : 0
+                anchors.verticalCenter: parent.verticalCenter
+                ink: parent.color
+            }
         }
-        required property var submit
+        property var submit: null
         property var confirmation: null
         down: pressed || confirmation !== null
         Accessible.name: text
@@ -363,6 +376,11 @@ QtObject {
         function applyPreference(keyboard) {
             cancelConfirmation()
             if (!visible || !enabled) return
+            if (destination) {
+                menu.changePage(destination)
+                return
+            }
+            if (!submit) return
             const error = submit(keyboard)
             if (error.length) menu.actionError = error
             else menu.close()
@@ -378,7 +396,10 @@ QtObject {
         onEnabledChanged: if (!enabled) cancelConfirmation()
         Keys.priority: Keys.BeforeItem
         Keys.onPressed: event => {
-            if (confirmationKey(event.key)) {
+            if (event.key === Qt.Key_Right && destination && destination !== "main") {
+                event.accepted = true
+                if (!event.isAutoRepeat) menu.changePage(destination)
+            } else if (confirmationKey(event.key)) {
                 menu.awaitingCommand = false
                 event.accepted = true
                 if (!event.isAutoRepeat && menu.openingKey.length

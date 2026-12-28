@@ -9,11 +9,9 @@ BROWSER_EXECUTABLES = {
 }
 
 
-def external_browser_entry(window, application, catalog):
-    """Resolve only display metadata for unclaimed native browser windows."""
-    if (not window or not application or application.get('identity_source') != 'window'
-            or application.get('desktop_id') or window.get('backend') != 'wayland'
-            or window.get('launch_instance_generation') is not None):
+def browser_entry(window, catalog):
+    """Identify the package for presentation, never the owner of a window."""
+    if not window or window.get('backend') != 'wayland':
         return None
     pid = window.get('pid')
     if not isinstance(pid, int) or pid <= 0:
@@ -24,6 +22,14 @@ def external_browser_entry(window, application, catalog):
         return None
     desktop_id = BROWSER_EXECUTABLES.get(executable)
     return catalog.get(desktop_id) if desktop_id else None
+
+
+def external_browser_entry(window, application, catalog):
+    """Resolve only display metadata for unclaimed native browser windows."""
+    if (not window or not application or application.get('identity_source') != 'window'
+            or application.get('desktop_id') or window.get('launch_instance_generation') is not None):
+        return None
+    return browser_entry(window, catalog)
 
 
 BUILTIN_NAMES = {

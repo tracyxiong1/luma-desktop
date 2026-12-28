@@ -21,6 +21,7 @@ from profile_record import read_private_json, write_private_json
 from releasectl import Releases
 from session_profile import SessionProfile
 from validation import path_identity, wait
+from validation_dock import open_dock_options
 from validation_remote import RemoteInput
 from validation_shell_supervision import pause_shell, send_owned
 from x11_test_client import X11Windows
@@ -141,7 +142,8 @@ def exercise(desk, profile, entry, phase, record, *, from_launcher=False, reorde
         def menu():
             return next((item for item in view().get('window_menus', []) if item['dock_id'] == dock_id), {})
 
-        footer_keys = ('retry_action', 'desktop_action_toggle', 'pin_action', 'pin_move_left', 'pin_move_right',
+        footer_keys = ('retry_action', 'desktop_action_toggle', 'window_actions_page', 'options_action',
+                       'back_action', 'pin_action', 'pin_move_left', 'pin_move_right',
                        'pin_move_start', 'pin_move_end', 'open_action')
 
         def focus_signature(state):
@@ -176,6 +178,19 @@ def exercise(desk, profile, entry, phase, record, *, from_launcher=False, reorde
             return item if initial.get('focused') else None
 
         opened = wait(opened_menu, 'the original Dock popup receives its initial focus')
+        if pointer and opened.get('window_actions_page', {}).get('visible'):
+            opening = opened['opening']
+            assert not opened['thumbnail_enabled'] and not any(i['visible'] for i in opened['state_controls']
+                if i['operation'] in ('minimize', 'maximize', 'close'))
+            desk.send('key', 'Right')
+            wait(lambda: (m := menu()).get('page') == 'window' and m['opening'] == opening
+                 and any(i['focused'] and i['in_view'] for i in m['state_controls']), 'Window actions opens on the original selection')
+            desk.send('key', 'Left')
+            opened = wait(lambda: m if (m := menu()).get('page') == 'main' and m['opening'] == opening
+                          and m['window_actions_page']['focused'] and not m['thumbnail_enabled'] else None,
+                          'Left returns to Window actions in the same compact menu')
+        if action.startswith('pin_'):
+            opened = open_dock_options(desk, menu, opened)
         button = opened.get(action, {})
         assert button.get('visible') and button.get('name') == label, f'Dock menu does not offer {label}'
         if moves is not None:
@@ -227,6 +242,10 @@ def exercise(desk, profile, entry, phase, record, *, from_launcher=False, reorde
                 desk.send('keydown', confirm, *mixed, 'key', 'Escape', 'keyup', confirm)
             else:
                 desk.send('key', 'Escape' if cancel else confirm)
+        if cancel and opened.get('page') == 'options':
+            wait(lambda: (m := menu()).get('opening') == opened['opening']
+                 and m['options_action']['focused'], 'Escape returns to Options without executing the held command')
+            desk.send('key', 'Escape')
         wait(lambda: not menu().get('visible'), 'the original Dock menu closes')
         return dock_id
 
@@ -984,7 +1003,7 @@ def exercise(desk, profile, entry, phase, record, *, from_launcher=False, reorde
             def pin_focused():
                 menu = live_menu()
                 if menu and menu['opening'] == opened['opening'] and not menu['items']:
-                    pin = menu['pin_action']
+                    pin = menu.get('options_action', menu['pin_action'])
                     if pin['focused'] and pin['enabled'] and pin['in_view']:
                         return pin
 
@@ -995,7 +1014,7 @@ def exercise(desk, profile, entry, phase, record, *, from_launcher=False, reorde
                 assert background['id'] == probe['id'] and background['instance'] == probe['instance']
                 assert not background['pinned'] and background['window_count'] == 0
                 pin = wait(pin_focused, 'the still-open unpinned menu focuses its available Pin to Dock')
-                assert pin['name'] == 'Pin to Dock'
+                assert pin['name'] == ('Options' if 'options_action' in opened else 'Pin to Dock')
             finally:
                 desk.send('keyup', 'Return')
 
@@ -1216,7 +1235,8 @@ def exercise(desk, profile, entry, phase, record, *, from_launcher=False, reorde
                 return False
             if reorder:
                 return any(item['action'] == 'OpenProbe' and item['focused'] for item in current['desktop_actions'])
-            return current['pin_action']['focused'] and current['pin_action']['in_view']
+            button = current.get('options_action', current['pin_action'])
+            return button['focused'] and button['in_view']
 
         desk.send('keydown', 'Return')
         try:
@@ -1228,7 +1248,7 @@ def exercise(desk, profile, entry, phase, record, *, from_launcher=False, reorde
         assert stopped['id'] == probe_id and stopped['window_count'] == 0
         if reorder:
             desk.send('key', 'Tab')
-            wait(lambda: (current := empty_pin_menu()) and current['pin_action']['focused'],
+            wait(lambda: (current := empty_pin_menu()) and current.get('options_action', current['pin_action'])['focused'],
                  'the old Enter release leaves the pin menu available for navigation')
             desk.send('key', 'shift+Tab')
             wait(stopped_focus, 'reverse Tab returns to the action for the stopped app')
@@ -1248,12 +1268,16 @@ def exercise(desk, profile, entry, phase, record, *, from_launcher=False, reorde
             state(PROBE_ENTRY, 'stopped')
             record('closing the final pinned window keeps the same menu open and a fresh desktop action launches the app')
         else:
+            options = open_dock_options(desk, empty_pin_menu, empty_pin_menu())
             move = next(key for key in ('pin_move_left', 'pin_move_right') if empty_pin_menu()[key]['visible'])
             desk.send('key', 'Tab')
             wait(lambda: (current := empty_pin_menu()) and current[move]['focused'],
                  'the old Enter release leaves the pin in place and navigation continues')
             desk.send('key', 'shift+Tab')
-            wait(stopped_focus, 'reverse Tab returns to Remove from Dock')
+            if options.get('page') == 'options':
+                wait(lambda: empty_pin_menu()['pin_action']['focused'], 'reverse Tab reaches Remove from Dock')
+                desk.send('key', 'Left')
+            wait(stopped_focus, 'reverse navigation returns to the original stopped menu')
             desk.send('key', 'Escape')
             wait(lambda: pin_menu() is None, 'Escape closes the original stopped pin menu')
             record('closing the final pinned window focuses Remove from Dock and an old Enter release keeps the pin')

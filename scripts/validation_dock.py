@@ -8,6 +8,27 @@ import time
 from validation import wait
 
 
+def open_dock_options(desk, menu, opened):
+    """Navigate the same native popup. Older installed bundles expose pins directly."""
+    if 'options_action' not in opened:
+        return opened
+    opening = opened['opening']
+    assert opened['options_action']['visible'] and not opened['pin_action']['visible']
+    current = opened
+    for _ in range(len(opened['items']) + len(opened['desktop_actions']) + 8):
+        if current['options_action']['focused'] and current['options_action']['in_view']:
+            break
+        desk.send('key', 'Tab' if current.get('awaiting_command') else 'Down')
+        current = wait(lambda: m if (m := menu()) and m['opening'] == opening
+                       and m['native_focused'] and m != current else None, 'advance in the original menu')
+    assert current['options_action']['focused'] and current['options_action']['in_view']
+    desk.send('key', 'Right')
+    return wait(lambda: m if (m := menu()) and m['opening'] == opening
+                and m['native_focused'] and m.get('page') == 'options'
+                and m['pin_action']['focused'] and m['pin_action']['in_view'] else None,
+                'Options focuses the pin command without replacing the popup')
+
+
 def move_to_verified_edge(desk, x, y):
     """Check the receiving pointer for the active input route in canvas pixels."""
     if desk.remote and desk.remote.active['delivery'] == 'control':

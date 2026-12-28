@@ -192,20 +192,8 @@ ApplicationWindow {
     }
     // At rest use a flat center for fractional-scale rounding.
     function stripWeight(distance) {
-        // On fast HD sweeps keep the center moving, but only involve
-        // both neighbors near their shared boundary. Match the slope
-        // of the two halves and ease to zero at two thirds of a cell.
-        if (dockHint.sweeping) {
-            // Keep near-center HD landings pixel-identical for image reuse.
-            // Ease into the original curve before reaching the next icon.
-            if (distance < 0.15) {
-                const u = Math.max(0, (distance - 0.05) / 0.10)
-                return 1 - 2 * distance * distance * u * u * (3 - 2 * u)
-            }
-            if (distance <= 0.5) return 1 - 2 * distance * distance
-            const t = Math.max(0, 4 - 6 * distance)
-            return t * t * (7 - 4 * t) / 6
-        }
+        // Use one curve through motion and rest. Changing its radius when a
+        // name appears makes the adjacent icons shrink and grow in place.
         if (distance >= 1.5) return 0
         const t = Math.max(0, distance - 0.04) / 1.46
         // Keep the outer neighbor moving by more than one raster pixel at 1x.
@@ -213,13 +201,10 @@ ApplicationWindow {
         const shoulder = Math.max(0, Math.min(1, (distance - 0.7) / 0.5))
         return (1 - t*t) * (1 - t*t) * (1 + 0.6 * shoulder*shoulder * (3 - 2*shoulder))
     }
-    // During a rapid remote sweep follow the pointer curve directly. Easing
-    // every previous icon back to rest keeps sending obsolete artwork.
-    // Leaving the remote strip should send the resting artwork in one update.
-    // A shrinking wave can otherwise queue behind the disappearing hint.
-    readonly property bool directStripExit: iconStrip && desktop.headlessPreview
-        && stripPointer.exiting
-    readonly property int stripMotionDuration: dockHint.followSweep || directStripExit ? 0 : theme.tokens.motion.control
+    // Follow the current pointer directly when remote magnification is enabled.
+    // Easing trails the local cursor and queues obsolete frames on slower links.
+    readonly property int stripMotionDuration: iconStrip && desktop.headlessPreview
+        ? 0 : theme.tokens.motion.control
     // Spread only the artwork. Fitted cells need their full width for zoom.
     component StripSpread: DockHoverMotion {
         required property real distance
@@ -510,7 +495,7 @@ ApplicationWindow {
         // Skip transient tooltip windows while sweeping across magnified icons.
         // Keep the initial delay shared across entries, but only present a
         // name after the pointer has rested on its current target.
-        // Timer.restart() briefly clears running. Keep the wave and hint
+        // Timer.restart() briefly clears running. Keep the dwell state
         // stable across restarts instead of expanding between pointer events.
         property bool settling: false
         readonly property Timer settleDelay: Timer {
@@ -523,26 +508,14 @@ ApplicationWindow {
             // A single step from a settled name needs only a short pause.
             // Continued movement restarts the full sweep window.
             // A short pause at a reversal can exceed 160 ms. Keep the
-            // compact remote wave through it without delaying single steps.
+            // remote sweep active through it without delaying single steps.
             settleDelay.interval = pointerSettled ? 72 : sweeping && sweepSteps >= 3 ? 210 : 160
             settling = true
             settleDelay.restart()
         }
         property int sweepCount: 0
-        // Let stripWeight propagate the narrow wave to every icon before
-        // zero duration snaps any pending animation to its target.
-        property bool followSweep: false
-        function beginSweep() { followSweep = sweeping }
-        onSweepingChanged: {
-            if (sweeping) {
-                ++sweepCount
-                Qt.callLater(beginSweep)
-            } else {
-                followSweep = false
-            }
-        }
-        // Start with the first remote hover. Waiting for a second target sends
-        // the full neighboring wave before the pointer can cross the gap.
+        onSweepingChanged: if (sweeping) ++sweepCount
+        // This delay controls name hints independently of magnification.
         readonly property bool sweeping: desktop.headlessPreview
             && shellWindow.iconStrip && theme.dockMagnification && !theme.reduceMotion && settling
         readonly property bool pointerSettled: pointerReady && !settling
@@ -2059,7 +2032,7 @@ ApplicationWindow {
             HoverHandler {
                 id: stripPointer
                 // A slow sweep can stay inside one cell longer than the
-                // dwell delay. Keep the narrow wave until motion settles.
+                // dwell delay. Keep the hint hidden until motion settles.
                 readonly property real pointerX: point.position.x
                 // Filter one-pixel tremor only for the remote artwork.
                 // Hit testing uses the real pointer. Settle at its exact
@@ -2088,18 +2061,11 @@ ApplicationWindow {
                         dockHint.waitForRest()
                     }
                 }
-                // Keep direct reset local to the leave event. Leaving it on
-                // while idle also snaps transient targets during re-entry.
-                property bool exiting: false
-                function finishExit() { exiting = false }
                 onHoveredChanged: {
-                    exiting = !hovered
                     settleWave.stop()
                     waveX = pointerX
-                    if (exiting) Qt.callLater(finishExit)
-                    else if (remoteWave && tracking && !dockHint.settling) {
-                        // Start the narrow wave on strip entry, including
-                        // the space between buttons before an anchor exists.
+                    if (remoteWave && tracking && !dockHint.settling) {
+                        // Count movement through gaps before a name has an anchor.
                         dockHint.waitForRest()
                     }
                 }
@@ -5112,6 +5078,18 @@ ApplicationWindow {
                                 : shellWindow.dockMetric(shellWindow.iconStrip ? 70 : 54)
                             readonly property bool compactRow: shellWindow.verticalDock && height < normalHeight
                             readonly property bool chooserHovered: shellWindow.iconStrip && windowChooser.hovered
+                            // Crossing a pin passes two narrow targets. Show the affordance
+                            // only on dwell. Press, keyboard focus and drag stay immediate.
+                            readonly property Item hoveredEdge: !shellWindow.iconStrip ? null
+                                : pinGrip.showHover ? pinGrip : chooserHovered ? windowChooser : null
+                            onHoveredEdgeChanged: {
+                                if (hoveredEdge) edgeDelay.restart()
+                                else edgeDelay.stop()
+                            }
+                            Timer {
+                                id: edgeDelay
+                                interval: 180
+                            }
                             readonly property bool waveHovered: dockIconHover.hovered
                                 || (shellWindow.iconStrip && theme.dockMagnification && (pinGrip.containsMouse || chooserHovered))
                             onWaveHoveredChanged: {
@@ -5794,7 +5772,8 @@ ApplicationWindow {
                                 Rectangle {
                                     visible: windowChooser.cornerBadge && applicationEntry.showTools
                                         && (!windowChooser.stripBadge || applicationInfo.window_count > 1
-                                            || windowChooser.hovered || windowChooser.activeFocus)
+                                            || windowChooser.down || windowChooser.activeFocus
+                                            || (windowChooser.hovered && !edgeDelay.running))
                                     anchors.horizontalCenter: parent.horizontalCenter
                                     y: Math.round((parent.width - height) / 2)
                                     width: parent.width - (windowChooser.activeFocus ? 8 : 4)
@@ -5858,7 +5837,7 @@ ApplicationWindow {
                                 width: shellWindow.iconStrip ? shellWindow.stripEdgeTarget : shellWindow.compactBottom ? Math.min(14, shellWindow.dockMetric(18))
                                     : shellWindow.dockMetric(18)
                                 height: Math.min(parent.height, shellWindow.dockMetric(34))
-                                visible: applicationInfo.pinned || (applicationInfo.can_pin
+                                visible: applicationInfo.pinned || (applicationInfo.can_pin && !applicationInfo.pin_candidate_id
                                     && Boolean(applicationInfo.entry_fingerprint)
                                     && (applicationInfo.launch_state === "running"
                                         || applicationInfo.launch_state === "running_no_window"))
@@ -5872,6 +5851,7 @@ ApplicationWindow {
                                 // must not cover the keyboard selection with a tip.
                                 readonly property bool showHover: containsMouse && !dockHint.menuOpen
                                     && !applicationEntry.keyboardSelection
+                                readonly property bool showGrip: pressed || (showHover && !edgeDelay.running)
                                 // The attached Qt tooltip would cover the icons.
                                 // Use the same passive surface as application names.
                                 readonly property bool showGripHint: showHover && !pressed && dockHint.overDock
@@ -5900,14 +5880,14 @@ ApplicationWindow {
                                     anchors.leftMargin: pinGrip.markInset
                                     radius: theme.tokens.radius.small
                                     color: theme.tokens.colors.surface
-                                    visible: pinGrip.showHover || pinGrip.pressed
+                                    visible: pinGrip.showGrip
                                 }
                                 Grid {
                                     anchors.centerIn: parent
                                     anchors.horizontalCenterOffset: pinGrip.markInset / 2
                                     columns: 2
                                     spacing: 2
-                                    opacity: shellWindow.iconStrip ? (pinGrip.showHover || pinGrip.pressed ? 1 : 0) : applicationEntry.showTools ? 1 : shellWindow.toolArtworkEnabled ? 0 : 0.35
+                                    opacity: shellWindow.iconStrip ? (pinGrip.showGrip ? 1 : 0) : applicationEntry.showTools ? 1 : shellWindow.toolArtworkEnabled ? 0 : 0.35
                                     Repeater {
                                         model: 6
                                         Rectangle {
@@ -6007,6 +5987,10 @@ ApplicationWindow {
                                         launch_failure: windowsMenu.launchFailure,
                                         retry_action: preferenceSnapshot(dockRetry),
                                         desktop_action_toggle: actionToggle,
+                                        page: page, awaiting_command: awaitingCommand,
+                                        options_action: preferenceSnapshot(optionsButton),
+                                        window_actions_page: preferenceSnapshot(windowPageButton),
+                                        back_action: preferenceSnapshot(pageBack),
                                         pin_action: preferenceSnapshot(dockPinButton),
                                         pin_move_left: preferenceSnapshot(dockPinLeftButton),
                                         pin_move_right: preferenceSnapshot(dockPinRightButton),
@@ -6065,6 +6049,9 @@ ApplicationWindow {
                                 readonly property real footerHeight: (dockFailureText.visible
                                     ? dockFailureText.implicitHeight + windowMenuContent.spacing : 0)
                                     + (dockRetry.visible ? dockRetry.implicitHeight + windowMenuContent.spacing : 0)
+                                    + (optionsButton.visible ? optionsButton.implicitHeight + windowMenuContent.spacing : 0)
+                                    + (windowPageButton.visible ? windowPageButton.implicitHeight + windowMenuContent.spacing : 0)
+                                    + (pageBack.visible ? pageBack.implicitHeight + windowMenuContent.spacing : 0)
                                     + (dockPinButton.visible ? dockPinButton.implicitHeight + windowMenuContent.spacing : 0)
                                     + (dockPinMoves.visible ? dockPinMoves.implicitHeight + windowMenuContent.spacing : 0)
                                     + (dockPinEdges.visible ? dockPinEdges.implicitHeight + windowMenuContent.spacing : 0)
@@ -6122,6 +6109,53 @@ ApplicationWindow {
                                 readonly property string launchFailure: failedLaunch
                                     ? (applicationInfo.detail || qsTr("The application could not start.")) : ""
                                 property string dockPinId: ""
+                                property string dockPinFingerprint: ""
+                                property string dockPinCandidateName: ""
+                                readonly property bool hasPinTarget: applicationInfo.can_pin && dockPinId.length > 0
+                                    && dockPinId === (applicationInfo.pin_candidate_id || applicationInfo.pin_id || "")
+                                    && dockPinFingerprint === (applicationInfo.pin_candidate_fingerprint || applicationInfo.entry_fingerprint || "")
+                                    && applicationInfo.pinned === dockPinWasPinned
+                                // Keep a single native popup, opening and input grab across all pages.
+                                // The dedicated chooser and keyboard preview retain direct layout access.
+                                property bool compactEntry: false
+                                property string page: "main"
+                                readonly property bool options: page === "options"
+                                readonly property bool detail: page === "window" || (!compactEntry && page === "main")
+                                property bool returnToActions: false
+                                onHasPinTargetChanged: {
+                                    if (visible && options && !hasPinTarget) {
+                                        cancelPresses()
+                                        focusMenuControl(pageBack)
+                                    }
+                                }
+                                function changePage(next) {
+                                    if (!visible || !openingKey || pendingAction || pendingLaunch || next === page) return
+                                    if (next === "options" && !optionsButton.visible) return
+                                    if (next === "window" && !windowPageButton.visible) return
+                                    cancelPresses()
+                                    awaitingCommand = false
+                                    const previous = page
+                                    if (previous === "main") returnToActions = showingDesktopActions
+                                    page = next
+                                    showingDesktopActions = page === "main" && returnToActions && applicationActions.length > 0
+                                    windowMenuViewport.contentY = 0
+                                    const original = openingKey
+                                    Qt.callLater(function() {
+                                        if (!visible || openingKey !== original || page !== next) return
+                                        if (options) focusMenuControl(dockPinButton.visible ? dockPinButton : pageBack)
+                                        else if (page === "window") {
+                                            if (windowStateControls().some(item => item.enabled && item.visible)) moveStateFocus(null, 1)
+                                            else focusMenuControl(pageBack)
+                                        } else {
+                                            const opener = previous === "options" ? optionsButton : windowPageButton
+                                            if (opener.visible) focusMenuControl(opener)
+                                            else if (windowItems.count) choose(windowList.currentIndex)
+                                            else focusEmptyMenu()
+                                        }
+                                        refreshThumbnail()
+                                        shellWindow.recordSwitcherUi()
+                                    })
+                                }
                                 property bool dockPinWasPinned: false
                                 property bool dockWasRecent: false
                                 property string dockPinLeft: ""
@@ -6312,6 +6346,10 @@ ApplicationWindow {
                                     // Other rows may change without replacing
                                     // the original selected window or gesture.
                                     const lostSelection = removedTarget.length && removedTarget === selectedWindowTarget
+                                    if (lostSelection && page === "window") {
+                                        close()
+                                        return
+                                    }
                                     if (lostSelection) {
                                         cancelPresses()
                                         selectedWindowTarget = ""
@@ -6359,6 +6397,10 @@ ApplicationWindow {
                                 }
                                 function moveStateFocus(control, direction) {
                                     if (!visible || !selectedWindowTarget.length) return
+                                    if (windowPageButton.visible) {
+                                        changePage("window")
+                                        return
+                                    }
                                     const controls = windowStateControls().filter(item => item.visible && item.enabled)
                                     if (!controls.length) return
                                     const index = controls.indexOf(control)
@@ -6371,10 +6413,12 @@ ApplicationWindow {
                                     // Reopening creates the action delegates before the new row is selected.
                                     // Keep the last window's commands out of that first accessibility update.
                                     if (!visible && windowInfo.available) windowInfo = {available: false}
+                                    compactEntry = pointer && !anchor && !opener
+                                    page = "main"
                                     openingHold = held && !applicationInfo.window_count
                                     awaitingCommand = pointer && !theme.highContrast && !applicationInfo.window_count
                                     shellWindow.returningDockMenu = null
-                                    keyboardOpener = desktop.rootFocused && opener?.activeFocus ? opener : null
+                                    keyboardOpener = !pointer && desktop.rootFocused && opener?.activeFocus ? opener : null
                                     minimizedAnchor = anchor
                                     // Pointer scrolling may have moved the keyboard opener out of view.
                                     if (keyboardOpener) shellWindow.revealDockEntry(keyboardOpener)
@@ -6390,16 +6434,15 @@ ApplicationWindow {
                                         // label and reserve the rows before the first buffer maps.
                                         dockPinWasPinned = applicationInfo.pinned
                                         const rows = [dockOpen]
-                                        if (applicationInfo.can_pin) rows.push(dockPinButton)
-                                        if (applicationInfo.pin_start) rows.push(dockPinStartButton)
-                                        if (applicationInfo.pin_end) rows.push(dockPinEndButton)
+                                        if (applicationInfo.can_pin) rows.push(optionsButton)
                                         const left = applicationInfo.pin_left
                                         const right = applicationInfo.pin_right
-                                        // Both adjacent moves share a single horizontal row.
-                                        if (left || right) rows.push(left ? dockPinLeftButton : dockPinRightButton)
+                                        // Reserve width for the second page without reserving its height.
                                         const movesWidth = left && right ? dockPinLeftButton.implicitWidth
                                             + dockPinMoves.spacing + dockPinRightButton.implicitWidth : 0
-                                        const widest = Math.max(movesWidth, ...rows.map(row => row.implicitWidth))
+                                        const widest = Math.max(movesWidth, dockPinButton.implicitWidth,
+                                            dockPinStartButton.implicitWidth, dockPinEndButton.implicitWidth,
+                                            ...rows.map(row => row.implicitWidth))
                                         preferredMenuWidth = Math.min(280, Math.max(168,
                                             Math.ceil(widest + 2 * (padding + theme.tokens.space.panel))))
                                         initialRowsHeight = rows.reduce((sum, row) => sum + row.implicitHeight, 0)
@@ -6423,7 +6466,7 @@ ApplicationWindow {
                                 function openPair(press, release, opener = null, anchor = null) {
                                     const fromKeyboard = opener && desktop.popupCaptureTrigger(press) === 3 // Space pair
                                     if (desktop.beginPopupInput(windowsMenu, 0, press, release))
-                                        openAtEntry(fromKeyboard ? opener : null, anchor, !fromKeyboard)
+                                        openAtEntry(opener, anchor, !fromKeyboard)
                                 }
                                 function openHeld(press) {
                                     if (desktop.beginPopupInput(windowsMenu, 5, press, "")) openAtEntry(null, null, true, true)
@@ -6446,6 +6489,9 @@ ApplicationWindow {
                                     // have already been cleared during menu teardown.
                                     dockRetry?.cancelActivation?.()
                                     dockOpen?.cancelActivation?.()
+                                    optionsButton?.cancelConfirmation?.()
+                                    pageBack?.cancelConfirmation?.()
+                                    windowPageButton?.cancelConfirmation?.()
                                     dockPinButton?.cancelConfirmation?.()
                                     dockPinLeftButton?.cancelConfirmation?.()
                                     dockPinRightButton?.cancelConfirmation?.()
@@ -6475,7 +6521,8 @@ ApplicationWindow {
                                     if (original.length) desktop.cancelLaunchAction(original)
                                 }
                                 function footerControls() {
-                                    return [dockRetry, dockActionToggle, dockPinButton, dockPinLeftButton, dockPinRightButton,
+                                    return [dockRetry, dockActionToggle, windowPageButton, optionsButton, pageBack,
+                                            dockPinButton, dockPinLeftButton, dockPinRightButton,
                                             dockPinStartButton, dockPinEndButton, dockOpen]
                                         .filter(control => control.visible)
                                 }
@@ -6621,6 +6668,26 @@ ApplicationWindow {
                                     return true
                                 }
                                 function handleKey(event) {
+                                    if (page !== "main" && (event.key === Qt.Key_Escape || event.key === Qt.Key_Left)) {
+                                        event.accepted = true
+                                        if (!event.isAutoRepeat) changePage("main")
+                                        return true
+                                    }
+                                    if (options && [Qt.Key_Tab, Qt.Key_Backtab, Qt.Key_Up, Qt.Key_Down, Qt.Key_Right,
+                                                    Qt.Key_Home, Qt.Key_End, Qt.Key_PageUp, Qt.Key_PageDown].includes(event.key)) {
+                                        const controls = footerControls().filter(item => item.enabled)
+                                        event.accepted = true
+                                        cancelPresses()
+                                        if (!controls.length) return true
+                                        const previous = controls.findIndex(item => item.activeFocus)
+                                        const backward = event.key === Qt.Key_Backtab || event.key === Qt.Key_Up
+                                            || (event.key === Qt.Key_Tab && event.modifiers & Qt.ShiftModifier)
+                                        const index = [Qt.Key_Home, Qt.Key_PageUp].includes(event.key) ? 0
+                                            : [Qt.Key_End, Qt.Key_PageDown].includes(event.key) ? controls.length - 1
+                                            : (previous + (backward ? -1 : 1) + controls.length) % controls.length
+                                        focusMenuControl(controls[index])
+                                        return true
+                                    }
                                     if (event.key === Qt.Key_Escape) {
                                         event.accepted = true
                                         if (!event.isAutoRepeat) {
@@ -6695,7 +6762,9 @@ ApplicationWindow {
                                     openingInstance = applicationInfo.instance || ""
                                     dockActionDesktop = applicationInfo.desktop_id || ""
                                     dockActionFingerprint = applicationInfo.entry_fingerprint || ""
-                                    dockPinId = applicationInfo.pin_id || ""
+                                    dockPinId = applicationInfo.pin_candidate_id || applicationInfo.pin_id || ""
+                                    dockPinFingerprint = applicationInfo.pin_candidate_fingerprint || applicationInfo.entry_fingerprint || ""
+                                    dockPinCandidateName = applicationInfo.pin_candidate_name || ""
                                     dockPinWasPinned = applicationInfo.pinned
                                     dockWasRecent = applicationInfo.recent
                                     dockPinLeft = applicationInfo.pin_left || ""
@@ -6738,6 +6807,8 @@ ApplicationWindow {
                                     openingInstance = ""
                                     dockActionFingerprint = ""
                                     dockPinId = ""
+                                    dockPinFingerprint = ""
+                                    dockPinCandidateName = ""
                                     dockPinLeft = ""
                                     dockPinRight = ""
                                     dockPinStart = ""
@@ -6787,7 +6858,9 @@ ApplicationWindow {
                                     id: windowMenuLayout
                                     spacing: theme.tokens.space.xs
                                     Accessible.role: Accessible.PopupMenu
-                                    Accessible.name: (windowsMenu.showingDesktopActions || !applicationInfo.window_count
+                                    Accessible.name: windowsMenu.options ? qsTranslate("Dock", "Options")
+                                        : windowsMenu.page === "window" ? qsTranslate("Dock", "Window actions")
+                                        : (windowsMenu.showingDesktopActions || !applicationInfo.window_count
                                         ? qsTranslate("Dock", "Actions for %1") : qsTranslate("Dock", "Windows for %1")).arg(applicationInfo.name)
                                     Flickable {
                                         id: windowMenuViewport
@@ -6810,7 +6883,8 @@ ApplicationWindow {
                                         id: dockQuickActions
                                         Layout.fillWidth: true
                                         spacing: theme.tokens.space.xs
-                                        visible: windowsMenu.needsActionToggle || windowsMenu.showsFilesQuickActions
+                                        visible: windowsMenu.page === "main"
+                                            && (windowsMenu.needsActionToggle || windowsMenu.showsFilesQuickActions)
                                         Repeater {
                                             id: quickWindowItems
                                             model: windowsMenu.visible && !windowsMenu.showingDesktopActions
@@ -6868,11 +6942,20 @@ ApplicationWindow {
                                     spacing: theme.tokens.space.xs
                                     Keys.priority: Keys.BeforeItem
                                     Keys.onPressed: event => { event.accepted = windowsMenu.handleKey(event) }
+                                    DockPreferenceButton {
+                                        id: pageBack
+                                        menu: windowsMenu
+                                        Layout.fillWidth: true
+                                        visible: windowsMenu.page !== "main"
+                                        destination: "main"
+                                        symbol: ""
+                                        text: qsTranslate("Dock", "Back")
+                                    }
                                     Rectangle {
                                         id: windowThumbnail
                                         Layout.fillWidth: true
                                         Layout.preferredHeight: windowsMenu.previewHeight
-                                        visible: !windowsMenu.showingDesktopActions
+                                        visible: windowsMenu.detail && !windowsMenu.showingDesktopActions
                                             && Layout.preferredHeight >= 50 && windowsMenu.selectedWindowTarget.length > 0
                                         radius: theme.tokens.radius.control
                                         color: theme.tokens.colors.sidebar
@@ -6902,7 +6985,7 @@ ApplicationWindow {
                                     }
                                     Flickable {
                                         id: windowFlick
-                                        visible: !windowsMenu.showingDesktopActions
+                                        visible: !windowsMenu.options && !windowsMenu.showingDesktopActions
                                         Layout.fillWidth: true
                                         Layout.preferredHeight: Math.min(windowList.implicitHeight,
                                             Math.max(40, windowsMenu.windowBodyHeight
@@ -6945,7 +7028,7 @@ ApplicationWindow {
                                                     hoverEnabled: false
                                                     // Keep titles aligned when the selection moves between windows.
                                                     leftPadding: 26
-                                                    highlighted: activeFocus || windowList.currentIndex === index
+                                                    highlighted: activeFocus || (windowsMenu.detail && windowList.currentIndex === index)
                                                     background: Rectangle {
                                                         implicitHeight: 28
                                                         radius: theme.tokens.radius.medium
@@ -6959,11 +7042,11 @@ ApplicationWindow {
                                                             rotation: -48
                                                             Rectangle {
                                                                 x: 0; y: 2; width: 2; height: 6; radius: 1
-                                                                color: windowItem.palette.highlightedText
+                                                                color: windowItem.highlighted ? windowItem.palette.highlightedText : windowItem.palette.text
                                                             }
                                                             Rectangle {
                                                                 x: 0; y: 6; width: 12; height: 2; radius: 1
-                                                                color: windowItem.palette.highlightedText
+                                                                color: windowItem.highlighted ? windowItem.palette.highlightedText : windowItem.palette.text
                                                             }
                                                         }
                                                     }
@@ -7124,7 +7207,7 @@ ApplicationWindow {
                                     GridLayout {
                                         id: windowStateGrid
                                         Layout.fillWidth: true
-                                        visible: !windowsMenu.showingDesktopActions && windowItems.count > 0
+                                        visible: windowsMenu.detail && !windowsMenu.showingDesktopActions && windowItems.count > 0
                                         columns: 4
                                         uniformCellWidths: true
                                         columnSpacing: theme.tokens.space.xs
@@ -7246,7 +7329,7 @@ ApplicationWindow {
                                         id: dockFailureText
                                         Layout.fillWidth: true
                                         text: windowsMenu.launchFailure
-                                        visible: text.length > 0
+                                        visible: !windowsMenu.options && text.length > 0
                                         textFormat: Text.PlainText
                                         wrapMode: Text.Wrap
                                         color: theme.tokens.colors.errorStrong
@@ -7257,7 +7340,7 @@ ApplicationWindow {
                                         id: dockRetry
                                         menu: windowsMenu
                                         Layout.fillWidth: true
-                                        visible: windowsMenu.failedLaunch && launchFingerprint.length > 0
+                                        visible: !windowsMenu.options && windowsMenu.failedLaunch && launchFingerprint.length > 0
                                             && launchFingerprint === applicationInfo.entry_fingerprint
                                         text: qsTranslate("Dock", "Retry")
                                         Accessible.description: windowsMenu.launchFailure
@@ -7268,7 +7351,23 @@ ApplicationWindow {
                                         launchError: qsTr("Could not retry the application.")
                                     }
                                     DockPreferenceButton {
-                                        id: dockPinButton
+                                        id: windowPageButton
+                                        menu: windowsMenu
+                                        Layout.fillWidth: true
+                                        visible: windowsMenu.page === "main" && windowsMenu.compactEntry
+                                            && !windowsMenu.showingDesktopActions && windowsMenu.selectedWindowTarget.length > 0
+                                        symbol: "OpenDesktop"
+                                        destination: "window"
+                                        text: qsTranslate("Dock", "Window actions")
+                                    }
+                                    DockPreferenceButton {
+                                        id: optionsButton
+                                        menu: windowsMenu
+                                        Layout.fillWidth: true
+                                        destination: "options"
+                                        symbol: "steps"
+                                        visible: windowsMenu.page === "main" && windowsMenu.hasPinTarget
+                                        text: qsTranslate("Dock", "Options")
                                         Layout.topMargin: desktopActionFlick.visible ? 6 : 0
                                         Rectangle {
                                             visible: desktopActionFlick.visible
@@ -7279,11 +7378,16 @@ ApplicationWindow {
                                             color: theme.tokens.colors.text
                                             opacity: theme.highContrast ? 1 : 0.18
                                         }
+                                    }
+                                    DockPreferenceButton {
+                                        id: dockPinButton
                                         symbol: windowsMenu.dockPinWasPinned ? "unpin" : "pin"
                                         menu: windowsMenu
                                         Layout.fillWidth: true
-                                        visible: applicationInfo.can_pin && windowsMenu.dockPinId.length > 0
-                                        text: windowsMenu.dockPinWasPinned ? qsTranslate("Dock", "Remove from Dock") : qsTranslate("Dock", "Pin to Dock")
+                                        visible: windowsMenu.options && windowsMenu.hasPinTarget
+                                        text: windowsMenu.dockPinCandidateName
+                                            ? qsTranslate("Dock", "Keep %1 in Dock").arg(windowsMenu.dockPinCandidateName)
+                                            : windowsMenu.dockPinWasPinned ? qsTranslate("Dock", "Remove from Dock") : qsTranslate("Dock", "Pin to Dock")
                                         submit: function(keyboard) {
                                             const error = desktop.setDockPin(windowsMenu, dockPinButton, windowsMenu.openingKey,
                                                 windowsMenu.dockActionRow, windowsMenu.dockPinId, !windowsMenu.dockPinWasPinned)
@@ -7296,7 +7400,8 @@ ApplicationWindow {
                                         id: dockPinMoves
                                         Layout.fillWidth: true
                                         spacing: theme.tokens.space.xs
-                                        visible: windowsMenu.dockPinLeft.length > 0 || windowsMenu.dockPinRight.length > 0
+                                        visible: windowsMenu.options && windowsMenu.hasPinTarget
+                                            && (windowsMenu.dockPinLeft.length > 0 || windowsMenu.dockPinRight.length > 0)
                                         DockPreferenceButton {
                                             id: dockPinLeftButton
                                             symbol: "shiftBack"
@@ -7326,7 +7431,8 @@ ApplicationWindow {
                                         id: dockPinEdges
                                         Layout.fillWidth: true
                                         spacing: theme.tokens.space.xs
-                                        visible: windowsMenu.dockPinStart.length > 0 || windowsMenu.dockPinEnd.length > 0
+                                        visible: windowsMenu.options && windowsMenu.hasPinTarget
+                                            && (windowsMenu.dockPinStart.length > 0 || windowsMenu.dockPinEnd.length > 0)
                                         DockPreferenceButton {
                                             id: dockPinStartButton
                                             symbol: "shiftEdgeBack"
@@ -7357,7 +7463,7 @@ ApplicationWindow {
                                         symbol: "openApp"
                                         menu: windowsMenu
                                         Layout.fillWidth: true
-                                        visible: (windowsMenu.samePinnedApplication || windowsMenu.sameRecentApplication)
+                                        visible: !windowsMenu.options && (windowsMenu.samePinnedApplication || windowsMenu.sameRecentApplication)
                                             && windowsMenu.desktopActionOwnerAvailable
                                             && applicationInfo.launch_state === "stopped" && launchFingerprint.length > 0
                                             && launchFingerprint === applicationInfo.entry_fingerprint

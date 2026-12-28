@@ -207,6 +207,11 @@ def main():
                     return [b['pin_id'] for b in buttons] == expected
                 wait(ready, 'rendered Dock order')
                 report[name] = expected
+                if not args.bundle:
+                    # First-run policy must not override a saved opt-in on restart.
+                    magnified = session['read'](run/'shell-state.json')['switcher_ui']['dock_magnification']
+                    report[name + '_magnification'] = magnified
+                    assert magnified is (name == 'return'), (name, magnified)
                 if args.file_drop and name != 'return':
                     check_drop(page, run, bool(transfer), env)
                     report[name + '_drop'] = 'confirmed' if transfer else 'disabled'
@@ -215,6 +220,11 @@ def main():
                 doc = read_private_json(pins, 4096)
                 doc['entries'].reverse()
                 write_private_json(pins, doc)
+                if not args.bundle:
+                    appearance = pins.with_name('appearance.json')
+                    prefs = read_private_json(appearance, 65536)
+                    prefs['dock_magnification'] = True
+                    write_private_json(appearance, prefs)
             else:
                 assert read_private_json(pins, 4096) == doc
             (base/'result.json').write_text(json.dumps(report, indent=2)+'\n')

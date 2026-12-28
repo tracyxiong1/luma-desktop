@@ -20,6 +20,17 @@ MAX_FILES = 4096
 MAX_ENTRIES = 512
 MAX_FILE_BYTES = 131072
 
+# run-session uses this same ID for different executables. It is valid within
+# one session but cannot identify a launcher in the version-1 Dock preferences.
+SESSION_BROWSER_ID = 'org.luma.Chromium.desktop'
+
+# A matching process can suggest a *separate* installed launcher for pinning.
+# Check the selected desktop file as well, since XDG overrides can reuse its ID.
+SYSTEM_BROWSER_COMMANDS = {
+    'google-chrome.desktop': '/usr/bin/google-chrome-stable %U',
+    'chromium.desktop': '/usr/bin/chromium %U',
+}
+
 
 class EntryError(ValueError):
     pass
@@ -425,6 +436,10 @@ class DesktopEntry:
     def public(self):
         entry = {'desktop_id': self.desktop_id, 'name': self.name, 'comment': self.comment,
                 'generic_name': self.generic_name, 'keywords': self.keywords, 'unsupported': self.unsupported}
+        if (self.command == SYSTEM_BROWSER_COMMANDS.get(self.desktop_id)
+                and self.path == Path('/usr/share/applications') / self.desktop_id
+                and not (self.terminal or self.dbus_name or self.directory)):
+            entry['system_browser_launcher'] = True
         if self.icon and len(self.icon.encode()) <= 4096 and self.icon.isprintable():
             entry['icon'] = self.icon
         if self.chinese_names:

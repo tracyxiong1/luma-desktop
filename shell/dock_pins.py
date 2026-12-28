@@ -1,7 +1,7 @@
 """Persistent Dock preferences keyed by installed desktop entry."""
 from pathlib import Path
 
-from desktop_catalog import identity_error
+from desktop_catalog import SESSION_BROWSER_ID, identity_error
 from profile_record import read_private_json, write_private_json
 
 
@@ -30,6 +30,8 @@ class DockPins:
     def set(self, entry, pinned):
         if self.error:
             return self.error
+        if pinned and entry == SESSION_BROWSER_ID:
+            return 'Choose an installed browser launcher instead.'
         if pinned == (entry in self.entries):
             return ''
         updated = [*self.entries, entry] if pinned else [value for value in self.entries if value != entry]
@@ -76,6 +78,8 @@ class DockPins:
     def insert_dragged(self, entry, anchor, after, original):
         if self.error:
             return self.error
+        if entry == SESSION_BROWSER_ID:
+            return 'Choose an installed browser launcher instead.'
         if tuple(self.entries) != original or entry in self.entries:
             return 'The pinned order changed. Drag the item again.'
         if not original and not anchor:

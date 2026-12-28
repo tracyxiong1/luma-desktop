@@ -111,7 +111,7 @@ def exercise(desk, preference, source, base, result):
                     boxes = [c['geometry'] for c in group]
                     assert len({box['y'] for box in boxes}) == 1
                     assert all(a['x'] + a['width'] < b['x'] for a, b in zip(boxes, boxes[1:]))
-                assert current['pin_action']['in_view']
+                assert current.get('options_action', current['pin_action'])['in_view']
             rows = {row['window']: row['geometry'] for row in current['items']}
             snapshot = desk.state()
             dock = next(w for w in snapshot['windows'] if w.get('shell_panel') == 'dock' and w['visible'])

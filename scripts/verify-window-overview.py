@@ -151,7 +151,7 @@ def exercise_dock_action_hover(desk, backend, record):
                 return None
             assert current['opening'] == opening
             if name == 'pin':
-                return current['pin_action']
+                return current.get('options_action', current['pin_action'])
             return next((c for c in current['state_controls']
                          if c['window'] == str(second) and c['operation'] == name), None)
 

@@ -15,7 +15,7 @@ from profile_record import read_private_json, write_private_json
 from releasectl import Releases
 from session_profile import SessionProfile
 from validation import wait
-from validation_dock import bottom_dock_width, side_dock_height, activate_window_menu
+from validation_dock import bottom_dock_width, side_dock_height, activate_window_menu, open_dock_options
 from validation_remote import RemoteInput
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -406,6 +406,7 @@ def exercise(desk, profile, phase, record, result, *, position=False):
 
             desk.send('key', 'shift+F10')
             menu = wait(active_menu, f'the same sidebar row opens {label}')
+            menu = open_dock_options(desk, active_menu, menu)
             assert menu[action]['visible'] and menu[action]['name'] == label
             original = menu['opening']
             for _ in range(len(focus_flags(menu))):

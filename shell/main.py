@@ -40,6 +40,7 @@ from actions import ActionError, DockActions, U64_MAX, identity_string, canonica
 from catalog_search import ranked_entries, search_text
 from application_icons import ApplicationIcons, BUILTIN_ARTWORK, PROVIDER, icon_url
 from application_content import FOLDER_HANDLER
+from desktop_catalog import SESSION_BROWSER_ID
 from standard_folders import LOCATIONS, standard_folders
 from dock_trash import DockTrash
 from popup_authority import PopupAuthority
@@ -59,7 +60,7 @@ from dock_pins import DockPins
 from control_frames import ControlFrames
 from file_search import FileSearch
 from gtk_menu import ApplicationMenu
-from menu_label import application_label, external_browser_entry, launcher_entry, menu_label
+from menu_label import application_label, browser_entry, external_browser_entry, launcher_entry, menu_label
 from output_observer import OutputObserver
 
 
@@ -427,6 +428,8 @@ class ApplicationDirectory(QObject):
 
     def dock_pin(self, entry):
         desktop_id = entry['desktop_id']
+        if desktop_id == SESSION_BROWSER_ID:
+            return {}
         fingerprint = entry.get('entry_fingerprint', '')
         pinned = desktop_id in self.parent()._dock_pins.entries
         if pinned or (fingerprint and not entry.get('launch_blocked')):
@@ -584,7 +587,7 @@ class ApplicationDirectory(QObject):
                 actions = [by_id[key] for key in order if key in by_id]
             entries = [dict(action, desktop_id=self.action_desktop_id) for action in actions]
         else:
-            pins = self.parent()._dock_pins.entries
+            pins = [pin for pin in self.parent()._dock_pins.entries if pin != SESSION_BROWSER_ID]
             entries = [dict(entry, can_pin=bool(self.dock_pin(entry)),
                             duplicate_name=self.name_counts[search_text(entry['name'])] > 1)
                        for entry in ranked_entries(self.launcher_entries, self.query, pins=pins)]
@@ -2013,8 +2016,14 @@ class Desktop(QObject):
                 or popup.property('dockActionRow') != row_id or popup.property('dockPinId') != desktop_id):
             return None, 'The Dock menu is no longer active.'
         row = next((row for row in self._applications.rows if str(row['id']) == row_id), None)
-        if not row or row['pin_id'] != desktop_id or not row['can_pin']:
+        if not row or not row['can_pin'] or row.get('pin_candidate_id', row['pin_id']) != desktop_id:
             return None, 'This Dock entry has changed.'
+        if not row['pinned']:
+            fingerprint = row.get('pin_candidate_fingerprint', row['entry_fingerprint'])
+            if (not self._directory.ready or not fingerprint or popup.property('dockPinFingerprint') != fingerprint
+                    or not any(entry['desktop_id'] == desktop_id and not entry.get('launch_blocked')
+                               and entry.get('entry_fingerprint') == fingerprint for entry in self._directory.entries)):
+                return None, 'The application entry changed. Reopen the Dock menu.'
         return row, ''
 
     @Slot(QObject, QObject, str, str, str, bool, result=str)
@@ -2062,7 +2071,7 @@ class Desktop(QObject):
             return None
         row = next((row for row in self._applications.rows if str(row['id']) == row_id
                     and row['pin_id'] == desktop_id and row['can_pin']), None)
-        if row is None:
+        if row is None or row.get('pin_candidate_id'):
             return None
         if row['pinned']:
             return ('pinned',)
@@ -2803,7 +2812,8 @@ class Desktop(QObject):
         pending = {row['id']: row for row in rows}
         by_pin = {}
         for row in rows:
-            by_pin.setdefault(row['pin_id'], []).append(row)
+            if row['pin_id'] != SESSION_BROWSER_ID:
+                by_pin.setdefault(row['pin_id'], []).append(row)
         pinned_rows = []
         pinned_ids = set()
         for index, pin in enumerate(pins):
@@ -2819,6 +2829,14 @@ class Desktop(QObject):
                     # The verified launch can place a remapped window in its
                     # pinned slot before Core publishes the application owner.
                     row['desktop_actions'] = catalog.get(pin, {}).get('actions', [])
+            elif pin == SESSION_BROWSER_ID:
+                # Old preferences cannot say which browser was present when
+                # this alias was pinned. Never rebind it to the current one.
+                row = self.closed_dock_entry(pin, dict(
+                    name=QGuiApplication.translate('Dock', 'Browser launcher unavailable'),
+                    detail=QGuiApplication.translate('Dock',
+                        'Remove this temporary pin and keep an installed browser instead.')))
+                row['desktop_id'] = None
             else:
                 row = self.closed_dock_entry(pin, catalog.get(pin, {}))
             # Keep the pin's delegate across exit, retry and the first mapping.
@@ -2836,8 +2854,13 @@ class Desktop(QObject):
             pinned_ids.add(row['id'])
         for row in pending.values():
             entry = catalog.get(row['pin_id'], {})
-            row.update(pinned=False, recent=False, can_pin=(row['pin_id'] not in pins
-                       and bool(entry.get('entry_fingerprint')) and not entry.get('launch_blocked')))
+            stable = (row['pin_id'] != SESSION_BROWSER_ID and row['pin_id'] not in pins
+                      and bool(entry.get('entry_fingerprint')) and not entry.get('launch_blocked'))
+            if stable and not row['entry_fingerprint']:
+                # First-run windows may be verified by their launch generation
+                # while their desktop ID and actions are still absent.
+                row['pin_candidate_fingerprint'] = entry['entry_fingerprint']
+            row.update(pinned=False, recent=False, can_pin=stable or bool(row.get('pin_candidate_id')))
         return pinned_rows + sorted(pending.values(), key=lambda row: row['id'])
 
     def append_recent_dock_apps(self, rows, catalog):
@@ -2850,7 +2873,8 @@ class Desktop(QObject):
         count = 0
         for desktop_id in self._directory.recent_closed_apps:
             entry = catalog.get(desktop_id, {})
-            if desktop_id in occupied or not entry.get('entry_fingerprint') or entry.get('launch_blocked'):
+            if (desktop_id == SESSION_BROWSER_ID or desktop_id in occupied
+                    or not entry.get('entry_fingerprint') or entry.get('launch_blocked')):
                 continue
             row = self.closed_dock_entry(desktop_id, entry)
             row['id'] = previous.get(desktop_id)
@@ -2955,15 +2979,27 @@ class Desktop(QObject):
             rows[-1]['file_drop_capability'] = (catalog.get('file_drop_capability', '')
                 if catalog and rows[-1]['entry_fingerprint'] and not catalog.get('launch_blocked') else '')
             rows[-1]['desktop_actions'] = catalog.get('actions', []) if catalog else []
+            candidate_entry = None
             if display_launch:
                 rows[-1]['name'] = display_launch['name']
                 catalog = catalog_by_id.get(display_launch['desktop_id'])
             elif members and not catalog:
-                # A browser launched outside the app service still has a stable
-                # name and icon. Never infer actions, pin IDs or drop authority.
+                # The display lookup must not rewrite desktop_id, pin_id,
+                # launch metadata, file-drop capability or window grouping.
                 catalog = external_browser_entry(members[0], application, catalog_by_id)
                 if catalog:
                     rows[-1].update(name=catalog['name'], external_browser=True)
+                    candidate_entry = catalog
+            if members and pin_id == SESSION_BROWSER_ID:
+                candidate_entry = browser_entry(members[0], catalog_by_id)
+            if (candidate_entry and candidate_entry.get('system_browser_launcher')
+                    and candidate_entry['desktop_id'] not in self._dock_pins.entries
+                    and candidate_entry.get('entry_fingerprint') and not candidate_entry.get('launch_blocked')):
+                # The menu can add the normal launcher only. Its button is
+                # independent until Core confirms a real launch association.
+                rows[-1].update(pin_candidate_id=candidate_entry['desktop_id'],
+                                pin_candidate_name=candidate_entry['name'],
+                                pin_candidate_fingerprint=candidate_entry['entry_fingerprint'])
             icon = catalog.get('icon', '') if catalog else ''
             rows[-1].update(has_icon=bool(icon), icon_url=icon_url(icon))
         rows = self.arrange_dock_pins(rows, catalog_by_id, preferred_pin)

@@ -1481,8 +1481,11 @@ def launch_generation(parser, args, core_recovery=None):
         # initial layout. A missing file on an older profile means no pins.
         if new_profile or args.desktop_preview:
             from appearance_preferences import Preferences
+            # Keep the pointer and the native Dock targets aligned on remote links.
+            # Explicit preferences on an existing profile are never rewritten here.
             appearance = Preferences(translucent_menu_bar=True, translucent_dock=True,
-                                     translucent_popups=True, application_blur=True, dock_magnification=True,
+                                     translucent_popups=True, application_blur=True,
+                                     dock_magnification=not args.direct_desktop,
                                      wallpaper_click='always')
             pins = ['org.luma.Files.desktop']
             if (Path(env['XDG_DATA_HOME'])/'applications/org.luma.Terminal.desktop').is_file():

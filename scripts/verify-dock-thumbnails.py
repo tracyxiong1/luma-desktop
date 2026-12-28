@@ -20,7 +20,7 @@ from control_client import ControlClient
 from releasectl import Releases
 from session_profile import SessionProfile
 from validation import path_identity, wait
-from validation_dock import bottom_dock_width, activate_window_menu, window_control_point
+from validation_dock import bottom_dock_width, activate_window_menu, open_window_menu, window_control_point
 from validation_remote import RemoteInput
 from validation_shell_supervision import presented_shell, send_owned
 
@@ -184,14 +184,22 @@ def exercise(base, run, desk, record, backend, dual_output=False, minimized_stri
             panel = next((w for w in snapshot['state']['windows'] if w['id'] == dock['id']), None)
             if not panel or panel['buffer'] != dock['buffer']:
                 return None
-            entry = next((row['geometry'] for row in snapshot['switcher_ui']['dock_buttons']
-                          if row['application'] == first['application'] and row['geometry']['visible']), None)
+            view = snapshot['switcher_ui']
+            entry = next((row for row in view['dock_buttons'] if row['application'] == first['application']
+                          and row['geometry']['visible']), None)
             if entry:
-                return dock, entry, output['scale']
+                chooser = 'chooser:' + entry['key'].split(':', 1)[1]
+                button = next((c['geometry'] for c in view['dock_controls'] if c['key'] == chooser and c['in_view']), None)
+                if button or entry['window_count'] == 1:
+                    return dock, button, output['scale']
 
-        dock, entry, scale = wait(dock_entry, 'scaled Dock entry for both windows')
-        desk.send('mousemove', round((dock['x']+entry['x']+entry['width']/2)*scale),
-                  round((dock['y']+entry['y']+entry['height']/2)*scale), 'click', 3)
+        dock, entry, scale = wait(dock_entry, 'scaled Dock preview chooser')
+        if entry:
+            desk.send('mousemove', round((dock['x']+entry['x']+entry['width']/2)*scale),
+                      round((dock['y']+entry['y']+entry['height']/2)*scale), 'click', 1)
+        else:
+            # A single unpinned survivor has no separate chooser badge.
+            open_window_menu(desk.control, run, second['id'], desk.send)
         return wait(menu, 'actual focused Dock popup')
 
     def select(window):
@@ -241,7 +249,6 @@ def exercise(base, run, desk, record, backend, dual_output=False, minimized_stri
              and (process_directory/'processed').read_text() == str(sequence), 'paint fixture acts: '+operation)
 
     if sibling_exit:
-        from validation_dock import open_window_menu
         _, opened, _ = open_window_menu(desk.control, run, first['id'], desk.send)
         opening = opened['opening']
         wait(lambda: menu() and menu()['current_index'] >= 0, 'initial row focus')
@@ -698,8 +705,8 @@ def exercise(base, run, desk, record, backend, dual_output=False, minimized_stri
         desk.send('key', 'Tab')
         wait(focused_close, 'Tab reaches the available Close action for the original minimized window')
     desk.send('key', 'Tab')
-    wait(lambda: (row := menu()) and row['opening'] == opening and row['pin_action']['focused'],
-         'Tab skips disabled operations on the minimized window and reaches Pin to Dock')
+    wait(lambda: (row := menu()) and row['opening'] == opening and row.get('options_action', row['pin_action'])['focused'],
+         'Tab skips disabled operations on the minimized window and reaches pin preferences')
     if can_close:
         desk.send('key', 'shift+Tab')
         wait(focused_close, 'reverse navigation reaches the original Close action again')
@@ -810,8 +817,9 @@ def exercise_compact(base, desk, record, result):
                           and row['window_count'] == count), None)
             if not entry:
                 return None
+            chooser = 'chooser:' + entry['key'].split(':', 1)[1]
             button = next((control['geometry'] for control in state['dock_controls']
-                           if control['key'] == entry['key'] and control['in_view']), None)
+                           if control['key'] == chooser and control['in_view']), None)
             if not button:
                 # The default pins can put this fixture
                 # outside the 320px output's initial viewport.
@@ -830,7 +838,7 @@ def exercise_compact(base, desk, record, result):
         tray = wait(dock, 'the actual Dock is visible')
         offset = tray['geometry_offset']
         desk.send('mousemove', round(tray['x'] - offset['x'] + x),
-                  round(tray['y'] - offset['y'] + y), 'click', 3)
+                  round(tray['y'] - offset['y'] + y), 'click', 1)
         opened = wait(lambda: row if (row := menu()) and row['items'][0]['focused'] else None,
                       'the native Dock window menu focuses its first actual row')
 
@@ -1041,8 +1049,8 @@ def exercise_compact(base, desk, record, result):
     for operation in operations[1:]:
         focused_action('Tab', operation)
     desk.send('key', 'Tab')
-    wait(lambda: (row := menu()) and row['pin_action']['focused'] and row['pin_action']['in_view'],
-         'Tab leaves the action grid and reveals Pin to Dock')
+    wait(lambda: (row := menu()) and row.get('options_action', row['pin_action'])['focused'] and row.get('options_action', row['pin_action'])['in_view'],
+         'Tab leaves the action grid and reveals pin preferences')
     for operation in reversed(operations[1:]):
         focused_action('shift+Tab', operation)
     record('forward and reverse Tab traverse scrolled window rows, state actions and the pin control',
