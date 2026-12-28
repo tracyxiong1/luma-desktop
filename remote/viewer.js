@@ -12,7 +12,7 @@ import { RemoteVideo } from '/video.js';
 import { RemoteAudio } from '/audio.js';
 import { RemoteMicrophone } from '/microphone.js';
 import { RemoteFiles } from '/files.js';
-import { TextInputPanel, ViewerKeyGuard } from '/text-input.js';
+import { needsPeriodFallback, TextInputPanel, ViewerKeyGuard } from '/text-input.js';
 
 const modifierFlags = new Map([
   ['ControlLeft', 'ctrlKey'], ['ControlRight', 'ctrlKey'],
@@ -2635,7 +2635,16 @@ async function connect(recovering = false) {
     client.scaleViewport = fit.checked;
     client.resizeSession = false;
     client._canvas.addEventListener('keydown', event => {
-      if (rfb !== client || !client.inputConnected() || event.code !== 'KeyP' ||
+      if (rfb !== client || !client.inputConnected()) return;
+      if (needsPeriodFallback(event)) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        // Use noVNC's held-key bookkeeping so repeats, keyup and focus
+        // loss all use the same keysym, even if the host IME changes.
+        client._keyboard._sendKeyEvent(0x2e, event.code, true);
+        return;
+      }
+      if (event.code !== 'KeyP' ||
           !event.ctrlKey || !event.altKey || !event.shiftKey || event.metaKey || event.getModifierState('AltGraph')) return;
       event.preventDefault();
       event.stopImmediatePropagation();

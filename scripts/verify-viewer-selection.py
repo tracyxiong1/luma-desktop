@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise selection and scrolling in Notes or stock Chrome via the HD browser viewer."""
+"""Exercise selection, scrolling and typing in Notes or stock Chrome via the HD browser viewer."""
 import argparse
 from pathlib import Path
 import runpy
@@ -15,6 +15,23 @@ from validation_remote import ViewerInput
 ROOT = Path(__file__).resolve().parents[1]
 ENCODING = runpy.run_path(str(ROOT/'scripts/verify-notes-encoding.py'))
 SESSION, NOTES = ENCODING['HELPERS'], ENCODING['NOTES']
+
+
+def type_periods(remote):
+    remote.page.keyboard.press('Period')
+    # Host IMEs can report different symbols on the same physical key.
+    remote.canvas.evaluate("""canvas => {
+        for (const key of ['。', '．', 'Process', 'Unidentified']) {
+            for (const type of ['keydown', 'keyup']) {
+                canvas.dispatchEvent(new KeyboardEvent(type, {
+                    key, code: 'Period', bubbles: true, cancelable: true,
+                }));
+            }
+        }
+    }""")
+    remote.page.keyboard.press('Shift+Period')
+    remote.page.keyboard.press('a')
+    return '.....>a'
 
 
 def exercise(desk, home):
@@ -100,6 +117,10 @@ def exercise(desk, home):
     page.wait_for_timeout(250)
     assert released['scroll_y'] > 0 and released == view(), (released, view())
     print('Holding either edge scrolls the selection and release stops it')
+    desk.send('key', 'ctrl+End')
+    suffix = type_periods(desk.remote)
+    NOTES['note_state'](desk.run, window, body + line + suffix, dirty=True, name=path.name)
+    print('Notes receives each physical period once and preserves Shift+Period')
 
 
 def exercise_chrome(desk, binary):
@@ -110,13 +131,15 @@ def exercise_chrome(desk, binary):
     target.write_text("""<!doctype html><title>Luma Chromium</title>
         <style>body { margin:0; width:2000px; height:4000px }
         p { margin:0; padding:40px; font:20px/32px monospace }</style>
-        <p>Alpha Bravo Delta</p>
+        <p>Alpha Bravo Delta</p><input>
         <script>
+        const field = document.querySelector('input');
+        field.oninput = report;
         let x = -1, y = -1;
         function report() {
             const sel = getSelection();
             document.title = ['Luma Chromium',x,y,scrollX,scrollY,sel.anchorOffset,
-                              sel.focusOffset,sel.toString().length,'end'].join('|');
+                              sel.focusOffset,sel.toString().length,field.value,'end'].join('|');
         }
         onmousemove = e => { x = e.clientX; y = e.clientY; report() };
         onscroll = document.onselectionchange = report;
@@ -156,6 +179,10 @@ def exercise_chrome(desk, binary):
         wait(lambda: sample()[2:] == [sx, sy, 0, 17, 17],
              f'Chrome retains the exact selection at scroll position ({sx}, {sy})', 3)
     print('Chrome preserves the selection during vertical and horizontal scrolling')
+    page.keyboard.press('Tab')
+    suffix = type_periods(desk.remote)
+    wait(lambda: f'|{suffix}|end' in window()['title'], 'Chrome receives each physical period once', 4)
+    print('Chrome receives each physical period once and preserves Shift+Period')
 
 
 def main():

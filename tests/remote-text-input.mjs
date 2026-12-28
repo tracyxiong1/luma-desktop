@@ -3,7 +3,24 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
 const source = readFileSync(new URL('../remote/text-input.js', import.meta.url));
-const { TextInputPanel, ViewerKeyGuard } = await import(`data:text/javascript;base64,${source.toString('base64')}`);
+const { needsPeriodFallback, TextInputPanel, ViewerKeyGuard } =
+  await import(`data:text/javascript;base64,${source.toString('base64')}`);
+
+test('only plain physical Period with an unusable host IME symbol needs a fallback', () => {
+  const event = {code: 'Period', key: '。', getModifierState: () => false};
+  for (const key of ['。', '．', 'Process', 'Unidentified']) {
+    assert.equal(needsPeriodFallback({...event, key}), true);
+  }
+  for (const key of ['.', '>', ',', 'Dead', 'Delete']) {
+    assert.equal(needsPeriodFallback({...event, key}), false);
+  }
+  for (const overrides of [{code: 'NumpadDecimal'}, {code: 'Comma'}, {code: ''},
+                           {shiftKey: true}, {ctrlKey: true}, {altKey: true}, {metaKey: true},
+                           {getModifierState: () => true}, {repeat: true}, {isComposing: true},
+                           {defaultPrevented: true}]) {
+    assert.equal(needsPeriodFallback({...event, ...overrides}), false);
+  }
+});
 
 test('only a deliberate insert shortcut submits a ready local draft once', t => {
   const element = () => Object.assign(new EventTarget(), {value: '', querySelector: element});

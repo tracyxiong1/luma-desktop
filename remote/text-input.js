@@ -9,6 +9,15 @@ const errors = {
 
 const reselectErrors = new Set(['text_input_changed', 'text_input_unavailable', 'text_input_busy']);
 
+// Direct canvas input uses the guest keyboard layout and IME. A host IME
+// can report punctuation outside that layout, or no usable symbol at all.
+export function needsPeriodFallback(event) {
+  return event.code === 'Period' && !event.defaultPrevented && !event.isComposing &&
+    !event.repeat && !event.shiftKey && !event.ctrlKey && !event.altKey && !event.metaKey &&
+    !event.getModifierState('AltGraph') &&
+    ['。', '．', 'Process', 'Unidentified'].includes(event.key);
+}
+
 // Focus can move between the viewer and the desktop before a physical
 // key is released. Keep repeats and the release in the original context.
 export class ViewerKeyGuard {
