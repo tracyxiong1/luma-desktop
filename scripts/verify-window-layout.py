@@ -113,7 +113,12 @@ def main():
                 return (round((window['x'] + box['x'] + box['width'] / 2) * scale),
                         round((window['y'] + box['y'] + box['height'] / 2) * scale))
             def click_title(scale=1, button=1):
-                drag = wait(lambda: chrome().get('chrome', {}).get('drag'), 'actual title area')
+                # The compositor can commit the restored geometry before Qt
+                # publishes the drag zone outside its hidden fullscreen state.
+                def visible_drag():
+                    drag = chrome().get('chrome', {}).get('drag')
+                    return drag if drag and drag['y'] >= 0 and drag['height'] > 0 else None
+                drag = wait(visible_drag, 'visible title area inside the client')
                 ev('mousemove', *position(drag, scale), 'click', button)
                 if button == 1:
                     ev('sleep', .08, 'click', 1)
