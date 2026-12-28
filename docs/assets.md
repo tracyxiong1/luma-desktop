@@ -1,7 +1,12 @@
 # Luma asset inventory
 
-This inventory records provenance and reproduction steps. The table covers the assets
-in the source tree. Font binaries are downloaded separately.
+Luma distributes its own artwork, documentation and test fixtures under
+[Apache-2.0](../LICENSE) to the extent it holds rights in them. The maintainer
+has confirmed permission to distribute these project materials. Third-party
+materials retain their original terms. See [third-party notices](../THIRD_PARTY.md)
+and the [reviewed checksums](../dependencies/source-materials.sha256).
+
+Font binaries are downloaded separately.
 
 ## Artwork and test data
 

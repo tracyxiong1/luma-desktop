@@ -42,4 +42,4 @@ scripts/run-session.sh --desktop-preview --with-remote
 
 ## 许可证
 
-除文件另有声明外，Luma 自有源代码采用 [Apache License 2.0](LICENSE)。第三方代码、协议与素材的许可见[第三方声明](THIRD_PARTY.md)和[美术资源与字体清单](docs/assets.md)。
+除文件另有声明外，Luma 自有代码、文档和美术素材采用 [Apache License 2.0](LICENSE)。第三方代码、协议与素材的许可见[第三方声明](THIRD_PARTY.md)和[美术资源与字体清单](docs/assets.md)。

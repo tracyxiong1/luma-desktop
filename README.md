@@ -42,4 +42,4 @@ Most detailed guides are in Chinese. For local checks and contributions, see [Co
 
 ## License
 
-Luma's own source code is available under the [Apache License 2.0](LICENSE) unless otherwise noted. See [third-party notices](THIRD_PARTY.md) and the [artwork and font inventory](docs/assets.md) for separate terms.
+Luma's own code, documentation and artwork are available under the [Apache License 2.0](LICENSE) unless otherwise noted. See [third-party notices](THIRD_PARTY.md) and the [artwork and font inventory](docs/assets.md) for separate terms.

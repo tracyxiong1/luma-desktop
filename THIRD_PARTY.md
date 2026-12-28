@@ -41,6 +41,23 @@ the version and patch order.
 Luma's [shell input protocol](protocols/luma-shell-input-v1.xml) carries its
 own [MIT notice](licenses/Luma-Shell-Input-MIT.txt).
 
+### Retired browser integrations
+
+Earlier commits contain diffs against Chromium and noVNC. Current builds use
+system browsers and the distribution's unmodified noVNC package. Neither
+historical patch set is part of the current source archive.
+
+- The Chromium clipboard experiments touched Blink's `clipboard_commands.cc`
+  and `clipboard_commands_test.cc`. The [upstream BSD notices](licenses/Chromium-Blink-BSD.txt)
+  cover the original source and tests. The Chromium revisions were
+  `4744b886309d987d292e43232776d2206cccb13d` (151) and
+  `03768130ff041b65ae5b9ec12e4f1902756ffb44` (158).
+  The remaining [runtime lock](dependencies/chromium/runtime-lock.json) is
+  used when verifying previously built bundles.
+- The noVNC initial update hook changed `core/rfb.js` in version 1.3.0.
+  Copyright (C) 2020 The noVNC Authors. See the [Mozilla Public License 2.0](licenses/MPL-2.0.txt).
+  The current implementation lives in [Luma's viewer](remote/viewer.js).
+
 ## Source and compatibility notes
 
 The historical Orca compatibility runtime applies the patch in `dependencies/orca`
