@@ -865,6 +865,49 @@ window.dockDelivery = () => ({
             getComputedStyle(document.querySelector('header')).opacity === '0' ''', timeout=20000)
         results['full_size'] = canvas.bounding_box()
         assert results['full_size'] == dict(x=0, y=0, width=1120, height=800)
+    if results['brief_outages'] or results['fullscreen']:
+        notice = page.evaluate_handle('''() => {
+            const badge = document.querySelector('#response-notice');
+            const trace = {available: !!badge, shown: 0, sampled: 0, duration_ms: []};
+            if (!badge) return () => ({...trace, coverage: 'no_element'});
+            let start;
+            const observer = new MutationObserver(records => {
+                const now = performance.now();
+                if (records.some(record => record.addedNodes.length)) trace.shown++;
+                if (!badge.textContent) {
+                    if (start !== undefined && trace.duration_ms.length < 4)
+                        trace.duration_ms.push(Math.round((now - start) * 100) / 100);
+                    start = undefined;
+                    return;
+                }
+                start = now;
+                requestAnimationFrame(() => {
+                    if (start !== now || !badge.textContent) return;
+                    trace.sampled++;
+                    const box = badge.getBoundingClientRect(), style = getComputedStyle(badge);
+                    trace.visible = style.visibility === 'visible' && Number(style.opacity) > 0 &&
+                        box.width > 0 && box.height > 0 && box.x >= 0 && box.y >= 0 &&
+                        box.right <= innerWidth && box.bottom <= innerHeight;
+                    trace.fullscreen = !!document.fullscreenElement;
+                    trace.toolbar_hidden = getComputedStyle(document.querySelector('header')).opacity === '0';
+                    trace.connected = document.body.dataset.state === 'connected';
+                    trace.canvas_focus = document.activeElement === document.querySelector('#desktop canvas');
+                    const canvas = document.querySelector('#desktop canvas');
+                    const under = document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2);
+                    trace.canvas_under_center = under === canvas;
+                    trace.pass_through = style.pointerEvents === 'none' && !!under && !badge.contains(under);
+                    trace.box = [box.x, box.y, box.width, box.height];
+                    trace.modal = !!document.querySelector('dialog[open]');
+                });
+            });
+            observer.observe(badge, {childList:true});
+            return () => {
+                observer.disconnect();
+                trace.cleared = !badge.textContent;
+                trace.coverage = !trace.shown ? 'unobserved' : !trace.sampled ? 'between_frames' : 'sampled';
+                return trace;
+            };
+        }''')
     if results['brief_outages']:
         box = canvas.bounding_box()
         page.wait_for_timeout(1500)
@@ -896,6 +939,8 @@ window.dockDelivery = () => ({
                 assert connected.is_visible() and proxy.latest() is first and not errors
                 assert not control.request('metrics')['shell_popup_geometry']
         assert sum(c['websocket'] for c in proxy.connections) == 1
+        results['brief_feedback'] = notice.evaluate('read => read()')
+        notice.dispose()
     if results['repeated']:
         # The same static wallpaper must return losslessly across leases.
         # Leave the clock, transient menus and animated Dock outside the probe.
@@ -1221,6 +1266,8 @@ window.dockDelivery = () => ({
         })''')
         assert box == results['full_size']
         assert results['recovered_view'] == dict(fullscreen=True, focus='CANVAS', toolbar='0', height=1600)
+        results['fullscreen_feedback'] = notice.evaluate('read => read()')
+        notice.dispose()
     second = proxy.latest()
     assert second is not first
     results['recovery_down_bytes'] = second['sent_down']

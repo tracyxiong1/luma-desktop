@@ -95,13 +95,41 @@ def kill_child(process, pid):
 RECOVERY_CLOCK = """() => {
     const body = document.body, bandwidth = document.querySelector('#bandwidth-saving');
     const started = performance.now(), phases = {}, loss = {};
-    let retry;
+    const badge = document.querySelector('#response-notice');
+    const feedback = {available: Boolean(badge), shown: 0};
+    const canvas = document.querySelector('#desktop canvas'), desktop = document.querySelector('#desktop');
+    const geometry = () => {
+        const {x, y, width, height} = canvas.getBoundingClientRect();
+        return [x, y, width, height, canvas.width, canvas.height];
+    };
+    const before = badge ? geometry() : null;
+    let retry, announced, sampled;
     const offset = time => Math.round((time - retry) * 100) / 100;
     const observer = new MutationObserver(records => {
         const data = body.dataset, state = data.state, now = performance.now();
+        if (badge?.textContent && records.some(r => r.target === badge)) {
+            feedback.shown++;
+            announced ??= now;
+            feedback.connected = state === 'connected' && !desktop.inert;
+            requestAnimationFrame(() => {
+                if (retry !== undefined || !badge.textContent) return;
+                sampled ??= performance.now();
+                const style = getComputedStyle(badge), box = badge.getBoundingClientRect();
+                feedback.in_view = style.visibility === 'visible' && Number(style.opacity) > 0 &&
+                    box.width > 0 && box.height > 0 && box.x >= 0 && box.y >= 0 &&
+                    box.right <= innerWidth && box.bottom <= innerHeight;
+                feedback.canvas_unchanged = geometry().every((n, i) => n === before[i]);
+                feedback.canvas_focus = document.activeElement === canvas;
+                feedback.pass_through = style.pointerEvents === 'none' && !badge.contains(
+                    document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2));
+            });
+        }
         if (retry === undefined) {
             if (state !== 'retrying') return;
             retry = now;
+            feedback.clear_on_retry = !badge?.textContent;
+            if (announced !== undefined) feedback.notice_lead_ms = -offset(announced);
+            if (sampled !== undefined) feedback.sample_lead_ms = -offset(sampled);
             const reasons = ['probe_timeout', 'graphics_timeout', 'send_timeout',
                 'connect_timeout', 'handshake_closed', 'transport_closed'];
             loss.reason = reasons.includes(data.healthReason) ? data.healthReason : 'other';
@@ -125,6 +153,7 @@ RECOVERY_CLOCK = """() => {
         if (state === 'connected') observer.disconnect();
     });
     observer.observe(body, {attributeFilter: ['data-state', 'data-input-ready']});
+    if (badge) observer.observe(badge, {childList: true});
     observer.observe(bandwidth, {attributeFilter: ['data-handshake-ms']});
     return () => {
         observer.disconnect();
@@ -139,7 +168,8 @@ RECOVERY_CLOCK = """() => {
                 headers: e.responseStart ? offset(e.responseStart) : null,
                 end: e.responseEnd ? offset(e.responseEnd) : null});
         }
-        return {loss, phases, http, http_count: count};
+        feedback.clear_on_return = !badge?.textContent;
+        return {loss, phases, http, http_count: count, feedback};
     };
 }"""
 
