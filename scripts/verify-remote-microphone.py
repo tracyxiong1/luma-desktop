@@ -31,7 +31,7 @@ from network_fault import FaultProxy
 from releasectl import Releases
 from remote_audio import MICROPHONE_FORMAT, MICROPHONE_SINK, MICROPHONE_SOURCE, SINK, AudioRuntime
 from remote_measurement import SOLID_CANVAS
-from validation import path_identity, verification_root, wait
+from validation import check_installation_on_exit, path_identity, verification_root, wait
 from validation_duplex import DuplexCheck, FREQUENCY, PlaybackWire, RATE, microphone_level
 from validation_remote import supports_remote_fixed_size, wait_for_frame_encoding
 
@@ -769,23 +769,6 @@ def driver_hashes():
     hashes = {name: AUDIO['digest'](ROOT/'scripts'/name) for name in drivers}
     hashes['tests/clients/session-lock.c'] = AUDIO['digest'](AUDIO['LOCK']['CLIENT'])
     return hashes
-
-
-@contextmanager
-def check_installation_on_exit(result, releases, expected):
-    """Revalidate after desktop teardown, including a failed delivery check."""
-    bundle = result['installed_bundle']
-    try:
-        yield
-    finally:
-        try:
-            bundle['sealed_after_run'] = releases.validate(bundle['name']) == expected
-        except Exception as error:
-            # Keep the original failure and avoid including private paths in the report.
-            bundle['sealed_after_run'] = False
-            bundle['validation_error'] = type(error).__name__
-    # An exception from the session propagates directly after the finally block.
-    assert bundle['sealed_after_run'], 'installed bundle did not pass revalidation'
 
 
 def main():

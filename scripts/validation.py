@@ -221,6 +221,23 @@ def portal_launch_is_queued(backend_pid):
     return queued
 
 
+@contextmanager
+def check_installation_on_exit(result, releases, expected):
+    """Revalidate after desktop teardown, including a failed session check."""
+    bundle = result['installed_bundle']
+    try:
+        yield
+    finally:
+        try:
+            bundle['sealed_after_run'] = releases.validate(bundle['name']) == expected
+        except Exception as error:
+            # Keep the original failure and avoid including private paths in the report.
+            bundle['sealed_after_run'] = False
+            bundle['validation_error'] = type(error).__name__
+    # An exception from the session propagates directly after the finally block.
+    assert bundle['sealed_after_run'], 'installed bundle did not pass revalidation'
+
+
 def record_bundle_seal(result, store, name, root, manifest):
     """Retain the original test failure and also report a failed post-run seal."""
     from releasectl import Releases
