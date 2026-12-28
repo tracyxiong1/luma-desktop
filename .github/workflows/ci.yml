@@ -25,10 +25,15 @@ jobs:
         env:
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: |
-          # A new branch has no previous tip. Treat the imported root snapshot
-          # as the baseline and check any later commits in the same push.
+          # On the first push, historical patches predate the licensing
+          # import. Check every change since that import, including this push.
           if [[ "$BASE" == 0000000000000000000000000000000000000000 ]]; then
-            BASE=$(git rev-list --first-parent --max-parents=0 HEAD)
+            BASE=$(git log --first-parent --reverse --diff-filter=A --format=%H HEAD -- LICENSE | sed -n '1p')
+            test -n "$BASE"
+          fi
+          if [[ -n "$(git ls-files --cached --ignored --exclude-from=.gitignore)" ]]; then
+            echo 'Remove tracked build output or local configuration from the change.'
+            exit 1
           fi
           git diff --check "$BASE" HEAD
           python3 -B scripts/check_changes.py "$BASE"

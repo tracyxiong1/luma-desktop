@@ -3,3 +3,23 @@
 /build/
 __pycache__/
 *.pyc
+
+# Python packaging, virtual environments and local test output
+/.venv/
+/dist/
+*.egg-info/
+.pytest_cache/
+.coverage
+/htmlcov/
+.ruff_cache/
+.mypy_cache/
+
+# Local editor settings and operating system metadata
+/.idea/
+/.vscode/
+.DS_Store
+
+# Local environment overrides
+.env
+.env.*
+!.env.example
