@@ -246,6 +246,8 @@ class ViewerInput:
                     self.page.mouse.down(button=button)
                 if op != 'mousedown':
                     self.page.mouse.up(button=button)
+            elif op == 'sleep':
+                self.page.wait_for_timeout(float(next(commands)) * 1000)
             elif op == 'type':
                 assert next(commands) == '--clearmodifiers'
                 value = next(commands)
@@ -276,6 +278,9 @@ class HDViewer(ViewerInput):
             result['browser'] = dict(version=browser.browser.version,
                                      sha256=hashlib.file_digest(binary, 'sha256').hexdigest())
         page = browser.page
+        # A drag check may open another viewer in the same desktop.
+        exporter = run/'remote-exporter-1.log'
+        offset = exporter.stat().st_size
         self.viewer = ViewerMeasurement(page)
         stack.callback(self.viewer.close)
         link = (run/'remote-url').read_text().strip()
@@ -287,7 +292,7 @@ class HDViewer(ViewerInput):
             raise RuntimeError('Could not open the isolated HD viewer') from None
         page.locator('body[data-state=connected] #desktop canvas').wait_for(timeout=20000)
         browser.focus()
-        wait_for_frame_encoding(run/'remote-exporter-1.log', 'tight')
+        wait_for_frame_encoding(exporter, 'tight', offset)
         super().__init__(page)
         self.run = run
         self.session = session

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Drive real pointer file drags between Files and GTK in a private Luma session."""
 import argparse
-from contextlib import closing
+from contextlib import ExitStack, closing, contextmanager, nullcontext
 import hashlib
 import importlib.util
 import json
@@ -12,11 +12,11 @@ import time
 
 from capture import capture
 from control_client import ControlClient
-from validation import path_identity, verification_root, wait
+from validation import check_installation_on_exit, path_identity, verification_root, wait
 from validation_dock import activate_window_menu
 from validation_files import (collect_drag_frames, confirmed_x11_copy, gtk_drag_finished, pause_files_for_drag,
                               press_gtk_source, reveal_drop_tab)
-from validation_remote import RemoteInput
+from validation_remote import RemoteInput, desktop_input
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -26,10 +26,56 @@ spec.loader.exec_module(application)
 helpers = application.helpers
 
 
+@contextmanager
+def drag_input(args, run, session, product, bundle, control, result):
+    with ExitStack() as viewers:
+        def connect():
+            if args.direct_desktop:
+                return viewers.enter_context(desktop_input(args, run, session, product, bundle, control, result))
+            return RemoteInput(session, run, control) if args.remote_input else None
+
+        desk = helpers.Desktop(run, session, control, connect())
+
+        @contextmanager
+        def retire():
+            previous = desk.remote
+            if args.direct_desktop:
+                held = control.request('metrics')
+                assert held['pointer_grabbed'] and held['pointer_buttons_pressed'] == 1
+                assert held['keyboard_pressed_count'] == int(args.breadcrumb_drop)
+                result['held_gesture'] = {k: held[k] for k in ('pointer_grabbed', 'pointer_buttons_pressed',
+                                                               'keyboard_pressed_count')}
+                # Close the real page with the gesture still held. Check the
+                # cancelled drop before admitting a second viewer.
+                viewers.close()
+                result['retired_viewer'] = result.pop('direct_viewer')
+                released = control.request('metrics')
+                assert not any(released[k] for k in ('pointer_grabbed', 'pointer_buttons_pressed',
+                                                      'pointer_internal_pressed_count', 'keyboard_pressed_count',
+                                                      'keyboard_forwarded_pressed_count'))
+                assert not any(released['keyboard_modifiers']['serialized'].values())
+                result['held_gesture']['cleared'] = True
+            else:
+                previous.close(control)
+            yield
+            desk.remote = connect()
+            if args.direct_desktop:
+                assert desk.remote.lease != previous.lease
+                assert desk.remote.terminal_count == previous.terminal_count + 1
+                assert desk.remote.connection['owner_generation'] == previous.connection['owner_generation']
+                assert desk.remote.connection['lease_generation'] > previous.connection['lease_generation']
+
+        try:
+            yield desk, retire
+        finally:
+            if desk.remote and not args.direct_desktop:
+                desk.remote.close(control)
+
+
 def exercise(desk, source, external, record, xwayland=False, xwayland_source=False, x11_incremental=None,
              folder_row=False, move=False, tab_drop=False, restored_tabs=False, probe_gate=None,
              location_drop=False, breadcrumb_drop=False, favorite_drop=False, assert_x11_drag_icon=False, trace_x11_drop=False,
-             x11_status=None, delayed_window=None, delayed_tab=None):
+             x11_status=None, delayed_window=None, delayed_tab=None, *, retire, direct=False):
     run, control = desk.run, desk.control
 
     def files(slot=1):
@@ -319,18 +365,24 @@ def exercise(desk, source, external, record, xwayland=False, xwayland_source=Fal
                          for event in files()['events']) >= 2,
              'the original reader observes the restored writable ancestor')
         assert (files()['generation'], files()['worker_pid']) == (generation, worker)
-        start_local(second, 'move')
-        if desk.remote:
-            desk.remote.close(control)
-        else:
+
+        def cancelled():
+            wait(lambda: not crumb(parent).get('mode') and not control.request('metrics')['pointer_grabbed'],
+                 'cancel clears the breadcrumb and pointer grab')
+            assert second.exists() and not (physical/second.name).exists()
+            assert {batch['id'] for batch in files()['batches']} == batches
+
+        if not desk.remote or direct:
+            start_local(second, 'move')
             desk.send('key', 'Escape')
             finish(moving=True)
-        wait(lambda: not crumb(parent).get('mode') and not control.request('metrics')['pointer_grabbed'],
-             'cancel clears the breadcrumb and pointer grab')
-        assert second.exists() and not (physical/second.name).exists()
-        assert {batch['id'] for batch in files()['batches']} == batches
+            cancelled()
+            if direct:
+                record('Escape cancels the held breadcrumb move in the HD viewer')
         if desk.remote:
-            desk.remote = RemoteInput(desk.session, run, control)
+            start_local(second, 'move')
+            with retire():
+                cancelled()
         record('cancellation retains the original breadcrumb move source and queue')
 
         activate(files_id)
@@ -1398,13 +1450,17 @@ def exercise(desk, source, external, record, xwayland=False, xwayland_source=Fal
         if desk.remote:
             incoming(folder, lambda: highlighted(folder))
             before = gtk_state()['file_drags_finished']
-            desk.remote.close(control)
-            wait(lambda: gtk_state()['file_drags_finished'] > before and not files()['ui']['fileDropActive'],
-                 'lease retirement clears the highlighted folder')
-            assert {b['id'] for b in files()['batches']} == batches
-            desk.remote = RemoteInput(desk.session, run, control)
+            if direct:
+                reads = gtk_state()['file_drag_reads']
+            with retire():
+                wait(lambda: gtk_state()['file_drags_finished'] > before and not files()['ui']['fileDropActive'],
+                     'lease retirement clears the highlighted folder')
+                assert {b['id'] for b in files()['batches']} == batches
+                if direct:
+                    assert gtk_state()['file_drag_reads'] == reads
             activate(files_id)
-            record('retiring the held RFB gesture leaves the destination and file queue intact')
+            transport = 'HD' if direct else 'RFB'
+            record(f'retiring the held {transport} gesture leaves the destination and file queue intact')
 
         def start_local(filename):
             start_x, start_y = row_point(filename)
@@ -1773,9 +1829,12 @@ def exercise(desk, source, external, record, xwayland=False, xwayland_source=Fal
     record('two Files windows preserve the offered file identity and reject a replacement during the drag')
 
 
-def main():
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--remote-input', action='store_true')
+    transport = parser.add_mutually_exclusive_group()
+    transport.add_argument('--remote-input', action='store_true')
+    transport.add_argument('--direct-desktop', action='store_true',
+                           help='drive --breadcrumb-drop or --folder-row through a Headless HD viewer')
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     parser.add_argument('--folder-row', action='store_true', help='exercise incoming copies onto actual Files directory rows')
     parser.add_argument('--move', action='store_true', help='exercise Files Shift drags and verify move ownership')
@@ -1805,7 +1864,11 @@ def main():
                         help='Log GTK status or require a synchronized COPY for positive drops')
     parser.add_argument('--trace-x11-source', choices=('immediate', 'entry', 'active', 'both', 'delayed'),
                         help='Trace normal, synchronized or deliberately late Files drag starts')
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
+    if not __debug__:
+        parser.error('assertions are required')
+    if args.direct_desktop and not (args.breadcrumb_drop or args.folder_row):
+        parser.error('--direct-desktop requires --breadcrumb-drop or --folder-row')
     if args.delay_tab_entry and (not args.tab_drop or args.restored_tab_drop):
         parser.error('--delay-tab-entry requires --tab-drop without --restored-tab-drop')
     if args.delay_window_crossing and (args.folder_row or args.tab_drop or args.restored_tab_drop
@@ -1845,6 +1908,8 @@ def main():
     xwayland = args.xwayland or xwayland_source
     session_root = ROOT
     flags = ['--with-x11' if xwayland else '--with-gtk']
+    if args.direct_desktop:
+        flags += ['--direct-desktop', '--remote-fixed-size']
     bundle = None
     launch = helpers.launch
     if args.installed_bundle:
@@ -1957,6 +2022,13 @@ if sys.argv[0].endswith('/files/scan.py'):
               'dependencies/smithay/0015-xwayland-file-drag-export.patch',
               'dependencies/smithay/0016-xwayland-file-drag-import.patch')
     checks = ['scripts/validation_dock.py', 'scripts/validation_files.py', str(Path(__file__).relative_to(ROOT))]
+    if args.direct_desktop:
+        extras += ('remote/viewer.js', 'scripts/run-session.sh')
+        checks += ['scripts/browser_fixture.py', 'scripts/display_lease.py', 'scripts/remote_measurement.py',
+                   'scripts/verify-remote-input-integration.py', 'scripts/control_client.py', 'scripts/control_frames.py',
+                   'scripts/releasectl.py']
+        if bundle:
+            checks.append('scripts/verify-release-bundle.py')
     if args.assert_x11_drag_icon:
         checks.append('scripts/x11_test_client.py')
     hashes = application.sources(session_root, product_files=extras, checks=checks)
@@ -1967,10 +2039,13 @@ if sys.argv[0].endswith('/files/scan.py'):
                   folder_row=args.folder_row, location_drop=args.location_drop, breadcrumb_drop=args.breadcrumb_drop,
                   favorite_drop=args.favorite_drop,
                   move=args.move, tab_drop=tab_drop, restored_tabs=args.restored_tab_drop,
-                  input_mode='authenticated RFB' if args.remote_input else 'native XTEST')
+                  input_mode=('Headless HD Chromium' if args.direct_desktop
+                              else 'authenticated RFB' if args.remote_input else 'native XTEST'))
     if bundle:
         result['installed_bundle'] = dict(name=bundle_name, commit=bundle['commit'], profile=bundle['profile'])
         result['verifier_sha256'] = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
+        if args.direct_desktop:
+            result['installed_bundle']['payload_sha256'] = bundle['payload']['sha256']
     if args.delay_window_crossing:
         result['delayed_window'] = {}
     if args.delay_tab_entry:
@@ -1986,15 +2061,15 @@ if sys.argv[0].endswith('/files/scan.py'):
         result['checks'].append(dict(name=name,passed=True))
         print(name, flush=True)
 
+    seal = check_installation_on_exit(result, releases, (session_root, bundle)) if bundle else nullcontext()
     try:
-        with launch(run, home, base/'profile', remote=args.remote_input, demo=False,
-                    restore_apps=args.restored_tab_drop, extra_args=flags, extra_env=file_drag_env) as (_, session):
+        with seal, launch(run, home, base/'profile', remote=args.remote_input, demo=False,
+                          restore_apps=args.restored_tab_drop, extra_args=flags, extra_env=file_drag_env) as (_, session):
             result['running_core_sha256'] = session['compositor_build']['sha256']
             if bundle:
                 release_validation.verify_compositor(session, session_root, bundle)
-            with ControlClient(session['runtime']) as control:
-                remote = RemoteInput(session, run, control) if args.remote_input else None
-                desk = helpers.Desktop(run, session, control, remote)
+            with ControlClient(session['runtime']) as control, drag_input(
+                    args, run, session, session_root, bundle, control, result) as (desk, retire):
                 def sample_frames():
                     collect_drag_frames(result['drag_frames'], control.request('metrics')['frame_trace'])
 
@@ -2011,7 +2086,9 @@ if sys.argv[0].endswith('/files/scan.py'):
                              args.folder_row, args.move, tab_drop, args.restored_tab_drop, probe_gate,
                              args.location_drop, args.breadcrumb_drop, args.favorite_drop, args.assert_x11_drag_icon,
                              args.trace_x11_drop, result.get('x11_status'), result.get('delayed_window'),
-                             result.get('delayed_tab'))
+                             result.get('delayed_tab'), retire=retire, direct=args.direct_desktop)
+                    if args.direct_desktop:
+                        assert 'retired_viewer' in result
                     if args.delay_window_crossing:
                         evidence = result['delayed_window']
                         assert evidence['crossed_ns'] < evidence['ready_ns']
@@ -2041,12 +2118,7 @@ if sys.argv[0].endswith('/files/scan.py'):
                         except Exception as diagnostic_error:
                             error.add_note(f'Could not observe drag source: {type(diagnostic_error).__name__}')
                     raise
-                finally:
-                    if desk.remote:
-                        desk.remote.close(control)
-        if bundle:
-            assert releases.validate(bundle_name) == (session_root, bundle)
-            result['installed_bundle']['sealed_after_run'] = True
+        assert application.sources(session_root, product_files=extras, checks=checks) == hashes
         assert [path_identity(path) for path in references] == reference_before
         record('isolated session stops and leaves the reference display intact')
         result['passed'] = True
