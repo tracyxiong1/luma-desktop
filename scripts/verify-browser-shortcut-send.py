@@ -562,6 +562,53 @@ def exercise(base, session, run, home, result, record, extended):
                     wait(clean, 'only a fresh Enter is delivered to the replacement desktop')
                     assert remote_context.pages == [original_tab] and guest_window()['active'] and not desk.errors
                     record('held desktop Enter cannot reconnect or type on a replacement HD canvas')
+
+                    if result.get('check_held_body'):
+                        before = desk.owner()
+                        sockets = len(desk.leases)
+                        disconnect.click()
+                        expect(body).to_have_attribute('data-state', 'disconnected')
+                        wait(lambda: desk.owner()['phase'] == 'fenced', 'desktop stays fenced for local navigation')
+                        page.locator('#status').click()
+                        assert page.evaluate("""document.activeElement === document.body && document.hasFocus()
+                            && document.querySelector('#desktop').inert""")
+                        walk = result['held_body'] = dict(tab_order=[])
+                        page.evaluate('() => { window.lumaTestEnter = []; }')
+                        page.keyboard.down('Enter')
+                        try:
+                            # Hold Tab across local controls, starting on the body.
+                            # No focus() call can mask a broken navigation step.
+                            try:
+                                for _ in range(page.locator('header :is(input, button, select)').count()):
+                                    page.keyboard.down('Tab')
+                                    target = page.evaluate('document.activeElement.id')
+                                    assert target and target not in walk['tab_order'], walk
+                                    walk['tab_order'].append(target)
+                                    if target == 'reconnect':
+                                        break
+                                else:
+                                    raise AssertionError(walk)
+                            finally:
+                                page.keyboard.up('Tab')
+                            assert len(walk['tab_order']) >= 2, walk
+                            page.keyboard.down('Enter')
+                            walk['while_held'] = body.get_attribute('data-state')
+                        finally:
+                            page.keyboard.up('Enter')
+                            walk['events'] = page.evaluate('window.lumaTestEnter')
+                        assert walk['events'] == [
+                            ['keydown', 'BODY', 'BODY', False, True],
+                            ['keydown', 'reconnect', 'reconnect', True, True],
+                            ['keyup', 'reconnect', 'reconnect', False, True],
+                        ], walk
+                        assert walk['while_held'] == body.get_attribute('data-state') == 'disconnected', walk
+                        assert desk.owner()['phase'] == 'fenced' and len(desk.leases) == sockets
+                        page.keyboard.press('Enter')
+                        desk.ready()
+                        assert len(desk.leases) == sockets + 1 and desk.owner()['browser_lease'] != before['browser_lease']
+                        assert desk.owner()['lease_generation'] == before['lease_generation'] + 1 and clean()
+                        assert remote_context.pages == [original_tab] and guest_window()['active'] and not desk.errors
+                        record('Tab navigates from the page while held Enter cannot activate the reconnect button')
             finally:
                 viewer.close()
                 remote.close()
@@ -579,9 +626,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     parser.add_argument('--direct-desktop', action='store_true', help='exercise the 2x Headless HD link')
+    parser.add_argument('--held-body', action='store_true',
+                        help='check local Tab navigation while Enter is held on the disconnected page')
     parser.add_argument('--held-focus-return', action='store_true',
                         help='check a cancelled desktop key after returning to the same HD canvas')
     args = parser.parse_args()
+    if args.held_body and not args.direct_desktop:
+        parser.error('--held-body requires --direct-desktop')
     if args.held_focus_return and not args.direct_desktop:
         parser.error('--held-focus-return requires --direct-desktop')
     if not __debug__:
@@ -597,6 +648,8 @@ def main():
                   verifier_sha256=hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
                   fixture_sha256=hashlib.sha256((ROOT/'scripts/browser_fixture.py').read_bytes()).hexdigest())
     target = DesktopTarget(SESSION, args.installed_bundle)
+    if args.held_body:
+        result['check_held_body'] = True
     if args.held_focus_return:
         result['check_focus_return'] = True
     product = target.root
