@@ -72,10 +72,88 @@ def drag_input(args, run, session, product, bundle, control, result):
                 desk.remote.close(control)
 
 
+def outline_sample(viewer, area, colors, sample):
+    """Measure the composited page. Pointer capture can put a transparent layer over the canvas."""
+    from io import BytesIO
+    from PIL import Image
+
+    box = viewer.canvas.bounding_box(timeout=500)
+    display = viewer.connection['viewer']
+    sample['canvas'] = box
+    if not box or display['dpr'] != 1 or any(box[k] != display[k] for k in ('width', 'height')):
+        return
+    x, y, w, h = area
+    if x < 0 or x+w > box['width'] or y < 0 or y+h > box['height']:
+        return
+    # A centered canvas can have a half-pixel origin in CSS. Chromium
+    # snaps it to the nearest device pixel at native scale.
+    clip = dict(x=int(box['x']+x+12+.5), y=int(box['y']+y+.5), width=8, height=h)
+    sample['clip'] = clip
+    raw = viewer.page.screenshot(clip=clip, timeout=750)
+    if viewer.canvas.bounding_box(timeout=500) != box:
+        return
+    with Image.open(BytesIO(raw)) as image:
+        sample['size'] = list(image.size)
+        if image.size != (8, h):
+            return
+        rgb = image.convert('RGB')
+        focus = {tuple(color.to_bytes(3, 'big')) for color in colors}
+        return [sum(rgb.getpixel((i, j)) in focus for i in range(8)) for j in (0, 1, 2, h-3, h-2, h-1)]
+
+
+def observe_hd_highlight(desk, files_id, report, phase, *, depth=None, name=None):
+    """Optional read-only HD diagnostic. Retain only geometry and color counts."""
+    if report is None:
+        return
+
+    def locate():
+        state = application.files_state(desk.run)
+        ui = state['ui']
+        if state['busy'] or state['generation'] != ui['generation']:
+            return
+        if depth is not None:
+            item = next((v for v in ui['crumbs'] if v['depth'] == depth), None)
+        else:
+            item = next((v for v in ui['visibleRows'] if v['name'] == name), None)
+        if not item or bool(item.get('mode') or item.get('dropTarget')) != (phase == 'held'):
+            return
+        win = next((w for w in desk.state()['windows'] if w['id'] == files_id), None)
+        if not win or win['layout_pending'] or files_id not in desk.control.request('metrics')['presented_windows']:
+            return
+        # HDViewer verifies a 1x output. Stay inside the flat border, clear
+        # of rounded corners, the center pointer and its right-hand drag icon.
+        box = item['geometry']
+        x, y = (win[k] - win['geometry_offset'][k] + box[k] for k in ('x', 'y'))
+        if box['width'] * (.5 if depth is not None else .4) < 36 or box['height'] < 12:
+            return
+        return dict(window=files_id, client=win['client_generation'], generation=state['generation'],
+                    index=item.get('index', depth), area=[round(x), round(y), round(box['width']), round(box['height'])])
+
+    def sample():
+        target = locate()
+        if not target:
+            return
+        sample = report[phase] = dict(target=target)
+        counts = outline_sample(desk.remote, target['area'], report['token_colors'], sample)
+        if counts is not None and locate() == target:
+            sample['counts'] = counts
+            # Two 2px stripes, including an adjacent negative control on each side.
+            return counts == ([8, 8, 0, 0, 8, 8] if phase == 'held' else [0]*6)
+
+    try:
+        wait(sample, 'observe the HD drop outline', .75)
+        if phase == 'held' and 'before' in report:
+            before, held = report['before'], report['held']
+            report['observed'] = (before.get('counts') == [0]*6 and before['target'] == held['target']
+                                  and before.get('canvas') == held.get('canvas'))
+    except Exception as error:
+        report[phase + '_error'] = type(error).__name__
+
+
 def exercise(desk, source, external, record, xwayland=False, xwayland_source=False, x11_incremental=None,
              folder_row=False, move=False, tab_drop=False, restored_tabs=False, probe_gate=None,
              location_drop=False, breadcrumb_drop=False, favorite_drop=False, assert_x11_drag_icon=False, trace_x11_drop=False,
-             x11_status=None, delayed_window=None, delayed_tab=None, *, retire, direct=False):
+             x11_status=None, delayed_window=None, delayed_tab=None, *, retire, direct=False, highlight=None):
     run, control = desk.run, desk.control
 
     def files(slot=1):
@@ -292,7 +370,9 @@ def exercise(desk, source, external, record, xwayland=False, xwayland_source=Fal
                 desk.send('keyup', 'Shift_L')
             wait(lambda: not control.request('metrics')['pointer_grabbed'], 'the drag releases the pointer')
 
+        observe_hd_highlight(desk, files_id, highlight, 'before', depth=len(parent.parts)-1)
         start_local(first, 'copy')
+        observe_hd_highlight(desk, files_id, highlight, 'held', depth=len(parent.parts)-1)
         finish()
         wait(lambda: settled() and (physical/first.name).exists(), 'the actual copy reaches the parent')
         assert (physical/first.name).read_bytes() == first.read_bytes()
@@ -1324,6 +1404,7 @@ def exercise(desk, source, external, record, xwayland=False, xwayland_source=Fal
         originals = {item.name: item.read_bytes() for item in external.iterdir()}
         generation = control.request('metrics')['clipboard_generation']
         initial_scan = files()['generation']
+        observe_hd_highlight(desk, files_id, highlight, 'before', name=folder.name)
         incoming(folder, lambda: highlighted(folder))
         if assert_x11_drag_icon:
             from x11_test_client import X11Windows
@@ -1333,6 +1414,7 @@ def exercise(desk, source, external, record, xwayland=False, xwayland_source=Fal
             with closing(X11Windows(desk.session['xwayland_display'], desk.session['xwayland_authority'])) as x11:
                 assert x11.input_shape_rectangle_count(icon) == 0, 'the X11 drag icon has an empty input shape'
             record('the real X11 drag icon remains mapped with an empty input shape')
+        observe_hd_highlight(desk, files_id, highlight, 'held', name=folder.name)
         finish()
         wait(lambda: settled_layout(initial_scan), 'Files refreshes after the first copy')
         assert {item.name: item.read_bytes() for item in folder.iterdir()} == originals
@@ -1835,6 +1917,8 @@ def main(argv=None):
     transport.add_argument('--remote-input', action='store_true')
     transport.add_argument('--direct-desktop', action='store_true',
                            help='drive --breadcrumb-drop or --folder-row through a Headless HD viewer')
+    parser.add_argument('--observe-hd-highlight', action='store_true',
+                        help='record optional before/held edge counts in the HD page')
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     parser.add_argument('--folder-row', action='store_true', help='exercise incoming copies onto actual Files directory rows')
     parser.add_argument('--move', action='store_true', help='exercise Files Shift drags and verify move ownership')
@@ -1871,6 +1955,8 @@ def main(argv=None):
         parser.error('--direct-desktop requires --breadcrumb-drop or --folder-row')
     if args.delay_tab_entry and (not args.tab_drop or args.restored_tab_drop):
         parser.error('--delay-tab-entry requires --tab-drop without --restored-tab-drop')
+    if args.observe_hd_highlight and not args.direct_desktop:
+        parser.error('--observe-hd-highlight requires --direct-desktop')
     if args.delay_window_crossing and (args.folder_row or args.tab_drop or args.restored_tab_drop
                                        or args.location_drop or args.favorite_drop or args.breadcrumb_drop
                                        or args.xwayland_incremental or (args.xwayland and not args.move)):
@@ -2029,6 +2115,8 @@ if sys.argv[0].endswith('/files/scan.py'):
                    'scripts/releasectl.py']
         if bundle:
             checks.append('scripts/verify-release-bundle.py')
+    if args.observe_hd_highlight:
+        extras += ('ui/tokens.json',)
     if args.assert_x11_drag_icon:
         checks.append('scripts/x11_test_client.py')
     hashes = application.sources(session_root, product_files=extras, checks=checks)
@@ -2046,6 +2134,11 @@ if sys.argv[0].endswith('/files/scan.py'):
         result['verifier_sha256'] = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
         if args.direct_desktop:
             result['installed_bundle']['payload_sha256'] = bundle['payload']['sha256']
+    if args.observe_hd_highlight:
+        tokens = json.loads((session_root/'ui/tokens.json').read_text())
+        colors = [int(palette['focus'][1:], 16) for key in ('colors', 'highContrastColors')
+                  for palette in tokens[key].values()]
+        result['hd_highlight'] = dict(method='page-clip', observed=False, token_colors=colors)
     if args.delay_window_crossing:
         result['delayed_window'] = {}
     if args.delay_tab_entry:
@@ -2086,7 +2179,8 @@ if sys.argv[0].endswith('/files/scan.py'):
                              args.folder_row, args.move, tab_drop, args.restored_tab_drop, probe_gate,
                              args.location_drop, args.breadcrumb_drop, args.favorite_drop, args.assert_x11_drag_icon,
                              args.trace_x11_drop, result.get('x11_status'), result.get('delayed_window'),
-                             result.get('delayed_tab'), retire=retire, direct=args.direct_desktop)
+                             result.get('delayed_tab'), retire=retire, direct=args.direct_desktop,
+                             highlight=result.get('hd_highlight'))
                     if args.direct_desktop:
                         assert 'retired_viewer' in result
                     if args.delay_window_crossing:

@@ -105,7 +105,7 @@ class DragInputTests(unittest.TestCase):
                 self.events.append('close')
                 result['direct_viewer']['cleanup'] = True
 
-        def exercise(desk, *args, retire, direct):
+        def exercise(desk, *args, retire, direct, highlight=None):
             self.assertEqual(direct, '--direct-desktop' in options)
             self.assertIs(desk.remote, first if remote or direct else None)
             if desk.remote:
@@ -167,3 +167,74 @@ class DragInputTests(unittest.TestCase):
             with self.subTest(change=change), self.assertRaises(AssertionError):
                 self.run_case(['--breadcrumb-drop', '--direct-desktop'], next_viewer=change)
             self.assertEqual(self.events, ['open', 'close', 'cancelled', 'open', 'close'])
+
+
+class DragOutlineTests(unittest.TestCase):
+    def test_page_sample_checks_render_scale_and_tracks_the_canvas(self):
+        from PIL import Image
+        viewer = Mock(connection=dict(viewer=dict(width=1280, height=800, dpr=1)))
+        box = dict(x=7, y=14, width=1280, height=800)
+        viewer.canvas.bounding_box.return_value = box
+        image = Image.new('RGB', (8, 24))
+        for i in (0, 1, 22, 23):
+            image.paste((0, 89, 199), (0, i, 8, i+1))
+        contents = io.BytesIO()
+        image.save(contents, format='PNG')
+        viewer.page.screenshot.return_value = contents.getvalue()
+        sample = DRAG['outline_sample']
+        args = (viewer, [104, 43, 100, 24], [0x0059c7], {})
+        self.assertEqual(sample(*args), [8, 8, 0, 0, 8, 8])
+        self.assertEqual(viewer.page.screenshot.call_args.kwargs['clip'], dict(x=123, y=57, width=8, height=24))
+        viewer.canvas.bounding_box.return_value = dict(box, y=14.5)
+        self.assertEqual(sample(*args), [8, 8, 0, 0, 8, 8])
+        self.assertEqual(viewer.page.screenshot.call_args.kwargs['clip']['y'], 58)
+        for frames in ([None], [dict(box, width=1152)], [box, dict(box, x=6)]):
+            with self.subTest(frames=frames):
+                viewer.canvas.bounding_box.side_effect = frames
+                self.assertIsNone(sample(*args))
+
+    def test_only_a_new_outline_on_the_same_presented_target_is_observed(self):
+        observe = DRAG['observe_hd_highlight']
+        flat, edge = [0]*6, [8, 8, 0, 0, 8, 8]
+        for crumb in (False, True):
+            for before, held, change, observed in [
+                (flat, edge, '', True), (edge, edge, '', False), (flat, flat, '', False),
+                (flat, [8]*6, '', False), (flat, edge, 'moved', False),
+                (flat, edge, 'changed', False), (flat, edge, 'hidden', False),
+                (flat, None, '', False), (flat, edge, 'narrow', False),
+            ]:
+                with self.subTest(crumb=crumb, before=before, held=held, change=change):
+                    desk = Mock()
+                    frame = dict(id=7, x=100, y=16, client_generation=3, layout_pending=False,
+                                 geometry_offset=dict(x=4, y=3))
+                    desk.state.return_value = dict(windows=[frame])
+                    desk.control.request.return_value = dict(presented_windows=[7])
+                    box = dict(x=8, y=30, width=100, height=24)
+                    item = dict(geometry=box, depth=4) if crumb else dict(geometry=box, index=2, name='Target')
+                    ui = dict(generation=4, crumbs=[item], visibleRows=[item])
+                    state = dict(generation=4, ui=ui, busy=False)
+                    report = dict(token_colors=[0x0059c7], observed=False)
+                    kwargs = dict(depth=4) if crumb else dict(name='Target')
+
+                    def once(check, *_):
+                        if not check():
+                            raise TimeoutError
+
+                    pixel_sample = Mock(return_value=before)
+                    with patch.dict(observe.__globals__, application=Mock(files_state=lambda _: state),
+                                    wait=once, outline_sample=pixel_sample):
+                        observe(desk, 7, report, 'before', **kwargs)
+                        self.assertEqual(pixel_sample.call_args.args[1], [104, 43, 100, 24])
+                        item.update(dict(mode='copy') if crumb else dict(dropTarget=True))
+                        if change == 'moved':
+                            box['x'] += 1
+                        if change == 'changed':
+                            ui['generation'] = state['generation'] = 5
+                        if change == 'hidden':
+                            desk.control.request.return_value = dict(presented_windows=[])
+                        if change == 'narrow':
+                            box['width'] = 32
+                        pixel_sample.return_value = held
+                        observe(desk, 7, report, 'held', **kwargs)
+                    self.assertEqual(report['observed'], observed)
+                    self.assertNotIn('Target', json.dumps(report))
