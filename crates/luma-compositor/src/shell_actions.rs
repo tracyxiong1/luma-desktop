@@ -1581,7 +1581,16 @@ impl Luma {
                             Actor::PointerMenuRelease { popup_context, .. } => Some(popup_context),
                             Actor::PointerMenuPress { .. } => None,
                         };
+                        let return_to = matches!(
+                            operation,
+                            WindowOperation::Maximize
+                                | WindowOperation::Unmaximize
+                                | WindowOperation::Fullscreen
+                                | WindowOperation::Unfullscreen
+                        )
+                        .then_some(window);
                         self.dismiss_dock_menu_after_layout(
+                            return_to,
                             context,
                             layout_receipt_surface.as_ref(),
                         );

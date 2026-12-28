@@ -157,25 +157,30 @@ impl Luma {
 
     pub(crate) fn dismiss_dock_menu_after_layout(
         &mut self,
+        return_to: Option<&smithay::desktop::Window>,
         id: Option<u64>,
         receipt_surface: Option<&WlSurface>,
     ) {
         // A submitted layout action closes its menu. End that exact grab
         // before the next physical key, even if the client has not yet
         // processed the action reply or destroyed the popup role.
-        if !self.active_shell_popup_context().is_some_and(|context| {
-            let popup = context.binding.popup.wl_surface();
-            let same_popup = match id {
-                Some(id) => context.id == id,
-                None => receipt_surface == Some(popup),
-            };
-            same_popup
-                && context.binding.parent_popup.is_none()
-                && self.dock_keyboard_owns_popup(context.binding.root.wl_surface(), popup)
-        }) {
+        let Some(context) = self.active_shell_popup_context() else {
+            return;
+        };
+        let popup = context.binding.popup.wl_surface();
+        let root = context.binding.root.wl_surface();
+        let same_popup = match id {
+            Some(id) => context.id == id,
+            None => receipt_surface == Some(popup),
+        };
+        if !same_popup || context.binding.parent_popup.is_some() {
             return;
         }
-        self.dismiss_borrowed_dock_grab();
+        if let Some(original) = return_to.filter(|w| self.layout_menu_returns_to(root, popup, w)) {
+            self.restore_after_borrow_loss(Some(original.clone()));
+        } else if self.dock_keyboard_owns_popup(root, popup) {
+            self.dismiss_borrowed_dock_grab();
+        }
     }
 
     pub(crate) fn dismiss_scaled_dock_menu(&mut self, held: Option<u32>) {

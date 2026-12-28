@@ -173,6 +173,30 @@ impl Luma {
         })
     }
 
+    // A layout command may end a keyboard borrow only for the original
+    // window. A different Dock selection must never steal application focus.
+    pub(crate) fn layout_menu_returns_to(
+        &self,
+        root: &WlSurface,
+        popup: &WlSurface,
+        window: &Window,
+    ) -> bool {
+        self.dock_keyboard.current.as_ref().is_some_and(|saved| {
+            matches!(
+                saved.kind,
+                ShellEntryTarget::Dock | ShellEntryTarget::MenuBar
+            ) && self.dock_context_valid(saved)
+                && saved.target.original() == Some(window)
+                && saved
+                    .root
+                    .as_ref()
+                    .is_some_and(|anchor| &anchor.surface == root)
+                && saved.popups.contains(popup)
+                && self.popup_return_target_valid(window)
+                && self.modal_target(window) == *window
+        })
+    }
+
     pub(crate) fn desktop_items_keyboard_active(&self) -> bool {
         self.panel_keyboard_active(ShellEntryTarget::DesktopItems)
     }
