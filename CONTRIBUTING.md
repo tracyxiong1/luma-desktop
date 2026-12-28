@@ -29,6 +29,14 @@ and license of any third-party material you add.
 - Keep commits focused. Use English Conventional Commits such as
   `fix(shell): preserve focus when closing the launcher`.
 
+## Workspace files
+
+Build tools, downloads and session data stay in the checkout's ignored
+`.local/` directory. Cargo writes to `target/`. Use `git archive HEAD` to
+export source without local state. Keep personal profiles, debug captures,
+credentials and raw test logs out of commits. Include a short reproduction
+and the observed result in the change description.
+
 ## Local checks
 
 After [setup](README.md), run the tests that cover your change. For example,

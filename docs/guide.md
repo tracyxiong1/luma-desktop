@@ -1,23 +1,29 @@
 # Luma Desktop 使用与验证手册
 
-[项目首页](README.zh-CN.md) · [构建和运行](#构建和运行) · [浏览器连接](#浏览器连接) · [桌面操作](#桌面操作) · [应用与窗口](#应用与窗口) · [显示与配置恢复](#显示与配置恢复) · [验证与诊断](#验证与诊断)
+[项目首页](../README.zh-CN.md) · [构建和运行](#构建和运行) · [浏览器连接](#浏览器连接) · [桌面操作](#桌面操作) · [应用与窗口](#应用与窗口) · [显示与配置恢复](#显示与配置恢复) · [验证与诊断](#验证与诊断)
 
-第一次使用时，先在仓库根目录构建并启动独立会话。远程访问需要额外的浏览器组件。需要跨会话保留设置时，请使用单独的配置目录。运行目录里的日志、截图和带认证信息的链接应留在本机。
+本文的命令都从仓库根目录运行。首次使用时先构建并启动独立会话。远程访问需要额外的浏览器组件。需要跨会话保留设置时，请使用单独的配置目录。运行目录里的日志、截图和带认证信息的链接应留在本机。
 
 | 目标 | 入口 |
 | --- | --- |
-| 了解各进程的职责、通信方式和故障恢复 | [运行时架构](docs/architecture.md) |
-| 浏览文件、管理批量任务、预览文档 | [Files](files/README.md) |
-| 设置键盘、鼠标、辅助功能和默认应用 | [System Settings](settings/README.md) |
-| 测量滚动停顿和画面恢复 | [滚动诊断](harness/README.zh-CN.md) |
-| 核对依赖来源和许可 | [第三方组件](THIRD_PARTY.md) |
+| 了解各进程的职责、通信方式和故障恢复 | [运行时架构](architecture.md) |
+| 浏览文件、管理批量任务、预览文档 | [Files](../files/README.md) |
+| 设置键盘、鼠标、辅助功能和默认应用 | [System Settings](../settings/README.md) |
+| 测量滚动停顿和画面恢复 | [滚动诊断](../harness/README.zh-CN.md) |
+| 核对依赖来源和许可 | [第三方组件](../THIRD_PARTY.md) |
 
 ## 构建和运行
+
+### 工作目录
+
+首次运行会在项目根目录创建 `.local/`，其中包含编译工具、依赖、运行时和本机测试输出。Rust 构建产物位于 `target/`。两者均由本机生成，克隆后无需手动创建或从他人机器复制。启动器和构建脚本会读取这些目录，运行期间请勿移动它们。共享源码时请使用 Git 归档，避免打包本地配置、测试数据或会话链接。
+
+### 构建依赖
 
 已验证主机为 veLinux 2 / Debian 12 兼容 x86_64。需要主机已有 C/C++ 编译器、patch、
 pkg-config、Python 3.11 与 pip、Xvfb、xauth、xdotool、xwd、dbus-daemon、dbus-send、setpriv、
 Mesa 软件渲染库，以及 Cairo、PangoCairo、PangoFT2、Fontconfig 和 GLib 运行库。
-截图验证使用系统 Python Pillow。脚本不替换现有桌面或安装系统包。
+截图验证使用系统 Python Pillow。首次构建会下载固定版本的工具和依赖并编译 Qt 组件。请预留磁盘空间和构建时间。脚本不替换现有桌面或安装系统包。
 
 ```bash
 scripts/bootstrap.sh
@@ -78,7 +84,7 @@ python3 -B scripts/select-workspace-qt.py --select /absolute/path/to/runtime
 
 显式传入的 `LUMA_QT_RUNTIME_PREFIX` 优先。启动器会校验源码锁和运行库摘要。工作区选择只影响新加载开发环境的进程，原会话继续使用原路径，已安装版本使用各自的封存库。正常激活其他 Qt 后旧选择自动失效。可用 `python3 -B scripts/select-workspace-qt.py --clear` 清除本地选择。
 
-Shell 的弹窗授权依赖匹配的 QtGui、WaylandClient 和 xdg-shell 插件。构建和启动时的核对步骤见 [Qt 输入桥](dependencies/qt-wayland/README.md)。
+Shell 的弹窗授权依赖匹配的 QtGui、WaylandClient 和 xdg-shell 插件。构建和启动时的核对步骤见 [Qt 输入桥](../dependencies/qt-wayland/README.md)。
 
 启动前会核对补丁、构建配置、Qt wheel 和组件的摘要；不匹配时要求重建，避免混用私有 ABI。
 
@@ -277,7 +283,7 @@ scripts/run-session.sh --with-demo --with-gtk --with-chromium --with-x11
 
 窄屏通知中心在 Dock 上方显示，较长的操作标题可换行。按 Tab 会将当前操作滚入视野。
 
-启动后搜索 **Files** 打开文件浏览器。选中文件后按回车或双击即可用默认应用打开。选区没有共同的默认应用时会显示选择窗口。批量操作、预览与授权见 [Files 手册](files/README.md)。
+启动后搜索 **Files** 打开文件浏览器。选中文件后按回车或双击即可用默认应用打开。选区没有共同的默认应用时会显示选择窗口。批量操作、预览与授权见 [Files 手册](../files/README.md)。
 
 Files 窗口窄于 540 像素时，**Places** 收纳侧栏，**Actions** 收纳文件操作，**Queue** 保留在工具栏。窗口宽度支持缩至 320 像素。
 
@@ -450,7 +456,7 @@ scripts/run-session.sh --with-demo --with-remote --remote-port 18442 --remote-ht
 
 页面下载测速低于 3 Mbit/s 时，浏览器会预选“语音省流”，以 24 kHz 单声道播放读屏和语音。测速较快或缺少测速结果时默认使用 48 kHz 立体声。自动模式下，播放时连续测得立体声吞吐不足会切到语音省流，同一页面记住这次选择。手动勾选或取消优先，切换前先停止声音。每次重连后仍需点击“播放声音”。
 
-当前修订的 `releasectl.py stage` 默认纳入原版 Debian Orca。启动后可在 **System Settings → Accessibility → Screen Reader** 启用读屏，初始状态为关闭。可按 Ctrl+F 搜索 **Screen Reader**，在复选框上按空格开关。启动时加 `--with-orca` 会直接启用。工作区可用 `scripts/bootstrap-orca.sh` 准备同一运行时。需要精简的测试包可用 `stage --without-orca`。[准备与验证](dependencies/orca/README.md)
+当前修订的 `releasectl.py stage` 默认纳入原版 Debian Orca。启动后可在 **System Settings → Accessibility → Screen Reader** 启用读屏，初始状态为关闭。可按 Ctrl+F 搜索 **Screen Reader**，在复选框上按空格开关。启动时加 `--with-orca` 会直接启用。工作区可用 `scripts/bootstrap-orca.sh` 准备同一运行时。需要精简的测试包可用 `stage --without-orca`。[准备与验证](../dependencies/orca/README.md)
 
 私有 X11 显示会话可用 `--orca-runtime /path/to/runtime` 登记获选的外部运行时，或用 `--with-orca-runtime /path/to/runtime` 在启动时启用。Orca 遵循同用户单实例限制，偏好随 `--session-profile` 保存。本地可用 `--audio-socket` 指定 PulseAudio 兼容服务，未检测到 PulseAudio 时使用 ALSA。远程会话合用 `--with-remote --with-remote-audio`，连接后通过「播放声音」听取播报。
 
@@ -583,7 +589,7 @@ X11 还支持独立方向的最大化和初始布局提示。真实多屏和完�
 
 ## 桌面操作
 
-Luma 自有 Qt 应用使用项目锁定的开放字体和共享 UI/editor/code 字体角色。默认构建准备独立字体 profile，不修改宿主或第三方应用字体；安装、来源和降级行为见[字体依赖](dependencies/fonts/README.md)。
+Luma 自有 Qt 应用使用项目锁定的开放字体和共享 UI/editor/code 字体角色。默认构建准备独立字体 profile，不修改宿主或第三方应用字体；安装、来源和降级行为见[字体依赖](../dependencies/fonts/README.md)。
 
 System Settings、Notes、文件选择器和链接选择器从已保存的深色配置启动时，输入框和导航控件直接使用对应配色。选中处理器的文字色与高亮背景成对取自调色板。
 
@@ -613,13 +619,13 @@ Notes、Files、System Settings 和文件选择器使用共享标题栏。在这
 
 窗口拖动和缩放会显示对应指针。Wayland 应用还可设置忙碌指针、自定义位图或隐藏指针。原生隔离会话和认证 RFB 已通过实际指针验证。
 
-在 Files 列表中选中文件后按 Space，可快速预览文本、栅格图片、自包含的 SVG 或 SVGZ，以及 PDF。图片预览可缩放和复制为 PNG，PDF 可翻页。运行时准备与格式限制见 [Files](files/README.md#快速预览) 和 [PDF 依赖](dependencies/preview/README.md)。
+在 Files 列表中选中文件后按 Space，可快速预览文本、栅格图片、自包含的 SVG 或 SVGZ，以及 PDF。图片预览可缩放和复制为 PNG，PDF 可翻页。运行时准备与格式限制见 [Files](../files/README.md#快速预览) 和 [PDF 依赖](../dependencies/preview/README.md)。
 
 PDF 快速预览支持 Ctrl+F 文内查找。输入词句后按 Enter，预览会跳到命中页、滚动到匹配文字并高亮。读屏可播报当前命中序号、总数和无匹配结果，输入焦点留在搜索框。
 
-需要密码的 PDF 可在快速预览中解锁，再使用翻页、缩放和文内查找。关闭预览或切换文件时清除本次密码。[Files 操作说明](files/README.md#快速预览)
+需要密码的 PDF 可在快速预览中解锁，再使用翻页、缩放和文内查找。关闭预览或切换文件时清除本次密码。[Files 操作说明](../files/README.md#快速预览)
 
-用 `--with-portal` 启用文件选择门户。打开、保存和选择目录均使用 Luma 的 Qt Quick 窗口。批量保存时可选择目标目录并审阅冲突后的名称。需要通过 FUSE 为沙箱应用授权时，见[门户依赖与文档授权](dependencies/portal/README.md)。
+用 `--with-portal` 启用文件选择门户。打开、保存和选择目录均使用 Luma 的 Qt Quick 窗口。批量保存时可选择目标目录并审阅冲突后的名称。需要通过 FUSE 为沙箱应用授权时，见[门户依赖与文档授权](../dependencies/portal/README.md)。
 
 启用门户时，应用也可通过标准 Settings 门户读取生效的明暗、强调色、高对比度与减少动态效果，并订阅变更。使用标准平台主题的 Qt 客户端已验证收到计划的明暗切换。
 
@@ -669,7 +675,7 @@ PDF 快速预览支持 Ctrl+F 文内查找。输入词句后按 Enter，预览�
 
 应用也可通过 **PickColor** 请求单个像素的 RGB。选择 **Choose Color** 后，可在同一帧快照中通过放大镜或方向键定位，再选择 **Use Color** 交付颜色。
 
-在 **System Settings → Default Apps** 搜索并选中文件或链接类型，查看 **Current default**。要更改默认应用，从下拉列表中选择应用，再点 **Set as Default**。Files 会按保存的设置打开文件。**Web links (HTTP and HTTPS)** 只列出同时支持两种协议的应用，保存时会一起设置两项。[设置说明](settings/README.md#default-apps)
+在 **System Settings → Default Apps** 搜索并选中文件或链接类型，查看 **Current default**。要更改默认应用，从下拉列表中选择应用，再点 **Set as Default**。Files 会按保存的设置打开文件。**Web links (HTTP and HTTPS)** 只列出同时支持两种协议的应用，保存时会一起设置两项。[设置说明](../settings/README.md#default-apps)
 
 **Open Link With** 没有列出新应用时，点 **Cancel**，确认安装完成后到 **Default Apps** 点 **Reload**。例如，要核对 HTTPS 链接，请搜索并选中 `x-scheme-handler/https`，再查看应用列表。**Reload** 只刷新设置页。若从原应用重新打开链接仍找不到新应用，可在下次使用同一持久配置启动 Luma 后再试。
 
@@ -972,7 +978,7 @@ scripts/run-session.sh --profile release --with-ime
 
 启动时用 `scripts/run-session.sh --profile release --keyboard-layout de` 选择德语键盘，或用 `--keyboard-layout us --keyboard-variant dvorak` 选择 US Dvorak。快捷键 **Super+D** 和 **Super+L** 随布局的字母键位，分别显示桌面和锁定会话。
 
-在 **System Settings → Keyboard** 选择布局和变体。本机会话可点击 **Apply Now** 即时使用。使用 `--session-profile` 时，**Save for Next Session** 将选择保存到下次启动。选择 **Session default** 恢复会话默认键位，显式启动参数可覆盖保存值。[键盘设置说明](settings/README.md#keyboard)
+在 **System Settings → Keyboard** 选择布局和变体。本机会话可点击 **Apply Now** 即时使用。使用 `--session-profile` 时，**Save for Next Session** 将选择保存到下次启动。选择 **Session default** 恢复会话默认键位，显式启动参数可覆盖保存值。[键盘设置说明](../settings/README.md#keyboard)
 
 认证 RFB 会话可点击 **Apply and Reconnect**，然后在原浏览器页面点 **Reconnect**。设置会应用到当前会话，原应用窗口继续运行。
 
@@ -1192,7 +1198,7 @@ python3 -B -m unittest discover -s tests -p test_scroll_harness.py
 ./luma bench pair --dry-run
 ```
 
-构建后可以在独立会话中运行下面的专项检查。远程测量和输入法测试需要提前准备相应组件。更多依赖和检查命令见 [CI 工作流](.github/workflows/ci.yml)。
+构建后可以在独立会话中运行下面的专项检查。远程测量和输入法测试需要提前准备相应组件。更多依赖和检查命令见 [CI 工作流](../.github/workflows/ci.yml)。
 
 ```bash
 /usr/bin/python3 scripts/verify-smoke.py

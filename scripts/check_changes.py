@@ -109,7 +109,7 @@ def check(root, base):
                 yield f'{name}: {error}'
         if status == 'A' and path.parent == Path('docs/verification') and path.suffix == '.md':
             if index is None:
-                paths = ['HANDOFF.md', 'GUIDE.md', 'README.md', 'docs/verification/README.md',
+                paths = ['HANDOFF.md', 'docs/guide.md', 'README.md', 'docs/verification/README.md',
                          'docs/progress/status.md', 'docs/progress/features.csv']
                 paths += [str(p.relative_to(root)) for p in (root/'docs/tasks').glob('*.md')]
                 index = '\n'.join((root/p).read_text() for p in paths if (root/p).is_file())

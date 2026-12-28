@@ -1,6 +1,29 @@
 # Third-party sources
 
-The optional Orca compatibility runtime applies the patch in `dependencies/orca`
+## Current defaults
+
+Use the selectors and locks in the source revision being built. The notes below
+also describe older builds retained for comparison. A patch on disk does not
+establish that it is applied. Check a bundle's manifest for optional components.
+
+| Component | Default and build inputs |
+| --- | --- |
+| Compositor | [Smithay](dependencies/smithay/source.json), [winit](dependencies/winit/source.json) and [Smithay Client Toolkit](dependencies/smithay-client-toolkit/source.json) use the ordered patches in their locks. Other Rust versions are in [Cargo.lock](Cargo.lock). |
+| Qt | [QtBase](dependencies/qt-wayland/source.json) supplies the locally built libraries and plugin. [PySide6 Essentials](shell/requirements.txt) supplies the stock runtime. Selection depends on the client. |
+| Terminal | [VTE](dependencies/terminal-runtime.txt) from Debian [libvte-2.91-0 and related packages](dependencies/terminal-vte-packages.txt). |
+| Portal | [xdg-desktop-portal](dependencies/portal/default-version) from [upstream sources with a private GLib build](dependencies/portal/modern-source.json). |
+| Screen reader | [Debian Orca](dependencies/orca/default-runtime.txt) and [Speech Dispatcher](dependencies/orca-packages.txt) from the unmodified packages. |
+| Input method | [Debian Backports Fcitx](dependencies/ime-runtime.txt) with [pinned packages](dependencies/ime-backports-packages.txt) and [host components](dependencies/ime-host-packages.tsv). |
+| Browser preview | [Debian remote packages](dependencies/remote-packages.txt) and [noVNC assets](dependencies/novnc-assets.json). New builds use system browsers. |
+| Fonts and artwork | See the [asset inventory](docs/assets.md) and [font source lock](dependencies/fonts/source.json). |
+
+This source inventory does not cover every file in a binary distribution.
+Before distributing a bundle, verify the actual contents, notices, source
+availability and rebuilding instructions for that version.
+
+## Source and compatibility notes
+
+The historical Orca compatibility runtime applies the patch in `dependencies/orca`
 to the extracted Debian Orca `43.1-1` package. The patched Orca source retains
 its LGPL-2.1-or-later notice. The package copyright file is available under
 `usr/share/doc/orca/copyright` in the supplied runtime.
@@ -23,6 +46,9 @@ https://doc.qt.io/qtforpython-6/licenses.html
 The built-in locker uses the staging `ext-session-lock-v1` XML and the file chooser
 uses the `xdg-foreign-unstable-v2` XML distributed by `wayland-protocols 0.32.13`.
 The copies in `protocols/` retain their upstream MIT notices.
+[Background effects](protocols/ext-background-effect-v1.xml) include the
+copyright and permission notice in the XML. [KDE appmenu](protocols/kde-appmenu.xml)
+declares LGPL-2.1-or-later. See the [license text](licenses/Qt-AppMenu-LGPL-2.1.txt).
 
 The application catalog uses pypinyin 0.55.0 for offline Mandarin search.
 The unmodified wheel is pinned by version and SHA-256 in
@@ -131,7 +157,7 @@ archives. XWayland upstream: https://gitlab.freedesktop.org/xorg/xserver .
 This validation build disables glamor, GLX and DRI3 and is not a GPU acceptance
 result or a finished distribution package.
 
-Native IME validation uses the host's unmodified Fcitx 5.0.21, Chinese Addons
+Early native IME validation used the host's unmodified Fcitx 5.0.21, Chinese Addons
 5.0.16 and libime 1.0.16 packages. Exact Debian package versions are checked
 against `dependencies/ime-host-packages.tsv`; upstream copyright and license
 files remain in `/usr/share/doc` for those installed packages. No input method
@@ -139,12 +165,12 @@ binary, dictionary or personal user data is redistributed here. Each test uses
 its own XDG directories and D-Bus session. The compositor's protocol delegation
 uses Smithay v0.7.0 with Luma's permission, popup placement and lifecycle policy.
 
-Luma Terminal uses Foot 1.13.1 with Debian's `1.13.1-2+deb12u1` patch series
+Earlier terminal builds used Foot 1.13.1 with Debian's `1.13.1-2+deb12u1` patch series
 and a Luma patch for text-input-v3 delivery within the active IME interval.
 `dependencies/terminal/` pins the Debian source archives and build packages by
 SHA-256. The build copies Foot's MIT license to `.local/terminal-ime/LICENSE`.
 The original Debian runtime packages remain in the user-local terminal profile.
-[Debian source](https://sources.debian.org/src/foot/1.13.1-2%2Bdeb12u1/)
+[Debian source](https://sources.debian.org/src/foot/1.13.1-2%2Bdeb12u1/) ·
 [Foot upstream](https://codeberg.org/dnkl/foot)
 
 The M0 browser reference extracts unmodified Debian x11vnc 0.9.16-9,
@@ -177,11 +203,10 @@ upstream encoder documentation for this release is at
 https://github.com/FFmpeg/FFmpeg/blob/n5.1.9/doc/encoders.texi .
 The Debian build enables GPL components; no media binaries are committed.
 
-The desktop portal frontend builds from Debian 12's xdg-desktop-portal
+The legacy desktop portal frontend built from Debian 12's xdg-desktop-portal
 `1.16.0-2` source package. The [source lock](dependencies/portal/frontend-source.json)
 identifies the upstream archive, Debian changes, build dependencies, and Luma's
-Screenshot, OpenURI, OpenFile, OpenDirectory, and request lifetime patches. Run `python3 scripts/portal_frontend.py` to obtain and build
-the corresponding source under `.local`. Package copyright notices and LGPL
+Screenshot, OpenURI, OpenFile, OpenDirectory, and request lifetime patches. The current `scripts/portal_frontend.py` selects the version listed above by default. Package copyright notices and LGPL
 license references are retained in the Debian runtime tree beside the patched
 binary's release directory. [Debian source package](https://packages.debian.org/source/bookworm/xdg-desktop-portal)
 

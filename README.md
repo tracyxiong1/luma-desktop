@@ -2,96 +2,50 @@
 
 **English** · [简体中文](README.zh-CN.md)
 
-Luma is an independent Linux desktop environment. A Wayland compositor built with Rust and Smithay manages windows, while Qt Quick powers the menu bar, Dock, and system apps. Luma takes interaction cues from modern macOS, with a focus on window management, keyboard navigation, and multiple displays.
+Luma is a Linux desktop you can run in an isolated session and access from a browser. A Rust compositor built on Smithay manages Wayland windows, input and displays. A Qt Quick shell provides the menu bar, Dock and app launcher.
 
-[Quick start](#quick-start) · [Guide](GUIDE.md) · [Architecture](docs/architecture.md) · [Scroll diagnostics](#scroll-diagnostics) · [Development and verification](#development-and-verification)
+![Luma desktop with the menu bar and Dock](docs/images/desktop.png)
+
+**Developer preview** · Tested on x86-64 Linux with a Debian 12 compatible user space. Use a disposable session and test documents. Physical trackpads, GPU performance and long-running sessions still need testing.
+
+## What you can do
+
+- **Organize windows.** Drag a window to a screen edge to tile it, or press Alt+Space to manage it from the keyboard.
+- **Browse files.** Press Space in Files for a [quick preview](files/README.md#快速预览). Open System Settings and press Ctrl+F to find a preference.
+- **Reconnect from a browser.** Close the tab and return to the same running desktop. Clipboard, file transfer and audio are opt-in.
 
 ## Quick start
 
-Luma has been tested on an x86_64 veLinux 2 host compatible with Debian 12. Check the [build and display prerequisites](GUIDE.md#构建和运行) first. Run the commands from the repository root. The preview starts an isolated session and leaves your host desktop running.
+Run these commands from the repository root. Check the [build prerequisites](docs/guide.md#构建依赖) first. Setup downloads pinned dependencies and compiles Qt components. The preview runs alongside your existing desktop.
 
-### Open the desktop in a browser
-
-```bash
+```sh
 scripts/bootstrap.sh
 scripts/build.sh
 scripts/bootstrap-remote.sh
 scripts/run-session.sh --desktop-preview --with-remote
 ```
 
-Keep the terminal open. The launcher prints a session directory. Open the full link from the `remote-url` file in that directory in a browser on the same machine. **The link contains credentials.** Keep it out of public logs and version control.
+Keep the terminal open. The launcher prints a session directory. Open the link stored in its `remote-url` file in a browser on the same machine. **The link contains session credentials. Keep it private.** For another machine, use [SSH port forwarding](docs/guide.md#浏览器连接).
 
-On a host without a GPU, use `scripts/run-session.sh --direct-desktop` for the [direct preview](GUIDE.md#高清与轻量直连). Its generated link enables HD, a local pointer, and automatic reconnection. On a slow connection, clear the **高清** (HD) checkbox.
+Press **Ctrl+C** in the launcher terminal to end the session. Closing the browser leaves it running.
 
-To keep your Dock layout and settings between direct sessions, run the same command each time with a private profile directory. Omit the profile for a fresh temporary desktop.
+For a local preview without browser access, run only the first two setup commands, then run the following command.
 
-```bash
-scripts/run-session.sh --direct-desktop --session-profile "$PWD/.local/desktop-profile"
-```
-
-For HD, X11 apps and Chinese input, prepare the extra components once after the setup above. Then run `./luma desktop` for each session.
-
-```bash
-scripts/build.sh --release
-scripts/bootstrap-xwayland.sh
-scripts/bootstrap-compat.sh
-./luma desktop
-```
-
-To reopen supported apps and local documents on your next login, run `./luma desktop --session-profile .local/desktop-profile --restore-apps --restore-documents` each time. Either option works independently.
-
-Add `--screen-keyboard` for an on-screen keyboard, `--widgets` for the clock and uptime, or `--usage-time` for local usage controls. Tracking starts off in a fresh profile.
-
-On a slower connection, start with `./luma desktop --low-bandwidth`. Turn on **高清** (HD) in the viewer when you need sharper text.
-
-Add `--session-profile .local/desktop-profile` to keep your settings. Use `--clipboard`, `--files` or `--audio` to enable individual browser tools. See the [desktop guide](GUIDE.md#高清与轻量直连) to launch a named bundle.
-
-To connect from another computer, follow the [SSH port forwarding instructions](GUIDE.md#浏览器连接). Press **Ctrl+C** in the launcher terminal to stop the session.
-
-### Run locally
-
-For a local session, run the first two setup commands above and skip the remote components. The default build uses the debug profile. Run `scripts/build.sh` again after changing Rust code.
-
-```bash
+```sh
 scripts/run-session.sh --desktop-preview
 ```
 
-Each preview starts with a fresh desktop. To keep settings between sessions, replace `--desktop-preview` with `--session-profile "$PWD/.local/desktop-profile"`. To explore the demo windows, replace it with `--with-demo`.
+## Documentation
 
-## Things to try
-
-| Task | Action |
+| Topic | Guide |
 | --- | --- |
-| Open Notes | Click the notebook with a yellow header in the Dock. |
-| Switch windows in one app | Right-click the app in the Dock and select a window. |
-| Move or tile a window | Drag the title bar to a screen edge. Press Esc to cancel the preview. |
-| Manage windows from the keyboard | Press Alt+Space, select an action with the arrow keys, then press Enter. |
-| Preview a file | Select a file in Files and press Space for [Quick Look](files/README.md#快速预览). |
-| Find a setting | Press Ctrl+F in System Settings and enter a page name or keyword. |
-| Change the wallpaper | Open **System Settings → Wallpaper → Tide**. On multiple displays, select the display first. |
+| Session profiles, input methods and troubleshooting | [User guide](docs/guide.md) |
+| Compositor, shell and remote access | [Architecture](docs/architecture.md) |
+| Built-in apps | [Files](files/README.md) · [System Settings](settings/README.md) |
+| Measuring scroll stalls | [Scroll diagnostics](harness/README.md) |
 
-## Scroll diagnostics
+Most detailed guides are in Chinese. For local checks and contributions, see [Contributing](CONTRIBUTING.md). Report sensitive issues through the [private reporting process](SECURITY.md).
 
-The [scroll harness](harness/README.md) measures stalls in the HD launcher grid and compares Chrome scrolling on Luma and TigerVNC under the same network conditions. Use the following commands to preview each test without starting a desktop.
+## License
 
-```bash
-./luma bench grid --dry-run
-./luma bench pair --dry-run
-```
-
-Once the remote components, browsers, and test dependencies are ready, run `scripts/build.sh --release` and omit `--dry-run` to collect measurements. To analyze existing data offline, use `./luma report <run-directory-or-result-file>`.
-
-Each run writes `index.html` and `report.json` under `.local/harness/`. The report separates script execution from the performance diagnosis. A gap above 150 ms between consecutive visual changes raises a warning even when the script succeeds.
-
-## Development and verification
-
-This is a developer preview. Firefox remote click latency still needs work. Physical trackpads, reference GPU hardware and long-running sessions need further testing. Use test files and a separate profile.
-
-Most detailed guides are in Chinese.
-
-- [Verification and diagnostics](GUIDE.md#验证与诊断) covers local checks and diagnostic output.
-- [Runtime architecture](docs/architecture.md) explains how the compositor, shell, apps and browser communicate.
-- [Files](files/README.md) and [System Settings](settings/README.md) describe app controls and limitations.
-- [Third-party components](THIRD_PARTY.md) lists dependency sources and license notices.
-
-Write commit messages in English using Conventional Commits, for example `fix(shell): prevent menu items from overlapping the clock on narrow screens`.
+Luma's own source code is available under the [Apache License 2.0](LICENSE) unless otherwise noted. See [third-party notices](THIRD_PARTY.md) and the [artwork and font inventory](docs/assets.md) for separate terms.
