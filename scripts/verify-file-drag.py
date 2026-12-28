@@ -133,10 +133,10 @@ def observe_hd_highlight(desk, files_id, report, phase, *, depth=None, name=None
         target = locate()
         if not target:
             return
-        sample = report[phase] = dict(target=target)
-        counts = outline_sample(desk.remote, target['area'], report['token_colors'], sample)
+        reading = report[phase] = dict(target=target)
+        counts = outline_sample(desk.remote, target['area'], report['token_colors'], reading)
         if counts is not None and locate() == target:
-            sample['counts'] = counts
+            reading['counts'] = counts
             # Two 2px stripes, including an adjacent negative control on each side.
             return counts == ([8, 8, 0, 0, 8, 8] if phase == 'held' else [0]*6)
 
@@ -146,7 +146,8 @@ def observe_hd_highlight(desk, files_id, report, phase, *, depth=None, name=None
             before, held = report['before'], report['held']
             report['observed'] = (before.get('counts') == [0]*6 and before['target'] == held['target']
                                   and before.get('canvas') == held.get('canvas'))
-    except Exception as error:
+    except (AssertionError, TimeoutError) as error:
+        # Allow the held gesture to complete before failing the visual check.
         report[phase + '_error'] = type(error).__name__
 
 
@@ -1917,8 +1918,8 @@ def main(argv=None):
     transport.add_argument('--remote-input', action='store_true')
     transport.add_argument('--direct-desktop', action='store_true',
                            help='drive --breadcrumb-drop or --folder-row through a Headless HD viewer')
-    parser.add_argument('--observe-hd-highlight', action='store_true',
-                        help='record optional before/held edge counts in the HD page')
+    parser.add_argument('--check-hd-highlight', action='store_true',
+                        help='require a visible drop outline in the HD page while dragging')
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     parser.add_argument('--folder-row', action='store_true', help='exercise incoming copies onto actual Files directory rows')
     parser.add_argument('--move', action='store_true', help='exercise Files Shift drags and verify move ownership')
@@ -1955,8 +1956,8 @@ def main(argv=None):
         parser.error('--direct-desktop requires --breadcrumb-drop or --folder-row')
     if args.delay_tab_entry and (not args.tab_drop or args.restored_tab_drop):
         parser.error('--delay-tab-entry requires --tab-drop without --restored-tab-drop')
-    if args.observe_hd_highlight and not args.direct_desktop:
-        parser.error('--observe-hd-highlight requires --direct-desktop')
+    if args.check_hd_highlight and not args.direct_desktop:
+        parser.error('--check-hd-highlight requires --direct-desktop')
     if args.delay_window_crossing and (args.folder_row or args.tab_drop or args.restored_tab_drop
                                        or args.location_drop or args.favorite_drop or args.breadcrumb_drop
                                        or args.xwayland_incremental or (args.xwayland and not args.move)):
@@ -2115,7 +2116,7 @@ if sys.argv[0].endswith('/files/scan.py'):
                    'scripts/releasectl.py']
         if bundle:
             checks.append('scripts/verify-release-bundle.py')
-    if args.observe_hd_highlight:
+    if args.check_hd_highlight:
         extras += ('ui/tokens.json',)
     if args.assert_x11_drag_icon:
         checks.append('scripts/x11_test_client.py')
@@ -2134,7 +2135,7 @@ if sys.argv[0].endswith('/files/scan.py'):
         result['verifier_sha256'] = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
         if args.direct_desktop:
             result['installed_bundle']['payload_sha256'] = bundle['payload']['sha256']
-    if args.observe_hd_highlight:
+    if args.check_hd_highlight:
         tokens = json.loads((session_root/'ui/tokens.json').read_text())
         colors = [int(palette['focus'][1:], 16) for key in ('colors', 'highContrastColors')
                   for palette in tokens[key].values()]
@@ -2183,6 +2184,9 @@ if sys.argv[0].endswith('/files/scan.py'):
                              highlight=result.get('hd_highlight'))
                     if args.direct_desktop:
                         assert 'retired_viewer' in result
+                    if args.check_hd_highlight:
+                        assert result['hd_highlight']['observed'], 'expected a new visible HD drop outline'
+                        record('the same drop target gains two focus-colored borders in the browser')
                     if args.delay_window_crossing:
                         evidence = result['delayed_window']
                         assert evidence['crossed_ns'] < evidence['ready_ns']

@@ -73,7 +73,7 @@ class DragInputTests(unittest.TestCase):
                 DRAG['main'](['--direct-desktop', *extra])
             self.assertEqual(stopped.exception.code, 2)
 
-    def run_case(self, options, *, held=None, cleared=None, next_viewer=None):
+    def run_case(self, options, *, held=None, cleared=None, next_viewer=None, observed=False):
         direct, remote = '--direct-desktop' in options, '--remote-input' in options
         crumb = '--breadcrumb-drop' in options
         self.events = []
@@ -106,6 +106,8 @@ class DragInputTests(unittest.TestCase):
                 result['direct_viewer']['cleanup'] = True
 
         def exercise(desk, *args, retire, direct, highlight=None):
+            if highlight is not None:
+                highlight['observed'] = observed
             self.assertEqual(direct, '--direct-desktop' in options)
             self.assertIs(desk.remote, first if remote or direct else None)
             if desk.remote:
@@ -151,6 +153,16 @@ class DragInputTests(unittest.TestCase):
             with self.subTest(case=case):
                 self.assertEqual(self.run_case([*case, *original]), mode)
                 self.assertEqual(self.run_case([*case, '--direct-desktop']), 'Headless HD Chromium')
+
+    def test_outline_is_required_only_on_explicit_hd_checks(self):
+        case = ['--breadcrumb-drop', '--check-hd-highlight']
+        with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            DRAG['main'](case)
+        case.append('--direct-desktop')
+        self.assertEqual(self.run_case(case, observed=True), 'Headless HD Chromium')
+        with self.assertRaisesRegex(AssertionError, 'visible HD drop outline'):
+            self.run_case(case)
+        self.assertEqual(self.events, ['open', 'close', 'cancelled', 'open', 'close'])
 
     def test_missing_press_or_stuck_input_prevents_admission(self):
         for change in [dict(held=dict(keyboard_pressed_count=0)), dict(held=dict(pointer_grabbed=False)),
