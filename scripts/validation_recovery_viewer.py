@@ -1,13 +1,10 @@
 """Exercise recovery through an independent HD viewer, including removal of the old panels."""
 import base64
-import hashlib
-from pathlib import Path
 import struct
 import time
 
-from remote_measurement import ViewerMeasurement, check_capture, link_mode
 from validation import wait
-from validation_remote import ViewerInput, wait_for_frame_encoding
+from validation_remote import HDViewer
 from validation_shell_supervision import presented_shell
 
 
@@ -35,68 +32,7 @@ def panel_colors(header, rows, *, removed=False):
         return {'Dock': cool[0], 'Dock top': warm[0], 'Dock bottom': violet[0], 'menu bar': header}
 
 
-class RecoveryViewer(ViewerInput):
-    """Only the viewing browser uses the fixture's X server. Luma runs Headless."""
-
-    def __init__(self, stack, run, session, product, bundle, control, result):
-        from browser_fixture import BrowserFixture
-        from playwright.sync_api import sync_playwright
-
-        assert control.request('metrics')['render_backend']['kind'] == 'headless'
-        assert not (run/'backend-display.json').exists()
-        result['capture'] = check_capture(session, 'headless', product, bundle)
-        result['host_backend'] = 'headless'
-        browser = BrowserFixture(run, stack.enter_context(sync_playwright()))
-        stack.callback(browser.close)
-        self.display = browser.env['DISPLAY']
-        self.pids = [child.pid for child in browser.children]
-        with Path('/proc', str(self.pids[-1]), 'exe').open('rb') as binary:
-            result['browser'] = dict(version=browser.browser.version,
-                                     sha256=hashlib.file_digest(binary, 'sha256').hexdigest())
-        page = browser.page
-        self.viewer = ViewerMeasurement(page)
-        stack.callback(self.viewer.close)
-        link = (run/'remote-url').read_text().strip()
-        assert link_mode(link) == 'hd'
-        try:
-            page.goto(link)
-        except Exception:
-            # The navigation target contains a one-use login fragment.
-            raise RuntimeError('Could not open the isolated HD viewer') from None
-        page.locator('body[data-state=connected] #desktop canvas').wait_for(timeout=20000)
-        browser.focus()
-        wait_for_frame_encoding(run/'remote-exporter-1.log', 'tight')
-        super().__init__(page)
-        self.run = run
-        self.session = session
-        active = control.request('remote_input_status')['remote_input']
-        self.lease = active['browser_lease']
-        self.terminal_count = active['terminal_count']
-        self.connection = self.viewer.hd_connection(session, control, active, self.lease, scale=1)
-        result['hd_connection'] = self.connection
-
-    def check(self, control):
-        active = control.request('remote_input_status')['remote_input']
-        assert self.viewer.hd_connection(self.session, control, active, self.lease, scale=1) == self.connection
-        assert active['terminal_count'] == self.terminal_count
-
-    def close(self, control):
-        self.check(control)
-        self.page.close()
-
-        def terminal():
-            current = control.request('remote_input_status')['remote_input']
-            if current['phase'] == 'fenced' and current['terminal_count'] == self.terminal_count + 1:
-                return current
-
-        retired = wait(terminal, 'HD viewer input retirement')
-        # Normal retirement keeps the last owner and terminal identity for
-        # duplicate notices. It must not permit further input or change owner.
-        assert not retired['allows_input'] and retired['browser_lease'] == self.lease
-        assert retired['expected_terminal'] == retired['terminal_count']
-        assert all(retired[key] == self.connection[key] for key in ('owner_generation', 'lease_generation'))
-        return {key: retired[key] for key in ('phase', 'allows_input', 'terminal_count')}
-
+class RecoveryViewer(HDViewer):
     def visible_panels(self, control, previous, generation):
         def visible():
             # Cancelling the switcher restores the normal Dock asynchronously.

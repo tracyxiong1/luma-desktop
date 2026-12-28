@@ -1,4 +1,6 @@
-"""Authenticated RFB input for isolated end-to-end desktop validators."""
+"""Native, authenticated RFB and HD viewer input for isolated desktop validators."""
+from contextlib import ExitStack, contextmanager
+import hashlib
 import importlib.util
 import json
 from pathlib import Path
@@ -9,7 +11,7 @@ import urllib.error
 import urllib.request
 import uuid
 
-from validation import wait
+from validation import display_retired, pin_paths, wait, x11_display_paths
 
 ROOT = Path(__file__).resolve().parents[1]
 _spec = importlib.util.spec_from_file_location('_rfb_validation_transport', ROOT/'scripts/verify-remote-input-integration.py')
@@ -252,3 +254,102 @@ class ViewerInput:
             else:
                 key = '+'.join(keys.get(k, k) for k in next(commands).split('+'))
                 {'key': keyboard.press, 'keydown': keyboard.down, 'keyup': keyboard.up}[op](key)
+
+
+class HDViewer(ViewerInput):
+    """Only the viewing browser uses the fixture's X server. Luma runs Headless."""
+
+    def __init__(self, stack, run, session, product, bundle, control, result):
+        from browser_fixture import BrowserFixture
+        from playwright.sync_api import sync_playwright
+        from remote_measurement import ViewerMeasurement, check_capture, link_mode
+
+        assert control.request('metrics')['render_backend']['kind'] == 'headless'
+        assert not (run/'backend-display.json').exists()
+        result['capture'] = check_capture(session, 'headless', product, bundle)
+        result['host_backend'] = 'headless'
+        browser = BrowserFixture(run, stack.enter_context(sync_playwright()))
+        stack.callback(browser.close)
+        self.display = browser.env['DISPLAY']
+        self.pids = [child.pid for child in browser.children]
+        with Path('/proc', str(self.pids[-1]), 'exe').open('rb') as binary:
+            result['browser'] = dict(version=browser.browser.version,
+                                     sha256=hashlib.file_digest(binary, 'sha256').hexdigest())
+        page = browser.page
+        self.viewer = ViewerMeasurement(page)
+        stack.callback(self.viewer.close)
+        link = (run/'remote-url').read_text().strip()
+        assert link_mode(link) == 'hd'
+        try:
+            page.goto(link)
+        except Exception:
+            # The navigation target contains a one-use login fragment.
+            raise RuntimeError('Could not open the isolated HD viewer') from None
+        page.locator('body[data-state=connected] #desktop canvas').wait_for(timeout=20000)
+        browser.focus()
+        wait_for_frame_encoding(run/'remote-exporter-1.log', 'tight')
+        super().__init__(page)
+        self.run = run
+        self.session = session
+        active = control.request('remote_input_status')['remote_input']
+        self.lease = active['browser_lease']
+        self.terminal_count = active['terminal_count']
+        self.connection = self.viewer.hd_connection(session, control, active, self.lease, scale=1)
+        result['hd_connection'] = self.connection
+
+    def check(self, control):
+        active = control.request('remote_input_status')['remote_input']
+        assert self.viewer.hd_connection(self.session, control, active, self.lease, scale=1) == self.connection
+        assert active['terminal_count'] == self.terminal_count
+
+    def close(self, control):
+        self.check(control)
+        self.page.close()
+
+        def terminal():
+            current = control.request('remote_input_status')['remote_input']
+            if current['phase'] == 'fenced' and current['terminal_count'] == self.terminal_count + 1:
+                return current
+
+        retired = wait(terminal, 'HD viewer input retirement')
+        # Normal retirement keeps the last owner and terminal identity for
+        # duplicate notices. It must not permit further input or change owner.
+        assert not retired['allows_input'] and retired['browser_lease'] == self.lease
+        assert retired['expected_terminal'] == retired['terminal_count']
+        assert all(retired[key] == self.connection[key] for key in ('owner_generation', 'lease_generation'))
+        return {key: retired[key] for key in ('phase', 'allows_input', 'terminal_count')}
+
+
+@contextmanager
+def desktop_input(args, run, session, product, bundle, control, result):
+    """Preserve the browser assertion even if retiring the input also fails."""
+    with ExitStack() as pins, ExitStack() as clients:
+        if args.direct_desktop:
+            detail = result['direct_viewer'] = {}
+            remote = HDViewer(clients, run, session, product, bundle, control, detail)
+            paths = pins.enter_context(pin_paths(x11_display_paths(remote.display)))
+        elif args.remote_input:
+            remote = RemoteInput(session, run, control)
+        else:
+            remote = None
+        failure = None
+        try:
+            yield remote
+        except BaseException as error:
+            failure = error
+            raise
+        finally:
+            try:
+                if remote:
+                    retirement = remote.close(control)
+                if args.direct_desktop:
+                    detail['retirement'] = retirement
+                    clients.close()
+                    retired, detail['display_paths'] = display_retired(paths)
+                    detail['cleanup'] = retired and all(not Path('/proc', str(pid)).exists() for pid in remote.pids)
+                    assert detail['cleanup'], 'HD viewer processes or display still active'
+            except Exception as error:
+                if failure is None:
+                    raise
+                result['input_cleanup_error'] = repr(error)
+                failure.add_note(f'Input cleanup also failed: {error!r}')

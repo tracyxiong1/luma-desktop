@@ -16,10 +16,10 @@ from application_model import install_fixture_entry
 from capture import capture
 from control_client import ControlClient
 from selection_fixture import SelectionFixture, build_client
-from validation import wait
+from validation import record_bundle_seal, source_digests, wait
 from validation_dock import activate_window
 from validation_ime import chromium_input_events, editor_state
-from validation_remote import RemoteInput
+from validation_remote import ViewerInput, desktop_input
 
 ROOT = Path(__file__).resolve().parents[1]
 SESSION = runpy.run_path(str(ROOT / 'scripts/verify-session-profile.py'))
@@ -213,14 +213,18 @@ def exercise(desk, source, result, exposed_control, late_copy, retirement_contro
                              for event in chromium_input_events(events(offset).splitlines())),
                  'the right click reaches the editor')
         else:
-            desk.send('key', 'ctrl+a', 'shift+F10')
+            desk.send('key', 'ctrl+a')
+            desk.send('key', 'shift+F10')
         def geometry():
             matches = POPUP.findall(events(offset))
             return matches[-1] if matches else None
         popup, x, y, width, height = wait(geometry, 'the native Chromium menu has a configured popup', 3)
         assert int(width) > 120 and int(height) > 125
         if screenshot is not None:
-            capture(session['display'], session['xauthority'], run / screenshot, session['host_window'])
+            if isinstance(desk.remote, ViewerInput):
+                desk.remote.canvas.screenshot(path=str(run / screenshot))
+            else:
+                capture(session['display'], session['xauthority'], run / screenshot, session['host_window'])
         return offset, popup, int(x), int(y)
 
     def click_paste(menu):
@@ -863,7 +867,7 @@ def exercise_protected_shortcut(desk, source, result, exposed_control):
         # With view-only capture the compositor owns input. It preserves
         # Shift for Ctrl shortcuts even when RFB sends a lowercase keysym.
         # The legacy XKB exporter temporarily releases Shift in that case.
-        direct = '-viewonly' in desk.session['remote_exporter']['argv']
+        direct = isinstance(desk.remote, ViewerInput) or '-viewonly' in desk.session['remote_exporter']['argv']
         shortcuts.extend([('ctrl+shift+V', 'V'), ('ctrl+shift+v', 'V' if direct else 'v')])
     else:
         shortcuts.append(('ctrl+shift+v', 'V'))
@@ -893,7 +897,8 @@ def exercise_protected_shortcut(desk, source, result, exposed_control):
     time.sleep(1.1)
     assert not REQUEST.search(events(offset))
     expect_text(original)
-    desk.send('key', 'ctrl+a', 'ctrl+v')
+    desk.send('key', 'ctrl+a')
+    desk.send('key', 'ctrl+v')
     expect_text(copied)
     assert len(transfers(generation)) == 2
     record('an intervening caret move cancels the delayed paste and a fresh shortcut still works')
@@ -1151,10 +1156,24 @@ def exercise_protected_shortcut(desk, source, result, exposed_control):
     assert all(check['passed'] for check in format_timeouts), format_timeouts
 
 
-def main():
+def paste_sources(product):
+    drivers = ('scripts/verify-chromium-paste-menu.py', 'scripts/verify-session-profile.py',
+               'scripts/selection_fixture.py', 'scripts/validation_ime.py', 'scripts/validation_dock.py',
+               'scripts/validation_remote.py', 'scripts/validation.py', 'scripts/remote_measurement.py',
+               'scripts/browser_fixture.py', 'scripts/application_model.py', 'scripts/control_client.py',
+               'scripts/releasectl.py', 'scripts/verify-remote-input-integration.py',
+               'tests/clients/chromium.html', 'tests/clients/selection_protocol.c')
+    runtime = ('scripts/run-session.py', 'scripts/run-session.sh', 'remote/viewer.js')
+    return source_digests(ROOT, product, drivers=drivers, runtime=runtime)
+
+
+def paste_parser():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--profile', choices=('debug', 'release'), default='release')
-    parser.add_argument('--remote-input', action='store_true')
+    transport = parser.add_mutually_exclusive_group()
+    transport.add_argument('--remote-input', action='store_true')
+    transport.add_argument('--direct-desktop', action='store_true',
+                           help='drive a Headless session through an isolated HD Chromium viewer')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     browser_choice = parser.add_mutually_exclusive_group()
     browser_choice.add_argument('--desktop-browser', nargs=2, metavar=('DESKTOP_ID', 'EXECUTABLE'),
@@ -1191,6 +1210,11 @@ def main():
                         help='open the real packaged browser context menu with a right click')
     parser.add_argument('--paste-probe', choices=('with-files', 'without-files'),
                         help='trace selection lengths with or without the test page image paste handler')
+    return parser
+
+
+def main():
+    parser = paste_parser()
     args = parser.parse_args()
     if args.paste_probe and not (args.desktop_browser and args.require_sensitive_menu_preservation):
         parser.error('--paste-probe requires --desktop-browser and --require-sensitive-menu-preservation')
@@ -1221,8 +1245,8 @@ def main():
     print(base, flush=True)
     run, home = base / 'session', base / 'home'
     home.mkdir()
-    launch = SESSION['launch']
-    result = {'passed': False, 'checks': [], 'remote_input': args.remote_input,
+    directory, bundle, launch = ROOT, None, SESSION['launch']
+    result = {'passed': False, 'checks': [], 'remote_input': args.remote_input, 'direct_desktop': args.direct_desktop,
               'ordinary_publication': args.ordinary_publication or args.sensitive_menu_control,
               'protected_shortcut': args.protected_shortcut, 'sensitive_menu_control': args.sensitive_menu_control,
               'require_sensitive_menu_preservation': args.require_sensitive_menu_preservation,
@@ -1243,6 +1267,9 @@ def main():
         extra_args = ('--profile', args.profile)
         if desktop_id is None:
             extra_args += ('--with-chromium',)
+        if args.direct_desktop:
+            result['source_sha256'] = paste_sources(directory)
+            extra_args += ('--direct-desktop', '--remote-fixed-size')
         with launch(run, home, None, remote=args.remote_input, demo=False,
                     extra_args=extra_args,
                     extra_env={'LUMA_CHROMIUM_INPUT_TRACE': '1'}) as (process, session):
@@ -1252,8 +1279,7 @@ def main():
                 with browser.open('rb') as stream:
                     result['browser_sha256'] = hashlib.file_digest(stream, 'sha256').hexdigest()
             with ControlClient(session['runtime']) as control, SelectionFixture(binary, session, run) as source:
-                remote = RemoteInput(session, run, control) if args.remote_input else None
-                try:
+                with desktop_input(args, run, session, directory, bundle, control, result) as remote:
                     desktop = SESSION['Desktop'](run, session, control, remote)
                     if desktop_id:
                         launch_desktop_browser(desktop, desktop_id, browser,
@@ -1273,16 +1299,23 @@ def main():
                                  sensitive_menu_one_shot=args.sensitive_menu_one_shot,
                                  sensitive_menu_boundaries=args.sensitive_menu_boundaries,
                                  sensitive_menu_pointer=args.sensitive_menu_pointer)
-                finally:
-                    if remote:
-                        remote.close(control)
         assert process.returncode == 0
         result['passed'] = True
     except Exception as error:
         report_paste_error(result, error)
         raise
     finally:
+        if 'source_sha256' in result:
+            try:
+                result['sources_unchanged'] = result['source_sha256'] == paste_sources(directory)
+            except OSError as error:
+                result.update(sources_unchanged=False, source_error=str(error))
+            result['passed'] &= result['sources_unchanged']
+        if bundle:
+            record_bundle_seal(result, *args.installed_bundle, directory, bundle)
         (base / 'result.json').write_text(json.dumps(result, indent=2) + '\n')
+    if not result['passed']:
+        raise SystemExit('Paste verification sources or installed bundle changed during the run')
 
 
 if __name__ == '__main__':

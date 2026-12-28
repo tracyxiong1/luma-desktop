@@ -1,12 +1,59 @@
+from contextlib import nullcontext, redirect_stderr
+import io
 from pathlib import Path
 import runpy
 import sys
 import unittest
+from unittest.mock import Mock, patch
 
 SCRIPTS = Path(__file__).resolve().parents[1]/'scripts'
 sys.path.insert(0, str(SCRIPTS))
 PASTE = runpy.run_path(str(SCRIPTS/'verify-chromium-paste-menu.py'))
 report_paste_error = PASTE['report_paste_error']
+
+
+class PasteInputTests(unittest.TestCase):
+    def test_hd_cannot_fall_back_to_an_rfb_transport(self):
+        parse = PASTE['paste_parser']().parse_args
+        self.assertFalse(parse([]).direct_desktop)
+        with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as failure:
+            parse(['--direct-desktop', '--remote-input'])
+        self.assertEqual(failure.exception.code, 2)
+
+    def test_hd_has_its_own_browser_identity_and_retires_after_a_failed_check(self):
+        args = PASTE['paste_parser']().parse_args(['--direct-desktop'])
+        result = dict(browser='desktop Chrome')
+        viewer = Mock(display=':121', pids=[])
+        viewer.close.return_value = dict(phase='fenced')
+        control = object()
+
+        def open_viewer(*arguments):
+            arguments[-1]['browser'] = {'version': 'viewer Chromium'}
+            return viewer
+
+        with (patch('validation_remote.HDViewer', side_effect=open_viewer),
+              patch('validation_remote.pin_paths', return_value=nullcontext({})),
+              patch('validation_remote.display_retired', return_value=(True, {}))):
+            with self.assertRaisesRegex(AssertionError, 'selection changed'):
+                with PASTE['desktop_input'](args, None, {}, None, None, control, result) as remote:
+                    self.assertIs(remote, viewer)
+                    raise AssertionError('selection changed')
+        viewer.close.assert_called_once_with(control)
+        self.assertEqual(result['browser'], 'desktop Chrome')
+        self.assertEqual(result['direct_viewer']['browser']['version'], 'viewer Chromium')
+        self.assertEqual(result['direct_viewer']['retirement'], {'phase': 'fenced'})
+        self.assertTrue(result['direct_viewer']['cleanup'])
+
+    def test_secondary_close_failure_does_not_hide_the_menu_failure(self):
+        args = PASTE['paste_parser']().parse_args(['--remote-input'])
+        result = {}
+        remote = Mock()
+        remote.close.side_effect = RuntimeError('retirement failed')
+        with patch('validation_remote.RemoteInput', return_value=remote):
+            with self.assertRaisesRegex(AssertionError, 'paste changed'):
+                with PASTE['desktop_input'](args, None, {}, None, None, None, result):
+                    raise AssertionError('paste changed')
+        self.assertIn('retirement failed', result['input_cleanup_error'])
 
 
 class PasteReportTests(unittest.TestCase):
