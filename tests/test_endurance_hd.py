@@ -91,6 +91,77 @@ class DirectEndurance(unittest.TestCase):
             with self.subTest(invalid=invalid), self.assertRaises(ValueError):
                 self.audit(rows)
 
+    def add_anonymous(self):
+        for row in self.rows:
+            for name in hd.STATES:
+                for item in [*row[name]['components'].values(), row[name]['desktop_totals']]:
+                    item.update(pss_anon_initial_kib=0, pss_anon_final_kib=0)
+
+    def test_anon_phase_growth_pairs_every_boundary_including_final_retirement(self):
+        self.rows.append(self.row(4, 180))
+        self.report.update(steady_cycles=3, elapsed_seconds=180)
+        self.add_anonymous()
+        # The warmup is excluded. The first steady disconnected endpoint is the baseline.
+        for phase, start, end in ((self.rows[0]['disconnected'], 0, 71),
+                                  (self.rows[1]['disconnected'], 0, 100),
+                                  (self.rows[2]['connected'], 105, 120),
+                                  (self.rows[2]['disconnected'], 116, 109),
+                                  (self.rows[3]['connected'], 112, 123),
+                                  (self.rows[3]['disconnected'], 111, 106)):
+            for item in (phase['components']['shell'], phase['desktop_totals']):
+                item.update(pss_anon_initial_kib=start, pss_anon_final_kib=end)
+        last = self.rows[-1]['disconnected']
+        last['components']['viewer_browser']['pss_anon_final_kib'] = 200
+        last['components']['gateway']['pss_anon_final_kib'] = 4
+        last['desktop_totals']['pss_anon_final_kib'] += 4
+        growth = self.audit()['anon_phase_growth']
+        self.assertEqual(growth['steady_pairs'], 2)
+        shell = dict(first_disconnected_kib=100, last_disconnected_kib=106, endpoint_delta_kib=6,
+                     reconnect_kib=8, connected_kib=26, retirement_kib=-16, disconnected_kib=-12)
+        self.assertEqual(growth['components']['shell'], shell)
+        self.assertEqual(growth['components']['viewer_browser']['endpoint_delta_kib'], 200)
+        self.assertEqual(growth['desktop'], dict(shell, last_disconnected_kib=110,
+                                                endpoint_delta_kib=10, disconnected_kib=-8))
+        # A missing intermediate transition invalidates even a complete endpoint difference.
+        middle = self.rows[2]['disconnected']
+        del middle['components']['shell']['pss_anon_final_kib'], middle['desktop_totals']['pss_anon_final_kib']
+        self.assertIsNone(self.audit()['anon_phase_growth']['desktop'])
+
+    def test_anon_phase_growth_never_bridges_missing_endpoints(self):
+        legacy = self.audit()['anon_phase_growth']
+        self.assertIsNone(legacy['desktop'])
+        self.assertTrue(all(value is None for value in legacy['components'].values()))
+        self.add_anonymous()
+        for name in hd.STATES:
+            for key in ('pss_anon_initial_kib', 'pss_anon_final_kib'):
+                rows = deepcopy(self.rows)
+                phase = rows[-1][name]
+                phase['components']['shell'][key] = phase['desktop_totals'][key] = None
+                with self.subTest(name=name, key=key):
+                    growth = self.audit(rows)['anon_phase_growth']
+                    self.assertIsNone(growth['desktop'])
+                    self.assertIsNone(growth['components']['shell'])
+                    self.assertEqual(growth['components']['gateway']['endpoint_delta_kib'], 0)
+        self.rows[-1]['connected']['components']['viewer_display']['pss_anon_initial_kib'] = None
+        growth = self.audit()['anon_phase_growth']
+        self.assertIsNone(growth['components']['viewer_display'])
+        self.assertEqual(growth['desktop']['endpoint_delta_kib'], 0)
+
+    def test_anon_phase_growth_requires_a_complete_pair(self):
+        self.add_anonymous()
+        self.report['steady_cycles'] = 1
+        self.assertIsNone(self.audit(self.rows[:2])['anon_phase_growth'])
+        self.report['steady_cycles'] = 3
+        self.assertIsNone(self.audit()['anon_phase_growth'])
+        self.report['status'] = 'running'
+        with patch.dict(audit_report.__globals__, observe_driver=lambda _: dict(status='running')):
+            (self.base/'result.json').write_text(json.dumps(self.report))
+            with (self.base/'samples.jsonl').open('ab') as log:
+                log.write(b'{')
+            audit = audit_report(self.base)
+            self.assertTrue(audit['trailing_partial_record'])
+            self.assertIsNone(audit['anon_phase_growth'])
+
     def test_each_phase_must_be_within_budget(self):
         row = self.rows[-1]['disconnected']
         row['components']['shell']['pss_final_kib'] += 140000

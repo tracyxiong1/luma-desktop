@@ -54,8 +54,39 @@ def validate_interval(row, name, period):
     return dict(elapsed_seconds=row['elapsed_seconds'], pss_kib=phase['desktop_totals']['pss_final_kib'],
                 pss_anon_kib=phase['desktop_totals'].get('pss_anon_final_kib'),
                 remote={k: remote[k] for k in REMOTE_COUNTS},
-                roots={key: dict(pss_kib=value['pss_final_kib'], pss_anon_kib=value.get('pss_anon_final_kib'))
+                roots={key: dict(pss_kib=value['pss_final_kib'], pss_anon_kib=value.get('pss_anon_final_kib'),
+                                 pss_anon_initial_kib=value.get('pss_anon_initial_kib'))
                        for key, value in components.items()})
+
+
+def anonymous_phase_growth(phases):
+    """Split consecutive disconnected endpoints, independent of the budget's median windows."""
+    connected, disconnected = phases['connected'], phases['disconnected']
+    if len(disconnected) < 2:
+        return None
+
+    def growth(role):
+        first = last = disconnected[0]['roots'][role]['pss_anon_kib']
+        reconnect = online = retirement = offline = 0
+        for active, idle in zip(connected[1:], disconnected[1:], strict=True):
+            live, quiet = active['roots'][role], idle['roots'][role]
+            opened, closing = live['pss_anon_initial_kib'], live['pss_anon_kib']
+            retired, end = quiet['pss_anon_initial_kib'], quiet['pss_anon_kib']
+            if None in (last, opened, closing, retired, end):
+                return None
+            reconnect += opened - last
+            online += closing - opened
+            retirement += retired - closing
+            offline += end - retired
+            last = end
+        return dict(first_disconnected_kib=first, last_disconnected_kib=last, endpoint_delta_kib=last-first,
+                    reconnect_kib=reconnect, connected_kib=online, retirement_kib=retirement, disconnected_kib=offline)
+
+    components = {role: growth(role) for role in DESKTOP + VIEWER}
+    desktop = None
+    if all(components[role] is not None for role in DESKTOP):
+        desktop = {key: sum(components[role][key] for role in DESKTOP) for key in components[DESKTOP[0]]}
+    return dict(steady_pairs=len(disconnected)-1, components=components, desktop=desktop)
 
 
 def audit_direct(data, result, memory_summary, memory_trends):
@@ -134,7 +165,9 @@ def audit_direct(data, result, memory_summary, memory_trends):
         summaries[name] = dict(memory=memory, anonymous_memory=anonymous, memory_trends=trends,
                                rising_desktop_pss=rising, component_pss=groups,
                                remote_totals=remote_totals, intervals_with_activity=active_intervals)
-    return dict(phases=summaries, steady_cycles=len(times), first_sampled_seconds=times[0] if times else None,
+    incomplete = partial or (not running and result.get('steady_cycles', len(times)) != len(times))
+    return dict(anon_phase_growth=None if incomplete else anonymous_phase_growth(phases),
+                phases=summaries, steady_cycles=len(times), first_sampled_seconds=times[0] if times else None,
                 sampled_seconds=times[-1] if times else None,
                 max_sample_interval_seconds=max((round(b-a, 3) for a, b in zip(times, times[1:])), default=None),
                 trailing_partial_record=partial)

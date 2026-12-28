@@ -787,6 +787,7 @@ def main():
             from endurance_hd import audit_direct, direct_checks
             hd = audit_direct((base/'samples.jsonl').read_bytes(), result, memory_summary, memory_trends)
             result['phases'] = hd['phases']
+            result['anon_phase_growth'] = hd['anon_phase_growth']
             result['hd_checks'] = direct_checks(result, hd, ENDURANCE_SECONDS)
             if memory_required and not all(result['hd_checks'].values()):
                 raise AssertionError('HD endurance checks did not pass')
