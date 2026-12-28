@@ -1,4 +1,5 @@
 [toolchain]
 channel = "1.99.1"
 profile = "minimal"
-components = ["rustfmt", "clippy"]
+# Fresh CI runners can install only the named components on first use.
+components = ["rustc", "cargo", "rust-std", "rustfmt", "clippy"]
