@@ -21,6 +21,26 @@ This source inventory does not cover every file in a binary distribution.
 Before distributing a bundle, verify the actual contents, notices, source
 availability and rebuilding instructions for that version.
 
+## Source patches and protocols
+
+The repository includes patch files for current and older builds. The table
+identifies the terms of the upstream sources represented in those patches.
+Consult each file's notices for exceptions and the corresponding lock for
+the version and patch order.
+
+| Source | License texts |
+| --- | --- |
+| [Smithay](dependencies/smithay/) and [Smithay Client Toolkit](dependencies/smithay-client-toolkit/) | [Smithay MIT](licenses/Smithay-MIT.txt) and [Toolkit MIT](licenses/Smithay-Client-Toolkit-MIT.txt) |
+| [winit](dependencies/winit/) | [Apache-2.0](LICENSE) |
+| [Qt Wayland](dependencies/qt-wayland/) | Qt library sources include [LGPL 3.0](licenses/LGPL-3.0-only.txt), [GPL 2.0](licenses/GPL-2.0.txt) and [GPL 3.0](licenses/GPL-3.0-only.txt) options. The platform plugin's CMake file uses [BSD-3-Clause](licenses/Qt-BSD-3-Clause.txt). |
+| [GTK 3](dependencies/gtk3/) and [xdg-desktop-portal](dependencies/portal/) | [Library GPL 2.0](licenses/Gtk-COPYING) or later, with individual file notices |
+| [Fcitx 5](dependencies/fcitx5/), [Fcitx GTK 4](dependencies/fcitx-gtk4/) and [Orca](dependencies/orca/) | [LGPL 2.1](licenses/Qt-AppMenu-LGPL-2.1.txt) or later |
+| [Foot](dependencies/terminal/) | [MIT](licenses/Foot-MIT.txt) |
+| [x11vnc](dependencies/remote-exporter/patches/) | [GPL 2.0](licenses/GPL-2.0.txt) |
+
+Luma's [shell input protocol](protocols/luma-shell-input-v1.xml) carries its
+own [MIT notice](licenses/Luma-Shell-Input-MIT.txt).
+
 ## Source and compatibility notes
 
 The historical Orca compatibility runtime applies the patch in `dependencies/orca`
