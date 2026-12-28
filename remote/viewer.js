@@ -1933,6 +1933,9 @@ class ClearRFB extends RFB {
     }
   }
   releaseInput(cancelTouch = true) {
+    // Focus may return to the same canvas after a full key release.
+    // A retiring client must not invalidate a replacement's held keys.
+    if (this === rfb) viewerKeys.beginCanvas();
     clearTimeout(this.copyRepaint);
     this.pixelCarry = null;
     this.wheelAxes = null;
@@ -2195,6 +2198,7 @@ function state(name, text, canCancelConnect = false) {
   status.textContent = text;
   reconnect.textContent = name === 'retrying' ? '立即重试' : '重新连接';
   if (name === 'retrying') reconnect.disabled = !navigator.onLine;
+  if (!connected && name === 'connected') viewerKeys.beginCanvas();
   connected = name === 'connected';
   updatePanButton();
   if (!connected && name !== 'resizing') {

@@ -337,6 +337,7 @@ def verify(version):
     decoder += '\nconst launch = {\n' + viewer[start:viewer.index('  _handleKeyEvent(', start)] + '};\n'
     start = viewer.index('  _sendMouse(')
     decoder += f"const {{wholePixels, wheelBurst, wheelUnit}} = require({json.dumps(str(ROOT/'remote/wheel-input.js'))});\n"
+    decoder += f"const {{ViewerKeyGuard}} = require({json.dumps(str(ROOT/'remote/text-input.js'))});\n"
     wheel = viewer.index('  _handleWheel(event)')
     mouse = viewer.index('  _handleMouse(event)')
     release = viewer.index('  releaseInput(')
@@ -1259,6 +1260,10 @@ physical(120);
 assert.deepEqual(pad.notches.splice(0), [50,50]);
 now = 1000;
 let captureReleases = 0;
+const viewerKeys = new ViewerKeyGuard();
+function canvasKey(target,type,repeat = false) {
+  return viewerKeys.consumes({target,type,repeat,code:'KeyN'},target);
+}
 function releaseCapture() { captureReleases++; }
 const pointer = Object.assign(new PointerProbe(), {
   _mousePos:{x:150, y:950}, _mouseButtonMask:1, _fbHeight:960,
@@ -1288,6 +1293,7 @@ for (const reason of ['blur','lost','released','retired']) {
     sendInputCleanup(held, release) { assert.equal(held,true); cleanups++; release(); }
   });
   client.trackMouseCapture();
+  assert.equal(canvasKey(canvas,'keydown'),false);
   const event = {isTrusted:true, pointerType:'mouse', isPrimary:true, button:0, buttons:1, pointerId:7};
   handlers.pointerdown(event);
   assert.equal(captured,null);
@@ -1311,6 +1317,19 @@ for (const reason of ['blur','lost','released','retired']) {
   const cancelled = reason === 'blur' || reason === 'lost';
   assert.equal(cleanups,Number(cancelled));
   assert.deepEqual(client.sent,cancelled ? [150,950,0] : null);
+  assert.equal(canvasKey(canvas,'keydown',true),cancelled,reason);
+  assert.equal(canvasKey(canvas,'keyup'),cancelled,reason);
+  if (reason === 'retired') {
+    // An old, view-only client can finish cleanup after its replacement.
+    const next = {};
+    rfb = {_canvas:next};
+    viewerKeys.beginCanvas();
+    assert.equal(canvasKey(next,'keydown'),false);
+    client.inputConnected = () => false;
+    client.releaseInput();
+    assert.equal(canvasKey(next,'keydown',true),false,'old client retired a new press');
+    assert.equal(canvasKey(next,'keyup'),false);
+  }
   rfb = previous;
 }
 pointer._sendMouse(150,950,0);

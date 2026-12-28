@@ -9,10 +9,16 @@ const errors = {
 
 const reselectErrors = new Set(['text_input_changed', 'text_input_unavailable', 'text_input_busy']);
 
-// A viewer action can refocus the desktop before its physical key is
-// released. Keep repeats and the release in the original local context.
+// Focus can move between the viewer and the desktop before a physical
+// key is released. Keep repeats and the release in the original context.
 export class ViewerKeyGuard {
   held = new Map();
+  canvasScope = Symbol();
+
+  // A foreground refresh can reuse the same canvas after releasing all keys.
+  beginCanvas() {
+    this.canvasScope = Symbol();
+  }
 
   consumes(event, canvas) {
     const key = event.code || event.key;
@@ -21,15 +27,18 @@ export class ViewerKeyGuard {
     // Enter activates on keydown. Disconnect and file selection can focus
     // another button in the same toolbar or dialog before keyup.
     if (local && (key === 'Enter' || key === 'NumpadEnter')) local = event.target;
+    const scope = event.target === canvas ? this.canvasScope : local || null;
     if (event.type === 'keydown' && !event.repeat) {
       // A fresh press also recovers from a missing release during focus loss.
-      if (local) this.held.set(key, local);
-      else this.held.delete(key);
+      this.held.set(key, scope);
       return false;
     }
     const origin = this.held.get(key);
     if (event.type === 'keyup') this.held.delete(key);
-    return Boolean(origin && origin !== local);
+    // Tab may start on the body and navigate local controls. A held key
+    // from the inert page still must not enter the newly active canvas.
+    if (origin === null) return event.target === canvas;
+    return origin !== undefined && origin !== scope;
   }
 }
 

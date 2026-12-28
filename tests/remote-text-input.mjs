@@ -113,6 +113,9 @@ test('held Shift+Tab navigates between local controls and Space still repeats', 
   const panel = {};
   const controls = Array.from({length: 5}, () => ({closest: () => panel}));
   const key = (target, code, type, repeat = false) => guard.consumes({target, code, type, repeat});
+  assert.equal(key({}, 'Tab', 'keydown'), false);
+  assert.equal(key(controls[0], 'Tab', 'keydown', true), false);
+  assert.equal(key(controls[1], 'Tab', 'keyup'), false);
   assert.equal(key(controls[4], 'ShiftLeft', 'keydown'), false);
   for (let i = 4; i > 0; i--) assert.equal(key(controls[i], 'Tab', 'keydown', i !== 4), false);
   assert.equal(key(controls[0], 'Tab', 'keyup'), false);
@@ -121,4 +124,41 @@ test('held Shift+Tab navigates between local controls and Space still repeats', 
   assert.equal(key(controls[0], 'Space', 'keydown', true), false);
   assert.equal(key(controls[0], 'Space', 'keyup'), false);
   assert.equal(guard.held.size, 0);
+});
+
+test('Enter held on the desktop cannot activate retry when the canvas disappears', () => {
+  for (const code of ['Enter', 'NumpadEnter']) {
+    const guard = new ViewerKeyGuard();
+    const canvas = {}, header = {}, retry = {closest: () => header};
+    assert.equal(guard.consumes({type:'keydown', code, target:canvas}, canvas), false);
+    assert.equal(guard.consumes({type:'keydown', code, target:retry, repeat:true}), true);
+    assert.equal(guard.consumes({type:'keyup', code, target:retry}), true);
+    assert.equal(guard.consumes({type:'keydown', code, target:retry}), false);
+    assert.equal(guard.consumes({type:'keyup', code, target:retry}), false);
+  }
+});
+
+test('repeats do not cross a foreground refresh or a new desktop connection', () => {
+  for (const reuse of [true, false]) {
+    const guard = new ViewerKeyGuard();
+    let canvas = {};
+    const key = (code, type, repeat = false, target = canvas) =>
+      guard.consumes({code, type, repeat, target}, canvas);
+    assert.equal(key('KeyZ', 'keydown'), false);
+    assert.equal(key('KeyZ', 'keydown', true), false);
+    assert.equal(key('ArrowDown', 'keydown'), false);
+    // A key can also start on the document body while the canvas is inert.
+    assert.equal(key('Space', 'keydown', false, {}), false);
+    if (!reuse) canvas = {};
+    guard.beginCanvas();
+    for (const code of ['KeyZ', 'Space']) {
+      assert.equal(key(code, 'keydown', true), true);
+      assert.equal(key(code, 'keyup'), true);
+    }
+    // A new physical press must work even if the old release was missed.
+    assert.equal(key('ArrowDown', 'keydown'), false);
+    assert.equal(key('ArrowDown', 'keydown', true), false);
+    assert.equal(key('ArrowDown', 'keyup'), false);
+    assert.equal(guard.held.size, 0);
+  }
 });
