@@ -4,6 +4,7 @@ import argparse
 from bisect import bisect_left
 from contextlib import closing
 from functools import cache
+import hashlib
 import json
 from pathlib import Path
 import runpy
@@ -16,9 +17,11 @@ from playwright.sync_api import sync_playwright
 
 from control_client import ControlClient
 from network_fault import FaultProxy, viewer_url
+from remote_measurement import check_capture
+from validation import record_bundle_seal
 
 ROOT = Path(__file__).resolve().parents[1]
-launch = runpy.run_path(str(ROOT/'scripts/verify-session-profile.py'))['launch']
+SESSION = runpy.run_path(str(ROOT/'scripts/verify-session-profile.py'))
 
 
 @cache
@@ -290,7 +293,7 @@ def check_menu_damage(frames):
     raise AssertionError('no exported menu backdrop')
 
 
-def exercise(run, runtime, page, proxy, results):
+def exercise(run, runtime, page, proxy, results, product):
     errors = []
     page.on('pageerror', lambda error: errors.append(str(error)))
     url = (run/'remote-url').read_text().strip()
@@ -330,7 +333,7 @@ def exercise(run, runtime, page, proxy, results):
 
         page.on('websocket', track)
     if results['trace_grid'] or results['trace_dock']:
-        source = (ROOT/'remote/viewer.js').read_text()
+        source = (product/'remote/viewer.js').read_text()
     if results['trace_grid']:
         for marker, name in [('this.frameCopied = false;', 'decoded'),
                              ('  _sendEncodings(outputBoundary = false) {', 'encoding')]:
@@ -362,6 +365,7 @@ window.dockDelivery = () => ({
 });
 '''
     if results['trace_grid'] or results['trace_dock']:
+        results['instrumented_viewer_sha256'] = hashlib.sha256(source.encode()).hexdigest()
         page.route('**/viewer.js*', lambda route: route.fulfill(content_type='application/javascript', body=source))
     page.goto(link)
     connected = page.locator('body[data-state=connected]')
@@ -1298,6 +1302,8 @@ window.dockDelivery = () => ({
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'),
+                        help='launch a validated release and recheck its seal after teardown')
     parser.add_argument('--soak-seconds', type=int, default=0)
     parser.add_argument('--hd-soak-seconds', type=int, default=0)
     parser.add_argument('--second-step-ms', type=int, default=0,
@@ -1335,6 +1341,8 @@ def main():
     fault.add_argument('--offline', action='store_true', help='keep the browser offline past the retry budget')
     parser.add_argument('--window-menu', action='store_true', help='probe Window instead of Luma after switching tabs')
     args = parser.parse_args()
+    if not __debug__:
+        parser.error('assertions are required')
     if args.window_menu and not (args.chrome_tabs or args.foreground):
         parser.error('--window-menu requires --chrome-tabs or --foreground')
     if args.second_step_ms < 0 or (args.second_step_ms and not args.vary_link):
@@ -1375,10 +1383,21 @@ def main():
                    exhaust=args.exhaust, retry_now=args.retry_now,
                    reject_socket=args.reject_socket, soak_seconds=args.soak_seconds, hd_soak_seconds=args.hd_soak_seconds,
                    grid_seconds=args.grid_seconds, rtt_ms=90, bits_per_second=4000000)
+    launch, product, bundle = SESSION['launch'], ROOT, None
+    flags = ['--headless', '--desktop-preview']
+    results['verifier_sha256'] = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
     try:
+        if args.installed_bundle:
+            product, bundle, launch = SESSION['installed_launch'](*args.installed_bundle)
+            results['installed_bundle'] = {k: bundle[k] for k in ('name', 'commit', 'profile')}
+            results['installed_bundle']['payload_sha256'] = bundle['payload']['sha256']
+        else:
+            flags.extend(['--profile', 'release'])
         with launch(run, home, None, demo=False, remote=True,
                     extra_env={'LUMA_TRACE_DELIVERY': '1'} if args.trace_dock else None,
-                    extra_args=['--headless', '--desktop-preview', '--profile', 'release']) as (_, session):
+                    extra_args=flags) as (_, session):
+            results['capture'] = check_capture(session, 'headless', product, bundle)
+            results['viewer_sha256'] = hashlib.sha256((product/'remote/viewer.js').read_bytes()).hexdigest()
             results['core'] = session['compositor_build']['sha256']
             port = urlsplit((run/'remote-url').read_text().strip()).port
             with closing(FaultProxy(port, delay=.045, bits_per_second=4000000,
@@ -1393,18 +1412,22 @@ def main():
                         cdp.send('Emulation.setDeviceMetricsOverride', dict(
                             width=1120, height=800, deviceScaleFactor=2, mobile=False))
                         results['browser_version'] = fixture.browser.version
-                        exercise(run, session['runtime'], page, proxy, results)
+                        exercise(run, session['runtime'], page, proxy, results, product)
                 else:
                     browser = driver.chromium.launch(executable_path='/usr/bin/chromium', chromium_sandbox=True)
                     try:
+                        results['browser_version'] = browser.version
                         page = browser.new_page(viewport={'width': 1120, 'height': 800}, device_scale_factor=2)
-                        exercise(run, session['runtime'], page, proxy, results)
+                        exercise(run, session['runtime'], page, proxy, results, product)
                     finally:
                         browser.close()
         results['passed'] = True
     finally:
+        if bundle is not None:
+            record_bundle_seal(results, *args.installed_bundle, product, bundle)
         (base/'result.json').write_text(json.dumps(results, indent=2)+'\n')
         print(results)
+    assert results['passed'], 'installed bundle did not pass revalidation'
 
 
 if __name__ == '__main__':
