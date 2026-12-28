@@ -7,6 +7,8 @@ publish = false
 [features]
 # Builds the isolated outer compositor used by the gesture protocol verifier.
 gesture-test-host = []
+# Isolated debug builds only. See the group D decoration verifier.
+decoration-test-host = []
 
 [dependencies]
 smithay = { version = "=0.7.0", default-features = false, features = ["backend_winit", "wayland_frontend", "desktop", "xwayland"] }

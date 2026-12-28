@@ -69,6 +69,27 @@ impl XdgDecorationHandler for Luma {
         self.unset_mode(top);
     }
     fn request_mode(&mut self, top: ToplevelSurface, mode: Mode) {
+        // Group D tests whether a client actually drops its own buttons.
+        // Never change the initial/no-preference policy or a release build.
+        #[cfg(all(feature = "decoration-test-host", debug_assertions))]
+        let mode = if self.ssd_enabled
+            && mode == Mode::ClientSide
+            && std::env::var_os("LUMA_TEST_CSD_OVERRIDE").as_deref()
+                == Some(std::ffi::OsStr::new("1"))
+        {
+            Mode::ServerSide
+        } else {
+            mode
+        };
+        self.configure_decoration(top, mode);
+    }
+    fn unset_mode(&mut self, top: ToplevelSurface) {
+        self.configure_decoration(top, Mode::ClientSide);
+    }
+}
+
+impl Luma {
+    fn configure_decoration(&mut self, top: ToplevelSurface, mode: Mode) {
         set_request(&top, Some(mode));
         let previous = top.with_pending_state(|state| state.decoration_mode.replace(mode));
         // A changed preference still requires a reply if its effective mode
@@ -87,9 +108,6 @@ impl XdgDecorationHandler for Luma {
             }
             crate::gtk_shell::send_configure(&top);
         }
-    }
-    fn unset_mode(&mut self, top: ToplevelSurface) {
-        self.request_mode(top, Mode::ClientSide);
     }
 }
 
