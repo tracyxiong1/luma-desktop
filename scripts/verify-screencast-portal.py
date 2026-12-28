@@ -794,11 +794,28 @@ async def exercise_displays(desk, base, work, runtime, result, record):
         return (physical_x+round((banner['x']-output['x']-offset['x']+x)*scale),
                 round((banner['y']-output['y']-offset['y']+y)*scale))
 
-    def visible_indicator(output, physical_x):
+    def notes_painted(frame):
+        # The sharing banner can appear before the Notes title bar has
+        # finished regaining focus. Use its rendered colors on the host.
+        notes = desk.window('org.luma.Probe')
+        if not notes or not notes['active'] or notes['layout_pending']:
+            return False
+        probe = SCREENSHOT['HELPERS']['read'](desk.run/'qt-ime.json')
+        chrome = probe.get('chrome', {}).get('chrome', {})
+        for name in ('close', 'minimize', 'fullscreen'):
+            if not chrome.get('active') or name not in chrome:
+                return False
+            expected = tokens['colors']['light']['chrome'+name.capitalize()]
+            if frame.getpixel(desk.hit_point(notes, chrome[name])) != tuple(bytes.fromhex(expected[1:])):
+                return False
+        return True
+
+    def visible_indicator(output, physical_x, *, check_notes=False):
         banner = indicator()
         if banner and output['x'] <= banner['x'] <= output['x']+output['width']-banner['width']:
             point = indicator_point(banner, output, physical_x, 16, 20)
-            if image().getpixel(point) == indicator_color:
+            frame = image()
+            if frame.getpixel(point) == indicator_color and (not check_notes or notes_painted(frame)):
                 return banner
 
     async def begin():
@@ -947,8 +964,8 @@ async def exercise_displays(desk, base, work, runtime, result, record):
         for index, output in enumerate(outputs):
             share, node = await approve(index)
             width, height = output['physical_width'], output['physical_height']
-            banner = wait(lambda: visible_indicator(output, physical_x),
-                          'trusted sharing indicator pixels on the selected display')
+            banner = wait(lambda: visible_indicator(output, physical_x, check_notes=index == 0),
+                          'the sharing indicator and any primary Notes title transition are fully painted')
             with os.fdopen(await client.remote(share, allowed=True), 'rb') as granted, ExitStack() as stack:
                 descriptor = await client.remote(share, allowed=True)
                 try:
