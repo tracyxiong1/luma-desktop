@@ -1,6 +1,9 @@
 // Adapted from Smithay Smallvil v0.7.0; see licenses/Smithay-MIT.txt.
 #![allow(irrefutable_let_patterns)]
 
+#[cfg(test)]
+mod xdg_decoration;
+
 mod applications;
 mod background_effect;
 mod clipboard_copy;

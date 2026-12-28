@@ -14,6 +14,23 @@ use smithay::{
 use std::{os::unix::net::UnixStream, sync::Arc};
 
 fn connect(state: &mut Luma, generation: u64) -> (Peer, Client) {
+    connect_with(
+        state,
+        generation,
+        &[
+            (3, "wl_compositor"),
+            (4, "xdg_wm_base"),
+            (5, "zxdg_exporter_v2"),
+            (6, "zxdg_importer_v2"),
+        ],
+    )
+}
+
+pub(super) fn connect_with(
+    state: &mut Luma,
+    generation: u64,
+    bindings: &[(u32, &str)],
+) -> (Peer, Client) {
     let (server, stream) = UnixStream::pair().unwrap();
     let client = state
         .display_handle
@@ -28,12 +45,7 @@ fn connect(state: &mut Luma, generation: u64) -> (Peer, Client) {
     let mut peer = Peer(stream);
     peer.request(1, 1, &[2]);
     let globals = peer.events(state);
-    for (id, name) in [
-        (3, "wl_compositor"),
-        (4, "xdg_wm_base"),
-        (5, "zxdg_exporter_v2"),
-        (6, "zxdg_importer_v2"),
-    ] {
+    for &(id, name) in bindings {
         let (_, _, global) = globals
             .iter()
             .find(|(registry, opcode, words)| {

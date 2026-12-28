@@ -576,6 +576,9 @@ impl ClientData for ClientState {
 }
 
 #[cfg(test)]
+mod decoration_wire;
+
+#[cfg(test)]
 mod foreign_wire;
 
 #[cfg(test)]
