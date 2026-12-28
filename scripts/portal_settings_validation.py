@@ -57,6 +57,8 @@ class SettingsClient:
         assert version.signature == 'u' and version.value in (1, 2), version
         initial = self.read_all([NAMESPACE])
         assert initial.keys() == {NAMESPACE}
+        assert initial[NAMESPACE]['button-placement'] == (
+            '(asas)', [['close', 'minimize', 'maximize'], []])
         assert initial == self.read_all(['org.freedesktop.*'])
         wm = 'org.gnome.desktop.wm.preferences'
         layout = {wm: {'button-layout': ('s', 'close,minimize,maximize:')}}
@@ -87,6 +89,7 @@ class SettingsClient:
             'accent-color': ('(ddd)', [channel / 255 for channel in bytes.fromhex(accent[1:])]),
             'contrast': ('u', int(contrast)),
             'reduced-motion': ('u', int(motion)),
+            'button-placement': ('(asas)', [['close', 'minimize', 'maximize'], []]),
         }
         values = self.read_all([NAMESPACE])
         return expected if values == {NAMESPACE: expected} else None

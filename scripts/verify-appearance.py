@@ -837,7 +837,7 @@ def main():
                                    and row['error'] for row in rows)else None
             result['invalid_preference']=wait(errors_retained,'all native UIs retain valid colors and report original preference read failure')
             if portal:
-                portal_change(mark, previous, 'dark', 'invalid preference preserves all four exported settings without a signal')
+                portal_change(mark, previous, 'dark', 'invalid preference preserves all exported settings without a signal')
             activate_window_menu(control,run,original['id'],ev);click('dark')
             wait(lambda:theme_states('dark'),'actual user choice repairs invalid preference in all live processes')
             record('malformed preference preserves live colors and actual user choice repairs persistence')

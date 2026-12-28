@@ -6,7 +6,7 @@ import time
 
 from dbus_next import Variant
 
-from appearance_preferences import (TOKENS_PATH, Preferences, palette_colors,
+from appearance_preferences import (GTK_BUTTON_LAYOUT, WINDOW_BUTTONS, TOKENS_PATH, Preferences, palette_colors,
                                     preference_path, read_preference, seconds_until_local_minute)
 
 INTERFACE = 'org.freedesktop.impl.portal.Settings'
@@ -34,7 +34,7 @@ class PortalSettings:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.preference = Preferences()
         self.values = {}
-        self.window_defaults = {'button-layout': Variant('s', 'close,minimize,maximize:')}
+        self.window_defaults = {'button-layout': Variant('s', GTK_BUTTON_LAYOUT)}
         self.clock = None
         self.file_state = object()
         self.poll_preferences()
@@ -78,6 +78,7 @@ class PortalSettings:
             'accent-color': Variant('(ddd)', [channel / 255 for channel in bytes.fromhex(accent[1:])]),
             'contrast': Variant('u', int(self.preference.high_contrast)),
             'reduced-motion': Variant('u', int(self.preference.reduce_motion)),
+            'button-placement': Variant('(asas)', [list(WINDOW_BUTTONS), []]),
         }
         previous, self.values = self.values, values
         if previous:

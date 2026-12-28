@@ -152,11 +152,13 @@ def installed_chrome_types(environment, web_types):
 
 def configure_gtk_decorations(env, defaults):
     """Provide per-session defaults without writing to GTK or dconf profiles."""
+    from appearance_preferences import GTK_BUTTON_LAYOUT
+
     for version in ('gtk-3.0', 'gtk-4.0'):
         folder = defaults / version
         folder.mkdir(mode=0o700)
         (folder / 'settings.ini').write_text(
-            '[Settings]\ngtk-decoration-layout=close,minimize,maximize:\ngtk-theme-name=Luma\n')
+            f'[Settings]\ngtk-decoration-layout={GTK_BUTTON_LAYOUT}\ngtk-theme-name=Luma\n')
     # On Wayland, GTK obtains these defaults from GSettings ahead of settings.ini.
     # Keep the distribution's overrides and the user's explicit settings.
     compiler = shutil.which('glib-compile-schemas') or '/usr/lib/x86_64-linux-gnu/glib-2.0/glib-compile-schemas'
@@ -172,7 +174,7 @@ def configure_gtk_decorations(env, defaults):
             if override.name != 'zz-luma-session.gschema.override':
                 (schemas / override.name).symlink_to(override)
         (schemas / 'zz-luma-session.gschema.override').write_text(
-            "[org.gnome.desktop.wm.preferences]\nbutton-layout='close,minimize,maximize:'\n"
+            f"[org.gnome.desktop.wm.preferences]\nbutton-layout='{GTK_BUTTON_LAYOUT}'\n"
             "[org.gnome.desktop.interface]\ngtk-theme='Luma'\n")
         try:
             subprocess.run([compiler, str(schemas)], check=True, timeout=5)

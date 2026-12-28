@@ -77,7 +77,8 @@ def exercise(base, version, dark, fractional):
 
             def backdrop():
                 shot = capture(live['display'], live['xauthority'], None, live['host_window'])
-                expected = (87, 90, 99) if dark else (201, 203, 209)
+                # Center fills from Luma's inactive-dark.svg and inactive.svg.
+                expected = (87, 90, 99) if dark else (162, 165, 172)
                 if all(shot.getpixel(point) == expected for point in centers):
                     return shot
 
