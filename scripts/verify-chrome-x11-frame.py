@@ -42,6 +42,18 @@ def exercise(desk, home, browser, directory, result):
         w = wait(lambda: x if (x := current()) and 'about:blank' in x['title'] else None, 'blank X11 tab', 12)
         assert w['backend'] == 'x11'
         result['window'] = w
+        if not result['legacy_caption'] and browser.name in ('google-chrome-stable', 'chromium'):
+            def browser_row():
+                rows = SESSION['read'](desk.run / 'shell-state.json').get('dock_applications', [])
+                return next((r for r in rows if w['id'] in r['window_ids']
+                             and r.get('external_browser') and r.get('has_icon')), None)
+
+            row = wait(browser_row, 'verified X11 browser has a package icon')
+            desktop_id = 'chromium.desktop' if browser.name == 'chromium' else 'google-chrome.desktop'
+            assert row['pin_candidate_id'] == desktop_id and row['icon_url']
+            assert not any(row[k] for k in ('desktop_id', 'pin_id', 'entry_fingerprint',
+                                            'desktop_actions', 'file_drop_capability', 'pinned'))
+            result['dock'] = {k: row[k] for k in ('name', 'icon_url', 'pin_candidate_id', 'window_ids')}
         result['properties'] = subprocess.check_output(
             ['xprop', '-id', str(w['x11_id']), '_MOTIF_WM_HINTS', '_NET_FRAME_EXTENTS', 'WM_CLASS'],
             text=True, timeout=5, env=env).splitlines()

@@ -13,6 +13,29 @@ class MenuLabelTests(unittest.TestCase):
         self.launch = dict(instance_generation='1', desktop_id='org.luma.Files.desktop',
                            name='Files', state='running_no_window')
 
+    def test_x11_browser_presentation_requires_current_verified_owner(self):
+        owner = dict(binding='1', pid=42, start_ticks='123', xwayland_generation='8')
+        window = dict(backend='x11', pid=99, x11_owner=owner, xwayland_generation='8')
+        catalog = {'google-chrome.desktop': dict(name='Google Chrome', icon='google-chrome')}
+        path = next(path for path, key in BROWSER_EXECUTABLES.items() if key in catalog)
+        def resolve(w, app=None, start='123'):
+            return external_browser_entry(w, app or self.app, catalog,
+                                          process_start=lambda pid: start if pid == 42 else None)
+
+        with patch('shell.menu_label.os.readlink', return_value=path) as lookup:
+            for change in (dict(x11_owner=None), dict(xwayland_generation='9'),
+                           dict(x11_owner=dict(owner, start_ticks=None)),
+                           dict(launch_instance_generation='1')):
+                self.assertIsNone(resolve(dict(window, **change)))
+            self.assertIsNone(resolve(window, dict(self.app, desktop_id='other.desktop')))
+            lookup.assert_not_called()
+            self.assertEqual(resolve(window), catalog['google-chrome.desktop'])
+            lookup.assert_called_once_with('/proc/42/exe')
+            self.assertIsNone(resolve(window, start='124'))
+            self.assertIsNone(resolve(window, start=None))
+            lookup.return_value = '/tmp/google-chrome'
+            self.assertIsNone(resolve(window))
+
     def test_external_browser_presentation_requires_native_executable(self):
         window = dict(backend='wayland', app_id='google-chrome', pid=42)
         catalog = {'google-chrome.desktop': dict(name='Google Chrome', icon='google-chrome')}

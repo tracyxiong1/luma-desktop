@@ -9,27 +9,43 @@ BROWSER_EXECUTABLES = {
 }
 
 
-def browser_entry(window, catalog):
+def browser_entry(window, catalog, *, process_start=None):
     """Identify the package for presentation, never the owner of a window."""
-    if not window or window.get('backend') != 'wayland':
+    if not window:
         return None
-    pid = window.get('pid')
-    if not isinstance(pid, int) or pid <= 0:
+    if window.get('backend') == 'x11':
+        # _NET_WM_PID and WM_CLASS are client claims. Only use the XRes
+        # binding for this XWayland generation and a still-live process.
+        owner = window.get('x11_owner')
+        if (not owner or not owner.get('binding') or not owner.get('start_ticks')
+                or not owner.get('xwayland_generation')
+                or owner['xwayland_generation'] != window.get('xwayland_generation')
+                or process_start is None):
+            return None
+        pid = owner.get('pid')
+    elif window.get('backend') == 'wayland':
+        owner = None
+        pid = window.get('pid')
+    else:
+        return None
+    if type(pid) is not int or pid <= 0:
         return None
     try:
         executable = os.readlink(f'/proc/{pid}/exe')
     except OSError:
         return None
     desktop_id = BROWSER_EXECUTABLES.get(executable)
+    if desktop_id and owner and process_start(pid) != owner['start_ticks']:
+        return None
     return catalog.get(desktop_id) if desktop_id else None
 
 
-def external_browser_entry(window, application, catalog):
-    """Resolve only display metadata for unclaimed native browser windows."""
+def external_browser_entry(window, application, catalog, *, process_start=None):
+    """Resolve only display metadata for unclaimed browser windows."""
     if (not window or not application or application.get('identity_source') != 'window'
             or application.get('desktop_id') or window.get('launch_instance_generation') is not None):
         return None
-    return browser_entry(window, catalog)
+    return browser_entry(window, catalog, process_start=process_start)
 
 
 BUILTIN_NAMES = {

@@ -39,6 +39,7 @@ from luma.shell.input_receipts import ReceiptApplication
 from actions import ActionError, DockActions, U64_MAX, identity_string, canonical_u64
 from catalog_search import ranked_entries, search_text
 from application_icons import ApplicationIcons, BUILTIN_ARTWORK, PROVIDER, icon_url
+from application_model import process_start
 from application_content import FOLDER_HANDLER
 from desktop_catalog import SESSION_BROWSER_ID
 from standard_folders import LOCATIONS, standard_folders
@@ -2989,12 +2990,12 @@ class Desktop(QObject):
             elif members and not catalog:
                 # The display lookup must not rewrite desktop_id, pin_id,
                 # launch metadata, file-drop capability or window grouping.
-                catalog = external_browser_entry(members[0], application, catalog_by_id)
+                catalog = external_browser_entry(members[0], application, catalog_by_id, process_start=process_start)
                 if catalog:
                     rows[-1].update(name=catalog['name'], external_browser=True)
                     candidate_entry = catalog
             if members and pin_id == SESSION_BROWSER_ID:
-                candidate_entry = browser_entry(members[0], catalog_by_id)
+                candidate_entry = browser_entry(members[0], catalog_by_id, process_start=process_start)
             if (candidate_entry and candidate_entry.get('system_browser_launcher')
                     and candidate_entry['desktop_id'] not in self._dock_pins.entries
                     and candidate_entry.get('entry_fingerprint') and not candidate_entry.get('launch_blocked')):
