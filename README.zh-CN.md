@@ -4,15 +4,11 @@
 
 Luma 是独立的 Linux 桌面环境。它用 Rust 和 Smithay 管理 Wayland 窗口，用 Qt Quick 实现菜单栏、Dock 和系统应用。项目以现代 macOS 为交互参考，重点打磨窗口管理、键盘操作和多屏体验。
 
-[快速启动](#快速启动) · [滚动诊断](#滚动诊断) · [使用与验证手册](GUIDE.md) · [架构](docs/architecture.md) · [开发进度](docs/progress/status.md)
-
-![Luma 远程桌面实拍，海岸壁纸上方是透明菜单栏，底部为悬浮 Dock](docs/images/luma-coast.png)
-
-[上图](docs/verification/2026-12-21-desktop-preview.md)来自下方的浏览器预览命令。要换成[蓝色 Tide 壁纸](docs/images/luma-tide.png)，打开 **System Settings → Wallpaper → Tide**。多屏时先选择要更改的显示器。
+[快速启动](#快速启动) · [使用手册](GUIDE.md) · [架构](docs/architecture.md) · [滚动诊断](#滚动诊断) · [开发与验证](#开发与验证)
 
 ## 快速启动
 
-以下命令适用于已验证的 veLinux 2 / Debian 12 兼容 x86_64 开发环境。请先核对[编译工具、图形库和显示依赖](GUIDE.md#构建和运行当前-devbox)。在仓库根目录运行，脚本会启动独立测试会话，保留宿主桌面。
+以下命令适用于已验证的 veLinux 2 / Debian 12 兼容 x86_64 开发环境。请先核对[编译工具、图形库和显示依赖](GUIDE.md#构建和运行)。在仓库根目录运行，脚本会启动独立测试会话，保留宿主桌面。
 
 ### 在浏览器里体验
 
@@ -25,7 +21,7 @@ scripts/run-session.sh --desktop-preview --with-remote
 
 启动器会打印会话目录。保持终端运行，在同一台机器的浏览器中打开该目录下 `remote-url` 文件里的完整链接。链接包含认证凭据，请勿贴到公开日志或提交到仓库。
 
-在没有 GPU 的 Devbox 上体验[高清直连](GUIDE.md#高清与轻量直连)时，用 `scripts/run-session.sh --direct-desktop` 启动。生成的链接默认启用高清、本地箭头和自动重连。带宽有限时可取消勾选 **高清**。
+在没有 GPU 的开发主机上体验[高清直连](GUIDE.md#高清与轻量直连)时，用 `scripts/run-session.sh --direct-desktop` 启动。生成的链接默认启用高清、本地箭头和自动重连。带宽有限时可取消勾选 **高清**。
 
 要在直连桌面重启后保留 Dock 布局和设置，每次用同一个私有配置目录启动。省略配置目录即可打开临时桌面。
 
@@ -72,6 +68,7 @@ scripts/run-session.sh --desktop-preview
 | 用键盘管理窗口 | 按 Alt+Space 打开窗口菜单，方向键选择，Enter 执行 |
 | 预览文件 | 在 Files 中选中文件，按空格键打开[快速预览](files/README.md#快速预览) |
 | 找到系统设置 | 在 System Settings 中按 Ctrl+F，输入页面名称或关键词 |
+| 更换壁纸 | 打开 **System Settings → Wallpaper → Tide**。多屏时先选择显示器。 |
 
 ## 滚动诊断
 
@@ -88,14 +85,11 @@ scripts/run-session.sh --desktop-preview
 
 ## 开发与验证
 
-M1 至 M5 已有不同版本的软件回归记录。[M5 整包检查](docs/tasks/m5-software.md)通过 19 项，[Firefox 远程点击延迟](docs/verification/2026-12-25-remote-comparison.md)仍超过 120 毫秒目标。实体触控板和参考 GPU 仍需实测，当前截图也不能证明与 macOS 逐像素一致。具体进度见[阶段状态](docs/progress/status.md)和[最近交接记录](HANDOFF.md)。
+这是开发预览版。Firefox 远程点击延迟仍需优化，实体触控板、参考 GPU 和长时间运行稳定性仍需验证。请使用测试文件和独立配置目录。
 
-| 入口 | 内容 |
-| --- | --- |
-| [运行时架构](docs/architecture.md) | 合成器、Shell、系统应用与代码入口 |
-| [功能清单](docs/research/03-feature-catalog.md) · [CSV](docs/research/features.csv) | 72 项桌面功能的目标与范围 |
-| [验证路线](docs/research/05-validation-and-roadmap.md) | 阶段门槛、性能与兼容性验证 |
-| [文档授权恢复](docs/tasks/m3-document-recovery.md) | 重登后的授权选择与待验证边界 |
-| [完整手册](GUIDE.md) | 构建参数、输入法、远程访问、发布与回归命令 |
+- [构建与验证](GUIDE.md#验证与诊断)说明如何运行本地检查、收集诊断信息。
+- [运行时架构](docs/architecture.md)说明合成器、Shell、应用与浏览器之间的通信方式。
+- [文件管理器](files/README.md)和[系统设置](settings/README.md)介绍应用操作与限制。
+- [第三方组件](THIRD_PARTY.md)列出依赖来源和许可说明。
 
-提交遵循 [Conventional Commits 约定](AGENTS.md#提交信息)，例如 `fix(shell): prevent menu items from overlapping the clock on narrow screens`。
+提交信息使用英文，遵循 Conventional Commits 格式，例如 `fix(shell): prevent menu items from overlapping the clock on narrow screens`。

@@ -6,21 +6,11 @@
 
 ## 查看现有数据
 
+将 `RUN` 设为一次测量生成的目录，也可直接传入该次测量的 `result.json`。分析多个结果时，用空格分隔路径。首次使用、还没有运行数据时，可先运行[离线测试](#验证-harness)。
+
 ```sh
-./luma report .local/verification/preview-recovery-3lotzqrc \
-  .local/verification/scroll-pair-b6r1zo2f \
-  .local/verification/scroll-pair-wet9hx87 \
-  .local/verification/scroll-pair-fbid_vkj
+./luma report "$RUN"
 ```
-
-参数可以是运行目录或 result.json。示例引用本机历史记录，预期退出 1。没有这些记录时可用单元测试中的精简样本验证判断逻辑。
-
-| 历史样本 | 应观察到的结果 |
-| --- | --- |
-| [3lotzqrc](../docs/verification/2026-12-23-preview-link.md#独立于滚轮定时器的画布采样) | 连接恢复检查通过，1.5 Mbps 下独立采样捕获 278 ms 停顿 |
-| [b6r1zo2f](../docs/verification/2026-12-23-lossless-strips.md) | Luma 连续间隔 P95 242 ms，优于 TigerVNC 的 771 ms，仍有 334 ms 停顿 |
-| wet9hx87 | 旧文件缺少进程退出码，无法仅凭该文件确认最后的断言 |
-| fbid_vkj | TigerVNC 仅 5 次可见变化，无法比较 |
 
 ## 采集新数据
 
@@ -51,10 +41,3 @@ python3 -B -m unittest discover -s tests -p test_scroll_harness.py
 ```
 
 离线测试覆盖抽样差异、阈值边界、相对变慢、不可比较的测量、损坏数据和最终断言失败。启动器测试使用临时子进程，不占用桌面。
-
-## 首轮隔离验证
-
-在独立检出中复制 release 合成器和原版 VTE 运行库，按检出的 C 源码运行 `python3 -B scripts/build-headless-capture.py`。首次通过符号链接引用 VTE 被路径检查拒绝，改用副本后正常。使用上方两条 bench 命令，两个子进程均以 0 退出。报告的 checkout 字段记录本地验证提交，以下为其对应的产品基线。原始结果已随报告复制到下列本机目录的 result.json，摘要与 report.json 一致，source 保留采集时的临时路径。
-
-- 基于 d982668a 的 grid，见 `.local/harness/bench-psl63b29/`。30、1.5、4 Mbps 的最长连续间隔分别为 90、130、126 ms，诊断退出 0。
-- 基于 9b4a909e 的 pair，见 `.local/harness/bench-pvp09pjk/`。从原始 gaps 排除首变后重算，Luma 和 TigerVNC 连续 P95 分别为 137、483 ms，最长间隔为 176、483 ms。Luma 返回后 RGB 差异为零。诊断因 176 ms 超过提示线退出 1，符合预期，长停顿仍待处理。

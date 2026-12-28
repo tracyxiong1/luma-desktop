@@ -144,7 +144,7 @@ and a Luma patch for text-input-v3 delivery within the active IME interval.
 `dependencies/terminal/` pins the Debian source archives and build packages by
 SHA-256. The build copies Foot's MIT license to `.local/terminal-ime/LICENSE`.
 The original Debian runtime packages remain in the user-local terminal profile.
-[Debian source](https://sources.debian.org/src/foot/1.13.1-2%2Bdeb12u1/) ·
+[Debian source](https://sources.debian.org/src/foot/1.13.1-2%2Bdeb12u1/)
 [Foot upstream](https://codeberg.org/dnkl/foot)
 
 The M0 browser reference extracts unmodified Debian x11vnc 0.9.16-9,
@@ -203,29 +203,28 @@ handling are separate, unfinished features. The GTK client implementation used
 to check event ordering is the same tag's
 [`gdk/wayland/gdkwindow-wayland.c`](https://github.com/GNOME/gtk/blob/3.24.38/gdk/wayland/gdkwindow-wayland.c).
 
-The optional session GTK3 runtime builds GTK and GDK from GTK 3.24.38 with
+Current sessions use the distribution GTK3 libraries. Earlier builds compiled GTK and GDK from GTK 3.24.38 with
 Debian's `3.24.38-2~deb12u3` patches and Luma's transient-parent, symbolic
 icon cache, Wayland input context, and X11 clipboard lifetime fixes.
-The source and build-dependency SHA-256 locks are under `dependencies/gtk3/`.
-`scripts/bootstrap-gtk3.sh` extracts the build packages privately and keeps
-GTK's LGPL license beside the built libraries. The source archives and exact
-patches remain available for rebuilding the libraries.
+The [GTK3 build inputs](dependencies/gtk3/) retain the source and build-dependency
+SHA-256 locks and patches for those versions. The historical build scripts kept
+GTK's LGPL license beside the built libraries.
 [Debian source manifest](https://deb.debian.org/debian/pool/main/g/gtk+3.0/gtk+3.0_3.24.38-2~deb12u3.dsc)
 
-GTK3 patch `0005-preserve-wayland-transient-parent-inheritance.patch` separates a disappearing parent surface from explicit parent removal. GTK and GDK are built and selected as a pair for this path.
+GTK3 patch `0005-preserve-wayland-transient-parent-inheritance.patch` separates a disappearing parent surface from explicit parent removal. The historical runtime used GTK and GDK as a pair.
 
-Smithay 第十二份补丁 `0012-xwm-post-proof-lifecycle-fence.patch` 在专用 XWM reader 上增加真实 round-trip、事件排空与原 FIFO typed marker，提供有界异步 lifecycle fence、原期限/取消和 tracking health。渲染线程入队不等待 X11 reply；外部 ClientMessage 仅唤醒，不提供完成身份。固定 reader/waker 与关闭顺序、未知生命周期错误失效分别有局部/隔离服务器检查。正常关闭窗口后，已处理清理请求的限定异步 BadWindow 诊断不使整个 source 失效；实际 lifecycle prepare/handle 错误及其他异步错误仍使其失效。Core、真实 XRes 与 service pending/poll 的正常路径、销毁、到期、worker EOF 和迟到 bound 撤销已有分项真实验证，见 `docs/verification/2026-11-14-m1-xwm-owner-frontier.md`；同客户端实际 XID 复用已有 `2026-11-14-m1-xwm-same-xid-race.md` 对照，prepared metadata 由下述第十三份补丁继续处理；跨客户端资源回收与全部 XWM 行为仍未验收。
+Smithay 第十二份补丁 `0012-xwm-post-proof-lifecycle-fence.patch` 在专用 XWM reader 上增加真实 round-trip、事件排空与原 FIFO typed marker，提供有界异步 lifecycle fence、原期限/取消和 tracking health。渲染线程入队不等待 X11 reply；外部 ClientMessage 仅唤醒，不提供完成身份。固定 reader/waker 与关闭顺序、未知生命周期错误失效分别有局部/隔离服务器检查。正常关闭窗口后，已处理清理请求的限定异步 BadWindow 诊断不使整个 source 失效；实际 lifecycle prepare/handle 错误及其他异步错误仍使其失效。同一客户端复用 XID 时，元数据的归属由下述第十三份补丁继续处理。
 
-Smithay 第十三份补丁 `0013-xwm-metadata-window-birth.patch` 为原 Create/Map/metadata Property 与 serial 事件携带 reader 出生身份。元数据查询完成后先排空连接中已积压的生命周期事件，保留最多 4096 个原始 envelope，再交付单个 prepared payload；main 按原身份拒绝已退役或未关联的结果。只以服务器真实 Create/Destroy 更新出生表，带 synthetic 标记的同类包不得创建或撤销身份；真实 withdrawal 的 Unmap 路径保持原处理。出生表上限 16384，溢出使 source 失效并关闭；只有已观察到原退役的 BadWindow 不使整个追踪永久失效，未知失败仍拒绝归属授权。分项真实对照、普通生命周期回归与验证边界见 `docs/verification/2026-11-14-m1-xwm-metadata-birth.md`；未宣称所有元数据/应用/跨客户端回收时序已验收。
+Smithay 第十三份补丁 `0013-xwm-metadata-window-birth.patch` 为原 Create/Map/metadata Property 与 serial 事件携带 reader 出生身份。元数据查询完成后先排空连接中已积压的生命周期事件，保留最多 4096 个原始 envelope，再交付单个 prepared payload；main 按原身份拒绝已退役或未关联的结果。只以服务器真实 Create/Destroy 更新出生表，带 synthetic 标记的同类包不得创建或撤销身份；真实 withdrawal 的 Unmap 路径保持原处理。出生表上限 16384，溢出使 source 失效并关闭；只有已观察到原退役的 BadWindow 不使整个追踪永久失效，未知失败仍拒绝归属授权。
 
 Smithay 补丁 `0028-xdg-output-logical-geometry.patch` 让 `Space::output_geometry` 与 `xdg-output` 共用逻辑尺寸计算。对输出应用旋转和分数缩放后，整数逻辑边界包含最后一个部分覆盖的像素。`xdg-output` 在首次绑定和更新时都基于该逻辑尺寸换算客户端坐标。
 
 Smithay 补丁 `0029-winit-touch-coordinates-and-cancel.patch` 用窗口高度归一化 Winit 触点纵坐标。触摸序列的取消会清理已经提交帧的活跃触点，正常释放的槽位在发送末帧后移除。
 
-Smithay 补丁 `0046-draw-requested-x11-window-captions.patch` 为在映射时通过 Motif hints 请求标题栏的普通 X11 窗口扩展 XWM 的现有外框。外框保留客户区尺寸，绘制标题及窗口按钮，并发布实际的 `_NET_FRAME_EXTENTS`。全屏时客户区占满外框。[实测记录](docs/verification/2026-12-01-m1-electron-window-frame.md)
+Smithay 补丁 `0046-draw-requested-x11-window-captions.patch` 为在映射时通过 Motif hints 请求标题栏的普通 X11 窗口扩展 XWM 的现有外框。外框保留客户区尺寸，绘制标题及窗口按钮，并发布实际的 `_NET_FRAME_EXTENTS`。全屏时客户区占满外框。
 
-Smithay 补丁 `0047-rasterize-x11-caption-text.patch` 让 Luma 提供 X11 标题文字位图。合成器链接宿主的 Pango、Cairo 和 Fontconfig，在私有字体映射中加载会话的锁定字体。Debian 发布包声明所需运行库。[多语言标题验证](docs/verification/2026-12-01-m1-electron-window-frame.md#多语言标题)
+Smithay 补丁 `0047-rasterize-x11-caption-text.patch` 让 Luma 提供 X11 标题文字位图。合成器链接宿主的 Pango、Cairo 和 Fontconfig，在私有字体映射中加载会话的锁定字体。Debian 发布包声明所需运行库。
 
 Smithay 补丁 `0048-refresh-live-x11-window-captions.patch` 允许已有 X11 外框更新标题栏和可用按钮。Luma 按新装饰重新配置同一外框，并保留浮动还原所用的客户区尺寸。
 
-Smithay 补丁 `0049-serve-xdnd-uris-to-the-hovered-window.patch` 支持读取 URI 来决定是否接受拖放的 X11 客户端。释放前的 `text/uri-list` 转换绑定实际命中的目标窗口。[Chrome 运行验证](docs/verification/2026-11-30-m3-chrome-file-drop.md#xwayland-chrome)
+Smithay 补丁 `0049-serve-xdnd-uris-to-the-hovered-window.patch` 支持读取 URI 来决定是否接受拖放的 X11 客户端。释放前的 `text/uri-list` 转换绑定实际命中的目标窗口。

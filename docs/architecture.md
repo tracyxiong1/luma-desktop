@@ -2,7 +2,7 @@
 
 Luma 在 Linux 用户空间启动一套独立的 Wayland 桌面会话。Rust 合成器管理窗口、焦点、输入和输出，Qt Quick Shell 绘制 Dock、顶栏和启动器，Python 会话管理器负责启动、监督和恢复。应用运行在 Linux 主机上。远程访问时，用户设备上的浏览器显示这套会话的画面，并把输入送回主机。
 
-本文依据 2026-12-13 核对的主线提交 `ab38985b`，以 devbox 的嵌套运行方式为主。2026-12-19 补充了工作区的无头输出路径。第七节列出默认体验包和开发候选包的差异。长期设计目标见[早期架构设计](research/04-architecture.md)，各阶段的验收条件见[路线图](research/05-validation-and-roadmap.md)。
+本文按会话启动、应用启动和故障恢复的顺序介绍各进程的职责。首次运行请先看[构建和运行](../GUIDE.md#构建和运行)。
 
 ## 一、进程和状态归属
 
@@ -52,14 +52,14 @@ flowchart TB
 
 ### 2.2 桌面画面输出到哪里
 
-合成器用 calloop 驱动事件循环，用同一套 GLES 渲染逻辑绘制窗口、Shell 和光标。输出目标可选宿主窗口或离屏缓冲区。[输出后端](../crates/luma-compositor/src/winit/backend.rs)默认启动器选择 Mesa 软件渲染和 Qt Quick 软件后端。渲染接口、实际渲染设备和最终显示路径需要分别核对。[主循环](../crates/luma-compositor/src/main.rs) · [输出与渲染](../crates/luma-compositor/src/winit.rs)
+合成器用 calloop 驱动事件循环，用同一套 GLES 渲染逻辑绘制窗口、Shell 和光标。输出目标可选宿主窗口或离屏缓冲区。[输出后端](../crates/luma-compositor/src/backend/target.rs)负责选择输出目标。默认启动器选择 Mesa 软件渲染和 Qt Quick 软件后端。渲染接口、实际渲染设备和最终显示路径需要分别核对。[主循环](../crates/luma-compositor/src/main.rs) · [输出与渲染](../crates/luma-compositor/src/backend.rs)
 
 | 启动方式 | 输出目标 | 使用场景 |
 | --- | --- | --- |
 | 默认 | 会话独占的 Xvfb 虚拟 X 显示器 | 隔离运行、原生输入测试和画面采样。 |
 | `--with-remote` | 同样位于私有 Xvfb，采集器只读取合成器窗口 | 从浏览器操作 Luma 桌面。 |
-| `--headless` | 无窗口 EGL 上下文中的离屏缓冲区 | 在无显示器的主机验证 Wayland 桌面、输出缩放和 Shell 恢复。[实测记录](verification/2026-12-19-headless-26df588c.md) |
-| `--headless --with-remote` | 合成器把离屏帧交给 Luma 采集程序 | 通过认证 RFB 操作桌面，服务端无需 Xvfb 和 x11vnc。[访问与恢复](verification/2026-12-19-headless-remote-681ee919.md) |
+| `--headless` | 无窗口 EGL 上下文中的离屏缓冲区 | 在无显示器的主机验证 Wayland 桌面、输出缩放和 Shell 恢复。|
+| `--headless --with-remote` | 合成器把离屏帧交给 Luma 采集程序 | 通过认证 RFB 操作桌面，服务端无需 Xvfb 和 x11vnc。|
 | `--host-wayland <socket>` | 已有 Wayland 桌面中的嵌套窗口 | 直接查看桌面并接收宿主传入的触控板手势。与远程模式互斥。 |
 
 XWayland 位于应用接入侧，Xvfb 位于整个桌面的输出侧。两者可以同时存在。测试报告中的「原生输入」描述输入来源，物理显示器直出、GPU 帧时延、硬件编码和实体多屏仍需参考设备验收。
@@ -129,9 +129,9 @@ flowchart TB
     Video -.->|WebRTC / VP8| Viewer
 ```
 
-1. **画面**。默认链路通过 x11vnc 读取宿主窗口。离屏模式由合成器按需交出最终画面，包含锁屏保护。Luma 采集程序比较相邻两帧的分块，把变化区域交给 LibVNCServer。两种方式共用本机回环网关，浏览器通过认证后才能接通采集端。[帧传递](../crates/luma-compositor/src/winit/frame_export.rs) · [采集程序](../remote/headless_capture.c) · [网关](../remote/gateway.py) · [查看器](../remote/viewer.js)
+1. **画面**。默认链路通过 x11vnc 读取宿主窗口。离屏模式由合成器按需交出最终画面，包含锁屏保护。Luma 采集程序比较相邻两帧的分块，把变化区域交给 LibVNCServer。两种方式共用本机回环网关，浏览器通过认证后才能接通采集端。[帧传递](../crates/luma-compositor/src/backend/frame_export.rs) · [采集程序](../remote/headless_capture.c) · [网关](../remote/gateway.py) · [查看器](../remote/viewer.js)
 2. **输入与重连**。网关从 RFB 消息中分离键鼠事件，将输入交给合成器。断线后先释放旧连接持有的输入，再允许新连接接管。浏览器重连可以继续使用原来打开的窗口。[RFB 消息处理](../remote/rfb_capture.py) · [远程输入](../crates/luma-compositor/src/remote_seat.rs)
-3. **尺寸适配**。查看器依据视口和设备像素比请求尺寸与缩放，合成器更新逻辑输出，应用按新配置提交缓冲。查看器还要等到对应尺寸的画面到达，才能按新坐标映射指针。[查看器尺寸协调](../remote/viewer.js) · [输出配置](../crates/luma-compositor/src/winit.rs)
+3. **尺寸适配**。查看器依据视口和设备像素比请求尺寸与缩放，合成器更新逻辑输出，应用按新配置提交缓冲。查看器还要等到对应尺寸的画面到达，才能按新坐标映射指针。[查看器尺寸协调](../remote/viewer.js) · [输出配置](../crates/luma-compositor/src/output.rs)
 4. **可选通道**。WebRTC 视频目前依赖 X11 宿主窗口，启用后可传送 VP8，保留 RFB 回退和控制连接。声音和麦克风通过会话私有 PulseAudio 设备接入。文件交换、剪贴板和音频分别启用。[视频](../remote/remote_video.py) · [音频](../scripts/remote_audio.py) · [文件交换](../scripts/remote_files.py)
 
 ## 六、持久化与故障恢复
@@ -149,13 +149,15 @@ flowchart TB
 
 [releasectl.py](../scripts/releasectl.py) 从指定 Git 提交装配独立版本包。构建复用 [Cargo 缓存](../scripts/build_release_cargo.py)，装配后用 `bundle.json` 记录提交、内容摘要和可选组件。启动时选定一个版本，激活或回退对后续启动生效。
 
-| 版本 | 实际配置 |
-| --- | --- |
-| 默认体验包 `candidate-bc8400f` | 使用系统浏览器、Debian 原版 VNC 和 noVNC，Portal 沿用该包封存的历史实现。[默认版验收](verification/2026-12-10-default-stock-vnc-bc8400f.md) |
-| 开发候选包 `candidate-3e8a0d20` | 使用系统浏览器、原版 VNC 和 Portal 1.22.1，清单包含 VTE、Backports Fcitx、Orca、远程视频和屏幕共享运行时。各项能力按会话选项启用。[候选版验收](verification/2026-12-10-portal-path-hints-3e8a0d20.md) |
-| 开发候选包 `candidate-681ee919` | 新增可选离屏输出和直接采集，保留原来的 Xvfb 路径。[离屏与远程回归](verification/2026-12-19-headless-remote-681ee919.md) |
-| 开发候选包 `candidate-5a2865b5` | 离屏模式切换键盘布局时保留采集进程，重新建立远程输入连接。支持系统 Chrome 的窗口归属和窄屏 Dock。[合包复验](verification/2026-12-19-dock-5a2865b5.md) |
+运行 `python3 scripts/releasectl.py status` 查看本机选择的版本，再检查运行目录的 `session.json`，确认实际启动的组件和输出模式。不同安装包的配置可能不同。
 
-新增兼容逻辑放在 Luma 自有代码中，浏览器通过标准桌面入口、Wayland 和 Portal 接入。存量依赖仍在迁移。该提交的构建锁记录 Smithay 66 个补丁、winit 4 个、smithay-client-toolkit 1 个、Qt 22 个。系统设置等应用已使用原版 Qt，Shell 仍依赖固定的 Qt 输入接口。补丁数量按构建锁统计，单个进程实际加载的组件取决于启动配置。[依赖迁移记录](research/06-upstream-dependency-migration.md) · [Rust 依赖](../Cargo.toml) · [Qt 运行时](../scripts/qt_runtime.py)
+浏览器通过系统应用入口、Wayland 和桌面门户接入。构建时采用的依赖版本和补丁顺序以各组件的来源锁为准。可从 [Smithay](../dependencies/smithay/source.json)、[Qt Wayland](../dependencies/qt-wayland/source.json) 和[第三方组件说明](../THIRD_PARTY.md)核对来源。
 
-核对某次体验时，先用 `python3 scripts/releasectl.py status` 查看默认和回退版本，再从该次运行的 `session.json` 确认实际组件与输出环境。各阶段软件回归按封存包记录，单项进度和未通过条件见[功能台账](progress/features.csv)。
+## 早期设计决策
+
+以下记录用于解释设计取舍。文中的实现范围对应各自记录日期。
+
+- [隔离工具链](decisions/0001-m0-isolated-toolchain.md)
+- [控制协议与 Shell 生命周期](decisions/0002-m0-control-and-shell.md)
+- [输入法焦点顺序](decisions/0003-ime-focus-order.md)
+- [应用身份](decisions/0004-application-identity.md)

@@ -6,21 +6,11 @@ Run `./luma` from the repository root. Offline analysis uses only the Python 3 s
 
 ## Analyze existing results
 
+Set `RUN` to the directory produced by a measurement or to its `result.json` file. Pass several paths to analyze multiple results. On a fresh checkout, start with the [offline tests](#test-the-harness).
+
 ```sh
-./luma report .local/verification/preview-recovery-3lotzqrc \
-  .local/verification/scroll-pair-b6r1zo2f \
-  .local/verification/scroll-pair-wet9hx87 \
-  .local/verification/scroll-pair-fbid_vkj
+./luma report "$RUN"
 ```
-
-Pass one or more run directories or `result.json` files. This example uses historical data local to the development host and should exit with code 1. On a fresh checkout, use the unit tests below to try the diagnostic logic with small fixtures.
-
-| Historical sample | Expected finding |
-| --- | --- |
-| [3lotzqrc](../docs/verification/2026-12-23-preview-link.md#独立于滚轮定时器的画布采样) | Recovery checks passed, but independent sampling caught a 278 ms stall at 1.5 Mbps. |
-| [b6r1zo2f](../docs/verification/2026-12-23-lossless-strips.md) | Luma had a lower P95 interval than TigerVNC (242 vs. 771 ms) but still stalled for 334 ms. |
-| wet9hx87 | The raw file lacks the process exit code, so the final assertions cannot be confirmed. |
-| fbid_vkj | TigerVNC produced only five visible changes, too few for comparison. |
 
 ## Collect measurements
 
@@ -57,12 +47,3 @@ python3 -B -m unittest discover -s tests -p test_scroll_harness.py
 ```
 
 Offline tests cover sampling differences, threshold boundaries, relative slowdowns, incomparable runs, malformed data, and late assertion failures. The launcher test uses a temporary subprocess without starting a desktop.
-
-## First isolated runs
-
-The validation checkout used a copy of the release compositor and the stock VTE runtime. The first attempt used a symlink to VTE, which failed path validation. Copying the runtime resolved it. The capture adapter was built from the checked-out C source with `python3 -B scripts/build-headless-capture.py`.
-
-Both probe processes exited with code 0. Their reports record local validation commits. The product baselines below use the original history. Each report directory on the development host contains a copy of `result.json` matching the digest in `report.json`. The source field retains the temporary path used during collection.
-
-- **grid** on `d982668a`, in `.local/harness/bench-psl63b29/`. The longest intervals at 30, 1.5, and 4 Mbps were 90, 130, and 126 ms. The harness exited with code 0.
-- **pair** on `9b4a909e`, in `.local/harness/bench-pvp09pjk/`. Excluding the first change, Luma and TigerVNC recorded P95 intervals of 137 and 483 ms and maximum intervals of 176 and 483 ms. Luma returned to the original pixels with zero RGB difference. The harness correctly exited with code 1 because the 176 ms gap exceeded the warning threshold. The stall remains open.

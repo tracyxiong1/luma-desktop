@@ -2,7 +2,7 @@
 
 固定 Qt/PySide 6.11.3，重建本项目使用的 QtGui、QtWaylandClient 与 xdg-shell integration plugin。Core、DBus、Quick、PySide 绑定及其它平台插件继续使用匹配的 wheel；原 wheel 和宿主 Qt 文件保持原安装。QtGui 的 AT-SPI 按键复制需要受控携带原始凭据，因此构建范围从 WaylandClient 扩展到 Gui；第六补丁继续扩展到第三产物 xdg-shell 插件。
 
-`source.json` 锁定 Qtbase 源码、SDK、Vulkan-Headers、补丁的顺序及 SHA-256 和字节数，也记录每个修改后源文件的摘要。私有 XML 必须与 `protocols/luma-shell-input-v1.xml` 完全一致。第五补丁连接 QtGui 的受控复制与 Wayland 输入桥。运行结果和构建失败分别保留在[复制链路验证](../../docs/verification/2026-11-06-m1-atspi-key-copy.md)。早期范围见 [QtWayland 凭据验证](../../docs/verification/2026-11-06-m1-qt-wayland-receipts.md)。
+`source.json` 锁定 Qtbase 源码、SDK、Vulkan-Headers、补丁的顺序及 SHA-256 和字节数，也记录每个修改后源文件的摘要。私有 XML 必须与 `protocols/luma-shell-input-v1.xml` 完全一致。第五补丁连接 QtGui 的受控复制与 Wayland 输入桥。
 
 ## 构建与运行校验
 
@@ -20,7 +20,7 @@ PySide 扩展自带的 `DT_RPATH` 会优先选择 wheel Gui，仅设置 `LD_LIBR
 
 第四补丁按实际设备、surface、serial、code/state 一次匹配私有输入元数据，并把不变的 64 位 receipt 放入实际 WSI 对象。仅 `LUMA_SHELL_INPUT_RECEIPTS=1` 启用 feed；必须在 Qt 初始化前明确设置。`qt_runtime.prepare()` 返回的环境清除该变量；启动器清除公共环境的该变量，再为 Shell 和内置 Files 单独设置。Notes 的 `--demo` 入口再次清除继承值。`--qt-wayland upstream` 仅改变诊断用应用的库；Shell 始终使用固定产品库，清单通过 `shell_qt_build` 单独记录。
 
-产品 `src/luma/shell/input_receipts.py` 在完整 App 构造后安装桥，通过 `RTLD_NOLOAD` 连接已加载的库，并用 `finally` 配对 notify 作用域。作用域故障停止捕获并退出；启动故障不进入主循环。Shell 首次 hello 的 core epoch 固定到进程生命周期，变化时退出交给监督器重启。产品 Dock 现有应用左键已消费完整手势；其余旧动作入口继续迁移，范围见[动作消费验证](../../docs/verification/2026-11-06-m1-shell-actions.md)。
+产品 `src/luma/shell/input_receipts.py` 在完整 App 构造后安装桥，通过 `RTLD_NOLOAD` 连接已加载的库，并用 `finally` 配对 notify 作用域。作用域故障停止捕获并退出；启动故障不进入主循环。Shell 首次 hello 的 core epoch 固定到进程生命周期，变化时退出交给监督器重启。产品 Dock 现有应用左键已消费完整手势；其余旧动作入口继续迁移。
 
 第五补丁只在 QtGui 实际 AT-SPI 复制点调用已安装的 factory，按源 QKeyEvent 对象的有效 notify 作用域取得 receipt。复制对象拥有不变 receipt、原接收者 QPointer、30秒附加寿命与单次根派发认领；同步转发只沿同一活事件对象传递。最多256个活载体，核心仍按最初宿主按下时间和来源复核。QtGui 的异步队列在 Shell factory 安装时限128项，回复与具体请求关联并按原顺序派发；消费、目标销毁、适配器销毁均释放事件，完成后断开对应销毁连接。容量不足不借用新凭据，也不转为原生辅助技术动作。
 
@@ -31,13 +31,13 @@ C ABI 包括 `luma_input_install`、`luma_input_begin_notify`、`luma_input_end_
 - 产品 handler 与 App/进程同寿命，不做热移除。若独立探针需要移除，只能在终止阶段、停止输入并清空 frame、Tagged WSI 和活 notify 后操作。`remove()` 即使返回 false 也可能已经移除，不能用返回值推导仍在安装。
 - feed 或注册失效不会改写已排队的旧 receipt。非零 capture 只说明原始来源；动作授权仍须由核心 ledger 验证来源、时效及手势。
 
-第六补丁在准确popup对象的一次opening中保存原descriptor，由contentItem.windowChanged绑定准确QWindow，插件发送v2绑定后才发grab。七个popup C ABI包括capture、trigger查询、begin_input、begin_accessible（原generation及invocation）、bind_window、cancel、release_capture；capture handle与核心receipt ID不同。运行范围与未归因AT超时见[popup授权验证](../../docs/verification/2026-11-14-m1-popup-authority.md)。
+第六补丁在准确popup对象的一次opening中保存原descriptor，由contentItem.windowChanged绑定准确QWindow，插件发送v2绑定后才发grab。七个popup C ABI包括capture、trigger查询、begin_input、begin_accessible（原generation及invocation）、bind_window、cancel、release_capture；capture handle与核心receipt ID不同。
 
 第七补丁接收 manager v3 的 `popup_context` 事件。`luma_popup_context_v1(popup, opening)` 只查询原 popup QObject 和原 native opening 对应的准确角色，事件到达前返回0；关闭、隐藏、角色/对象销毁或 manager 退役后不再返回旧 context。pending opening 与 live bound role 共用64个槽；只有 capture/pending 沿原输入30秒到期，已经成功打开的活菜单不受该 press TTL 限制。bound 侧车不保留 receipt/press serial，context只表示原UI身份，NativeAT动作仍须核心检查新invocation、原generation、角色/来源及focus顺序；查询结果不是新的物理权限。该接口与菜单动作的运行验收单独记录，不能用前轮popup打开证据替代。
 
 第八补丁将 manager/keyboard feed 升至 v4，匹配原 feed、真实 root surface 和 `wl_keyboard.enter` serial 上的新 Dock entry。`luma_dock_entry_observe_v1(root, receiver)` 绑定准确 QWindow/QObject；真实 enter 完成 focus flush 后，直接通知 `nativeDockEntry(qulonglong notice)`。`luma_dock_entry_consume_v1(root, notice, &shell_generation, &entry_generation)` 只消费这个原 handle 一次，不能查“当前入口”；`unobserve_v1(receiver)` 取消观察。后续真实输入、leave、服务端 revoke 和对象/feed 生命周期使未消费通知失效。通知本身不提供 key receipt 或应用激活许可。
 
-原生通知与外层 QInputEvent 的 receipt 隔离：DirectConnection 前保存并清零当前 descriptor，返回时仅在原 notify scope、对象、weak feed、时效及 bridge 均有效时恢复。Shell 登记 ACK 前仅有界保留原 handle，不能为晚到通知重签新入口。重复有效快捷键和普通 popup 返回没有新 entry，不重置局部选择。具体构建、实际 Native/Remote、嵌套与浏览器范围见[Dock 原生入口验证](../../docs/verification/2026-11-14-m1-dock-entry.md)。
+原生通知与外层 QInputEvent 的 receipt 隔离：DirectConnection 前保存并清零当前 descriptor，返回时仅在原 notify scope、对象、weak feed、时效及 bridge 均有效时恢复。Shell 登记 ACK 前仅有界保留原 handle，不能为晚到通知重签新入口。重复有效快捷键和普通 popup 返回没有新 entry，不重置局部选择。
 
 当前只验证单 seat。定时重复键为零；Popup.Window对应物理/显式NativeAT入口已有分项证据，Shortcut/Override完整矩阵、IME虚拟输入及任意辅助技术来源仍待验收。AT-SPI 按键复制和显式 Native AT Press 是不同路径，运行范围分别记录。输入trace上限为8192条，popup trace上限为1024条，notify 栈与 Qt WSI 队列没有新增硬上限。普通应用回归、异步队列夹具和实际凭据动作检查各自保留范围；GPU和物理呈现需独立验证。
 
@@ -50,7 +50,6 @@ Shell 在准确 contentItem.windowChanged 所给出的隐藏 Popup QWindow 上�
 同一root/receiver重复登记保持幂等，同root更换receiver或同receiver更换root均拒绝。销毁或注销一组只撤销其通知并断开其销毁钩子；未匹配的pending metadata清空，防止旧enter附着到新观察器。bridge故障/退出仍清除全部。该实现只验收单seat，不能将8组根登记容量解释成多seat支持。
 
 菜单栏由独立receiver消费原生通知，再发panelRootEntered选择首控件。Super+F2由Core的完整fresh Super前缀直接选择可信菜单栏，Super+F6继续选择Dock；快照仅记录typed panel，不触发入口焦点。实际键盘、全屏、Shell替换与独立offscreen生命周期的验证范围分别记录。
-
 
 ## Python 通知与 QML 加载线程
 
@@ -68,7 +67,7 @@ Shell 和 Files 从已校验的 QtGui 同级目录加载辅助库，核对 `LUMA
 
 补丁 0014 记录被 Qt 接受的 Wayland 进入事件所对应的窗口和坐标。重新进入后，若原始移动恰好回到离开前最后一次移动的坐标，Qt 会结合进入坐标判断这次移动是否真实改变了位置。窗口退出、销毁或处理移动时释放该记录。按下、释放和双击沿用既有位置缓存及分发流程。
 
-运行 `python3 scripts/verify-pointer-enter.py` 检查实际 Wayland 消息、QWindow 移动事件与标准按钮的渲染颜色。加 `--remote-input` 可检查 RFB 输入。[旧、新构建对照](../../docs/verification/2026-11-19-m1-qt-pointer-enter.md)
+运行 `python3 scripts/verify-pointer-enter.py` 检查实际 Wayland 消息、QWindow 移动事件与标准按钮的渲染颜色。加 `--remote-input` 可检查 RFB 输入。
 
 ## 首次通过辅助技术打开弹窗
 
@@ -76,7 +75,7 @@ Shell 和 Files 从已校验的 QtGui 同级目录加载辅助库，核对 `LUMA
 
 ## 指针拖动起点
 
-补丁 0016 记录当前指针抓取的首次按下序列号。指针仍在起始窗口、按钮仍按住且没有活动触摸焦点时，拖放请求使用该序列号。其他输入沿用 Qt 的现有路径。焦点失效或拖动结束时清除记录。[真实 Wayland 对照](../../docs/verification/2026-11-23-m1-file-folder-row-drop.md#指针按下后再按-shift)
+补丁 0016 记录当前指针抓取的首次按下序列号。指针仍在起始窗口、按钮仍按住且没有活动触摸焦点时，拖放请求使用该序列号。其他输入沿用 Qt 的现有路径。焦点失效或拖动结束时清除记录。
 
 ## 列表选中状态
 
@@ -94,8 +93,8 @@ Shell 和 Files 从已校验的 QtGui 同级目录加载辅助库，核对 `LUMA
 
 ## 已显示窗口的父窗变更
 
-补丁 0020 让当前 xdg-toplevel 响应 `QWindow::transientParentChanged`，可给仍显示的对话框清除或更换父窗。QtGui 同时重新核对受活动模态影响的顶层窗口，并拒绝循环父窗关系。xdg-popup 仍使用创建时的父窗。[Qt QWindow API](https://doc.qt.io/qt-6/qwindow.html#transientParent-prop) · [模态验证](../../docs/verification/2026-11-06-m0-modal.md#qt-已显示对话框的父窗变更)
+补丁 0020 让当前 xdg-toplevel 响应 `QWindow::transientParentChanged`，可给仍显示的对话框清除或更换父窗。QtGui 同时重新核对受活动模态影响的顶层窗口，并拒绝循环父窗关系。xdg-popup 仍使用创建时的父窗。[Qt QWindow API](https://doc.qt.io/qt-6/qwindow.html#transientParent-prop)
 
 ## 独立弹窗的无障碍树
 
-补丁 0021 让可见的独立弹窗进入应用的无障碍树。弹窗需要有瞬态父窗，其无障碍对象也需要将应用报告为直接父节点。已经隶属于其他窗口的菜单保留原有层级。弹窗关闭后会从应用子节点中移除。[弹窗树与读屏验证](../../docs/verification/2026-11-20-m3-gtk-menu-state.md#独立弹窗进入无障碍树)
+补丁 0021 让可见的独立弹窗进入应用的无障碍树。弹窗需要有瞬态父窗，其无障碍对象也需要将应用报告为直接父节点。已经隶属于其他窗口的菜单保留原有层级。弹窗关闭后会从应用子节点中移除。

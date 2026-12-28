@@ -7,8 +7,7 @@
 Wayland 的键盘焦点、应用的文本输入启用、输入法的键盘抓取分属不同消息往返。
 旧版中，重新聚焦后立即按 Ctrl+Space，快捷键可能先到达应用，无法切换中文。
 Qt 还会在 `text_input.enter` 和后续窗口激活回调中重复启用同一表面；Fcitx 为后一次启用
-更换抓取时，会丢弃已经发到旧抓取的按键。复现与协议证据见
-[焦点验证](../verification/2026-11-06-m0-ime-focus.md)。
+更换抓取时，会丢弃已经发到旧抓取的按键。
 
 依据是固定 Qt 源码和真实日志，不是性能假设。Qt 源码归档由
 `dependencies/qt-wayland-sources.sha256` 校验；Fcitx 的

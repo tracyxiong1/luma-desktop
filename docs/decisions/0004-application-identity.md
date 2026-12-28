@@ -1,7 +1,6 @@
 # 应用身份：启动记录与窗口事实分离
 
-状态：首个切片已实现并部分验证，2026-11-06。关联 W01、S02；运行结果见
-[应用身份验证](../verification/2026-11-06-m1-applications.md)。
+状态：首个切片已实现并部分验证，2026-11-06。关联 W01、S02。
 
 会话层拥有 desktop-file ID、实例 ID 和显示名称，合成器拥有窗口及其协议声明。
 启动记录必须来自明确的启动上下文；PID 与进程启动时间只用于关联这次启动，不作为应用身份。
@@ -25,6 +24,5 @@ Shell 重启、最小化、声明变更和销毁检查首个切片。默认启�
 专项通过明确启动记录登记配置实例。正式应用目录、同一浏览器进程内多个 profile 与启动令牌
 关联仍待实现或验证，不宣称 W01 整项完成。
 
-依据：[架构状态所有权](../research/04-architecture.md)与
-[Desktop Entry 的文件 ID 规范](https://specifications.freedesktop.org/desktop-entry/latest/file-naming.html)。
+另见[运行时架构](../architecture.md)和[Desktop Entry 的文件 ID 规范](https://specifications.freedesktop.org/desktop-entry/latest/file-naming.html)。
 该私有登记仍使用现有同用户控制 token，不被当作沙箱身份认证或门户授权依据。
