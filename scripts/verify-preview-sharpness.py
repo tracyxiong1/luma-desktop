@@ -160,6 +160,87 @@ def check_fullscreen(page, canvas, result, base):
     result['fullscreen'] = dict(before=before, during=1600, after=canvas.evaluate('c => c.height'))
 
 
+def check_display_tools(page, result, base):
+    """Compare negotiated pixels, not just the browser's available height."""
+    outputs, requests = {}, []
+    result['display_tools'] = outputs
+
+    def request_seen(request):
+        if urlsplit(request.url).path == '/output':
+            requests.append(request.method)
+
+    def presented(w, h, scale):
+        page.wait_for_function("""([w,h,scale]) => {
+            const c = document.querySelector('#desktop canvas');
+            return document.body.dataset.state === 'connected' &&
+                document.querySelector('#desktop-size').textContent === '桌面 ' + w + '×' + h &&
+                document.querySelector('#render-scale').textContent === scale + '×' &&
+                c.width === w * scale && c.height === h * scale;
+        }""", arg=[w, h, scale], timeout=15000)
+        outputs[f'{w}x{h}'] = scale
+
+    page.on('request', request_seen)
+    page.set_viewport_size(dict(width=940, height=984))
+    presented(940, 940, 2)
+    assert page.locator('header').bounding_box()['height'] == 44
+    assert not page.locator('footer').is_visible()
+    page.screenshot(path=base/'toolbar.png', scale='css', clip=dict(x=0, y=0, width=940, height=88))
+    for height, expected in [(1240, 1196), (1244, 1200), (1248, 1200), (1280, 1200)]:
+        page.set_viewport_size(dict(width=940, height=height))
+        # At the ceiling two consecutive resizes can produce the same output.
+        page.wait_for_function('h => innerHeight === h', arg=height)
+        page.wait_for_timeout(350)
+        presented(940, expected, 2)
+    fill = page.locator('#fill-viewport')
+    fill.click()
+    presented(940, 1236, 1.5)
+    fill.click()
+    presented(940, 1200, 2)
+    for width, scale in [(1596, 2), (1600, 2), (1604, 1.5)]:
+        page.set_viewport_size(dict(width=width, height=800))
+        presented(width, 756, scale)
+        assert not fill.is_visible()
+    page.set_viewport_size(dict(width=640, height=600))
+    presented(640, 556, 2)
+    page.wait_for_timeout(350)
+    requests.clear()
+    page.locator('#display-options').click()
+    page.locator('#display-tools:popover-open').wait_for()
+    assert page.locator('#display-tools').evaluate("""menu =>
+        menu.scrollWidth <= menu.clientWidth && ['fit', 'resize', 'fixed-size-open'].every(id => {
+            const rect = document.getElementById(id).getBoundingClientRect();
+            return document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2)?.id === id;
+        })""")
+    page.screenshot(path=base/'display-menu.png', scale='css', clip=dict(x=0, y=0, width=640, height=190))
+    page.keyboard.press('Escape')
+    page.locator('#desktop canvas').first.focus()
+    page.keyboard.press('Control+Alt+Shift+p')
+    page.wait_for_function("() => document.activeElement.id === 'fit'")
+    page.keyboard.press('Escape')
+    page.locator('#display-tools').wait_for(state='hidden')
+    page.wait_for_timeout(350)
+    assert not requests, requests
+    outputs['menu_output_requests'] = len(requests)
+    page.locator('#display-options').click()
+    page.locator('#fixed-size-open').click()
+    page.locator('#fixed-width').fill('940')
+    page.locator('#fixed-height').fill('888')
+    page.locator('#fixed-size-apply').click()
+    presented(940, 888, 2)
+    assert not page.locator('#resize').is_checked()
+    page.wait_for_timeout(350)
+    requests.clear()
+    page.set_viewport_size(dict(width=940, height=1280))
+    page.wait_for_function('() => innerHeight === 1280 && innerWidth === 940')
+    page.wait_for_timeout(500)
+    presented(940, 888, 2)
+    assert not fill.is_visible() and not requests, requests
+    outputs['fixed_output_requests'] = len(requests)
+    page.locator('#resize').check()
+    presented(940, 1200, 2)
+    page.remove_listener('request', request_seen)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--with-apps', action='store_true', help='enable XWayland and Fcitx and exercise X11 input')
@@ -207,6 +288,7 @@ def main():
                             'el => [el.clientWidth, el.scrollWidth]')
                         widths[width] = [available, content]
                         assert available == content, widths
+                check_display_tools(page, result, base)
                 page.close()
                 for width, ratio, scale in [(2680, 2, 1), (1120, 1, 1), (1120, 2, 2)]:
                     page = browser.new_page(viewport=dict(width=width, height=800), device_scale_factor=ratio)

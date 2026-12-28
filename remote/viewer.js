@@ -2089,6 +2089,28 @@ const desktop = document.querySelector('#desktop');
 const desktopSize = document.querySelector('#desktop-size');
 const renderScale = document.querySelector('#render-scale');
 const inputHint = document.querySelector('#input-hint');
+const displayTools = document.querySelector('#display-tools');
+const displayOptions = document.querySelector('#display-options');
+const fillViewport = document.querySelector('#fill-viewport');
+if (interactive) {
+  // Reuse the live output summary and the actual form controls. No secondary
+  // copy of the negotiated desktop state is maintained by the toolbar.
+  fixedSizeOpen.append(document.querySelector('.display-info'));
+  fixedSizeOpen.setAttribute('aria-label', '设置固定桌面尺寸');
+  fixedSizeOpen.setAttribute('aria-describedby', 'desktop-size render-scale');
+  document.querySelector('footer').hidden = true;
+  if ('showPopover' in displayTools) {
+    const compact = matchMedia('(max-width: 760px)');
+    function arrangeTools() {
+      const returnFocus = displayTools.contains(document.activeElement) || document.activeElement === displayOptions;
+      displayOptions.hidden = !compact.matches;
+      displayTools.popover = compact.matches ? 'auto' : null;
+      if (returnFocus) (compact.matches ? displayOptions : fit).focus();
+    }
+    arrangeTools();
+    compact.addEventListener('change', arrangeTools);
+  }
+}
 const video = new RemoteVideo(desktop, document.querySelector('#video-mode'), document.querySelector('#video-status'));
 const clipboardOpen = document.querySelector('#clipboard-open');
 const clipboardPanel = document.querySelector('#clipboard-panel');
@@ -2211,7 +2233,12 @@ function state(name, text, canCancelConnect = false) {
   if (!activeLease && fixedSizePanel.open) fixedSizePanel.close();
   if (!connected) video.update(videoConfig, activeLease);
   disconnect.disabled = activeLease === null && !canCancelConnect;
-  disconnect.textContent = canCancelConnect ? '取消连接' : '断开';
+  disconnect.querySelector('span').textContent = canCancelConnect ? '取消连接' : '断开';
+  disconnect.title = canCancelConnect ? '取消连接' : '断开连接，桌面应用继续运行';
+  if (!activeLease) {
+    fillViewport.hidden = true;
+    if (displayTools.popover) displayTools.hidePopover();
+  }
   showContinuousUpdates(rfb);
   ime.disabled = !connected || !imeEnabled;
   shortcutOpen.disabled = !connected;
@@ -2538,6 +2565,7 @@ async function connect(recovering = false) {
     inputHint.textContent = imeEnabled
       ? '中文输入请点“中 / 英”。'
       : '此会话未启用中文输入法。';
+    ime.title = inputHint.textContent;
     const connectionLease = crypto.randomUUID();
     const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(connectionLease));
     if (!current()) return;
@@ -2607,7 +2635,10 @@ async function connect(recovering = false) {
           !event.ctrlKey || !event.altKey || !event.shiftKey || event.metaKey || event.getModifierState('AltGraph')) return;
       event.preventDefault();
       event.stopImmediatePropagation();
-      if (!event.repeat) fit.focus();
+      if (!event.repeat) {
+        if (displayTools.popover) displayTools.showPopover();
+        fit.focus();
+      }
     }, true);
     const scrollView = client._screen;
     scrollView.classList.add('preview-scroll');
@@ -2684,10 +2715,18 @@ function requestedViewport(capabilities) {
   const bounds = resizeDesktop.checked ? desktop.getBoundingClientRect() : fixedSize;
   const align = size => Math.floor(size / 4) * 4;
   const width = Math.max(target.min_width ?? 640, align(bounds.width));
-  const height = Math.max(480, align(bounds.height));
+  let height = Math.max(480, align(bounds.height));
   const [maxWidth, maxHeight] = target.max_physical_size;
   const scales = capabilities.scales;
   const preferred = lowBandwidthPreview() ? scales[0] : (scales.find(value => value >= devicePixelRatio) ?? scales.at(-1));
+  // The compact bar frees 52 CSS pixels. Near the output ceiling, taking
+  // those last few rows can drop the entire desktop from 2× to 1.5×.
+  const sharpHeight = align(maxHeight / preferred);
+  const retainDensity = interactive && hd.checked && resizeDesktop.checked &&
+    !document.fullscreenElement && preferred > scales[0] && width * preferred <= maxWidth &&
+    height > sharpHeight && height - sharpHeight <= 52;
+  fillViewport.hidden = !retainDensity;
+  if (retainDensity && fillViewport.getAttribute('aria-pressed') !== 'true') height = sharpHeight;
   // Keep the logical dimensions when a lower render scale can fit them.
   const scale = scales.findLast(value => value <= preferred && width * value <= maxWidth &&
     height * value <= maxHeight) ?? scales[0];
@@ -3304,7 +3343,8 @@ if (document.fullscreenEnabled) {
       document.removeEventListener('pointerdown', revealAtTop, true);
       document.removeEventListener('pointerleave', hideTools);
     }
-    fullscreenButton.textContent = document.fullscreenElement ? '退出全屏' : '全屏预览';
+    fullscreenButton.querySelector('span').textContent = document.fullscreenElement ? '退出全屏' : '全屏预览';
+    fullscreenButton.title = document.fullscreenElement ? '退出全屏' : '全屏预览';
     fullscreenStatus.textContent = '';
   });
   fullscreenButton.addEventListener('click', async () => {
@@ -3376,6 +3416,10 @@ function showFixedSize(size) {
 }
 fixedSizeOpen.addEventListener('click', () => {
   if (fixedSizeOpen.disabled) return;
+  if (displayTools.popover) {
+    displayTools.hidePopover();
+    displayOptions.focus();
+  }
   showFixedSize(fixedSize);
   fixedSizePanel.showModal();
 });
@@ -3395,6 +3439,10 @@ fixedSizeForm.addEventListener('submit', event => {
 });
 resizeDesktop.addEventListener('change', () => {
   saveDisplayOptions();
+  scheduleOutput(true);
+});
+fillViewport.addEventListener('click', () => {
+  fillViewport.setAttribute('aria-pressed', String(fillViewport.getAttribute('aria-pressed') !== 'true'));
   scheduleOutput(true);
 });
 bandwidthSaving.addEventListener('change', () => setBandwidthPreference(bandwidthSaving.checked));
