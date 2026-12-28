@@ -3,6 +3,9 @@ name: Desktop checks
 on:
   push:
     branches: [main]
+    tags: ['v*']
+  schedule:
+    - cron: '17 19 * * *' # 03:17 Asia/Shanghai
   pull_request:
   workflow_dispatch:
 
@@ -10,7 +13,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: desktop-checks-${{ github.ref }}
+  group: desktop-checks-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -109,9 +112,22 @@ jobs:
           echo "LUMA_TEST_CHROMIUM=$(command -v google-chrome)" >> "$GITHUB_ENV"
       - name: Build release compositor, native helpers and headless exporter
         run: bash .github/ci/build-release.sh
-      - name: Start the release desktop and verify Shell and Notes
+      - name: Verify headless Devbox startup, reconnect, selection and application proxy
+        run: .local/venv/bin/python scripts/ci_desktop.py --suite smoke --report-dir "$RUNNER_TEMP/luma-ci/smoke"
+      - name: Verify Chrome in Luma, Firefox viewer, scaling and core recovery
+        if: github.event_name != 'pull_request'
         run: |
-          mkdir -p .local/verification
-          .local/venv/bin/python scripts/verify-desktop-startup.py
-      - name: Exercise browser input, resizing, screen lock and reconnection
-        run: .local/venv/bin/python scripts/verify-headless-remote.py --profile release
+          export PLAYWRIGHT_BROWSERS_PATH="$RUNNER_TEMP/luma-browsers"
+          .local/venv/bin/python -m playwright install firefox
+          .local/venv/bin/python scripts/ci_desktop.py --suite extended --report-dir "$RUNNER_TEMP/luma-ci/extended"
+      - name: Publish desktop results and synthetic Notes failure images
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: desktop-checks-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/luma-ci/*/junit.xml
+            ${{ runner.temp }}/luma-ci/*/report.json
+            ${{ runner.temp }}/luma-ci/*/notes-*.png
+            ${{ runner.temp }}/luma-ci/*/firefox-*.png
+          retention-days: 7

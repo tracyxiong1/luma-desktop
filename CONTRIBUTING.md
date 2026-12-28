@@ -74,3 +74,6 @@ scripts/check-ci.sh --portable
 The additional desktop checks in `scripts/check-ci.sh --devbox` require a
 trusted checkout with the full local runtime. Run interactive checks in a
 separate session and keep the host desktop running.
+
+See [the Devbox CI plan and reproduction guide](docs/ci.md) for the
+headless test suites, browser prerequisites and failure reports.

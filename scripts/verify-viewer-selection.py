@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Exercise selection, scrolling and typing in Notes or stock Chrome via the HD browser viewer."""
 import argparse
+from contextlib import contextmanager
+import os
 from pathlib import Path
 import runpy
 import tempfile
@@ -185,11 +187,41 @@ def exercise_chrome(desk, binary):
     print('Chrome receives each physical period once and preserves Shift+Period')
 
 
+@contextmanager
+def viewer(driver, directory, home, args):
+    size = (940, 1084)
+    if args.headless_viewer:
+        if args.headless_viewer == 'firefox':
+            browser = driver.firefox.launch(executable_path=os.getenv('LUMA_TEST_FIREFOX'))
+        else:
+            # Keep the native and emulated scale equal. Otherwise Chromium
+            # divides Playwright wheel deltas by the emulated DPR.
+            browser = driver.chromium.launch(
+                executable_path=os.getenv('LUMA_TEST_CHROMIUM', '/usr/bin/chromium'),
+                chromium_sandbox=True, args=['--disable-gpu', '--disable-background-networking',
+                                              f'--force-device-scale-factor={args.scale}'])
+        try:
+            page = browser.new_page(viewport={'width': size[0], 'height': size[1]},
+                                    device_scale_factor=args.scale)
+            yield page, page.bring_to_front
+        finally:
+            browser.close()
+    else:
+        browser = BrowserFixture(directory, driver, size=size, environment={'HOME': str(home)},
+                                 device_scale_factor=args.scale, chromium_native_scale=True)
+        try:
+            yield browser.page, browser.focus
+        finally:
+            browser.close()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--profile', choices=['release', 'debug'], default='release')
     parser.add_argument('--scale', type=int, choices=[1, 2], default=1)
     parser.add_argument('--chrome', type=Path, help='exercise the installed Google Chrome executable')
+    parser.add_argument('--headless-viewer', choices=['chromium', 'firefox'])
+    parser.add_argument('--failure-image', type=Path, help='save only the synthetic desktop canvas on failure')
     args = parser.parse_args()
     parent = ROOT/'.local/verification'
     parent.mkdir(exist_ok=True, parents=True)
@@ -202,25 +234,28 @@ def main():
         profile = None if args.chrome else directory/'profile'
         with SESSION.launch(run, home, profile, demo=False, extra_args=flags,
                             extra_env={'LUMA_VERIFY_NOTE_DIGEST': '1'}) as (_, live), \
-                ControlClient(live['runtime']) as control, sync_playwright() as driver:
-            browser = BrowserFixture(directory, driver, size=(940, 1084), environment={'HOME': str(home)},
-                                     device_scale_factor=args.scale, chromium_native_scale=True)
+                ControlClient(live['runtime']) as control, sync_playwright() as driver, \
+                viewer(driver, directory, home, args) as (page, focus):
             try:
-                page = browser.page
-                try:
-                    page.goto((run/'remote-url').read_text().strip())
-                except Exception:
-                    raise RuntimeError('Could not open the isolated HD viewer') from None
+                page.goto((run/'remote-url').read_text().strip())
+            except Exception:
+                raise RuntimeError('Could not open the isolated HD viewer') from None
+            try:
                 page.locator('body[data-state=connected]').wait_for(timeout=25000)
                 desk = SESSION.Desktop(run, live, control, ViewerInput(page))
                 wait(lambda: desk.state()['outputs'][0]['scale'] == args.scale, 'viewer output scale')
-                browser.focus()
+                focus()
                 if args.chrome:
                     exercise_chrome(desk, args.chrome.resolve(strict=True))
                 else:
                     exercise(desk, home)
-            finally:
-                browser.close()
+            except Exception:
+                if args.failure_image:
+                    try:
+                        page.locator('#desktop canvas').first.screenshot(path=args.failure_image, timeout=3000)
+                    except Exception:
+                        print('No canvas available for failure capture')
+                raise
 
 
 if __name__ == '__main__':
