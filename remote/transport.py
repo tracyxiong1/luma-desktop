@@ -564,8 +564,12 @@ class SeatDelivery:
 
     def finish(self):
         os.eventfd_read(self.signal)
-        pending, self.pending = self.pending, None
-        pending.result()
+        # A failed Future keeps its exception traceback. Do not leave a
+        # reference to that Future in the frame that retrieves its result.
+        try:
+            self.pending.result()
+        finally:
+            self.pending = None
         while self.queued and self.pending is None:
             events, started, _ = self.queued.popleft()
             if time.monotonic() - started >= LIMITS['input_age_s']:
@@ -576,6 +580,10 @@ class SeatDelivery:
         # The owner RPC has its own deadline. Join before retiring its lease.
         if self.worker is not None:
             self.worker.shutdown()
+        # A disconnect may skip finish(). Release the completion callback
+        # and queued events only once the worker can no longer signal.
+        self.pending = None
+        self.queued.clear()
         if self.signal is not None:
             os.close(self.signal)
 
