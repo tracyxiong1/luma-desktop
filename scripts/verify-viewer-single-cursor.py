@@ -12,7 +12,9 @@ import traceback
 
 from playwright.sync_api import sync_playwright
 
+from application_environment import application_environment, proxy_environment
 from browser_fixture import BrowserFixture
+from desktop_catalog import read_entry
 from control_client import ControlClient
 from validation import wait
 from validation_remote import ViewerInput
@@ -28,6 +30,7 @@ def exercise(desk, home, directory, result, browser, cursor):
     canvas, page = viewer.canvas, viewer.page
     scale = result['scale']
     env = {key: os.environ[key] for key in ('PATH', 'USER', 'LOGNAME') if key in os.environ}
+    env.update(proxy_environment(os.environ))
     env.update(HOME=str(home), LANG='C.UTF-8', XDG_RUNTIME_DIR=live['xdg_runtime_dir'],
                DISPLAY=live['xwayland_display'], XAUTHORITY=live['xwayland_authority'],
                DBUS_SESSION_BUS_ADDRESS=live['dbus_address'], XDG_SESSION_TYPE='wayland',
@@ -38,7 +41,9 @@ def exercise(desk, home, directory, result, browser, cursor):
         defaults = Path(live['runtime'])/'desktop-defaults'
         env.pop('DISPLAY')
         env.pop('XAUTHORITY')
-        env.update(WAYLAND_DISPLAY=live['wayland_display'], XDG_CURRENT_DESKTOP='Luma:GNOME',
+        entry = read_entry('google-chrome.desktop', Path('/usr/share/applications/google-chrome.desktop'), env)
+        env = application_environment(env, entry, CHROME, browser_gtk=True)
+        env.update(WAYLAND_DISPLAY=live['wayland_display'],
                    XDG_CONFIG_DIRS=f'{defaults}:/etc/xdg',
                    XDG_DATA_DIRS=f'{defaults}:{ROOT}/ui/gtk:/usr/local/share:/usr/share')
         cmd = [CHROME, '--no-first-run', 'about:blank']

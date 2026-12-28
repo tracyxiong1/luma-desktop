@@ -15,6 +15,7 @@ import time
 
 from PIL import Image
 
+from application_environment import proxy_environment
 from application_model import install_fixture_entry
 from capture import capture
 from control_client import ControlClient
@@ -49,7 +50,9 @@ def gtk_settings(env):
     defaults = Path(env['XDG_CONFIG_DIRS'].split(':')[0])
     gtk = configparser.ConfigParser()
     gtk.read(defaults/'gtk-3.0/settings.ini')
+    # Record only variable names. Proxy URLs may include private credentials.
     return dict(desktop=env['XDG_CURRENT_DESKTOP'], session=env['XDG_SESSION_TYPE'],
+                proxy_keys=sorted(key for key in proxy_environment(env) if key in env),
                 trial_flag_inherited='LUMA_EXPERIMENTAL_BROWSER_GTK' in env,
                 gtk_theme=env.get('GTK_THEME'), backend=env.get('GDK_BACKEND'),
                 luma_theme_search=str(ROOT / 'ui/gtk') in env['XDG_DATA_DIRS'].split(':'),
@@ -143,6 +146,7 @@ def main():
                 result['launcher_probe'] = probe_environment(desk, directory)
                 assert result['launcher_probe']['desktop'] == 'Luma'
                 assert not result['launcher_probe']['trial_flag_inherited']
+                assert result['launcher_probe']['proxy_keys'] == sorted(proxy_environment(os.environ))
                 icon_key = base64.urlsafe_b64encode(app.encode()).decode().rstrip('=')
                 for event in result['events']:
                     with Image.open(directory/f"{app}-{event['stage']}.png") as image:

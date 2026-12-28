@@ -25,6 +25,7 @@ import sys
 from threading import Event
 import time
 
+from application_environment import application_environment
 from application_model import Launch, process_start
 from application_catalog_watch import CatalogWatch
 from application_process import OwnedApplicationProcess
@@ -1191,17 +1192,13 @@ class ApplicationService(NativeWindowOwners):
                 slot.document = DocumentLaunch(slot.desktop_id, slot.fingerprint, slot.content)
             directory = self.run/'applications'/slot.instance
             directory.mkdir(parents=True, mode=0o700)
-            environment = dict(self.environment, LUMA_APPLICATION_INSTANCE=slot.instance,
+            environment = application_environment(self.environment, entry, slot.argv[0],
+                                                  browser_gtk=self.browser_gtk_trial)
+            environment.update(LUMA_APPLICATION_INSTANCE=slot.instance,
                 LUMA_APPLICATION_STATE_DIR=str(directory), LUMA_TEST_INPUT_LOG=str(directory/'input.txt'),
                 LUMA_IME_STATE_LOG=str(directory/'ime.json'))
             environment.pop('XDG_ACTIVATION_TOKEN', None)
             environment.pop('DESKTOP_STARTUP_ID', None)
-            # Diagnostic only. Chrome may remember GTK after this hint goes
-            # away. Do not change the desktop seen by the rest of the session.
-            if (self.browser_gtk_trial and environment.get('XDG_CURRENT_DESKTOP') == 'Luma'
-                    and not slot.desktop_action and entry.public().get('system_browser_launcher')
-                    and slot.argv[0] == entry.command.split()[0]):
-                environment['XDG_CURRENT_DESKTOP'] = 'Luma:GNOME'
             token = claim.get('activation_token') if plan is not None else portal_activation_token
             if token:
                 environment['XDG_ACTIVATION_TOKEN'] = token

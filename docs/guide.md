@@ -104,6 +104,8 @@ Shell 的弹窗授权依赖匹配的 QtGui、WaylandClient 和 xdg-shell 插件�
 
 从 Launcher 打开系统安装的 Google Chrome、Chromium 或 Firefox。启用门户后，可在 **System Settings → Default Applications** 选择接收网页链接的浏览器。新桌面包使用系统浏览器，旧 Chromium 兼容实验记录可供复查。
 
+在 Devbox 上，从 Launcher、Dock 或文件链接启动应用时，Luma 会传递启动桌面时已有的 `http_proxy`、`https_proxy`、`all_proxy` 和 `no_proxy`。仅提供大写变量时，Luma 会补齐对应的小写变量。已有的小写值优先，空值也会保留。应用如何使用这些变量取决于自身的网络设置。未配置代理的桌面沿用原有网络环境。更新启动环境后，需要新建桌面会话，已运行的浏览器进程不会自动切换。
+
 在 Chrome 下载文本文件后，可在 Files 中打开下载目录，选中文件并按空格预览。回到 Chrome，按 **Ctrl+O** 可重新选取文件。工作区会话添加 `--with-portal` 可使用 Luma 文件选择器。
 
 没有宿主显示器时，用 `scripts/run-session.sh --headless --with-demo` 启动离屏桌面。单独使用 `--headless` 无需浏览器，也不开放远程入口。用 `python -B scripts/verify-headless.py` 验证图像、交互和分辨率切换。

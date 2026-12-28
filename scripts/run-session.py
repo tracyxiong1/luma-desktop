@@ -25,6 +25,7 @@ from urllib.parse import quote
 from control_client import ControlClient
 from capture_recovery import CaptureRecovery
 from core_recovery import CoreRecovery
+from application_environment import proxy_environment
 from application_model import SessionApplications, install_fixture_entry
 from application_service import ApplicationService, WORKER_PID, WORKER_CAPABILITY
 from application_process import OwnedApplicationProcess
@@ -779,6 +780,9 @@ def launch_generation(parser, args, core_recovery=None):
     if cast_runtime is not None:
         cast_directory.mkdir(mode=0o700)
     env = os.environ.copy()
+    # Capture the same proxy defaults before the private D-Bus and the
+    # application worker take their separate snapshots of this session.
+    env.update(proxy_environment(os.environ))
     env['LUMA_TERMINAL_BACKEND'] = args.terminal_backend
     env.pop('LUMA_SHELL_INPUT_RECEIPTS', None)
     env.pop('LUMA_REMOTE_FILE_ROOT', None)
