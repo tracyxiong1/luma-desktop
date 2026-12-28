@@ -101,8 +101,9 @@ pub fn init_output(
     // The listener has not yet been dispatched. Clients can select their
     // native frame on seeing the global, so an unusable shader must keep
     // the capability hidden for the entire session.
+    state.system_caption_ready = render::caption_available(backend.renderer());
     if state.ssd_enabled {
-        state.ssd_enabled = render::caption_available(backend.renderer());
+        state.ssd_enabled = state.system_caption_ready;
         if state.ssd_enabled {
             smithay::wayland::shell::xdg::decoration::XdgDecorationState::new::<Luma>(
                 &state.display_handle,

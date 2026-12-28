@@ -111,6 +111,7 @@ pub struct Luma {
     pub(crate) remote_pointer_redraw: crate::backend::RemoteInputRedraw,
     pub remote_return_target: Option<Window>,
     pub mapped_windows: HashSet<Window>,
+    pub(crate) system_caption_ready: bool,
     pub(crate) ssd_enabled: bool,
     pub(crate) ssd_windows: HashSet<Window>,
     pub(crate) ssd_input: crate::ssd_input::SsdInput,
@@ -347,6 +348,7 @@ impl Luma {
             tile_with_alt: true,
             pending_activation: None,
             pressed_pointer_buttons: HashSet::new(),
+            system_caption_ready: false,
             ssd_enabled,
             ssd_windows: HashSet::new(),
             ssd_input: Default::default(),
@@ -530,6 +532,14 @@ impl Luma {
         self.window_under(pos)
             .filter(|(window, _)| self.modal_target(window) == **window)
             .and_then(|(window, location)| {
+                if window.x11_surface().is_some()
+                    && self
+                        .system_caption_rect(window)
+                        .is_some_and(|bar| bar.to_f64().contains(pos))
+                {
+                    // The reserved XWM strip is not part of the X11 client.
+                    return None;
+                }
                 let fit = self.presentation_fit(window);
                 let client_point = fit.map_or(pos, |fit| fit.unproject(pos));
                 let types = if crate::xdg_decoration::frame_rect(self, window)

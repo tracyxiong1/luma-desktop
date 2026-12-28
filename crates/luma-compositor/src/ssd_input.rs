@@ -1,4 +1,4 @@
-//! Wayland server decoration hit testing in the same logical geometry as painting.
+//! System decoration hit testing in the same logical geometry as painting.
 //! Pointer and touch ownership, move and resize use the existing frame grabs.
 use crate::{
     grabs::resize_grab::ResizeEdge, placement_protocol::Control, tiling::wayland_size_limits,
@@ -25,9 +25,21 @@ pub(crate) enum CaptionAction {
     Disabled,
 }
 
+pub(crate) fn control_width(width: i32) -> i32 {
+    match width {
+        72.. => 72,
+        52.. => 52,
+        32.. => 32,
+        _ => 0,
+    }
+}
+
 fn button_at(rect: Rectangle<i32, Logical>, point: Point<f64, Logical>) -> Option<usize> {
     let p = point - rect.loc.to_f64();
-    if !rect.to_f64().contains(point) || !(12.0..72.0).contains(&p.x) || !(9.0..29.0).contains(&p.y)
+    let y = p.y - f64::from(rect.size.h) * 0.5;
+    if !rect.to_f64().contains(point)
+        || !(12.0..f64::from(control_width(rect.size.w))).contains(&p.x)
+        || !(-10.0..10.0).contains(&y)
     {
         return None;
     }
@@ -35,6 +47,33 @@ fn button_at(rect: Rectangle<i32, Logical>, point: Point<f64, Logical>) -> Optio
 }
 
 impl Luma {
+    /// XWM includes the reserved strip in the window. Wayland places it
+    /// above the client. Use the same projected bounds for pixels and input.
+    pub(crate) fn system_caption_rect(&self, window: &Window) -> Option<Rectangle<i32, Logical>> {
+        let Some(x11) = window.x11_surface() else {
+            return frame_rect(self, window);
+        };
+        if !self.system_caption_ready
+            || x11.is_override_redirect()
+            || self.window_is_fullscreen(window)
+        {
+            return None;
+        }
+        let height = x11.server_caption_height();
+        if height == 0 {
+            return None;
+        }
+        let mut bar = self.space.element_geometry(window)?;
+        bar.size.h = height.min(bar.size.h - 1);
+        if bar.size.h <= 0 {
+            return None;
+        }
+        Some(
+            self.presentation_fit(window)
+                .map_or(bar, |fit| fit.projected_rect(bar)),
+        )
+    }
+
     fn ssd_green_action(&self) -> CaptionAction {
         if self
             .seat
@@ -54,10 +93,22 @@ impl Luma {
             CaptionAction::Maximize => Control::Maximize,
             _ => Control::Fullscreen,
         };
+        // Respect the XWM's effective title/menu and function hints. Its
+        // rightmost slot reports whether Close exists, independently of
+        // WM_DELETE_WINDOW support. Never dispatch via its old hit boxes.
+        let close = window.x11_surface().is_none_or(|x| {
+            matches!(
+                x.server_caption_action(f64::from(x.geometry().size.w) - 1., 0.),
+                Some(smithay::xwayland::xwm::X11CaptionAction::Close)
+            )
+        });
         [
-            self.can_request_window_close(window),
+            close && self.can_request_window_close(window),
             controls.available.contains(Control::Minimize),
-            controls.available.contains(green),
+            controls.available.contains(green)
+                && window
+                    .x11_surface()
+                    .is_none_or(|x| x.server_caption_can_maximize()),
         ]
     }
 
@@ -66,11 +117,19 @@ impl Luma {
         window: &Window,
         pos: Point<f64, Logical>,
     ) -> Option<CaptionAction> {
-        let rect = frame_rect(self, window)?;
-        if !rect.to_f64().contains(pos) || self.surface_under(pos).is_some() {
+        let rect = self.system_caption_rect(window)?;
+        if !rect.to_f64().contains(pos)
+            || (window.toplevel().is_some() && self.surface_under(pos).is_some())
+        {
             return None;
         }
         let Some(index) = button_at(rect, pos) else {
+            if window
+                .x11_surface()
+                .is_some_and(|x| x.server_caption_action(0., 0.).is_none())
+            {
+                return Some(CaptionAction::Disabled);
+            }
             return Some(CaptionAction::Move);
         };
         if !self.ssd_buttons(window)[index] {
@@ -100,12 +159,13 @@ impl Luma {
     }
 
     pub(crate) fn ssd_motion(&mut self, position: Option<Point<f64, Logical>>) {
-        if self.ssd_windows.is_empty() {
+        if self.ssd_windows.is_empty() && self.xdisplay.is_none() && self.ssd_input.hover.is_none()
+        {
             return;
         }
         let next = position.and_then(|pos| {
             let (window, _) = self.window_under(pos)?;
-            let rect = frame_rect(self, window)?;
+            let rect = self.system_caption_rect(window)?;
             button_at(rect, pos)?;
             Some(window.clone())
         });
@@ -121,7 +181,10 @@ impl Luma {
             return (false, None);
         }
         let pos = pointer.current_location();
-        let Some(index) = frame_rect(self, window).and_then(|rect| button_at(rect, pos)) else {
+        let Some(index) = self
+            .system_caption_rect(window)
+            .and_then(|rect| button_at(rect, pos))
+        else {
             return (false, None);
         };
         if !self
@@ -196,6 +259,23 @@ impl Luma {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn reserved_x11_strip_centers_the_same_controls() {
+        let bar = Rectangle::new((10, 20).into(), (300, 30).into());
+        for (i, x) in [32., 52., 72.].into_iter().enumerate() {
+            assert_eq!(button_at(bar, (x, 35.).into()), Some(i));
+            assert_eq!(button_at(bar, (x, 24.99).into()), None);
+            assert_eq!(button_at(bar, (x, 45.).into()), None);
+        }
+        assert_eq!(button_at(bar, (295., 35.).into()), None);
+        for (width, count) in [(20, 0), (32, 1), (50, 1), (52, 2), (71, 2), (72, 3)] {
+            let bar = Rectangle::from_size((width, 30).into());
+            for (i, x) in [22., 42., 62.].into_iter().enumerate() {
+                assert_eq!(button_at(bar, (x, 15.).into()), (i < count).then_some(i));
+            }
+        }
+    }
+
     #[test]
     fn caption_hit_regions_do_not_overlap_or_extend_into_the_client() {
         let rect = Rectangle::new((110, 42).into(), (250, 38).into());

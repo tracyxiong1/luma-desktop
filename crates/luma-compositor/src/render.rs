@@ -593,7 +593,15 @@ fn output_elements(
                 || (state.is_screencast_indicator(window)
                     && state.window_is_presented_on(window, output, None))
         }) {
-            append_window(state, status, logical, scale, clip, renderer, elements);
+            append_window(
+                state,
+                status,
+                logical,
+                scale,
+                (clip, None),
+                renderer,
+                elements,
+            );
         }
         if let Some(board) = scene.boards.iter().find(|board| &board.output == output) {
             overview_elements(
@@ -838,7 +846,7 @@ fn output_elements(
             }
         };
         let window_start = elements.len();
-        let caption = crate::xdg_decoration::frame_rect(state, window);
+        let caption = state.system_caption_rect(window);
         let start;
         if desktop_popup.is_some_and(|(root, _)| root == window) {
             start = elements.len();
@@ -1007,7 +1015,21 @@ fn output_elements(
             start = elements.len();
             paint_thumbnail(renderer, elements);
             paint_dock_previews(renderer, elements);
-            append_window(state, window, logical, scale, clip, renderer, elements);
+            let inset = caption
+                .filter(|_| window.x11_surface().is_some())
+                .map(|bar| {
+                    let pixels = output_pixels(bar, logical.loc, clip.loc, scale);
+                    pixels.loc.y + pixels.size.h
+                });
+            append_window(
+                state,
+                window,
+                logical,
+                scale,
+                (clip, inset),
+                renderer,
+                elements,
+            );
         }
         if let Some(frame) = caption {
             let pixels = output_pixels(frame, logical.loc, clip.loc, scale);
@@ -1165,14 +1187,25 @@ fn append_window(
     window: &Window,
     logical: Rectangle<i32, Logical>,
     scale: f64,
-    clip: Rectangle<i32, Physical>,
+    (clip, content_top): (Rectangle<i32, Physical>, Option<i32>),
     renderer: &mut SceneRenderer,
     elements: &mut Vec<CropRenderElement<DesktopElement>>,
 ) {
+    // Exclude only the XWM-owned strip, leaving the actual client origin
+    // unchanged. The compositor paints the title once, including its corners.
+    let mut content_clip = clip;
+    if let Some(top) = content_top {
+        let dy = (top - clip.loc.y).clamp(0, clip.size.h);
+        content_clip.loc.y += dy;
+        content_clip.size.h -= dy;
+        if content_clip.size.h == 0 {
+            return;
+        }
+    }
     let origin = state.space.element_location(window).unwrap() - window.geometry().loc;
     if let Some(fit) = state.presentation_fit(window) {
         let Some(fit_clip) =
-            output_pixels(fit.bounds, logical.loc, clip.loc, scale).intersection(clip)
+            output_pixels(fit.bounds, logical.loc, clip.loc, scale).intersection(content_clip)
         else {
             return;
         };
@@ -1190,7 +1223,7 @@ fn append_window(
     }
     let location = origin - logical.loc;
     let surfaces = window.render_elements(renderer, location.to_physical(1), 1.0.into(), 1.0);
-    append_surfaces(surfaces, scale, clip, elements);
+    append_surfaces_at(surfaces, scale, content_clip, clip.loc, elements);
 }
 
 fn append_surfaces(
@@ -1394,7 +1427,15 @@ fn overview_elements(
         [red * opacity, green * opacity, blue * opacity, opacity],
     );
     if let Some(wallpaper) = wallpaper {
-        append_window(state, wallpaper, logical, scale, clip, renderer, elements);
+        append_window(
+            state,
+            wallpaper,
+            logical,
+            scale,
+            (clip, None),
+            renderer,
+            elements,
+        );
     }
 }
 

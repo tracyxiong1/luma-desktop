@@ -68,6 +68,24 @@ fn layer(
     DesktopElement::Shadow(entry.element.clone())
 }
 
+fn label_size(width: i32, scale: f64) -> Option<Size<i32, Physical>> {
+    // Size rejects negative dimensions. Do not allocate a texture for a
+    // title that cannot fit between the controls and the opposite margin.
+    let width = (width - 2 * (80.0 * scale).ceil() as i32).min(2048);
+    let height = (28.0 * scale).round() as i32;
+    (width >= 16 && (17..=120).contains(&height)).then(|| Size::from((width, height)))
+}
+
+#[test]
+fn tiny_frames_skip_titles_before_constructing_size() {
+    for width in [0, 1, 30, 100, 159, 160, 175] {
+        assert!(label_size(width, 1.).is_none());
+    }
+    assert_eq!(label_size(176, 1.).unwrap().w, 16);
+    assert!(label_size(200, 2.).is_none());
+    assert_eq!(label_size(5000, 2.).unwrap().w, 2048);
+}
+
 fn label(
     slot: &mut Option<Label>,
     renderer: &mut SceneRenderer,
@@ -76,31 +94,30 @@ fn label(
     active: bool,
     scale: f64,
 ) -> Option<DesktopElement> {
-    // Keep the label centered even when ellipsized. Bound the texture
-    // allocation independently of any client-supplied width or title.
-    let size = Size::from((
-        (bounds.size.w - 2 * (80.0 * scale).ceil() as i32).min(2048),
-        (28.0 * scale).round() as i32,
-    ));
-    if size.w < 16 || !(17..=120).contains(&size.h) {
+    let size = label_size(bounds.size.w, scale)?;
+    if size.h > bounds.size.h {
         return None;
     }
-    let changed = with_states(window.toplevel()?.wl_surface(), |states| {
-        let attrs = states
-            .data_map
-            .get::<XdgToplevelSurfaceData>()?
-            .lock()
-            .unwrap();
-        let title = attrs.title.as_deref().unwrap_or_default();
-        if slot.as_ref().is_some_and(|old| {
+    let changed = |title: &str| {
+        !slot.as_ref().is_some_and(|old| {
             old.title == title && old.size == size && old.active == active && old.scale == scale
-        }) {
-            None
-        } else {
-            Some(title.to_owned())
-        }
-    });
-    if let Some(title) = changed {
+        })
+    };
+    let updated = if let Some(x11) = window.x11_surface() {
+        let title = x11.title();
+        changed(&title).then_some(title)
+    } else {
+        with_states(window.toplevel()?.wl_surface(), |states| {
+            let attrs = states
+                .data_map
+                .get::<XdgToplevelSurfaceData>()?
+                .lock()
+                .unwrap();
+            let title = attrs.title.as_deref().unwrap_or_default();
+            changed(title).then(|| title.to_owned())
+        })
+    };
+    if let Some(title) = updated {
         let foreground = if active { 0x1f2c42 } else { 0x506078 };
         let texture = crate::xwayland::caption_text::system_title(
             &title,
@@ -217,9 +234,14 @@ pub(super) fn append(
             0.0
         }
     });
+    let width = crate::ssd_input::control_width((f64::from(bounds.size.w) / scale).round() as i32);
     let controls = Rectangle::new(
         bounds.loc,
-        ((74.0 * scale).ceil() as i32, bounds.size.h).into(),
+        (
+            ((f64::from(width) * scale).round() as i32).max(1),
+            bounds.size.h,
+        )
+            .into(),
     );
     push(layer(
         &mut cache.controls,

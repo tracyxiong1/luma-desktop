@@ -115,6 +115,7 @@ impl Luma {
             return;
         };
         self.disarm_frame_press(window);
+        self.needs_redraw = true;
         if delta == 0 {
             if let Err(error) = surface.draw_server_caption() {
                 tracing::warn!(%error, "X11 caption repaint failed");
@@ -147,7 +148,9 @@ impl Luma {
         {
             return None;
         }
-        if self.ssd_windows.contains(window) {
+        if self.ssd_windows.contains(window)
+            || (self.system_caption_ready && window.x11_surface().is_some())
+        {
             return self
                 .ssd_caption_action(window, location)
                 .map(|action| (window.clone(), action));
@@ -233,12 +236,12 @@ impl Luma {
             self.finish_title_click(time, origin);
             return;
         }
-        self.needs_redraw |= press.window.toplevel().is_some();
+        self.needs_redraw = true;
         let pointer = self.seat.get_pointer().unwrap();
         if !press.armed
             || origin != press.origin
             || self.system_keys.remote_input_cleanup
-            || (press.window.toplevel().is_some()
+            || ((press.window.toplevel().is_some() || self.system_caption_ready)
                 && (self.ime_gate.focus_epoch() != press.focus_epoch
                     || pointer.is_grabbed()
                     || self.popup_grab.is_some()
@@ -273,7 +276,7 @@ impl Luma {
         self.cancel_x11_caption_touch();
         let pointer = self.seat.get_pointer().unwrap();
         let location = pointer.current_location();
-        self.needs_redraw |= hit.as_ref().is_some_and(|(w, _)| w.toplevel().is_some());
+        self.needs_redraw |= hit.is_some();
         self.x11_caption_press = None;
         let Some((window, action)) = hit.filter(|_| !pointer.is_grabbed()) else {
             self.x11_title_clicks = TitleClicks::default();
