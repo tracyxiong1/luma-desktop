@@ -455,6 +455,62 @@ def exercise(base, session, run, home, result, record, extended):
                     assert remote_context.pages == [original_tab] and guest_window()['active'] and not desk.errors
                     record('HD stays disconnected through held Enter and its release, then one new press reconnects')
 
+                    if result.get('check_focus_return'):
+                        focus()
+                        before = desk.owner()
+                        sockets = len(desk.leases)
+                        held = result['held_focus_return'] = dict(lease_generation=before['lease_generation'])
+                        witness = page.evaluate_handle("""() => {
+                            window.lumaTestEnter = [];
+                            const canvas = document.querySelector('#desktop canvas');
+                            let count = 0;
+                            const observer = new MutationObserver(entries => count += entries.length);
+                            observer.observe(document.body, {attributeFilter: ['data-state']});
+                            return () => {
+                                count += observer.takeRecords().length;
+                                observer.disconnect();
+                                return {same: document.activeElement === canvas && canvas.isConnected, changes: count};
+                            };
+                        }""")
+                        start = len(frames)
+                        page.keyboard.down('Enter')
+                        try:
+                            wait(lambda: control.request('metrics')['keyboard_pressed_count'] == 1,
+                                 'desktop receives Enter before losing canvas focus')
+                            opener.focus()
+                            expect(opener).to_be_focused()
+                            wait(clean, 'focus change clears all remote keys')
+                            canvas = page.locator('#desktop canvas')
+                            canvas.focus()
+                            expect(canvas).to_be_focused()
+                            held['cleanup'] = frames[start:]
+                            start = len(frames)
+                            page.keyboard.down('Enter')
+                        finally:
+                            page.keyboard.up('Enter')
+                            held['events'] = page.evaluate('window.lumaTestEnter')
+                            held['canvas'] = witness.evaluate('read => read()')
+                            witness.dispose()
+                        held['old_key_edges'] = [e for e in frames[start:] if e[0] != CANCEL]
+                        assert held['events'] == [
+                            ['keydown', 'CANVAS', 'CANVAS', False, True],
+                            ['keydown', 'CANVAS', 'CANVAS', True, True],
+                            ['keyup', 'CANVAS', 'CANVAS', False, True],
+                        ], held
+                        assert held['canvas'] == dict(same=True, changes=0), held
+                        cleanup = held['cleanup']
+                        assert [e for e in cleanup if e[0] != CANCEL] == [(0xff0d, True), (0xff0d, False)], held
+                        i = cleanup.index((0xff0d, False))
+                        assert cleanup[i-1:i+2] == [(CANCEL, True), (0xff0d, False), (CANCEL, False)], held
+                        assert not held['old_key_edges'] and clean(), held
+                        page.keyboard.press('Enter')
+                        expect(canvas).to_be_focused()
+                        held['fresh_key_edges'] = [e for e in frames[start:] if e[0] != CANCEL]
+                        assert held['fresh_key_edges'] == [(0xff0d, True), (0xff0d, False)], held
+                        wait(clean, 'fresh Enter releases on the same HD canvas')
+                        assert len(desk.leases) == sockets and desk.owner()['browser_lease'] == before['browser_lease']
+                        record('held Enter stays cancelled across blur and refocus of the same HD canvas')
+
                     # This time Enter starts on the desktop. Disconnect with the
                     # mouse and keep the key down through an explicit reconnect.
                     focus()
@@ -523,7 +579,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     parser.add_argument('--direct-desktop', action='store_true', help='exercise the 2x Headless HD link')
+    parser.add_argument('--held-focus-return', action='store_true',
+                        help='check a cancelled desktop key after returning to the same HD canvas')
     args = parser.parse_args()
+    if args.held_focus_return and not args.direct_desktop:
+        parser.error('--held-focus-return requires --direct-desktop')
     if not __debug__:
         parser.error('Assertions required')
     base = Path(tempfile.mkdtemp(prefix='browser-shortcut-send-', dir=ROOT/'.local/verification'))
@@ -537,6 +597,8 @@ def main():
                   verifier_sha256=hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
                   fixture_sha256=hashlib.sha256((ROOT/'scripts/browser_fixture.py').read_bytes()).hexdigest())
     target = DesktopTarget(SESSION, args.installed_bundle)
+    if args.held_focus_return:
+        result['check_focus_return'] = True
     product = target.root
 
     def record(name):
