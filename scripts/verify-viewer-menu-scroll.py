@@ -342,7 +342,8 @@ def main():
     result = dict(passed=False, stall=args.stall, mbps=args.mbps, standard=args.standard, reverse_click=args.reverse_click)
     try:
         with (session['launch'](run, home, None, demo=False, remote=True,
-                               extra_args=['--headless', '--desktop-preview', '--with-gtk4', '--profile', 'release']) as (_, live),
+                               extra_args=['--headless', '--remote-fixed-size', '--desktop-preview',
+                                           '--with-gtk4', '--profile', 'release']) as (_, live),
               ControlClient(live['runtime']) as control):
             url = (run/'remote-url').read_text().strip()
             with closing(FaultProxy(urlsplit(url).port, delay=.045, bits_per_second=args.mbps * 1000000,

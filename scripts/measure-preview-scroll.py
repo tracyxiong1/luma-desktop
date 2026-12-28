@@ -687,11 +687,13 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, 
             page.route('**/viewer.js*', lambda route: route.fulfill(content_type='application/javascript', body=source))
         page.goto(viewer_url(proxy.url(url), 'hd' if scale == 2 else 'low-bandwidth'))
         page.locator('body[data-state=connected]').wait_for(timeout=25000)
+        # Keep the guest viewport identical to TigerVNC across toolbar changes.
+        chrome_height = page.locator('#desktop').evaluate('el => innerHeight - el.clientHeight')
+        page.set_viewport_size(dict(width=1120, height=704 + chrome_height))
     canvas = page.locator('canvas' if stock else '#desktop canvas').first
     canvas.wait_for()
-    if scale == 2:
-        page.wait_for_function("""c => c.width === 2240 && c.height === 1408
-            && c.getBoundingClientRect().width === 1120""", arg=canvas.element_handle(), timeout=30000)
+    page.wait_for_function("""([c, scale]) => c.width === 1120*scale && c.height === 704*scale
+        && c.getBoundingClientRect().width === 1120""", arg=[canvas.element_handle(), scale], timeout=30000)
     page.wait_for_timeout(2500)
     if tab or (chrome and not stock):
         # Focus the inert test document below Chrome's update bubble.

@@ -294,7 +294,8 @@ def measure(base, browser, name, wheel, dock, cycles, bps):
     home.mkdir()
     with ExitStack() as stack:
         _, live = stack.enter_context(menus['session']['launch'](run, home, None, demo=False, remote=not tiger,
-            extra_args=([] if tiger else ['--headless']) + ['--desktop-preview','--with-gtk4','--profile','release']))
+            extra_args=([] if tiger else ['--headless', '--remote-fixed-size'])
+                       + ['--desktop-preview','--with-gtk4','--profile','release']))
         control = stack.enter_context(ControlClient(live['runtime']))
         page = browser.new_page(viewport=dict(width=1280,height=896))
         stack.callback(page.close)
