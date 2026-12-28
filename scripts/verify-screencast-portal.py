@@ -692,7 +692,7 @@ if sys.argv[0].endswith('scripts/portal_backend.py'):
 
 
 async def check_source_order(desk, client, begin, prompt_pid, pipe, indicator, order):
-    from validation_portal_order import button_box, ordered_input
+    from validation_portal_order import SHARE_FOCUSED, button_box, ordered_input
     from validation_source_order import TRIALS, check_source
 
     sessions, requests, windows, children = set(), set(), set(), set()
@@ -711,7 +711,7 @@ async def check_source_order(desk, client, begin, prompt_pid, pipe, indicator, o
             assert 'enabled' in access.node('Share Display', 'push button')['states']
             access.node('Cancel', focused=True)
             focus = 'Cancel'
-            if label in ('approve_first', 'cancel_click', 'approve_then_cancel'):
+            if label in SHARE_FOCUSED:
                 desk.send('key', 'Tab')
                 focus = 'Share Display'
                 access.node(focus, focused=True)
@@ -742,7 +742,7 @@ async def check_source_order(desk, client, begin, prompt_pid, pipe, indicator, o
                             pipe=pipe.exists(), indicator=bool(indicator()))
             check_source(desk, order)
             wait(lambda: not desk.window(PROMPT), 'the display chooser retires')
-            if label in ('cancel_only', 'cancel_first', 'cancel_click'):
+            if label in ('cancel_only', 'cancel_first', 'cancel_click', 'escape_then_share'):
                 assert code == 1 and details == {} and not case['pipe'] and not case['indicator'], case
                 await client.remote(share, allowed=False)
                 case['remote_denied'] = True
@@ -917,6 +917,7 @@ async def exercise_displays(desk, base, work, runtime, result, record):
         if order := result.get('source_order'):
             await check_source_order(desk, client, begin, prompt_pid, pipe, indicator, order)
             record('Cancel and Share each win before an opposing click, and each click works without Return')
+            record('a focused Share click starts the stream unless Escape comes first')
 
         if result.get('hold_source'):
             from validation_portal_order import button_box, held_button

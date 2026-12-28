@@ -15,6 +15,7 @@ class SourceOrderTests(unittest.TestCase):
     def setUp(self):
         z = '040100000000007a040000000000007a'
         enter = '040100000000ff0d040000000000ff0d'
+        escape = '040100000000ff1b040000000000ff1b'
         click = '05000064005a05010064005a05000064005a'
         cancel = '05000026005a05010026005a05000026005a'
         self.order, self.sent = {}, []
@@ -27,6 +28,8 @@ class SourceOrderTests(unittest.TestCase):
             ('click_only', click, 3, 'Cancel', 0),
             ('cancel_click', z+cancel, 5, 'Share Display', 1),
             ('approve_then_cancel', z+enter+cancel, 7, 'Share Display', 0),
+            ('share_click', z+click, 5, 'Share Display', 0),
+            ('escape_then_share', z+escape+click, 7, 'Share Display', 1),
         ], 1):
             at = index*100
             point = [38, 90] if packet.endswith(cancel) else [100, 90]
@@ -46,9 +49,27 @@ class SourceOrderTests(unittest.TestCase):
     def test_identical_opposite_focus_packets_and_independent_pointer_controls(self):
         self.trace['seat'].insert(0, [40, 50, 4])  # Key navigation precedes the trial.
         self.check()
-        self.assertEqual([case['events'] for case in self.order.values()], [4, 7, 7, 5, 3, 5, 7])
+        self.assertEqual([case['events'] for case in self.order.values()], [4, 7, 7, 5, 3, 5, 7, 5, 7])
 
     def test_share_click_cannot_substitute_for_cancel(self):
+        cancel_click = next(row for row in self.sent if row['label'] == 'approve_then_cancel')
+        cancel_click['hex'] = self.sent[2]['hex']
+        with self.assertRaises(AssertionError):
+            self.check()
+
+    def test_seven_trials_do_not_cover_the_escape_pair(self):
+        del self.sent[-2:]
+        del self.trace['seat'][-2:]
+        with self.assertRaises(AssertionError):
+            self.check()
+
+    def test_escape_pair_requires_the_same_focus_target_and_exact_key(self):
+        for name, edit in [('share_click', dict(status=1)), ('escape_then_share', dict(status=0)),
+                           ('share_click', dict(focus='Cancel')), ('escape_then_share', dict(point=[38, 90])),
+                           ('escape_then_share', dict(consumed=[0]))]:
+            with self.subTest(name=name, edit=edit), patch.dict(self.order[name], edit), self.assertRaises(AssertionError):
+                self.check()
+        # Return on this focused button would approve. Equal length and count do not prove cancellation.
         self.sent[-1]['hex'] = self.sent[2]['hex']
         with self.assertRaises(AssertionError):
             self.check()
@@ -61,11 +82,11 @@ class SourceOrderTests(unittest.TestCase):
                 self.check()
 
     def test_no_split_merged_missing_extra_or_stale_seat_reply(self):
+        complete = self.trace['seat']
         for rows in ([], [[201, 202, 4], [203, 204, 3]], [[201, 202, 9]], [[201, 202, 7], [203, 204, 1]],
                      [[195, 198, 7]], [[201, 221, 7]], [[201, 200, 7]]):
             with self.subTest(rows=rows), self.assertRaises(AssertionError):
-                self.trace['seat'] = [[101, 102, 4], *rows, [301, 302, 7], [401, 402, 5], [501, 502, 3],
-                                      [601, 602, 5], [701, 702, 7]]
+                self.trace['seat'] = [complete[0], *rows, *complete[2:]]
                 self.check()
 
     def test_wrong_byte_same_length_is_not_equivalent(self):

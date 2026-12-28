@@ -105,19 +105,22 @@ def cancel_first(desktop, access, window, button, result, label):
     return ordered_input(desktop, access, window, button, result, label)
 
 
+SHARE_FOCUSED = ('approve_first', 'cancel_click', 'approve_then_cancel', 'share_click', 'escape_then_share')
+
+
 @contextmanager
 def ordered_input(desktop, access, window, button, result, label):
-    """Send one frame, with or without Return before the click."""
-    assert label in ('cancel_first', 'cancel_only', 'approve_first', 'delayed_click', 'click_only',
-                     'cancel_click', 'approve_then_cancel')
-    share_focused = label in ('approve_first', 'cancel_click', 'approve_then_cancel')
-    access.node('Share Display' if share_focused else 'Cancel', focused=True)
+    """Send one frame containing the queued key and pointer edges."""
+    assert label in ('cancel_first', 'cancel_only', 'delayed_click', 'click_only', *SHARE_FOCUSED)
+    access.node('Share Display' if label in SHARE_FOCUSED else 'Cancel', focused=True)
     remote = desktop.remote
     names = ('z', 'Return')
     if label == 'click_only':
         names = ()
-    elif label in ('delayed_click', 'cancel_click'):
+    elif label in ('delayed_click', 'cancel_click', 'share_click'):
         names = ('z',)
+    elif label == 'escape_then_share':
+        names = ('z', 'Escape')
     payload = b''.join(_transport.key(remote.symbol(key), down) for key in names for down in (True, False))
     if label != 'cancel_only':
         remote.position = desktop.hit_point(window, button)

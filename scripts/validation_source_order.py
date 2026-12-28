@@ -4,7 +4,7 @@ import struct
 
 
 TRIALS = ('cancel_only', 'cancel_first', 'approve_first', 'delayed_click', 'click_only',
-          'cancel_click', 'approve_then_cancel')
+          'cancel_click', 'approve_then_cancel', 'share_click', 'escape_then_share')
 
 
 def check_source(desk, order):
@@ -28,15 +28,15 @@ def verify_batches(run, order):
             if (event := json.loads(line))['kind'] == 'rfb_sent']
     assert [event['label'] for event in sent if event['label'] in TRIALS] == list(TRIALS)
     point = order['cancel_first']['point']
-    z, enter = [b''.join(struct.pack('!BBHI', 4, down, 0, key) for down in (1, 0))
-                for key in (ord('z'), 0xff0d)]
+    z, enter, escape = [b''.join(struct.pack('!BBHI', 4, down, 0, key) for down in (1, 0))
+                        for key in (ord('z'), 0xff0d, 0xff1b)]
 
     def click(at):
         return b''.join(struct.pack('!BBHH', 5, mask, *at) for mask in (0, 1, 0))
 
     cancel = order['cancel_click']['point']
     assert cancel != point
-    # Each opposing click must hit the same target as its control without Return.
+    # Each opposing click must hit the same target as its control without Return or Escape.
     packets = (
         (z+enter, 4, 'Cancel', point, 1),
         (z+enter+click(point), 7, 'Cancel', point, 1),
@@ -45,6 +45,8 @@ def verify_batches(run, order):
         (click(point), 3, 'Cancel', point, 0),
         (z+click(cancel), 5, 'Share Display', cancel, 1),
         (z+enter+click(cancel), 7, 'Share Display', cancel, 0),
+        (z+click(point), 5, 'Share Display', point, 0),
+        (z+escape+click(point), 7, 'Share Display', point, 1),
     )
     last = 0
     for label, (expected, count, focus, target, status) in zip(TRIALS, packets, strict=True):
