@@ -1278,10 +1278,12 @@ class ClearRFB extends RFB {
       this._sendEncodings();
     }
     this.lastWheelAt = now;
-    // A second large pixel step can queue another detailed strip before
-    // the third event arrives. Only accelerate an active HD preview on
-    // narrow links whose exporter can repaint after the burst.
-    const quickPair = rapid && !discrete && !compact && this.scrollTravel >= 120 &&
+    // Two three-line wheel events are only 114 units, but can expose 240
+    // logical pixels. Avoid queuing detailed strips for another round trip
+    // on a slow HD link. Keep the higher threshold for pixel gestures.
+    const slowRoundTrip = this.initRoundTripMs >= 60 &&
+      this.losslessBitsPerMs >= NARROW_PULL_BITS_PER_MS && this.losslessBitsPerMs <= 6000;
+    const quickPair = rapid && !compact && (discrete ? slowRoundTrip : this.scrollTravel >= 120) &&
       this.scrollPreviewQuality === MEDIUM_SCROLL_QUALITY && this.hdScrollQuality === SLOW_SCROLL_QUALITY &&
       this.health?.limits?.recovery_quality === MEDIUM_SCROLL_QUALITY &&
       this.health?.limits?.constrained_scroll_quality === 1 && this.health?.limits?.fast_scroll_quality === 0;
@@ -1370,8 +1372,7 @@ class ClearRFB extends RFB {
     // to request the next frame without waiting for a cached strip.
     const age = now - this.wheelStartAt;
     const starting = !compact && !draining && sustained && age >= 40 && age < 96 &&
-      this.initRoundTripMs >= 60 && this.losslessBitsPerMs >= NARROW_PULL_BITS_PER_MS &&
-      this.losslessBitsPerMs <= 6000 && this.health?.limits?.recovery_quality === MEDIUM_SCROLL_QUALITY;
+      slowRoundTrip && this.health?.limits?.recovery_quality === MEDIUM_SCROLL_QUALITY;
     if ((sustained || resumed) && quality === SLOW_SCROLL_QUALITY && (reused || smallCopy || quickPair || starting) &&
         !this.continuousUpdatesSupported && !this.initialPullDeferred && !this.frameStart &&
         now >= (this.nextReusePull || 0) && this.requestInputFrame()) {

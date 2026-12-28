@@ -2139,6 +2139,22 @@ for (const [interval,step,rate,fast,expected,busy=false,constrained=1] of [
   assert.ok(!probe.fastWheel);
   clearTimeout(probe.scrollTailPull);
 }
+// Three-line notches can expose a large strip before 180 units accumulate.
+// Advance only a live preview on a slow, refinable high-latency link.
+for (const [change, expected] of [
+  [{},3], [{losslessBitsPerMs:2499},6], [{losslessBitsPerMs:6001},6], [{initRoundTripMs:59},6],
+  [{_fbWidth:1280},6], [{health:{limits}},6], [{scrollPreviewQuality:0},0],
+]) {
+  const probe = {...narrow, losslessBitsPerMs:4000, initRoundTripMs:90, scrollPreviewQuality:6,
+    health:{limits:{...limits, recovery_quality:6, fast_scroll_quality:0}},
+    requestInputFrame() { return true; }, previewMotion(q) { this.scrollPreviewQuality = q; }, ...change};
+  probe.trackHDScroll(1000,57,true);
+  assert.equal(probe.scrollPreviewQuality,change.scrollPreviewQuality ?? 6);
+  probe.trackHDScroll(1040,57,true);
+  assert.equal(probe.scrollPreviewQuality,expected);
+  assert.ok(!probe.fastWheel);
+  clearTimeout(probe.scrollTailPull);
+}
 // Without the isolated-step preview a stream must cross the sustained travel
 // threshold before reducing quality. Fine motion immediately restores it.
 for (const [rate, step, expected] of [[1500,60,true],[1799,60,true],[1800,60,true],[2199,60,true],[2200,60,false],[1500,59,false]]) {
