@@ -554,8 +554,15 @@ def main():
         status = 128 - code if code < 0 else code
         Gtk.main_quit()
 
+    def close_requested(_window, _event):
+        # Destroying the VTE widget can terminate its child before Gtk.main()
+        # returns. Only a child that exits on its own determines our status.
+        terminal.disconnect(child_exit_handler)
+        return False
+
+    child_exit_handler = terminal.connect('child-exited', shell_exited)
+    window.connect('delete-event', close_requested)
     window.connect('destroy', Gtk.main_quit)
-    terminal.connect('child-exited', shell_exited)
     try:
         # An omitted directory inherits the directory held by the Files launch gate.
         spawned, _ = terminal.spawn_sync(Vte.PtyFlags.DEFAULT, args.working_directory, command,

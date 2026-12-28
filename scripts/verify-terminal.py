@@ -466,9 +466,11 @@ def exercise(desk, home, product, backend, artifact, record, *, files_folder=Fal
         send('mousemove', extra['x']+22, extra['y']+22, 'click', 1)
         wait(lambda: not any(w['id'] == extra['id'] for w in desk.state()['windows']),
              'red button closes only the extra Terminal')
+        wait(lambda: (row := launch_state(extra['pid'])) and row['exit_code'] == 0,
+             'deliberate window close does not leave a failed launch in the Dock')
         activate_window_menu(desk.control, run, window['id'], send)
         assert dimensions('after-close.txt', project) == resized
-        record('red button closes a new terminal while the original remains interactive')
+        record('red button closes a new terminal successfully while the original remains interactive')
 
     if files_folder:
         files_id = 'org.luma.Files'
