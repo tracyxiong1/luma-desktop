@@ -31,6 +31,12 @@ class XCursorImage(C.Structure):
 
 class HostCursor:
     def __init__(self, session):
+        if session.get('remote') and session.get('host_window'):
+            # Remote input moves the Wayland pointer independently of Xvfb.
+            # XFixes reports the root cursor until the X pointer enters our window.
+            env = dict(os.environ, DISPLAY=session['display'], XAUTHORITY=session['xauthority'])
+            subprocess.run(['xdotool', 'mousemove', '--window', str(session['host_window']), '40', '40'],
+                           env=env, check=True, timeout=5)
         os.environ['XAUTHORITY'] = session['xauthority']
         self.x11 = C.CDLL('libX11.so.6')
         self.xfixes = C.CDLL('libXfixes.so.3')
