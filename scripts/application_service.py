@@ -230,6 +230,7 @@ class ApplicationService(NativeWindowOwners):
         self.model = model
         self.runtime, self.run = Path(runtime), Path(run)
         self.environment = dict(environment)
+        self.browser_gtk_trial = self.environment.pop('LUMA_EXPERIMENTAL_BROWSER_GTK', '') == '1'
         self.environment.pop('LUMA_CONTROL_TOKEN', None)
         self.environment.pop(WORKER_PID, None)
         self.environment.pop(WORKER_CAPABILITY, None)
@@ -1195,6 +1196,12 @@ class ApplicationService(NativeWindowOwners):
                 LUMA_IME_STATE_LOG=str(directory/'ime.json'))
             environment.pop('XDG_ACTIVATION_TOKEN', None)
             environment.pop('DESKTOP_STARTUP_ID', None)
+            # Diagnostic only. Chrome may remember GTK after this hint goes
+            # away. Do not change the desktop seen by the rest of the session.
+            if (self.browser_gtk_trial and environment.get('XDG_CURRENT_DESKTOP') == 'Luma'
+                    and not slot.desktop_action and entry.public().get('system_browser_launcher')
+                    and slot.argv[0] == entry.command.split()[0]):
+                environment['XDG_CURRENT_DESKTOP'] = 'Luma:GNOME'
             token = claim.get('activation_token') if plan is not None else portal_activation_token
             if token:
                 environment['XDG_ACTIVATION_TOKEN'] = token
