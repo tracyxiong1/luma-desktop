@@ -137,7 +137,7 @@ def install(home, profile, base, browsers, default, app_id):
          (app_id,)),
         (FIREFOX, 'Local Firefox test',
          ['/usr/bin/env', 'MOZ_ENABLE_WAYLAND=1', browsers['firefox'], '--profile', firefox_profile, '--new-window'],
-         ('firefox', 'firefox-default')),
+         ('firefox', 'firefox-default', 'firefox-esr')),
     ):
         entry = install_fixture_entry(data, desktop_id, name, argv, app_ids=app_ids, mime_types=TYPES)
         entry.write_text('\n'.join(line+' %U' if line.startswith('Exec=') else line
@@ -231,6 +231,9 @@ async def exercise(desk, servers, report, record, default, app_id, profile):
             libraries = report['upstream_runtime']+'/lib/'
             assert libraries not in Path(f'/proc/{pid}/maps').read_text(), (pid, libraries)
         desktop_id = FIREFOX if is_firefox else default
+        report.setdefault('window_identity', []).append(dict(
+            desktop_id=desktop_id, app_id=window['app_id'], backend=window['backend'],
+            window=window['id'], generation=window.get('launch_instance_generation')))
         presentation = None
         if report['upstream_portal']:
             presentation = OPEN_URI['portal_presentation'](desk, desktop_id, window)
