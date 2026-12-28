@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Exercise desktop items with native, RFB and Headless HD input."""
 import argparse
+import base64
 import hashlib
 import importlib.util
 import json
@@ -16,7 +17,7 @@ from profile_record import write_private_json
 from session_profile import SessionProfile
 from validation import record_bundle_seal, wait
 from validation_dock import activate_window_menu
-from validation_remote import RemoteInput, desktop_input
+from validation_remote import HDViewer, RemoteInput, desktop_input
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -59,8 +60,11 @@ def toggled(desk, enabled):
     button = wait(lambda: wallpaper.ui(desk).get('wallpaper', {}).get('desktop_items'),
                   'actual desktop items checkbox')
     assert wallpaper.ui(desk)['wallpaper']['items_shown'] != enabled
-    desk.click(desk.window(wallpaper.SETTINGS), button)
+    settings = desk.window(wallpaper.SETTINGS)
+    started = time.monotonic()
+    desk.click(settings, button)
     wait(lambda: wallpaper.ui(desk)['wallpaper']['items_shown'] == enabled, 'checkbox change saved')
+    return started
 
 
 def presented_chooser(desk):
@@ -85,6 +89,91 @@ def directory_watcher(session, product=ROOT, *, polling=False):
         except FileNotFoundError:
             continue
     return None
+
+
+def hide_polling_items(desk, product, reader):
+    if workspace.model(desk)['desktop_shown']:
+        wallpaper.key(desk, 'd')
+        wait(lambda: not workspace.model(desk)['desktop_shown'], 'exit Show Desktop')
+    toggled(desk, False)
+    wait(lambda: not panel(desk, 'desktop_items'), 'the checkbox hides the restored desktop')
+    wait(lambda: not Path('/proc', str(reader[0])).exists(), 'polling reader exits')
+    assert not directory_watcher(desk.session, product, polling=True)
+    assert not directory_watcher(desk.session, product)
+
+
+def reopened_canvas(desk, surface, document, added):
+    viewer = desk.remote
+    viewer.check(desk.control)
+    # Both TXT badges are opaque. Sample their interiors in the same 1x HD
+    # frame, using the actual grid cells and the suffix inset from exercise_captions.
+    rows = {r['name']: r for r in shell(desk)['desktop_items_ui']['rows']}
+    points = [desk.hit_point(surface, dict(r, y=r['y']+40, height=14))
+              for r in (rows[document.name], rows[added.name])]
+    (x, y), (u, v) = points
+    assert abs(x-u) >= 24 or abs(y-v) >= 10, 'overlapping desktop badges'
+
+    def visible():
+        return viewer.canvas.evaluate("""(canvas, points) => {
+            if (!canvas.checkVisibility({checkOpacity:true, checkVisibilityCSS:true})) return null;
+            const context = canvas.getContext("2d");
+            const [a,b] = points.map(([x,y]) => context.getImageData(x-12,y-5,24,10).data);
+            if (!a.every((c,i) => c === b[i] && (i%4 !== 3 || c === 255))) return null;
+            const red = a.filter((_,i) => i%4 === 0);
+            if (Math.max(...red) - Math.min(...red) < 64) return null;
+            return canvas.toDataURL("image/png").split(",")[1];
+        }""", points)
+
+    try:
+        frame = wait(visible, 'both TXT badges reach the connected HD canvas', 3)
+    except Exception as error:
+        try:
+            viewer.canvas.screenshot(path=desk.run/'desktop-items-reopen-timeout.png', timeout=2000)
+        except Exception as capture_error:
+            error.add_note(f'Could not capture reopened desktop: {capture_error!r}')
+        raise
+    raw = base64.b64decode(frame, validate=True)
+    path = desk.run/'desktop-items-reopened.png'
+    path.write_bytes(raw)
+    viewer.check(desk.control)
+    return dict(file=path.name, sha256=hashlib.sha256(raw).hexdigest(), badge_centers=points)
+
+
+def exercise_poll_reopen(desk, product, folder, document, previous, record):
+    # The previous reader already exited. The separate QtCore test covers
+    # showing the icons in the same turn before QProcess.finished.
+    wait(lambda: shell(desk).get('desktop_items_ui') == dict(count=0, rows=[]), 'empty hidden desktop grid')
+    added = document.with_name('03 New.txt')
+    added.write_text('added while hidden', encoding='utf-8')
+    started = toggled(desk, True)
+
+    def first_listing():
+        ui = shell(desk).get('desktop_items_ui', {})
+        return ui if ui.get('count') or ui.get('rows') else None
+
+    first = wait(first_listing, 'first nonempty desktop grid after enabling')
+    elapsed = round((time.monotonic()-started)*1000, 2)
+    # Never wait past a stale nonempty listing to get the expected names.
+    names = sorted(item['name'] for item in first['rows'])
+    assert first['count'] == 3 and names == [folder.name, document.name, added.name], first
+    reader = directory_watcher(desk.session, product, polling=True)
+    assert reader and reader != previous and not directory_watcher(desk.session, product)
+    wallpaper.key(desk, 'd')
+    wait(lambda: workspace.model(desk)['desktop_shown'], 'Show Desktop after re-enabling icons')
+    surface = wait(lambda: panel(desk, 'desktop_items'), 'reopened desktop items surface')
+    wait(lambda: surface['id'] in desk.control.request('metrics')['presented_windows'],
+         'compositor presents the reopened desktop items')
+    frame = reopened_canvas(desk, surface, document, added) if isinstance(desk.remote, HDViewer) else None
+    click_item(desk, added.name)
+    dialog, ui = chooser(desk, added, documents.DESKTOP)
+    assert shell(desk)['content_open']['files'] == str(added)
+    desk.click(dialog, ui['cancel'])
+    wait(lambda: not presented_chooser(desk), 'Cancel closes the newly added file chooser')
+    assert desk.window(documents.APP) is None
+    assert directory_watcher(desk.session, product, polling=True) == reader
+    hide_polling_items(desk, product, reader)
+    record('re-enabling shows the added file in the first observed listing, opens its chooser and retires the reader',
+           first_listing=names, toggle_to_first_observed_ms=elapsed, reader=reader, hd_frame=frame)
 
 
 def exercise_polling(desk, product, directory, folder, document, record, *, check_reuse=False):
@@ -142,15 +231,9 @@ def exercise_polling(desk, product, directory, folder, document, record, *, chec
     assert desk.window(documents.APP) is None
     record('the restored desktop opens the selected file chooser and honors Cancel')
     if check_reuse:
-        if workspace.model(desk)['desktop_shown']:
-            wallpaper.key(desk, 'd')
-            wait(lambda: not workspace.model(desk)['desktop_shown'], 'exit Show Desktop')
-        toggled(desk, False)
-        wait(lambda: not panel(desk, 'desktop_items'), 'the checkbox hides the restored desktop')
-        wait(lambda: not Path('/proc', str(readers['initial'][0])).exists(), 'polling reader exits')
-        assert not directory_watcher(desk.session, product, polling=True)
-        assert not directory_watcher(desk.session, product)
+        hide_polling_items(desk, product, readers['initial'])
         record('the same reader survives idle and all five changes, then exits on disable')
+        exercise_poll_reopen(desk, product, folder, document, readers['initial'], record)
 
 
 def grid_order(desk):
@@ -512,7 +595,7 @@ def main():
     transport.add_argument('--direct-desktop', action='store_true',
                            help='exercise installed polling through an isolated HD browser')
     parser.add_argument('--check-poll-reuse', action='store_true',
-                        help='also require the same reader across retries and verify retirement')
+                        help='also check reader reuse, retirement and the first listing after re-enabling icons')
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     parser.add_argument('--item-order', action='store_true', help='verify live and persisted Desktop sort preferences')
