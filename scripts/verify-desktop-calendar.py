@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Verify the native desktop calendar, its local date, and RFB output changes."""
+import argparse
 from datetime import datetime, timedelta, timezone
 import hashlib
 import importlib.util
@@ -14,7 +15,7 @@ from PIL import Image, ImageColor
 from capture import capture
 from control_client import ControlClient
 from profile_record import read_private_json, write_private_json
-from validation import wait
+from validation import DesktopTarget, record_bundle_seal, wait
 from validation_dock import activate_window_menu
 from validation_remote import RemoteInput
 from validation_wallpaper import ASSET
@@ -90,9 +91,9 @@ def highlight(desk, filename):
     return wait(highlighted, 'actual today highlight pixels')
 
 
-def cases():
-    environment = dict(os.environ, PYTHONPATH=os.pathsep.join(str(ROOT/name) for name in ('shell', 'scripts')))
-    result = subprocess.check_output([str(ROOT/'.local/venv/bin/python'), '-c', '''
+def cases(product):
+    environment = dict(os.environ, PYTHONPATH=os.pathsep.join(str(product/name) for name in ('shell', 'scripts')))
+    result = subprocess.check_output([str(product/'.local/venv/bin/python'), '-B', '-c', '''
 from PySide6.QtCore import QDate, QLocale
 from desktop_calendar import month_view
 
@@ -122,11 +123,16 @@ for year, month, count in [(2021, 2, 4), (2024, 2, 5), (2024, 9, 6)]:
     assert view['weeks'] == count and view['days'].index(max(view['days'])) // 7 == count - 1
 assert 29 not in common["days"] and max(common["days"]) == 28
 assert len(uk["days"]) == len(us["days"]) == len(common["days"]) == 42
-'''], env=environment, text=True, timeout=10)
+'''], cwd=product, env=environment, text=True, timeout=10)
     assert not result
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
+    args = parser.parse_args()
+    target = DesktopTarget(vars(helpers), args.installed_bundle)
+    product = target.root
     base = ROOT/'.local/verification'/f'desktop-calendar-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     home, profile = base/'home', base/'profile'
     (home/'Desktop'/'One folder').mkdir(parents=True, mode=0o700)
@@ -135,22 +141,26 @@ def main():
     image_path = config/'wallpaper.png'
     wallpaper_rgb = (12, 48, 83)
 
-    sources = items.workspace.sources()
+    sources = items.workspace.sources(product)
     paths = [Path(__file__), ROOT/'scripts/capture.py', ROOT/'scripts/verify-desktop-items.py',
-             ROOT/'scripts/verify-wallpaper.py', ROOT/'scripts/desktop_preferences.py', ROOT/'scripts/wallpaper.py',
-             ROOT/'shell/CalendarPalette.qml', ROOT/'shell/desktop_calendar.py', ROOT/'shell/desktop_items.py', ROOT/'shell/DesktopCalendar.qml',
-             ROOT/'shell/WallpaperWindow.qml', ROOT/'shell/DesktopItemsWindow.qml',
-             ROOT/'settings/main.py', ROOT/'settings/Wallpaper.qml', ROOT/'settings/Displays.qml', ROOT/'ui/tokens.json',
-             ROOT/'ui/Luma/WallpaperImage.qml', ROOT/'scripts/validation_wallpaper.py', ASSET]
+             ROOT/'scripts/verify-wallpaper.py', ROOT/'scripts/validation_wallpaper.py', ASSET]
     sources.update({str(path.relative_to(ROOT)): hashlib.sha256(path.read_bytes()).hexdigest() for path in paths})
+    sources.update(target.sources([ROOT/name for name in (
+        'scripts/desktop_preferences.py', 'scripts/wallpaper.py', 'scripts/preference_watch.py',
+        'shell/CalendarPalette.qml', 'shell/desktop_calendar.py', 'shell/desktop_items.py', 'shell/DesktopCalendar.qml',
+        'shell/WallpaperWindow.qml', 'shell/DesktopItemsWindow.qml', 'settings/main.py', 'settings/Wallpaper.qml',
+        'settings/Displays.qml', 'ui/tokens.json', 'ui/Luma/WallpaperImage.qml')]))
     result = dict(passed=False, checks=[], source_sha256=sources, core_builds=[])
+    if target.manifest:
+        result['bundle'] = {key: target.manifest[key] for key in ('name', 'commit', 'payload')}
 
     def record(name, **details):
         result['checks'].append(dict(name=name, passed=True, **details))
         print(name, flush=True)
 
     try:
-        cases()
+        assert (product/ASSET.relative_to(ROOT)).read_bytes() == ASSET.read_bytes()
+        cases(product)
         record('calendar model applies locale week starts and Gregorian leap-year rules')
         # A private TZ makes this Shell cross local midnight shortly after
         # startup. The host clock and other sessions are untouched.
@@ -160,7 +170,7 @@ def main():
         next_day = datetime.fromtimestamp(change - offset, timezone.utc).date()
         prior_day = next_day - timedelta(days=1)
         run = base/'native'
-        with helpers.launch(run, home, profile, extra_env={'TZ': zone}) as (_, session):
+        with target.launch(run, home, profile, extra_env={'TZ': zone}) as (_, session):
             result['core_builds'].append(session['compositor_build']['sha256'])
             with ControlClient(session['runtime']) as control:
                 desk = helpers.Desktop(run, session, control)
@@ -212,7 +222,7 @@ def main():
                 record('date ink contrasts with the tinted panel over white and navy', samples=samples)
                 preference = config/'luma/appearance.json'
                 original = read_private_json(preference, 4096)
-                palette = json.loads((ROOT/'ui/tokens.json').read_text())
+                palette = json.loads((product/'ui/tokens.json').read_text())
                 def inspect_theme(scheme, contrast):
                     colors = palette['highContrastColors' if contrast else 'colors'][scheme]
                     label = scheme + ('-contrast' if contrast else '-normal')
@@ -278,8 +288,8 @@ def main():
                 record('clearing the wallpaper keeps the same calendar and its enabled preference')
 
         run = base/'remote'
-        with helpers.launch(run, home, profile, remote=True, demo=False,
-                            extra_env={'LC_ALL': 'zh_CN.UTF-8'}) as (_, session):
+        with target.launch(run, home, profile, remote=True, demo=False,
+                           extra_env={'LC_ALL': 'zh_CN.UTF-8'}) as (_, session):
             result['core_builds'].append(session['compositor_build']['sha256'])
             with ControlClient(session['runtime']) as control:
                 client = RemoteInput(session, run, control)
@@ -318,8 +328,13 @@ def main():
         record('calendar bindings stay valid when the preference clears its page')
         result['passed'] = True
     finally:
+        completed = result['passed']
+        if target.manifest:
+            record_bundle_seal(result, *args.installed_bundle, product, target.manifest)
         (base/'result.json').write_text(json.dumps(result, ensure_ascii=False, indent=2)+'\n')
         print(base, flush=True)
+        if completed and not result['passed']:
+            raise AssertionError('the installed bundle changed during verification')
 
 
 if __name__ == '__main__':
