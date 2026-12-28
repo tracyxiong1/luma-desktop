@@ -108,7 +108,7 @@ class Appearance(QObject):
         self.clock.setSingleShot(True)
         self.clock.setTimerType(Qt.TimerType.PreciseTimer)
         self.clock.timeout.connect(self.refresh_schedule)
-        self.watcher = PreferenceWatch(self, self.path)
+        self.watcher = PreferenceWatch(self, self.path, topic='Appearance')
         self.watcher.changed.connect(self.directory_changed)
         self.reload()
 
@@ -548,6 +548,7 @@ class Appearance(QObject):
                     output.flush()
                     os.fsync(output.fileno())
                 os.replace(temporary, self.path)
+            self.watcher.published()
             self.reload()
             return True
         except OSError:

@@ -38,7 +38,7 @@ class Wallpaper(QObject):
         self.fit = DEFAULT_FIT
         self.identity = None
         self.url = QUrl()
-        self.watcher = PreferenceWatch(self, self.path)
+        self.watcher = PreferenceWatch(self, self.path, topic='Wallpaper')
         self.watcher.changed.connect(self.reload)
         self.timer = QTimer(self, interval=12000, singleShot=True)
         self.timer.timeout.connect(self.timeout)
@@ -122,6 +122,7 @@ class Wallpaper(QObject):
             self.reload()
             self.changed.emit()
         else:
+            self.watcher.published()
             self.reload()
 
     @Slot(QUrl)
@@ -173,6 +174,7 @@ class Wallpaper(QObject):
             else:
                 candidate.replace(self.path)
                 self.sync_directory()
+                self.watcher.published()
                 self.message_text = ''
         except (OSError, ValueError, AttributeError):
             self.message_text = 'The wallpaper could not be saved.'
@@ -196,6 +198,7 @@ class Wallpaper(QObject):
         try:
             self.path.unlink(missing_ok=True)
             self.sync_directory()
+            self.watcher.published()
             self.message_text = ''
         except OSError:
             self.message_text = 'The wallpaper could not be cleared.'

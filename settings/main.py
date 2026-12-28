@@ -10,6 +10,7 @@ sys.path.insert(0, str(ROOT / 'scripts'))
 sys.path.append(str(ROOT / 'shell'))
 
 from appearance import Appearance
+from preference_watch import enable_preference_hints
 from atspi_announcements import announcement_listeners
 from control_frames import ControlFrames
 from control_status import RuntimeStatus
@@ -585,6 +586,7 @@ def main():
         app.installTranslator(translator)
     app.setApplicationDisplayName(app.translate('Displays', 'System Settings'))
     displays = Displays()
+    enable_preference_hints(announcement_listeners(app).session_bus)
     preferences = DefaultApplications(displays)
     recovery = SessionRecovery(displays)
     desktop_items = DesktopVisibilityPreference(displays, 'items', editable=True)

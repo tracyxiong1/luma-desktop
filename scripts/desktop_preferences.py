@@ -18,7 +18,8 @@ class DesktopVisibilityPreference(QObject):
         self.editable = editable
         self.enabled = False
         self.error = ''
-        self.watcher = PreferenceWatch(self, self.path)
+        topic = 'DesktopItems' if kind == 'items' else 'DesktopCalendar'
+        self.watcher = PreferenceWatch(self, self.path, topic=topic)
         self.watcher.changed.connect(self.reload)
         self.reload()
 
@@ -62,4 +63,5 @@ class DesktopVisibilityPreference(QObject):
                 or not output.commit()):
             self.set_state(self.enabled, f'Could not save the {self.label} setting.')
             return
+        self.watcher.published()
         self.set_state(enabled)

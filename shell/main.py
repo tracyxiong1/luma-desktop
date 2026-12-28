@@ -25,6 +25,7 @@ activate()
 from luma.shell.startup import ShellHealth, parse_args, trace_startup
 
 from appearance import Appearance
+from preference_watch import enable_preference_hints
 from atspi_announcements import announcement_listeners
 from font_profile import VERIFIED_FONTS_FD_ENV, read_verified_profile
 
@@ -3363,6 +3364,7 @@ def main(entry_ns=_STARTUP_ENTRY_NS, entry_cpu_ns=_STARTUP_ENTRY_CPU_NS):
     engine.rootContext().setContextProperty("probe", probe)
     desktop = None if args.demo else Desktop(appearance, health_channel)
     if desktop:
+        enable_preference_hints(announcement_listeners(app).session_bus)
         trace_startup('desktop')
         engine.addImageProvider(PROVIDER, ApplicationIcons())
         from wallpaper import Wallpapers

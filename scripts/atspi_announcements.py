@@ -37,6 +37,10 @@ class AnnouncementListeners(QObject):
         self._resolve_address()
 
     @property
+    def session_bus(self):
+        return self._session
+
+    @property
     def available(self):
         return bool(self._subscribers)
 
