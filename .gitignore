@@ -25,6 +25,7 @@ __pycache__/
 !.env.example
 
 # Local project notes and raw verification runs
+/AGENTS.md
 /HANDOFF.md
 /docs/tasks/
 /docs/progress/

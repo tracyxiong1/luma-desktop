@@ -17,6 +17,16 @@ Luma's own code uses [Apache-2.0](LICENSE) unless a file specifies another
 license. Preserve existing copyright and license notices. Identify the source
 and license of any third-party material you add.
 
+For artwork, fonts, protocol files and license texts, record provenance in the
+[asset inventory](docs/assets.md) or [third-party notices](THIRD_PARTY.md).
+After reviewing the files and staging any new paths, regenerate the checksums
+and inspect the diff before committing.
+
+```sh
+python3 -B scripts/check_source.py --list-materials > dependencies/source-materials.sha256
+git diff -- dependencies/source-materials.sha256
+```
+
 ## Making changes
 
 - Keep window policy in the compositor, UI in the shell or app, and browser
@@ -36,6 +46,11 @@ Build tools, downloads and session data stay in the checkout's ignored
 export source without local state. Keep personal profiles, debug captures,
 credentials and raw test logs out of commits. Include a short reproduction
 and the observed result in the change description.
+
+Run `python3 -B scripts/check_source.py` in a complete clone to verify the
+inventory and check for local paths in the index and commit history. Deleting
+a file from the latest revision leaves earlier copies in the history. If you
+find private data, stop before pushing and follow [SECURITY.md](SECURITY.md).
 
 ## Local checks
 

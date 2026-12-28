@@ -33,6 +33,7 @@ jobs:
           fi
           git diff --check "$BASE" HEAD
           python3 -B scripts/check_changes.py "$BASE"
+          python3 -B scripts/check_source.py
       - name: Prepare build tools and pinned dependencies
         run: |
           sudo apt-get update
