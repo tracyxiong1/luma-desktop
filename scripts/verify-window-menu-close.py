@@ -689,9 +689,15 @@ def exercise(desk, record, desktop_contexts, shell_recovery, minimized, resize_m
                 return current['keyboard_pressed_count'] == keys['physical_keys'] == keys['consumed_keys'] == 0
 
             wait(released, 'the old physical Return release is consumed')
-            desk.send('key', 'Left')
+            # In the compact right-click popup Left returns to the main page.
+            nested = fresh().get('page') == 'window'
+            desk.send('key', 'Right' if nested else 'Left')
             wait(lambda: (current := fresh()) and any(item['focused'] and item['operation'] != 'close'
                  for item in current['state_controls']), 'the replacement popup processes a new key after the old release')
+            if nested:
+                desk.send('key', 'Left')
+                wait(lambda: (current := fresh()) and current['page'] == 'main'
+                     and current['window_actions_page']['focused'], 'Left returns to the same Window actions entry')
             assert fresh()['opening'] == reopened['opening'] and shell()['window_actions']['pending'] == 0
             assert not shell()['window_actions']['last'] and not discard_visible()
             if desk.remote:
