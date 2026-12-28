@@ -35,9 +35,9 @@ export class ViewerKeyGuard {
     }
     const origin = this.held.get(key);
     if (event.type === 'keyup') this.held.delete(key);
-    // Tab may start on the body and navigate local controls. A held key
-    // from the inert page still must not enter the newly active canvas.
-    if (origin === null) return event.target === canvas;
+    // Only Tab may navigate from the page to a local control while held.
+    // Enter pressed on the inert page must not activate Retry after focus moves.
+    if (origin === null && key === 'Tab') return event.target === canvas;
     return origin !== undefined && origin !== scope;
   }
 }

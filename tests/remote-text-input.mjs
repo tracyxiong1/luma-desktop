@@ -162,3 +162,26 @@ test('repeats do not cross a foreground refresh or a new desktop connection', ()
     assert.equal(guard.held.size, 0);
   }
 });
+
+test('only Tab can repeat from the inert page into a local control', () => {
+  const guard = new ViewerKeyGuard();
+  const body = {closest: () => null}, header = {}, retry = {closest: () => header}, canvas = {};
+  for (const code of ['Enter', 'NumpadEnter', 'Space', 'ArrowDown', 'Tab']) {
+    const key = (target, type, repeat = false) => guard.consumes({target, code, type, repeat}, canvas);
+    assert.equal(key(body, 'keydown'), false);
+    assert.equal(key(body, 'keydown', true), false);
+    assert.equal(key(body, 'keyup'), false);
+    assert.equal(key(body, 'keydown'), false);
+    assert.equal(key(retry, 'keydown', true), code !== 'Tab');
+    assert.equal(key(retry, 'keyup'), code !== 'Tab');
+    assert.equal(key(retry, 'keydown'), false);
+    assert.equal(key(retry, 'keyup'), false);
+    assert.equal(key(body, 'keydown'), false);
+    assert.equal(key(canvas, 'keydown', true), true);
+    assert.equal(key(canvas, 'keyup'), true);
+    assert.equal(key(canvas, 'keydown'), false);
+    assert.equal(key(canvas, 'keydown', true), false);
+    assert.equal(key(canvas, 'keyup'), false);
+  }
+  assert.equal(guard.held.size, 0);
+});
