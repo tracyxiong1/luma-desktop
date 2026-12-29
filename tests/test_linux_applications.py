@@ -15,7 +15,7 @@ with patch.object(sys, 'path', [str(SCRIPTS), *sys.path]):
     from application_environment import application_environment
     from desktop_catalog import read_entry
     from validation_apps import code_command, desktop, launch, SESSION, startup_result
-    from validation_office import check_sheet, contains, wps, wps_editor
+    from validation_office import check_sheet, contains, wps, wps_editor, writer_saved
     windows = runpy.run_path(str(SCRIPTS/'verify-linux-windows.py'))
     editor = runpy.run_path(str(SCRIPTS/'verify-editor-paste.py'))
     cost = runpy.run_path(str(SCRIPTS/'measure-linux-apps.py'))
@@ -167,6 +167,20 @@ class LinuxApplications(unittest.TestCase):
                         clicks = [] if keyboard_only else [('mousemove', 860, 940, 'click', 1)]
                         self.assertEqual([c for c in commands if 'click' in c], clicks)
                         self.assertEqual(commands[:len(clicks)+1], clicks + [('key', first)])
+
+    def test_writer_requires_one_replaced_paragraph_in_the_document_body(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)/'edit.odt'
+            self.assertFalse(writer_saved(path, 'writer42'))
+            for body, valid in (('<p>writer42</p>', True), ('<p>writer<span>42</span></p>', True),
+                                ('<p>writer42Luma 2026</p>', False), ('<p>iter42</p>', False),
+                                ('<p>writer42</p><p/>', False), ('<p>writer<s/>42</p>', False),
+                                ('<p>writer42</p><h>extra</h>', False), ('', False), ('<p>', False)):
+                with self.subTest(body=body):
+                    with ZipFile(path, 'w') as archive:
+                        archive.writestr('content.xml', '<document xmlns="urn:office"><meta>writer42</meta>'
+                                         f'<body><text>{body}</text></body></document>')
+                    self.assertEqual(writer_saved(path, 'writer42'), valid)
 
     def test_office_readback_requires_the_correct_cell_formula_value_and_archive(self):
         with tempfile.TemporaryDirectory() as directory:

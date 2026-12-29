@@ -61,14 +61,32 @@ def document(home, extension):
     return path
 
 
-def contains(path, member, text):
+def saved_xml(path, member):
     # A save may be between archive creation and the final directory write.
     try:
         with ZipFile(path) as archive:
             root = ET.fromstring(archive.read(member))
-            return text in ''.join(root.itertext()) and archive.testzip() is None
+            return root if archive.testzip() is None else None
     except (FileNotFoundError, BadZipFile, KeyError, ET.ParseError):
+        return None
+
+
+def contains(path, member, text):
+    root = saved_xml(path, member)
+    return root is not None and text in ''.join(root.itertext())
+
+
+def writer_saved(path, expected):
+    root = saved_xml(path, 'content.xml')
+    body = root.find('{*}body/{*}text') if root is not None else None
+    if body is None:
         return False
+    # The one-line fixture must be replaced in full. A search across the
+    # whole archive also matches metadata and edits made before selection.
+    paragraphs = body.findall('.//{*}p')
+    return (len(paragraphs) == 1 and ''.join(paragraphs[0].itertext()) == expected
+            and ''.join(body.itertext()) == expected
+            and all(child.tag.endswith('}span') for child in paragraphs[0].iter() if child is not paragraphs[0]))
 
 
 def libreoffice(home, desk, page):
@@ -103,8 +121,15 @@ def libreoffice(home, desk, page):
         window = wait(ready, app + ' owns the active document')
         assert window['backend'] == 'wayland'
         if app == 'Writer':
-            desk.send('key', 'ctrl+a', 'type', '--clearmodifiers', 'writer42', 'key', 'ctrl+s')
-            wait(lambda: contains(doc, 'content.xml', 'writer42'), 'Writer saved the edit')
+            # Writer dispatches Select All on an idle turn. Its Wayland
+            # primary selection is the receipt for this document.
+            before = desk.control.request('metrics')['primary_generation']
+            desk.send('key', 'ctrl+a')
+            wait(lambda: desk.control.request('metrics')['primary_generation'] > before,
+                 'Writer selected the original paragraph')
+            assert foreground(desk, lambda w: w['id'] == editor['id'])
+            desk.send('type', '--clearmodifiers', 'writer42', 'key', 'ctrl+s')
+            wait(lambda: writer_saved(doc, 'writer42'), 'Writer replaced the whole paragraph')
         desk.send('key', 'ctrl+q')
         wait(lambda: not any(w['id'] == window['id'] for w in desk.state()['windows']), app + ' closed')
         if app != 'Writer':

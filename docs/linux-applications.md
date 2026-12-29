@@ -47,7 +47,7 @@ python -B scripts/verify-linux-workflows.py smplayer kdenlive blender
 | --- | --- |
 | Xfe | 用两种按键时长连续创建六个目录，逐次核对目录名与焦点 |
 | FeatherPad、Kate | 切换英文与拼音，检查保存的混合文本 |
-| LibreOffice | 在文件管理器打开 ODT、ODS、ODP，核对 Writer 修改和默认应用配置 |
+| LibreOffice | 从文件管理器打开 ODT、ODS、ODP，等待 Writer 全选生效，替换原文并逐字核对保存后的正文，检查默认应用配置 |
 | SMPlayer、Kdenlive | 用 FFmpeg 生成无声色块视频，验证播放、暂停、恢复、全屏或导入与工程保存 |
 | Blender | 打开图形界面生成并保存场景，另起进程读回网格对象 |
 
