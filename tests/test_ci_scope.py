@@ -1,8 +1,13 @@
+import os
 from pathlib import Path
 import runpy
+import subprocess
+import sys
+import tempfile
 import unittest
 
-select = runpy.run_path(str(Path(__file__).resolve().parents[1] / '.github/ci/select-suite.py'))['select']
+SCRIPT = Path(__file__).resolve().parents[1] / '.github/ci/select-suite.py'
+select = runpy.run_path(str(SCRIPT))['select']
 MAIN = 'refs/heads/main'
 
 
@@ -26,3 +31,39 @@ class ScopeTest(unittest.TestCase):
         self.assertEqual(select('push', 'refs/tags/v1.0', docs), 'full')
         self.assertEqual(select('push', MAIN, docs, forced=True), 'full')
         self.assertEqual(select('push', MAIN, []), 'full')
+
+    def test_pr_keeps_the_deleted_code_path_after_a_docs_followup(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            env = {key: value for key, value in os.environ.items() if not key.startswith('GIT_')}
+
+            def git(*args):
+                subprocess.run(['git', '-c', 'user.name=CI', '-c', 'user.email=ci@example.invalid', *args],
+                               cwd=root, env=env, check=True, stdout=subprocess.DEVNULL)
+
+            def plan(event, base):
+                output = root / '.git/output'
+                output.write_text('')
+                ref = 'refs/pull/123/merge' if event == 'pull_request' else MAIN
+                subprocess.run([sys.executable, '-B', SCRIPT, base], cwd=root, check=True,
+                               stdout=subprocess.DEVNULL,
+                               env=dict(env, GITHUB_EVENT_NAME=event, GITHUB_REF=ref,
+                                        GITHUB_OUTPUT=str(output), FORCED='false'))
+                return output.read_text()
+
+            git('init', '-q')
+            old = root / 'helper.py'
+            old.write_text('print(1)\n')
+            git('add', '.')
+            git('commit', '-qm', 'Base')
+            (root / 'docs').mkdir()
+            old.rename(root / 'docs/example.md')
+            git('add', '-A')
+            git('commit', '-qm', 'Move code into documentation')
+            (root / 'README.md').write_text('Description\n')
+            git('add', '.')
+            git('commit', '-qm', 'Docs follow-up')
+            self.assertEqual(plan('push', 'HEAD^'), 'suite=docs\n')
+            self.assertEqual(plan('pull_request', 'HEAD~2'), 'suite=smoke\n')
+            self.assertEqual(plan('schedule', 'HEAD^'), 'suite=full\n')
+            self.assertEqual(plan('workflow_dispatch', 'HEAD^'), 'suite=full\n')
