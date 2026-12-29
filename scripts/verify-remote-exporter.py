@@ -21,6 +21,7 @@ ROOT = Path(__file__).resolve().parents[1]
 SOURCES = ROOT / 'dependencies/remote-exporter'
 sys.path.insert(0, str(ROOT / 'scripts'))
 from display_lease import DisplayLease, wait_xserver
+from remote_exporter import mapped_libraries
 
 
 def sha(path):
@@ -173,8 +174,7 @@ def scenario(name, run, build, manifest):
         assert result['binary_sha256'] == manifest['binary']['sha256']
         maps = Path(f'/proc/{exporter.pid}/maps').read_text()
         (folder / 'exporter-maps.txt').write_text(maps)
-        libraries = sorted({line.split()[-1] for line in maps.splitlines()
-                            if '/' in line and ('libvnc' in line or 'libX11' in line or 'libXtst' in line)})
+        libraries = sorted(mapped_libraries(maps, ('libvnc', 'libX11', 'libXtst')))
         result['loaded_libraries'] = {p:sha(p) for p in libraries}
         lock = json.loads((SOURCES / 'source.json').read_text())
         for row in lock['runtime_packages'][1:]:

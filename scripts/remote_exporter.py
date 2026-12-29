@@ -22,6 +22,18 @@ def start_ticks(pid):
     return Path(f'/proc/{pid}/stat').read_text().split(') ', 1)[1].split()[19]
 
 
+def mapped_libraries(maps, names):
+    """The pathname is the entire sixth field, including spaces and deletion markers."""
+    libraries = set()
+    for line in maps.splitlines():
+        fields = line.split(None, 5)
+        if len(fields) == 6 and fields[5].startswith('/'):
+            path = Path(fields[5])
+            if any(name in path.name for name in names):
+                libraries.add(str(path.resolve()))
+    return libraries
+
+
 def default_exporter_build():
     selected = ROOT / '.local/remote-exporter-current'
     return selected if os.path.lexists(selected) else ROOT / '.local/remote-exporter'
@@ -78,8 +90,7 @@ class ExporterRuntime:
         if actual != self.binary_sha256:
             raise SourceFailure('source_identity_mismatch', 'Running exporter ELF differs from the selected build')
         maps = Path(f'/proc/{process.pid}/maps').read_text()
-        loaded = {str(Path(line.split()[-1]).resolve()) for line in maps.splitlines()
-                  if '/' in line and 'libvnc' in line}
+        loaded = mapped_libraries(maps, ('libvnc',))
         if loaded != set(self.libraries):
             raise SourceFailure('source_identity_mismatch', 'Running exporter loaded unexpected VNC libraries')
         if any(digest(path) != expected for path, expected in self.libraries.items()):

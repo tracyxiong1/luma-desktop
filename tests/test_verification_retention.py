@@ -56,6 +56,24 @@ class VerificationRetentionTests(unittest.TestCase):
         self.run_fixture('old67890', {'status': None, 'passed': False})
         self.assertEqual(list(retention.runs(self.runs)), [])
 
+    def test_inventory_reports_unrecognized_sizes_without_names_or_deletions(self):
+        known = self.run_fixture('valid123')
+        self.run_fixture('pending1', {'status': 'pending'})
+        (self.run_fixture('missing1')/'result.json').unlink()
+        self.run_fixture('other name\nwith spaces')
+        (self.runs/'pointer').symlink_to(known)
+        mounted = self.run_fixture('mounted1')
+        with patch.object(retention, 'mounted_runs', return_value={os.fsencode(mounted.name)}):
+            report = retention.inventory(self.runs)
+        self.assertTrue(report['partial'])
+        self.assertEqual(report['mounted'], 1)
+        self.assertEqual(set(report['groups']), {'completed', 'other_name', 'missing_result', 'other_result'})
+        for group in report['groups'].values():
+            self.assertEqual(group['directories'], 1)
+            self.assertGreater(group['allocated_bytes'], 0)
+        self.assertNotIn('desktop-check', json.dumps(report))
+        self.assertEqual(len(list(self.runs.iterdir())), 6)
+
     def test_apply_keeps_latest_success_and_failure_for_each_input_path(self):
         expired, retained = [], []
         for passed, suffix in ((True, 'pass'), (False, 'fail')):

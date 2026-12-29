@@ -24,7 +24,9 @@ your fork. In the example, `origin` is the repository you can push to.
    and run `git remote add upstream <clone-url>` once.
 
    Create a topic branch from the commit you just fetched. For example,
-   run `git switch -c fix/restore-viewer-focus FETCH_HEAD`.
+   run `git switch -c fix/restore-viewer-focus FETCH_HEAD`. To work in
+   parallel, use `git worktree add --no-track -b fix/restore-viewer-focus ../luma-focus FETCH_HEAD`
+   instead. Run subsequent commands from the new checkout.
 
 2. **Reproduce and test.** Make the smallest change that addresses the issue.
    Add a regression test for a behavior change. Run the relevant
@@ -103,8 +105,16 @@ git diff -- dependencies/source-materials.sha256
 
 ## Workspace files
 
-Build tools, downloads and session data stay in the checkout's ignored
-`.local/` directory. Cargo writes to `target/`. Use `git archive HEAD` to
+For a trusted local branch, [worktree previews](docs/development.md) keep a
+separate profile and session per checkout. Use `./luma dev setup --bootstrap`
+once on a new machine, or `./luma dev setup` with a prepared main checkout.
+Run `./luma dev start`, `./luma dev test`, then `./luma dev stop` and
+`./luma dev clean` before removing the worktree. Restart the preview to pick
+up edits. Local previews reuse a writable build cache within a clone. Keep
+untrusted PRs in the isolated hosted workflow.
+
+The full build scripts use the checkout's ignored `.local/` and `target/`
+directories. Use `git archive HEAD` to
 export source without local state. Keep personal profiles, debug captures,
 credentials and raw test logs out of commits. Include a short reproduction
 and the observed result in the change description.

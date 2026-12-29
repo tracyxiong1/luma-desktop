@@ -16,6 +16,8 @@ Luma 是一套可以通过浏览器访问的 Linux 桌面环境。它在独立�
 
 ## 快速启动
 
+并行开发可使用 [worktree 桌面预览](docs/development.md)。同一克隆首次运行 `./luma dev setup --bootstrap`，随后在各自的工作区运行 `./luma dev start`。用 `./luma dev stop` 结束当前预览。下面介绍完整构建流程。
+
 请先核对[构建依赖](docs/guide.md#构建依赖)，再从仓库根目录执行以下命令。首次安装会下载指定版本的依赖并编译 Qt 组件。预览会话与宿主桌面独立运行。
 
 ```sh

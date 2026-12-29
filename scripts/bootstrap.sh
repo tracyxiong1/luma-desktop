@@ -1,5 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
+if [[ $# -gt 1 || ( $# -eq 1 && $1 != --dev-preview ) ]]; then
+    echo 'usage: scripts/bootstrap.sh [--dev-preview]' >&2
+    exit 2
+fi
 source "$(dirname "$0")/env.sh"
 cd "$LUMA_ROOT"
 mkdir -p .local/downloads .local/debs .local/sysroot
@@ -30,8 +34,11 @@ pkg-config --modversion wayland-server xkbcommon egl glesv2
 .local/venv/bin/python -c 'from PySide6.QtCore import qVersion; print("Qt", qVersion())'
 /usr/bin/python3 scripts/bootstrap-preview.py
 /usr/bin/python3 scripts/bootstrap-portal.py
-/usr/bin/python3 scripts/portal_frontend.py
-/usr/bin/python3 scripts/portal_sandbox.py
+if [[ ${1:-} != --dev-preview ]]; then
+    # The headless preview needs the D-Bus bindings, but never launches the Portal frontend.
+    /usr/bin/python3 scripts/portal_frontend.py
+    /usr/bin/python3 scripts/portal_sandbox.py
+fi
 scripts/bootstrap-qt-wayland.sh
 /usr/bin/python3 scripts/bootstrap-smithay.py
 scripts/bootstrap-terminal.sh
