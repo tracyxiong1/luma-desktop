@@ -1181,7 +1181,6 @@ def launch_generation(parser, args, core_recovery=None):
             xdisplay_lease = DisplayLease(200, 300)
             display_leases.append(xdisplay_lease)
             xdisplay = xdisplay_lease.number
-            xwayland_supervisor = XwaylandSupervisor(runtime, xdisplay, ROOT/'.local/xwayland/bin/Xwayland')
             compositor_fds = (xdisplay_lease.fd,)
             env["LUMA_XWAYLAND_AUTH"] = str(run / "Xwayland-authority")
             env["LUMA_XWAYLAND_DISPLAY"] = str(xdisplay)
@@ -1198,6 +1197,8 @@ def launch_generation(parser, args, core_recovery=None):
             subprocess.run(["xauth", "-f", env["LUMA_XWAYLAND_AUTH"], "add", f":{xdisplay}",
                             ".", secrets.token_hex(16)], check=True, capture_output=True)
             Path(env["LUMA_XWAYLAND_AUTH"]).chmod(0o600)
+            xwayland_supervisor = XwaylandSupervisor(
+                runtime, xdisplay, ROOT/'.local/xwayland/bin/Xwayland', env['LUMA_XWAYLAND_AUTH'])
         compositor_env = env.copy()
         if args.remote_stock_capture or (args.headless and source_epoch is not None):
             compositor_env['LUMA_REMOTE_INPUT_DELIVERY'] = 'control'
