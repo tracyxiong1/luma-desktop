@@ -14,7 +14,7 @@ SCRIPTS = Path(__file__).resolve().parents[1]/'scripts'
 with patch.object(sys, 'path', [str(SCRIPTS), *sys.path]):
     from application_environment import application_environment
     from desktop_catalog import read_entry
-    from validation_apps import desktop, launch, SESSION
+    from validation_apps import code_command, desktop, launch, SESSION
     from validation_office import check_sheet, contains, wps, wps_editor
     windows = runpy.run_path(str(SCRIPTS/'verify-linux-windows.py'))
     editor = runpy.run_path(str(SCRIPTS/'verify-editor-paste.py'))
@@ -96,6 +96,18 @@ class LinuxApplications(unittest.TestCase):
             wps_editor(desk, page, Path('table.xlsx'))
         page.pause.assert_not_called()
         desk.send.assert_not_called()
+
+    def test_code_keeps_the_electron_sandbox_and_uses_a_private_profile(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            doc = root/'edit.txt'
+            args = code_command(root, doc, binary='/usr/share/code/code')
+            self.assertEqual(args[0], '/usr/share/code/code')
+            self.assertIn('--ozone-platform=wayland', args)
+            self.assertFalse(any('sandbox' in str(arg) for arg in args if str(arg).startswith('--')))
+            self.assertEqual(args[args.index('--user-data-dir') + 1], root/'user')
+            self.assertEqual(args[args.index('--extensions-dir') + 1], root/'extensions')
+            self.assertEqual(args[-1], doc)
 
     def test_editor_launch_diagnostic_is_bounded_and_tied_to_the_expected_instance(self):
         with tempfile.TemporaryDirectory() as folder:

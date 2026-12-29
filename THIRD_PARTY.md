@@ -247,10 +247,11 @@ Chromium with a new profile and retain the Chromium sandbox.
 
 The full desktop checks run the distribution packages for
 [Mousepad](https://docs.xfce.org/apps/mousepad/start) and
-[FeatherPad](https://github.com/tsujan/FeatherPad). They also extract the
+[FeatherPad](https://github.com/tsujan/FeatherPad). They also install the
 [Microsoft Visual Studio Code](https://code.visualstudio.com/) Linux amd64
-package from Microsoft's apt repository to a temporary runner directory.
-The [workflow](.github/workflows/ci.yml) pins its version and SHA-256 digest.
+package on the ephemeral runner. The [workflow](.github/workflows/ci.yml)
+pins its version and SHA-256 digest, declines the optional apt source and
+Copilot command, and checks the Electron sandbox helper before launch.
 The Microsoft binary is subject to the [Visual Studio Code license](https://code.visualstudio.com/license).
 These editors are used only for verification and are not included in Luma releases.
 
