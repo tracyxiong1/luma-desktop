@@ -2,15 +2,13 @@
 """Exercise selection, scrolling and typing in Notes or stock Chrome via the HD browser viewer."""
 import argparse
 from contextlib import contextmanager
-import json
 import os
 from pathlib import Path
-import re
 import runpy
 import tempfile
 from urllib.parse import urlsplit
 
-from playwright.sync_api import TimeoutError as BrowserTimeout, sync_playwright
+from playwright.sync_api import sync_playwright
 
 from browser_fixture import BrowserFixture
 from control_client import ControlClient
@@ -47,45 +45,6 @@ def wheel_status(samples, step):
     if len(samples) != step:
         return 'missing' if len(samples) < step else 'extra'
     return 'match' if tuple(samples) == WHEEL_DELTAS[:step] else 'changed'
-
-
-def decoder_error(message):
-    # Only publish a fixed protocol category. Never retain console arguments.
-    if not message.text.startswith('Failed while connected: '):
-        return None
-    encoding = re.fullmatch(r'Failed while connected: Unsupported encoding \(encoding: (-?[0-9]{1,10})\)',
-                            message.text)
-    if encoding and -2**31 <= (code := int(encoding[1])) < 2**31:
-        return f'encoding_{code}'
-    for hint, category in (
-        ('Invalid WebP rectangle', 'webp_bounds'), ('Invalid lossless WebP', 'webp'),
-        ('Missing dense WebP', 'dense'), ('Dock cache', 'dock'), ('cursor shape', 'cursor'),
-        ('Unsupported encoding', 'encoding'), ('Unexpected server message', 'message'),
-        ('UnsupportedMessages', 'resize'), ('SupportedMessages', 'resize'),
-        ('Gradient filter', 'gradient'), ('Illegal tight filter', 'filter'),
-        ('Illegal tight compression', 'tight'), ('PNG received', 'png'),
-        ('inflate', 'inflate'), ('Inflate', 'inflate'), ('Incomplete zlib', 'zlib'),
-        ('Error decoding rect', 'rect'), ('fence response', 'fence'),
-    ):
-        if hint in message.text:
-            return category
-    return 'other'
-
-
-def transport_status(run, trace):
-    """A reconnect creates a new canvas and clears the last health reason."""
-    reason = trace.evaluate("s => s.reason")
-    if reason not in ('transport_closed', 'graphics_timeout', 'send_timeout', 'probe_timeout', 'none'):
-        reason = 'other'
-    try:
-        last = json.loads((run/'remote-transport.json').read_text()).get('reason')
-    except (OSError, ValueError):
-        last = 'none'
-    if last not in ('input_limit', 'output_limit', 'socket_error', 'peer_closed', 'target_closed',
-                    'receipt_protocol', 'health_protocol', 'rfb_client_message', 'input_timeout',
-                    'output_timeout', 'client_disconnect', 'frame_protocol', 'health_limit', 'none'):
-        last = 'other'
-    return f'health={reason} gateway={last}'
 
 
 def observe_input(socket, sent, wheel):
@@ -154,28 +113,17 @@ def exercise(desk, home, sent, wheel):
             positions = {0: 'start', end: 'end'}
             extra = ''
             if stage == 'wheel':
-                # Compare the trusted browser event and outgoing message separately.
+                # A reconnect can leave the page "connected" with a new canvas.
                 try:
                     events = trace.json_value()
-                    dom = events['miss'] or wheel_status(events['deltas'], step)
-                    hit = events['hit']
-                    connected = page.evaluate("document.body.dataset.state === 'connected'")
+                    dom = wheel_status(events['deltas'], step)
+                    if events['detached']:
+                        dom = 'replaced'
+                    elif events['miss']:
+                        dom = 'offtarget'
                 except Exception:
                     dom = 'unavailable'
-                    hit = 'unknown'
-                    connected = False
-                try:
-                    desk.control.request('metrics')
-                    live = True
-                except Exception:
-                    live = False
-                offset = actual['scroll_y']
-                position = 'before' if offset < scroll else 'after'
-                if offset in (0, scroll):
-                    position = 'match' if offset == scroll else 'top'
-                extra = (f' step={step} position={position} dom={dom} hit={hit} wire={wheel_status(wheel, step)}'
-                         f' js_error={int(bool(page_errors))}'
-                         f' connected={int(connected)} core={int(live)}')
+                extra = f' step={step} dom={dom} wire={wheel_status(wheel, step)}'
             print(f"CI_NOTES {stage} editor={int(bool(current.get('focused')))} "
                   f"anchor={positions.get(actual['anchor'], 'other')} "
                   f"cursor={positions.get(actual['cursor'], 'other')} "
@@ -196,61 +144,16 @@ def exercise(desk, home, sent, wheel):
 
     # Capture before the viewer handles the event. No round trips between
     # the browser dispatch and the original application-level assertion.
-    page_errors = []
-    page.on('pageerror', lambda _: page_errors.append(True))
-    failures = []
-    page.on('console', lambda msg: failures.append(error) if (error := decoder_error(msg)) else None)
     trace = desk.remote.canvas.evaluate_handle("""canvas => {
-        const sample = {miss: null, hit: 'unknown', covered: false, deltas: [], reason: 'none', cache: false};
-        canvas.dataset.lumaRectProbe = '1';
-        sample.prev = sample.rect = 'none';
-        sample.flags = '000';
-        canvas.addEventListener('luma-rect-probe', ({detail}) => {
-            sample.prev = sample.rect;
-            sample.rect = detail.kind;
-            sample.flags = [detail.bounds, detail.last, detail.marker].map(Number).join('');
-        });
-        new MutationObserver(() => {
-            if (JSON.parse(document.body.dataset.healthDetails || '{}').closeCode === 4002) sample.cache = true;
-            if (document.body.dataset.healthReason && sample.reason === 'none')
-                sample.reason = document.body.dataset.healthReason;
-        }).observe(document.body, {attributeFilter: ['data-health-reason']});
-        let x, y;
-        canvas.addEventListener('pointerup', e => { x = e.clientX; y = e.clientY; }, {once: true});
-        const kind = target => {
-            if (!target) return 'missing';
-            if (target === canvas) return 'canvas';
-            if (!canvas.isConnected) return 'replaced';
-            if (target.tagName === 'CANVAS') return 'second';
-            if (target.id === 'noVNC_mouse_capture_elem') return 'capture';
-            if (target.contains?.(canvas)) return 'ancestor';
-            if (target === window) return 'window';
-            if (target.closest?.('header, footer')) return 'toolbar';
-            if (target.closest?.('dialog, [popover]')) return 'dialog';
-            if (target.closest?.('[role="status"], #connection-panel, #owner-panel')) return 'notice';
-            if (target.closest?.('#desktop')) return 'desktop';
-            if (target.id === 'pan-hint') return 'pan';
-            if (target.localName?.startsWith('x-pw-')) return 'playwright';
-            if (['div','span','video','img','iframe','input','button','textarea','svg'].includes(target.localName))
-                return target.localName;
-            return target.localName?.includes('-') ? 'custom' : 'offtarget';
-        };
-        Object.defineProperty(sample, 'target', {get: () =>
-            x === undefined ? 'missing' : kind(document.elementFromPoint(x, y))});
+        const sample = {miss: false, covered: false, deltas: []};
+        Object.defineProperty(sample, 'detached', {enumerable: true, get: () => !canvas.isConnected});
         canvas.addEventListener('pointermove', e => {
             if (e.buttons === 1 && canvas.hasPointerCapture(e.pointerId) &&
                 document.elementFromPoint(e.clientX, e.clientY)?.id === 'noVNC_mouse_capture_elem')
                 sample.covered = true;
         }, {passive: true});
         window.addEventListener('wheel', e => {
-            if (!e.isTrusted) sample.miss = 'untrusted';
-            else if (e.target !== canvas) {
-                const target = e.target;
-                const current = document.elementFromPoint(e.clientX, e.clientY);
-                sample.hit = (e.clientX !== x || e.clientY !== y) ? 'moved'
-                    : current === canvas ? 'canvas' : current === target ? 'blocked' : 'other';
-                sample.miss = kind(target);
-            }
+            if (!e.isTrusted || e.target !== canvas) sample.miss = true;
             sample.deltas.push(e.deltaMode || e.deltaX || e.ctrlKey ? null : e.deltaY);
         }, {capture: true, passive: true});
         return sample;
@@ -259,17 +162,6 @@ def exercise(desk, home, sent, wheel):
     expect('drag', 0, end, 0)
     scroll = 0
     for step, dy in enumerate(WHEEL_DELTAS, 1):
-        # A wheel is hit-tested independently after a drag. Never deliver a
-        # synthetic gesture through a local overlay or replay an input.
-        try:
-            page.wait_for_function("s => s.target === 'canvas'", arg=trace, timeout=2000)
-        except BrowserTimeout:
-            target = trace.evaluate('s => s.target')
-            category = 'cache' if trace.evaluate('s => s.cache') else next(iter(failures), 'none')
-            prev, flags = trace.evaluate('s => [s.prev, s.flags]')
-            print(f'CI_NOTES covered step={step} dom={target} {transport_status(desk.run, trace)} '
-                  f'decoder={category} prev={prev} flags={flags}', flush=True)
-            raise AssertionError('viewer canvas is covered at the drag endpoint') from None
         page.mouse.wheel(0, dy)
         scroll += dy if abs(dy) < 50 else (48 if dy > 0 else -48)
         expect('wheel', 0, end, scroll, step=step)
@@ -283,6 +175,7 @@ def exercise(desk, home, sent, wheel):
 
     wait(wheel_observed, 'all eight wheel events on the viewer socket', 2)
     events = trace.json_value()
+    assert not events['detached'], 'viewer reconnected during selection'
     assert not events['covered'], 'emulated mouse capture intercepted native drag'
     assert not events['miss'] and tuple(events['deltas']) == WHEEL_DELTAS, 'unexpected browser wheel input'
     assert tuple(wheel) == WHEEL_DELTAS, 'viewer changed the wheel sequence'

@@ -504,6 +504,26 @@ static int single_pixel_or_full_pull(rfbClientPtr client) {
     return pixels == 1 || pixels == (size_t)client->screen->width * client->screen->height;
 }
 
+// Tight splits large rectangles itself and does not use maxRectsPerUpdate.
+// Sub-tile damage from scrolling text can otherwise produce hundreds of
+// independent compressed rectangles in one small pane. Never expand across
+// a queued copy, a large gap or most of the desktop.
+static int compact_tight_damage(rfbClientPtr client) {
+    sraRegion *damage = client->modifiedRegion;
+    if (client->preferredEncoding != rfbEncodingTight || !sraRgnEmpty(client->copyRegion) ||
+        sraRgnCountRects(damage) < 256) return 0;
+    sraRegion *box = sraRgnBBox(damage);
+    size_t pixels = region_pixels(box);
+    int compact = pixels <= 256 * 1024 && pixels <= 2 * region_pixels(damage);
+    if (compact) {
+        // A union alone can retain the old scanline boundaries.
+        sraRgnMakeEmpty(damage);
+        sraRgnOr(damage, box);
+    }
+    sraRgnDestroy(box);
+    return compact;
+}
+
 static void track_scroll_damage(rfbClientPtr client) {
     encode_initial_bytes = (unsigned)rfbStatGetSentBytes(client);
     encode_started = monotonic_us();
@@ -537,7 +557,10 @@ static void track_scroll_damage(rfbClientPtr client) {
         sraRgnDestroy(missing);
     }
     restore_sweep_edge(client);
-    if (client->preferredEncoding == rfbEncodingTight && flat_scroll_strips(client)) {
+    int compact = compact_tight_damage(client);
+    if (client->preferredEncoding == rfbEncodingTight &&
+        ((compact && client->tightQualityLevel == 6 && client->turboQualityLevel >= 0) ||
+         flat_scroll_strips(client))) {
         // Only the flat popup path has no CopyRect that could propagate
         // earlier JPEG pixels. Snapshot the requested intersection.
         if (client->tightQualityLevel == 4 && sraRgnEmpty(client->copyRegion)) {
