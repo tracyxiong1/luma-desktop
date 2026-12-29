@@ -1434,6 +1434,14 @@ def launch_generation(parser, args, core_recovery=None):
         shell_env = dict(qt_env, LD_LIBRARY_PATH=shell_qt_environment['LD_LIBRARY_PATH'],
                          LUMA_SHELL_INPUT_RECEIPTS='1', LUMA_SHELL_STATE_LOG=str(run / "shell-state.json"))
         shell_env['LUMA_HEADLESS_PREVIEW'] = '1' if interactive else '0'
+        if interactive:
+            # Core sends frame callbacks for presented Shell surfaces, including
+            # the first frame after unlock. A slow software frame is not a hide:
+            # Qt's visibility heuristic would expose the wallpaper again on
+            # every callback, making each subsequent frame a full repaint.
+            # Keep frame pacing and the Shell health check, and leave other
+            # clients' Wayland settings alone.
+            shell_env['QT_WAYLAND_FRAME_CALLBACK_TIMEOUT'] = '0'
         shell_env.pop('LUMA_WIDGET_SNAPSHOT', None)
         if widget_host:
             shell_env['LUMA_WIDGET_SNAPSHOT'] = str(widget_host.path)
