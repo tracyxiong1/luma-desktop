@@ -11,7 +11,21 @@ from unittest.mock import patch
 
 SCRIPTS = Path(__file__).resolve().parents[1]/'scripts'
 with patch.object(sys, 'path', [str(SCRIPTS), *sys.path]):
+    from remote_exporter import mapped_libraries
     verify = runpy.run_path(str(SCRIPTS/'verify-exporter-recovery.py'))
+
+
+class ExporterMappings(unittest.TestCase):
+    def test_spaces_non_ascii_and_deleted_objects_keep_their_full_path(self):
+        maps = """001-002 r--p 0000 08:0a 10 /缓存 directory/libvncserver.so.1
+002-003 r-xp 1000 08:0a 10 /缓存 directory/libvncserver.so.1
+003-004 r--p 0000 08:0a 11 /libvnc fixtures/libX11.so.6
+004-005 r--p 0000 08:0a 12 /elsewhere/libvncserver.so.1 (deleted)
+005-006 rw-p 0000 00:00 0
+"""
+        expected = {'/缓存 directory/libvncserver.so.1', '/elsewhere/libvncserver.so.1 (deleted)'}
+        self.assertEqual(mapped_libraries(maps, ('libvnc',)), expected)
+        self.assertEqual(mapped_libraries(maps, ('libvnc', 'libX11')), expected | {'/libvnc fixtures/libX11.so.6'})
 
 
 class ExporterRecovery(unittest.TestCase):
