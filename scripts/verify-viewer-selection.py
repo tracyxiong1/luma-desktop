@@ -88,12 +88,20 @@ def exercise(desk, home, sent):
     desk.send('key', 'ctrl+Home')
     editor = wait(lambda: state().get('chrome', {}).get('noteEditor'), 'note editor geometry')
 
-    def expect(anchor, cursor, scroll):
+    def expect(stage, anchor, cursor, scroll):
         expected = dict(anchor=anchor, cursor=cursor, scroll_y=scroll)
         try:
             wait(lambda: view() == expected, 'selection and scroll', 3)
         except AssertionError:
-            raise AssertionError((expected, view())) from None
+            # Only report positions relative to the synthetic first line.
+            current = state()
+            actual = current['chrome']['editorView']
+            positions = {0: 'start', end: 'end'}
+            print(f"CI_NOTES {stage} editor={int(bool(current.get('focused')))} "
+                  f"anchor={positions.get(actual['anchor'], 'other')} "
+                  f"cursor={positions.get(actual['cursor'], 'other')} "
+                  f"scroll_ok={int(actual['scroll_y'] == scroll)}", flush=True)
+            raise AssertionError((expected, actual)) from None
 
     def move(x, y):
         point = dict(x=editor['x'] + x, y=editor['y'] + y, width=0, height=0)
@@ -108,16 +116,16 @@ def exercise(desk, home, sent):
             desk.send('mouseup', 1)
 
     drag(12, 300)
-    expect(0, end, 0)
+    expect('drag', 0, end, 0)
     scroll = 0
     for dy in (4, 8, 16, 12, -6, -34, 120, -120):
         page.mouse.wheel(0, dy)
         scroll += dy if abs(dy) < 50 else (48 if dy > 0 else -48)
-        expect(0, end, scroll)
+        expect('wheel', 0, end, scroll)
     print('Pixel deltas, reversals and discrete steps preserve the selected line')
 
     desk.send('key', 'ctrl+Home')
-    expect(0, 0, 0)
+    expect('home', 0, 0, 0)
     canvas = desk.remote.canvas
 
     def generation():
@@ -134,7 +142,7 @@ def exercise(desk, home, sent):
         before = generation()
         length = len(expected.encode('utf-16-le')) // 2
         drag(300, 12)
-        expect(end, 0, 0)
+        expect('repeat' if staged else 'reverse', end, 0, 0)
         sent.clear()
         stage = 'burst'
         try:
@@ -174,11 +182,11 @@ def exercise(desk, home, sent):
                 print(f'CI_NOTES {stage}', flush=True)
             raise
         desk.send('key', 'ctrl+Home')
-        expect(0, 0, 0)
+        expect('rewind', 0, 0, 0)
 
     # A deliberate move to the local toolbar must never be undone.
     drag(300, 12)
-    expect(end, 0, 0)
+    expect('toolbar', end, 0, 0)
     toolbar = page.locator('#fit')
     toolbar.focus()
     assert toolbar.evaluate('el => document.activeElement === el')
@@ -186,14 +194,14 @@ def exercise(desk, home, sent):
     assert not canvas.evaluate('el => document.activeElement === el')
     canvas.focus()
     desk.send('key', 'ctrl+Home')
-    expect(0, 0, 0)
+    expect('refocus', 0, 0, 0)
     move(40, 31)
     desk.send('click', 1, 'click', 1)
     wait(lambda: state()['selection'] == [0, 5], 'double-click selects only Alpha', 3)
     print('Rapid and staged Unicode paste, canvas focus recovery, toolbar focus and double-click passed')
 
     desk.send('key', 'ctrl+Home')
-    expect(0, 0, 0)
+    expect('home', 0, 0, 0)
     page.wait_for_timeout(550)  # Start a new gesture after the double-click.
     move(12, 31)
     desk.send('mousedown', 1)

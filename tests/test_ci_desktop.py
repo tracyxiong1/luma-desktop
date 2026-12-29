@@ -57,6 +57,12 @@ class DesktopSuiteTest(unittest.TestCase):
             self.assertEqual(row['location'], f'{script}:4 {flags}')
             self.assertEqual(row['status'], 'failed')
 
+    def test_selection_diagnostic_allows_only_known_stages_and_positions(self):
+        flags = b'CI_NOTES reverse editor=1 anchor=end cursor=start scroll_ok=0'
+        self.assertEqual(ci.NOTES_RESULT.fullmatch(flags)[1], flags.removeprefix(b'CI_NOTES '))
+        for value in (flags + b' extra', flags.replace(b'end', b'private'), flags.replace(b'reverse', b'unknown')):
+            self.assertIsNone(ci.NOTES_RESULT.search(value))
+
     def test_timeout_is_not_retried(self):
         with tempfile.TemporaryDirectory() as directory, patch.object(subprocess, 'run') as run:
             run.side_effect = subprocess.TimeoutExpired('probe', 240)

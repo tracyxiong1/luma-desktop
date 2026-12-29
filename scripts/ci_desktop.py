@@ -14,7 +14,9 @@ ROOT = Path(__file__).resolve().parents[1]
 VERIFY = ROOT / '.local/verification'
 # Match a complete diagnostic line. Do not forward exception messages or session data.
 NOTES_RESULT = re.compile(
-    rb'^CI_NOTES ((?:burst|focus|copy|end|paste)(?: canvas=[01] editor=[01] sent=[01]{3} copied=[01] end=[01])?)$',
+    rb'^CI_NOTES ((?:burst|focus|copy|end|paste)(?: canvas=[01] editor=[01] sent=[01]{3} copied=[01] end=[01])?'
+    rb'|(?:drag|wheel|home|reverse|repeat|rewind|toolbar|refocus) editor=[01] '
+    rb'anchor=(?:start|end|other) cursor=(?:start|end|other) scroll_ok=[01])$',
     re.MULTILINE,
 )
 
