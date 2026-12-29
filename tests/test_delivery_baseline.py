@@ -53,17 +53,31 @@ class BaselineTest(unittest.TestCase):
         for plan, source in (('docs', 'failure'), ('docs', 'cancelled'), ('', 'success'), ('other', 'success')):
             self.assertFalse(passes(plan, source, 'skipped', '', 'skipped', ''))
 
+    def test_hosted_collaboration_isolates_browser_dependencies_and_private_images(self):
+        same = dict(ci.scenarios('collaboration', Path('reports')))
+        mixed = dict(ci.scenarios('cross-browser', Path('reports')))
+        self.assertEqual(set(same), {'desktop-handoff', 'codex-collaboration'})
+        self.assertEqual(mixed, {'cross-browser-handoff': [*same['desktop-handoff'], '--cross-browser']})
+        for args in same.values():
+            self.assertIn('--hosted', args)
+            self.assertNotIn('--cross-browser', args)
+            self.assertNotIn('--failure-image', args)
+
     def test_all_results_must_belong_to_the_tested_revision_and_suite(self):
         with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ, GITHUB_STEP_SUMMARY=''):
             root = Path(temp)
-            for suite in ('smoke', 'extended'):
+            for suite in ('smoke', 'collaboration', 'extended', 'cross-browser'):
                 directory = root / suite
                 directory.mkdir()
                 rows = [dict(name=name, status='passed', seconds=1, location='')
                         for name, _ in ci.scenarios(suite, directory)]
                 self.assertEqual(ci.publish(suite, SHA, rows, directory), 0)
                 if suite == 'smoke':
+                    with self.assertRaises(FileNotFoundError):
+                        ci.verify_reports(root, 'smoke', SHA)
+                if suite == 'collaboration':
                     ci.verify_reports(root, 'smoke', SHA)
+                if suite != 'cross-browser':
                     with self.assertRaises(FileNotFoundError):
                         ci.verify_reports(root, 'full', SHA)
             ci.verify_reports(root, 'full', SHA)

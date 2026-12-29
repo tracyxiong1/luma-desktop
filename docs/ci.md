@@ -10,11 +10,11 @@
 
 所有自动任务都在 GitHub 托管的 Ubuntu 24.04 上执行。提交到功能分支时，由对应的 PR 触发检查。推送到 main 时单独检查，避免功能分支同时触发 push 和 PR 两套构建。
 
-| 触发条件 | 检查范围 | 浏览器覆盖 |
+| 触发条件 | 检查范围（最后统一执行 `baseline`） | 浏览器覆盖 |
 | --- | --- | --- |
-| PR 或 main 仅改说明文档 | `docs`，执行 `source` 和 `baseline` | 无需浏览器或编译 |
+| PR 或 main 仅改说明文档 | `docs`，只执行 `source` | 无需浏览器或编译 |
 | 普通代码 PR、main 代码推送 | `smoke`，源码检查通过后并行执行 `portable` 和 `desktop` | Chrome 查看器、2× Notes 交互与 Chrome 代理请求 |
-| 每日定时、手动运行、`v*` 标签 | `full`，在快测基础上再做扩展回归 | 增加跨浏览器交接、1× Notes、桌面内 Chrome 2×、Firefox 查看器和 Core 故障恢复 |
+| 每日定时、手动运行、`v*` 标签 | `full`，在快测基础上再做扩展回归 | 增加 1× Notes、桌面内 Chrome 2×、Firefox 查看器和 Core 故障恢复 |
 | PR 或 main 修改工作流、交付脚本或桌面验证入口，强制推送或比较范围不确定 | `full` | 同上 |
 
 - `source` 检查整个变更、文件来源和协议兼容性，并把选中的范围写入 Actions 摘要。只有根目录 README.md、README.zh-CN.md、CONTRIBUTING.md、SECURITY.md 和 docs 下的 Markdown 走文档快路径。按删除和新增两条路径检查重命名，避免漏掉从代码目录移走的文件。具体规则见[选择脚本](../.github/ci/select-suite.py)。
@@ -55,9 +55,11 @@ source scripts/env.sh
 export LIBGL_ALWAYS_SOFTWARE=1
 export LUMA_TEST_CHROMIUM="$(command -v google-chrome)"
 python scripts/ci_desktop.py --suite smoke
+python scripts/ci_desktop.py --suite collaboration
 export PLAYWRIGHT_BROWSERS_PATH="$PWD/.local/ci-browsers"
 python -m playwright install firefox
 python scripts/ci_desktop.py --suite extended
+python scripts/ci_desktop.py --suite cross-browser
 ```
 
 需要单独验证[桌面交接](collaboration.md)时，使用以下命令。第一条由 Chrome 发起，Firefox 接手。加 `--firefox` 可对调浏览器，去掉 `--cross-browser` 可用同一浏览器的两个隔离窗口。第二条从工作区启动协作命令，测试同意、锁屏、收回控制和网关重启。两条命令都接受 `--installed-bundle STORE NAME`，无需切换默认桌面。

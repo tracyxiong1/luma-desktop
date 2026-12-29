@@ -15,11 +15,8 @@ class DesktopSuiteTest(unittest.TestCase):
         report = Path('reports')
         smoke = dict(ci.scenarios('smoke', report))
         extra = dict(ci.scenarios('extended', report))
-        self.assertEqual(set(smoke), {'startup', 'gateway-reconnect', 'notes-2x', 'launch-proxy',
-                                      'desktop-handoff', 'codex-collaboration'})
-        self.assertEqual(set(extra), {'chrome-2x', 'notes-1x', 'firefox-1x', 'core-recovery', 'cross-browser-handoff'})
-        self.assertIn('--hosted', smoke['codex-collaboration'])
-        self.assertEqual(extra['cross-browser-handoff'], [*smoke['desktop-handoff'], '--cross-browser'])
+        self.assertEqual(set(smoke), {'startup', 'gateway-reconnect', 'notes-2x', 'launch-proxy'})
+        self.assertEqual(set(extra), {'chrome-2x', 'notes-1x', 'firefox-1x', 'core-recovery'})
         self.assertNotIn('--recover-core', smoke['gateway-reconnect'])
         self.assertIn('--recover-core', extra['core-recovery'])
         for name, args in (smoke | extra).items():

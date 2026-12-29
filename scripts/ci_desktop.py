@@ -28,17 +28,21 @@ def scenarios(suite, report):
 
     remote = ['verify-headless-remote.py', '--profile', 'release']
     handoff = ['verify-desktop-handoff.py', '--hosted', '--cycles', '1']
-    if suite == 'smoke':
+    if suite == 'collaboration':
         return [
             ('desktop-handoff', handoff),
             ('codex-collaboration', ['verify-codex-collaboration.py', '--hosted']),
+        ]
+    if suite == 'cross-browser':
+        return [('cross-browser-handoff', [*handoff, '--cross-browser'])]
+    if suite == 'smoke':
+        return [
             ('startup', ['verify-desktop-startup.py']),
             ('gateway-reconnect', remote),
             selection('notes-2x', 2),
             ('launch-proxy', ['verify-launch-proxy.py']),
         ]
     return [
-        ('cross-browser-handoff', [*handoff, '--cross-browser']),
         selection('notes-1x', 1),
         selection('chrome-2x', 2, 'chromium', '--chrome', '/opt/google/chrome/chrome'),
         selection('firefox-1x', 1, 'firefox'),
@@ -101,7 +105,8 @@ def publish(suite, sha, results, report):
 
 def verify_reports(root, plan, sha):
     """Reject stale, incomplete or failed runs, even when a workflow step was skipped."""
-    suites = {'smoke': ('smoke',), 'full': ('smoke', 'extended')}
+    suites = {'smoke': ('smoke', 'collaboration'),
+              'full': ('smoke', 'collaboration', 'extended', 'cross-browser')}
     for suite in suites[plan]:
         directory = root / suite
         report = json.loads((directory / 'report.json').read_text())
@@ -116,7 +121,7 @@ def verify_reports(root, plan, sha):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group(required=True)
-    mode.add_argument('--suite', choices=['smoke', 'extended'])
+    mode.add_argument('--suite', choices=['smoke', 'collaboration', 'extended', 'cross-browser'])
     mode.add_argument('--verify', choices=['smoke', 'full'], help='check the expected reports for this GitHub run')
     parser.add_argument('--report-dir', type=Path, help='New directory for shareable reports')
     args = parser.parse_args()

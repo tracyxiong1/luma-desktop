@@ -17,7 +17,9 @@
 
 ### Codex 辅助审查
 
-在 [Codex Code Review 设置](https://chatgpt.com/codex/settings/code-review)里为仓库启用代码审查，按需打开个人 Automatic review。个人开关适用于本人的 PR。审核外部贡献时，已启用集成的维护者可在 PR 评论中请求 `@codex review`，并核对其审查的提交。参见 [Codex 的 GitHub 集成说明](https://developers.openai.com/codex/integrations/github/)。
+Codex 在云端审查 PR 差异，通过 GitHub 集成写回意见。它与运行编译和桌面测试的 GitHub Actions 分开运行。
+
+要覆盖其他人提交的 PR，请在 [Codex Code Review 设置](https://chatgpt.com/codex/settings/code-review)中选择仓库，若可用则将自动审查范围设为 **All PRs**，用另一位贡献者的 PR 验证触发情况。个人 Automatic review 开关只适用于本人的 PR。维护者也可在 PR 评论中请求 `@codex review`，并核对其审查的提交。参见 [Codex 的 GitHub 集成说明](https://developers.openai.com/codex/integrations/github/)。
 
 审查规则分别放在 [远程查看器](../remote/AGENTS.md)、[合成器](../crates/luma-compositor/AGENTS.md)、[脚本](../scripts/AGENTS.md)和 [CI](../.github/AGENTS.md) 目录。机器人意见供维护者判断。没有回复不表示通过，机器人也不计入人工批准人数。
 

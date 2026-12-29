@@ -181,14 +181,17 @@ jobs:
           echo "LUMA_TEST_CHROMIUM=$(command -v google-chrome)" >> "$GITHUB_ENV"
       - name: Build release compositor, native helpers and headless exporter
         run: bash .github/ci/build-release.sh
-      - name: Verify headless desktop, browser handoff and Codex collaboration
+      - name: Verify headless Devbox startup, reconnect, selection and application proxy
         run: .local/venv/bin/python scripts/ci_desktop.py --suite smoke --report-dir "$RUNNER_TEMP/luma-ci/smoke"
+      - name: Verify desktop handoff and supervised Codex collaboration
+        run: .local/venv/bin/python scripts/ci_desktop.py --suite collaboration --report-dir "$RUNNER_TEMP/luma-ci/collaboration"
       - name: Verify cross-browser handoff, Chrome in Luma, Firefox viewer, scaling and core recovery
         if: needs.source.outputs.suite == 'full'
         run: |
           export PLAYWRIGHT_BROWSERS_PATH="$RUNNER_TEMP/luma-browsers"
           .local/venv/bin/python -m playwright install firefox
           .local/venv/bin/python scripts/ci_desktop.py --suite extended --report-dir "$RUNNER_TEMP/luma-ci/extended"
+          .local/venv/bin/python scripts/ci_desktop.py --suite cross-browser --report-dir "$RUNNER_TEMP/luma-ci/cross-browser"
       - name: Check every expected scenario against the tested commit
         id: reports
         env:
