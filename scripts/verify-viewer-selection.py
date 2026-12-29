@@ -8,7 +8,7 @@ import runpy
 import tempfile
 from urllib.parse import urlsplit
 
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import TimeoutError as BrowserTimeout, sync_playwright
 
 from browser_fixture import BrowserFixture
 from control_client import ControlClient
@@ -160,30 +160,38 @@ def exercise(desk, home, sent, wheel):
     trace = desk.remote.canvas.evaluate_handle("""canvas => {
         const sample = {miss: null, hit: 'unknown', covered: false, deltas: []};
         let x, y;
+        canvas.addEventListener('pointerup', e => { x = e.clientX; y = e.clientY; }, {once: true});
+        const kind = target => {
+            if (!target) return 'missing';
+            if (target === canvas) return 'canvas';
+            if (target.id === 'noVNC_mouse_capture_elem') return 'capture';
+            if (target.contains?.(canvas)) return 'ancestor';
+            if (target === window) return 'window';
+            if (target.closest?.('header, footer')) return 'toolbar';
+            if (target.closest?.('dialog, [popover]')) return 'dialog';
+            if (target.closest?.('[role="status"], #connection-panel, #owner-panel')) return 'notice';
+            if (target.closest?.('#desktop')) return 'desktop';
+            if (target.id === 'pan-hint') return 'pan';
+            if (target.localName?.startsWith('x-pw-')) return 'playwright';
+            if (['div','span','video','img','iframe','input','button','textarea','svg'].includes(target.localName))
+                return target.localName;
+            return target.localName?.includes('-') ? 'custom' : 'offtarget';
+        };
+        Object.defineProperty(sample, 'target', {get: () =>
+            x === undefined ? 'missing' : kind(document.elementFromPoint(x, y))});
         canvas.addEventListener('pointermove', e => {
             if (e.buttons === 1 && canvas.hasPointerCapture(e.pointerId) &&
                 document.elementFromPoint(e.clientX, e.clientY)?.id === 'noVNC_mouse_capture_elem')
                 sample.covered = true;
         }, {passive: true});
         window.addEventListener('wheel', e => {
-            x ??= e.clientX;
-            y ??= e.clientY;
             if (!e.isTrusted) sample.miss = 'untrusted';
             else if (e.target !== canvas) {
                 const target = e.target;
                 const current = document.elementFromPoint(e.clientX, e.clientY);
                 sample.hit = (e.clientX !== x || e.clientY !== y) ? 'moved'
                     : current === canvas ? 'canvas' : current === target ? 'blocked' : 'other';
-                if (target.id === 'noVNC_mouse_capture_elem') sample.miss = 'capture';
-                else if (target.contains?.(canvas)) sample.miss = 'ancestor';
-                else if (target === window) sample.miss = 'window';
-                else if (target.closest?.('header, footer')) sample.miss = 'toolbar';
-                else if (target.closest?.('dialog, [popover]')) sample.miss = 'dialog';
-                else if (target.closest?.('[role="status"], #connection-panel, #owner-panel')) sample.miss = 'notice';
-                else if (target.closest?.('#desktop')) sample.miss = 'desktop';
-                else if (target.tagName === 'CANVAS') sample.miss = 'canvas';
-                else if (target.tagName === 'DIV') sample.miss = 'div';
-                else sample.miss = 'offtarget';
+                sample.miss = kind(target);
             }
             sample.deltas.push(e.deltaMode || e.deltaX || e.ctrlKey ? null : e.deltaY);
         }, {capture: true, passive: true});
@@ -193,6 +201,14 @@ def exercise(desk, home, sent, wheel):
     expect('drag', 0, end, 0)
     scroll = 0
     for step, dy in enumerate(WHEEL_DELTAS, 1):
+        # A wheel is hit-tested independently after a drag. Never deliver a
+        # synthetic gesture through a local overlay or replay an input.
+        try:
+            page.wait_for_function("s => s.target === 'canvas'", arg=trace, timeout=2000)
+        except BrowserTimeout:
+            target = trace.evaluate('s => s.target')
+            print(f'CI_NOTES covered step={step} dom={target}', flush=True)
+            raise AssertionError('viewer canvas is covered at the drag endpoint') from None
         page.mouse.wheel(0, dy)
         scroll += dy if abs(dy) < 50 else (48 if dy > 0 else -48)
         expect('wheel', 0, end, scroll, step=step)

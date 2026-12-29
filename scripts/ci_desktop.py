@@ -13,12 +13,17 @@ import xml.etree.ElementTree as ET
 ROOT = Path(__file__).resolve().parents[1]
 VERIFY = ROOT / '.local/verification'
 # Match a complete diagnostic line. Do not forward exception messages or session data.
+WHEEL_TARGET = (
+    rb'(?:missing|capture|ancestor|window|toolbar|dialog|notice|desktop|canvas|pan|playwright|offtarget|'
+    rb'div|span|video|img|iframe|input|button|textarea|svg|custom)'
+)
 NOTES_RESULT = re.compile(
     rb'^CI_NOTES ((?:burst|focus|copy|end|paste)(?: canvas=[01] editor=[01] sent=[01]{3} copied=[01] end=[01])?'
+    rb'|covered step=[1-8] dom=' + WHEEL_TARGET +
     rb'|(?:drag|wheel|home|reverse|repeat|rewind|toolbar|refocus) editor=[01] '
     rb'anchor=(?:start|end|other) cursor=(?:start|end|other) scroll_ok=[01]'
     rb'(?: step=[1-8] position=(?:top|before|after|match) '
-    rb'dom=(?:missing|extra|changed|match|offtarget|unavailable|untrusted|capture|ancestor|window|toolbar|dialog|notice|desktop|canvas|div) '
+    rb'dom=(?:extra|changed|match|unavailable|untrusted|' + WHEEL_TARGET + rb') '
     rb'hit=(?:unknown|canvas|blocked|other|moved) '
     rb'wire=(?:missing|extra|changed|match) js_error=[01] connected=[01] core=[01])?)$',
     re.MULTILINE,
