@@ -31,6 +31,26 @@ def saved(path, value):
         return False
 
 
+def prepare_paste(desk, editor, payload, seed, code_modified):
+    # A nonempty paste must be the only edit since the last save. Code
+    # can finish saving a dirty seed before its async paste is applied.
+    if not payload:
+        # Preserve an unsaved, single line. Geany may move the caret if it
+        # has to insert the newline on save. The two GNOME editors keep an
+        # implicit trailing newline, so Return there would add a blank line.
+        newline = () if editor in ('gedit', 'gnome-text-editor') else ('key', 'Return')
+        desk.send('key', 'ctrl+a', 'type', '--clearmodifiers', seed, *newline)
+        if editor == 'code':
+            wait(lambda: code_modified(True), 'Code received the unsaved seed')
+    if editor == 'code':
+        before = desk.control.request('metrics')['primary_generation']
+    desk.send('key', 'ctrl+a')
+    if editor == 'code':
+        wait(lambda: desk.control.request('metrics')['primary_generation'] > before,
+             'Code published the selection')
+    return payload or seed + '\n'
+
+
 def exercise(base, desk, page, editor, source):
     doc = base/'home'/'edit.txt'
     doc.write_text('original\n')
@@ -120,23 +140,7 @@ def exercise(base, desk, page, editor, source):
             source.wait(lambda s: not s['source']['offered'], 'empty offer retired after capture', 4)
         assert clipboard() == accepted, stage
         activate(window)
-        # A nonempty paste must be the only edit since the last save. Code
-        # can finish saving a dirty seed before its async paste is applied.
-        expected = payload
-        if not payload:
-            # Empty pastes must preserve an unsaved selection. Include the
-            # newline so editors such as Geany won't add it and move the caret.
-            seed = f'selection{index}'
-            expected = seed + '\n'
-            desk.send('key', 'ctrl+a', 'type', '--clearmodifiers', seed, 'key', 'Return')
-            if editor == 'code':
-                wait(lambda: code_modified(True), 'Code received the unsaved seed')
-        if editor == 'code':
-            before = desk.control.request('metrics')['primary_generation']
-        desk.send('key', 'ctrl+a')
-        if editor == 'code':
-            wait(lambda: desk.control.request('metrics')['primary_generation'] > before,
-                 'Code published the selection')
+        expected = prepare_paste(desk, editor, payload, f'selection{index}', code_modified)
         desk.send('key', 'ctrl+v')
         if marker:
             source.wait(lambda s: any(row['source_generation'] == generation and row['active']

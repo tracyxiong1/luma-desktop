@@ -105,6 +105,23 @@ class LinuxApplications(unittest.TestCase):
                     self.assertEqual(editor['saved'](path, '你好'), suffix in ('', '\n'))
                     self.assertEqual(editor['saved'](path, '你好\n'), suffix == '\n')
 
+    def test_paste_starts_clean_for_text_and_preserves_one_unsaved_line_for_empty(self):
+        for name in editor['EDITORS']:
+            for payload in ('你好', ''):
+                with self.subTest(name=name, payload=payload):
+                    desk, dirty = Mock(), Mock(return_value=True)
+                    desk.control.request.side_effect = [dict(primary_generation=n) for n in (4, 5)]
+                    expected = editor['prepare_paste'](desk, name, payload, 'seed', dirty)
+                    self.assertEqual(expected, payload or 'seed\n')
+                    actions = [call.args for call in desk.send.call_args_list]
+                    self.assertEqual(actions.pop(), ('key', 'ctrl+a'))
+                    self.assertEqual(len(actions), 0 if payload else 1)
+                    if not payload:
+                        self.assertEqual(actions[0][:5], ('key', 'ctrl+a', 'type', '--clearmodifiers', 'seed'))
+                        self.assertEqual('Return' in actions[0], name not in ('gedit', 'gnome-text-editor'))
+                    self.assertEqual(dirty.called, name == 'code' and not payload)
+                    self.assertEqual(desk.control.request.call_count, 2 if name == 'code' else 0)
+
     def test_disposable_wps_never_confirms_a_prompt(self):
         window = dict(id=4, role='application', active=True, visible=True, mapped=True, buffer=True,
                       app_id='wpsoffice', title='License Agreement', modal_hint=True)
