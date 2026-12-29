@@ -75,13 +75,25 @@ def verification_directories():
     return directories
 
 
-def verification_input_method(pid, directories):
+def namespace_pids(process):
+    # NStgid lists process IDs from the procfs mount's namespace down to
+    # the process's own namespace. Never mix IDs from different levels.
+    for line in (process/'status').read_bytes().splitlines():
+        if line.startswith(b'NStgid:'):
+            ids = tuple(map(int, line.split()[1:]))
+            if ids and ids[0] == int(process.name) and min(ids) > 0:
+                return ids
+    return ()
+
+
+def verification_input_method(pid, directories, *, proc=Path('/proc')):
     # The document verifier cannot read sibling process environments from its
     # private user namespace. Use the live launcher and the child's identity.
     try:
-        process = Path('/proc') / str(pid)
+        process = proc / str(pid)
         parent_pid = int((process/'stat').read_text().rsplit(') ', 1)[1].split()[1])
-        args = (Path('/proc') / str(parent_pid) / 'cmdline').read_bytes().rstrip(b'\0').split(b'\0')
+        parent = proc / str(parent_pid)
+        args = (parent/'cmdline').read_bytes().rstrip(b'\0').split(b'\0')
         arguments = iter(args[1:])
         for argument in arguments:
             if argument[:2] in (b'-c', b'-m'):
@@ -112,14 +124,30 @@ def verification_input_method(pid, directories):
         run = run.resolve()
         if not any(run.is_relative_to(directory) for directory in directories):
             return False
-        try:
-            session = json.loads((run/'session.json').read_bytes())
-        except FileNotFoundError:
+        manifest = run/'session.json'
+        if not manifest.is_file():
             # Fcitx starts before the supervisor publishes the session manifest.
+            if b'--with-ime' not in args:
+                return False
             command = tuple((process/'cmdline').read_bytes().rstrip(b'\0').split(b'\0'))
-            return b'--with-ime' in args and command in SESSION_IME_COMMANDS
-        return (isinstance(session, dict) and session.get('session_pid') == parent_pid
-                and session.get('ime_pid') == pid)
+            if command in SESSION_IME_COMMANDS:
+                return True
+            # Another worktree may use different Fcitx options. Only exempt
+            # those processes once the launcher's manifest confirms both IDs.
+            wait(lambda: manifest.is_file() or not process.exists(), 'session manifest', timeout=2)
+        session = json.loads(manifest.read_bytes())
+        if not isinstance(session, dict):
+            return False
+        recorded = session.get('session_pid'), session.get('ime_pid')
+        if not all(type(value) is int and value > 0 for value in recorded):
+            return False
+        if recorded == (parent_pid, pid):
+            return True
+        # A parallel verifier may run the supervisor and Fcitx together in
+        # a private PID namespace. Its manifest records their local IDs.
+        supervisors, inputs = namespace_pids(parent), namespace_pids(process)
+        return (len(supervisors) == len(inputs) > 1
+                and recorded == (supervisors[-1], inputs[-1]))
     except (IndexError, OSError, RuntimeError, StopIteration, ValueError):
         return False
 

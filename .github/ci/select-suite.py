@@ -18,6 +18,7 @@ DESKTOP_CHECKS = {
     'scripts/verify-headless-remote.py',
     'scripts/verify-launch-proxy.py',
     'scripts/verify-release-bundle.py',
+    'scripts/verify-remote-input-integration.py',
     'scripts/verify-remote-release-bundle.py',
     'scripts/verify-viewer-selection.py',
 }
