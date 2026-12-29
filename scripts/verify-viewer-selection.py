@@ -2,6 +2,7 @@
 """Exercise selection, scrolling and typing in Notes or stock Chrome via the HD browser viewer."""
 import argparse
 from contextlib import contextmanager
+import json
 import os
 from pathlib import Path
 import runpy
@@ -45,6 +46,22 @@ def wheel_status(samples, step):
     if len(samples) != step:
         return 'missing' if len(samples) < step else 'extra'
     return 'match' if tuple(samples) == WHEEL_DELTAS[:step] else 'changed'
+
+
+def transport_status(run, trace):
+    """A reconnect creates a new canvas and clears the last health reason."""
+    reason = trace.evaluate("s => s.reason")
+    if reason not in ('transport_closed', 'graphics_timeout', 'send_timeout', 'probe_timeout', 'none'):
+        reason = 'other'
+    try:
+        last = json.loads((run/'remote-transport.json').read_text()).get('reason')
+    except (OSError, ValueError):
+        last = 'none'
+    if last not in ('input_limit', 'output_limit', 'socket_error', 'peer_closed', 'target_closed',
+                    'receipt_protocol', 'health_protocol', 'rfb_client_message', 'input_timeout',
+                    'output_timeout', 'client_disconnect', 'frame_protocol', 'health_limit', 'none'):
+        last = 'other'
+    return f'health={reason} gateway={last}'
 
 
 def observe_input(socket, sent, wheel):
@@ -158,12 +175,18 @@ def exercise(desk, home, sent, wheel):
     page_errors = []
     page.on('pageerror', lambda _: page_errors.append(True))
     trace = desk.remote.canvas.evaluate_handle("""canvas => {
-        const sample = {miss: null, hit: 'unknown', covered: false, deltas: []};
+        const sample = {miss: null, hit: 'unknown', covered: false, deltas: [], reason: 'none'};
+        new MutationObserver(() => {
+            if (document.body.dataset.healthReason && sample.reason === 'none')
+                sample.reason = document.body.dataset.healthReason;
+        }).observe(document.body, {attributeFilter: ['data-health-reason']});
         let x, y;
         canvas.addEventListener('pointerup', e => { x = e.clientX; y = e.clientY; }, {once: true});
         const kind = target => {
             if (!target) return 'missing';
             if (target === canvas) return 'canvas';
+            if (!canvas.isConnected) return 'replaced';
+            if (target.tagName === 'CANVAS') return 'second';
             if (target.id === 'noVNC_mouse_capture_elem') return 'capture';
             if (target.contains?.(canvas)) return 'ancestor';
             if (target === window) return 'window';
@@ -207,7 +230,7 @@ def exercise(desk, home, sent, wheel):
             page.wait_for_function("s => s.target === 'canvas'", arg=trace, timeout=2000)
         except BrowserTimeout:
             target = trace.evaluate('s => s.target')
-            print(f'CI_NOTES covered step={step} dom={target}', flush=True)
+            print(f'CI_NOTES covered step={step} dom={target} {transport_status(desk.run, trace)}', flush=True)
             raise AssertionError('viewer canvas is covered at the drag endpoint') from None
         page.mouse.wheel(0, dy)
         scroll += dy if abs(dy) < 50 else (48 if dy > 0 else -48)

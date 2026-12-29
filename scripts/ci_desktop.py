@@ -15,11 +15,14 @@ VERIFY = ROOT / '.local/verification'
 # Match a complete diagnostic line. Do not forward exception messages or session data.
 WHEEL_TARGET = (
     rb'(?:missing|capture|ancestor|window|toolbar|dialog|notice|desktop|canvas|pan|playwright|offtarget|'
-    rb'div|span|video|img|iframe|input|button|textarea|svg|custom)'
+    rb'div|span|video|img|iframe|input|button|textarea|svg|custom|second|replaced)'
 )
 NOTES_RESULT = re.compile(
     rb'^CI_NOTES ((?:burst|focus|copy|end|paste)(?: canvas=[01] editor=[01] sent=[01]{3} copied=[01] end=[01])?'
     rb'|covered step=[1-8] dom=' + WHEEL_TARGET +
+    rb' health=(?:transport_closed|graphics_timeout|probe_timeout|send_timeout|none|other)'
+    rb' gateway=(?:input_limit|output_limit|socket_error|peer_closed|target_closed|receipt_protocol|health_protocol|'
+    rb'rfb_client_message|input_timeout|output_timeout|client_disconnect|frame_protocol|health_limit|none|other)'
     rb'|(?:drag|wheel|home|reverse|repeat|rewind|toolbar|refocus) editor=[01] '
     rb'anchor=(?:start|end|other) cursor=(?:start|end|other) scroll_ok=[01]'
     rb'(?: step=[1-8] position=(?:top|before|after|match) '
