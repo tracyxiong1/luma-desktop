@@ -130,6 +130,21 @@ class DesktopSuiteTest(unittest.TestCase):
             self.assertEqual(row['location'], f'{script}:4 {flags}')
             self.assertEqual(row['status'], 'failed')
 
+    def test_chrome_wheel_diagnostic_rejects_extra_data_and_unknown_values(self):
+        flags = 'wheel step=3 scroll=fractional selection=match'
+        with tempfile.TemporaryDirectory() as directory, patch.object(ci, 'ROOT', Path(directory)):
+            root = Path(directory)
+            script = 'verify-viewer-selection.py'
+            (root / 'scripts').mkdir()
+            (root / 'scripts' / script).write_text(
+                f"print('CI_CHROME {flags} private-value')\n"
+                f"print('CI_CHROME {flags.replace('step=3', 'step=8')}')\n"
+                f"print('CI_CHROME {flags.replace('match', 'private')}')\n"
+                f"print('CI_CHROME {flags}')\nraise AssertionError('private-value')\n")
+            row = ci.run_case('chrome-2x', [script], root)
+            self.assertEqual(row['location'], f'{script}:5 {flags}')
+            self.assertEqual(row['status'], 'failed')
+
     def test_selection_diagnostic_allows_only_known_stages_and_positions(self):
         flags = b'CI_NOTES reverse editor=1 anchor=end cursor=start scroll_ok=0'
         self.assertEqual(ci.NOTES_RESULT.fullmatch(flags)[1], flags.removeprefix(b'CI_NOTES '))

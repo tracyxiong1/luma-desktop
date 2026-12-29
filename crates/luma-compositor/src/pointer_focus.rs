@@ -245,7 +245,7 @@ impl PointerTarget<Luma> for PointerFocus {
                 .scrolling
                 .remote_scroll_started(std::time::Instant::now());
         let preview =
-            remote && data.scrolling.profile.is_some() && seat == &data.seat && frame.axis.1 != 0.0;
+            remote && seat == &data.seat && data.scrolling.handles_preview_input(onset, &frame);
         if finger || onset || preview {
             let mut root = self.surface.clone();
             while let Some(parent) = get_parent(&root) {

@@ -19,6 +19,9 @@ EDITOR_START = re.compile(
 EDITOR_SAVE = re.compile(
     rb'^CI_EDITOR_SAVE ((?:text|empty|marked-empty|marked-text) (?:paste|replace) (?:modified|readback|clean) '
     rb'(?:missing|unchanged|changed|matched|blank|line-ending|residual|partial|extra))$', re.MULTILINE)
+CHROME_RESULT = re.compile(
+    rb'^CI_CHROME (wheel step=[1-7] scroll=(?:match|stale|fractional|other) selection=(?:match|lost|changed))$',
+    re.MULTILINE)
 NOTES_RESULT = re.compile(
     rb'^CI_NOTES ((?:burst|focus|copy|end|paste)(?: canvas=[01] editor=[01] sent=[01]{3} copied=[01] end=[01])?'
     rb'|(?:drag|wheel|home|reverse|repeat|rewind|toolbar|refocus) editor=[01] '
@@ -116,7 +119,8 @@ def run_case(name, args, logs):
             if script == 'verify-desktop-handoff.py' and len(lines) > 1:
                 # Several joins share one state assertion. Include its caller and the scenario.
                 location += ' via ' + ','.join(line.decode() for line in reversed(lines[-3:-1]))
-            if script == 'verify-viewer-selection.py' and (match := NOTES_RESULT.search(tail)):
+            if script == 'verify-viewer-selection.py' and (
+                    match := (CHROME_RESULT if name == 'chrome-2x' else NOTES_RESULT).search(tail)):
                 location += ' ' + match[1].decode()
             if script == 'verify-editor-paste.py' and (match := EDITOR_START.search(tail) or EDITOR_SAVE.search(tail)):
                 location += ' ' + match[1].decode()

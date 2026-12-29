@@ -51,6 +51,7 @@ pub(super) struct Preview {
     motion: Motion,
     pending_damage: bool,
     last_input: Instant,
+    last_pixel: Option<Instant>,
     timer: RegistrationToken,
 }
 
@@ -62,7 +63,17 @@ pub(crate) fn watch(surface: &WlSurface) {
     });
 }
 
+fn preview_input(frame: &AxisFrame, onset: bool, active: bool) -> bool {
+    matches!(frame.source, Some(AxisSource::Wheel | AxisSource::Finger))
+        && frame.axis != (0.0, 0.0)
+        && (active || onset)
+}
+
 impl super::Scrolling {
+    pub(crate) fn handles_preview_input(&self, onset: bool, frame: &AxisFrame) -> bool {
+        self.profile.is_some() && preview_input(frame, onset, self.preview.is_some())
+    }
+
     pub(crate) fn enable_preview(&mut self, display: &EGLDisplay) {
         // A Devbox may have a /dev/dri entry but only a software EGL context.
         let renderer = match EGLDevice::device_for_display(display) {
@@ -147,6 +158,9 @@ impl Luma {
             if let Some(history) = states.data_map.get::<RefCell<History>>() {
                 let cadence = &mut history.borrow_mut().cadence;
                 if settled {
+                    if let Some(at) = preview.last_pixel {
+                        cadence.pixel_input(at);
+                    }
                     cadence.finished(preview.native, preview.decision, &preview.motion);
                 } else {
                     *cadence = Cadence::default();
@@ -163,10 +177,7 @@ impl Luma {
         onset: bool,
         frame: &mut AxisFrame,
     ) {
-        if frame.axis.1 == 0.0
-            || frame.axis.0 != 0.0
-            || !matches!(frame.source, Some(AxisSource::Wheel | AxisSource::Finger))
-            || !self.pressed_pointer_buttons.is_empty()
+        if !self.pressed_pointer_buttons.is_empty()
             || self.seat.get_keyboard().is_some_and(|k| {
                 let m = k.modifier_state();
                 m.ctrl || m.alt || m.logo || m.shift
@@ -175,16 +186,22 @@ impl Luma {
             return;
         }
         let now = Instant::now();
+        let pixel = frame.source == Some(AxisSource::Finger);
         if let Some(active) = self
             .scrolling
             .preview
             .as_mut()
             .filter(|p| p.surface == *root)
         {
+            // Reversals and turns share the buffer scale. Restoring it
+            // during a horizontal repaint rescales the pending delta.
             if now.duration_since(active.last_input) >= super::REMOTE_SCROLL_IDLE {
                 active.motion.resume();
             }
             active.last_input = now;
+            if pixel {
+                active.last_pixel = Some(now);
+            }
         } else {
             // Changing scale inside an existing Chromium scroll animation
             // can reapply a physical-pixel offset in the new coordinate space.
@@ -194,11 +211,14 @@ impl Luma {
             let Some((native, decision)) = with_states(root, |states| {
                 let native = with_fractional_scale(states, |s| s.preferred_scale())?;
                 let history = states.data_map.get::<RefCell<History>>()?;
-                let decision = history.borrow().cadence.choose(
-                    now,
-                    native,
-                    self.scrolling.profile.as_ref()?,
-                )?;
+                let cadence = &mut history.borrow_mut().cadence;
+                if pixel {
+                    cadence.pixel_input(now);
+                }
+                if frame.axis.0 != 0.0 {
+                    return None;
+                }
+                let decision = cadence.choose(now, native, self.scrolling.profile.as_ref()?)?;
                 Some((native, decision))
             }) else {
                 return;
@@ -232,6 +252,7 @@ impl Luma {
                 motion: Motion::default(),
                 pending_damage: false,
                 last_input: now,
+                last_pixel: pixel.then_some(now),
                 timer,
             });
         }
@@ -263,6 +284,21 @@ mod tests {
         assert!(large_update(960, 640, pixels));
         assert!(large_update(1040, 440, 1280 * 720));
         assert!(large_update(i32::MAX, i32::MAX, pixels));
+    }
+
+    #[test]
+    fn a_turn_within_a_scroll_prolongs_the_preview_but_axis_stop_does_not() {
+        for source in [AxisSource::Finger, AxisSource::Wheel] {
+            let turn = AxisFrame::new(123)
+                .source(source)
+                .value(Axis::Horizontal, 12.0);
+            assert!(preview_input(&turn, false, true));
+            assert!(!preview_input(&turn, false, false));
+            let diagonal = turn.value(Axis::Vertical, -5.0);
+            assert!(preview_input(&diagonal, false, true));
+            let stop = AxisFrame::new(124).source(source).stop(Axis::Vertical);
+            assert!(!preview_input(&stop, false, true));
+        }
     }
 
     #[test]
