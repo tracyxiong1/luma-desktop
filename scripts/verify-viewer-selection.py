@@ -116,7 +116,7 @@ def exercise(desk, home, sent, wheel):
                 # Compare the trusted browser event and outgoing message separately.
                 try:
                     events = trace.json_value()
-                    dom = wheel_status(events['deltas'], step) if events['target'] else 'offtarget'
+                    dom = events['miss'] or wheel_status(events['deltas'], step)
                     connected = page.evaluate("document.body.dataset.state === 'connected'")
                 except Exception:
                     dom = 'unavailable'
@@ -156,9 +156,19 @@ def exercise(desk, home, sent, wheel):
     page_errors = []
     page.on('pageerror', lambda _: page_errors.append(True))
     trace = desk.remote.canvas.evaluate_handle("""canvas => {
-        const sample = {target: true, deltas: []};
+        const sample = {miss: null, covered: false, deltas: []};
+        canvas.addEventListener('pointermove', e => {
+            if (e.buttons === 1 && canvas.hasPointerCapture(e.pointerId) &&
+                document.elementFromPoint(e.clientX, e.clientY)?.id === 'noVNC_mouse_capture_elem')
+                sample.covered = true;
+        }, {passive: true});
         window.addEventListener('wheel', e => {
-            sample.target &&= e.isTrusted && e.target === canvas;
+            if (!e.isTrusted) sample.miss = 'untrusted';
+            else if (e.target !== canvas) {
+                if (e.target.id === 'noVNC_mouse_capture_elem') sample.miss = 'capture';
+                else if (e.target.contains?.(canvas)) sample.miss = 'ancestor';
+                else sample.miss = 'offtarget';
+            }
             sample.deltas.push(e.deltaMode || e.deltaX || e.ctrlKey ? null : e.deltaY);
         }, {capture: true, passive: true});
         return sample;
@@ -180,7 +190,8 @@ def exercise(desk, home, sent, wheel):
 
     wait(wheel_observed, 'all eight wheel events on the viewer socket', 2)
     events = trace.json_value()
-    assert events['target'] and tuple(events['deltas']) == WHEEL_DELTAS, 'unexpected browser wheel input'
+    assert not events['covered'], 'emulated mouse capture intercepted native drag'
+    assert not events['miss'] and tuple(events['deltas']) == WHEEL_DELTAS, 'unexpected browser wheel input'
     assert tuple(wheel) == WHEEL_DELTAS, 'viewer changed the wheel sequence'
     print('Pixel deltas, reversals and discrete steps preserve the selected line')
 

@@ -354,7 +354,7 @@ class PointerProbe extends class {
   _framebufferUpdate() { return !this.fragment; }
   _handleDataRect() { return this.rectComplete; }
   _handleRect() { this.paint.push("tight"); return this.rectComplete; }
-  _handleMouse() {}
+  _handleMouse() { this.fallbackMouse = true; }
   _handleWheel(e) { this.notch = e.deltaY; this.notches?.push(e.deltaY); }
   _sendMouse(...args) { this.sent = args; }
 } {
@@ -1423,6 +1423,19 @@ for (const reason of ['blur','lost','released','retired']) {
   assert.equal(captured,null);
   handlers.pointerdown(event);
   assert.equal(captured,7);
+  const downs = [];
+  client.extendLaunchPreview = () => {};
+  client._handleMouseButton = (...args) => downs.push(args);
+  client.requestInputFrame = () => {};
+  const down = {...event, type:'mousedown', clientX:24, clientY:40};
+  client._handleMouse(down);
+  assert.deepEqual(downs, [[24,40,true,1]]);
+  assert.equal(client.fallbackMouse, undefined);
+  captured = null;
+  client._handleMouse(down);
+  assert.equal(client.fallbackMouse,true);
+  assert.equal(downs.length,1);
+  captured = 7;
   client._mouseButtonMask = reason === 'released' ? 0 : 5;
   handlers.lostpointercapture({...event,pointerId:8});
   assert.equal(client.capturedMouse,7);
