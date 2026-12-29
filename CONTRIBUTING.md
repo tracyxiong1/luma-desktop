@@ -11,6 +11,23 @@ log. Omit credentials even for expired sessions. Keep security-sensitive
 reports out of public issues and pull requests. See [SECURITY.md](SECURITY.md) for the private reporting
 process.
 
+## Pull requests
+
+Open a pull request against `main` from a topic branch or your fork. Use the
+[PR template](.github/pull_request_template.md) to describe what you verified
+and what still needs a maintainer's environment. A small documentation change
+does not need a desktop setup. Keep changes to the same PR on its source branch.
+
+For a fork, a maintainer may need to approve the workflow run before checks
+start. That approval only allows CI to run. A maintainer reviews the code
+separately. New changes can require another approval. Keep the branch current
+with `main` and resolve review threads. Check the latest **baseline** result.
+
+The hosted jobs run on GitHub infrastructure. You do not need a private
+runner, a Codex account or repository secrets. Do not send credentials or
+run repository setup commands to unblock a check. See the
+[delivery and review guide](docs/delivery.md) for the maintainer procedure.
+
 ## Licensing
 
 Luma's own code uses [Apache-2.0](LICENSE) unless a file specifies another

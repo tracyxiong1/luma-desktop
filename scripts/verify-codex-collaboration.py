@@ -52,7 +52,7 @@ def client(run, base):
         assert process.returncode == 0
 
 
-def exercise(base, run, session, control, driver, send, commands, check):
+def exercise(base, run, session, control, driver, send, commands, check, *, ime):
     with driver.chromium.launch(executable_path=os.getenv('LUMA_TEST_CHROMIUM', '/usr/bin/chromium')) as browser:
         human = browser.new_page(viewport=dict(width=804, height=944), device_scale_factor=2)
         human.goto((run/'remote-url').read_text().strip())
@@ -142,15 +142,21 @@ def exercise(base, run, session, control, driver, send, commands, check):
         assert send('click', target=target, control='notes:noteEditor').get('sent')
         assert send('key', target=target, key='Control+End').get('sent')
         response = send('type', target=target, text=' 中文协作')
-        assert response.get('sent'), response
-        expected += ' 中文协作'
+        if ime:
+            assert response.get('sent'), response
+            expected += ' 中文协作'
+        else:
+            assert response.get('error') == 'text_unavailable', response
+            assert send('key', target=target, key='x').get('sent')
+            expected += 'x'
         NOTES['note_state'](run, note, expected, dirty=True)
         capture()
         human.screenshot(path=base/'codex-watching.png', scale='css')
         assert send('return')['state'] in ('busy', 'available')
         human_returns()
         NOTES['note_state'](run, note, expected, dirty=True)
-        check('Named controls, trusted text commit and voluntary return preserve the original window')
+        check('Named controls, text input and voluntary return preserve the original window' if ime else
+              'Unavailable text input is explicit and keyboard input survives voluntary return')
         ask('request')
         connect()
         available('return')
@@ -210,7 +216,9 @@ def exercise(base, run, session, control, driver, send, commands, check):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
+    runtime = parser.add_mutually_exclusive_group()
+    runtime.add_argument('--hosted', action='store_true', help='exercise keyboard input without the Debian IME')
+    runtime.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
     launch = SESSION.installed_launch(*args.installed_bundle)[2] if args.installed_bundle else SESSION.launch
     root = ROOT/'.local/verification'
@@ -224,7 +232,9 @@ def main():
     locker = base/'locker'
     locker.write_text('#!/bin/sh\nexec '+shlex.join([str(binary), str(commands)])+'\n')
     locker.chmod(0o700)
-    options = ['--direct-desktop', '--with-ime', '--session-locker', str(locker)]
+    options = ['--direct-desktop', '--session-locker', str(locker)]
+    if not args.hosted:
+        options.append('--with-ime')
     if not args.installed_bundle:
         options += ['--profile', 'release']
     report = dict(checks=[])
@@ -238,7 +248,7 @@ def main():
             with (launch(run, home, None, demo=False, extra_args=options,
                          extra_env={'LUMA_VERIFY_NOTE_DIGEST': '1'}) as (_, live),
                   ControlClient(live['runtime']) as control, sync_playwright() as driver):
-                exercise(base, run, live, control, driver, send, commands, check)
+                exercise(base, run, live, control, driver, send, commands, check, ime=not args.hosted)
             result = send('status')
             assert result.get('error') == 'ended', result
             assert send('exit')['state'] == 'closed'

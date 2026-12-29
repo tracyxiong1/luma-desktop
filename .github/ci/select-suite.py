@@ -6,10 +6,20 @@ import sys
 
 
 DESKTOP_CHECKS = {
+    'scripts/check-ci.sh',
+    'scripts/check-desktop-release.sh',
+    'scripts/check_changes.py',
+    'scripts/check_source.py',
     'scripts/ci_desktop.py',
+    'scripts/releasectl.py',
+    'scripts/verify-codex-collaboration.py',
+    'scripts/verify-desktop-handoff.py',
     'scripts/verify-desktop-startup.py',
     'scripts/verify-headless-remote.py',
     'scripts/verify-launch-proxy.py',
+    'scripts/verify-release-bundle.py',
+    'scripts/verify-remote-input-integration.py',
+    'scripts/verify-remote-release-bundle.py',
     'scripts/verify-viewer-selection.py',
 }
 
@@ -25,7 +35,7 @@ def select(event, ref, paths, forced=False):
         return 'full'
     if all(map(documentation, paths)):
         return 'docs'
-    if event == 'push' and any(p.startswith('.github/') or p in DESKTOP_CHECKS for p in paths):
+    if any(p.startswith('.github/') or p in DESKTOP_CHECKS for p in paths):
         return 'full'
     return 'smoke'
 

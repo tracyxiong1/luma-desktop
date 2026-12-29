@@ -27,6 +27,14 @@ def scenarios(suite, report):
         return name, [*args, *options]
 
     remote = ['verify-headless-remote.py', '--profile', 'release']
+    handoff = ['verify-desktop-handoff.py', '--hosted', '--cycles', '1']
+    if suite == 'collaboration':
+        return [
+            ('desktop-handoff', handoff),
+            ('codex-collaboration', ['verify-codex-collaboration.py', '--hosted']),
+        ]
+    if suite == 'cross-browser':
+        return [('cross-browser-handoff', [*handoff, '--cross-browser'])]
     if suite == 'smoke':
         return [
             ('startup', ['verify-desktop-startup.py']),
@@ -45,6 +53,7 @@ def scenarios(suite, report):
 def run_case(name, args, logs):
     start = time.monotonic()
     location = ''
+    timing = {}
     script, *options = args
     with (logs / (name + '.log')).open('w+b') as log:
         try:
@@ -53,6 +62,13 @@ def run_case(name, args, logs):
             status = 'failed' if proc.returncode else 'passed'
         except subprocess.TimeoutExpired:
             status = 'timeout'
+        if status == 'passed' and script == 'verify-desktop-handoff.py':
+            log.seek(max(0, log.tell() - 1024))
+            match = re.search(rb'^CI_HANDOFF_MS 7 (\d{1,6}) (\d{1,6})$', log.read(), re.MULTILINE)
+            if not match:
+                status = 'failed'
+            else:
+                timing = dict(joins=7, median_ms=int(match[1]), max_ms=int(match[2]))
         if status != 'passed':
             # Only the known entry point, traceback line and bounded flags are shareable.
             log.seek(max(0, log.tell() - 16384))
@@ -61,7 +77,7 @@ def run_case(name, args, logs):
             location = script + (':' + lines[-1].decode() if lines else '')
             if script == 'verify-viewer-selection.py' and (match := NOTES_RESULT.search(tail)):
                 location += ' ' + match[1].decode()
-    return dict(name=name, seconds=round(time.monotonic() - start, 3), status=status, location=location)
+    return dict(name=name, seconds=round(time.monotonic() - start, 3), status=status, location=location, **timing)
 
 
 def publish(suite, sha, results, report):
@@ -75,6 +91,9 @@ def publish(suite, sha, results, report):
         if row['status'] != 'passed':
             ET.SubElement(case, 'failure', type=row['status'], message=row['location'])
         summary.append('| {name} | {status} | {seconds} | {location} |'.format(**row))
+    for row in results:
+        if 'joins' in row:
+            summary.append('\n{name} · {joins} first attempts · median {median_ms} ms · max {max_ms} ms'.format(**row))
     ET.ElementTree(xml).write(report / 'junit.xml', encoding='utf-8', xml_declaration=True)
     data = dict(suite=suite, commit=sha, failures=failed, results=results)
     (report / 'report.json').write_text(json.dumps(data, indent=2) + '\n')
@@ -84,11 +103,37 @@ def publish(suite, sha, results, report):
     return int(bool(failed))
 
 
+def verify_reports(root, plan, sha):
+    """Reject stale, incomplete or failed runs, even when a workflow step was skipped."""
+    suites = {'smoke': ('smoke', 'collaboration'),
+              'full': ('smoke', 'collaboration', 'extended', 'cross-browser')}
+    for suite in suites[plan]:
+        directory = root / suite
+        report = json.loads((directory / 'report.json').read_text())
+        expected = [name for name, _ in scenarios(suite, directory)]
+        if (report['suite'] != suite or report['commit'] != sha or report['failures'] != 0
+                or not expected or len(set(expected)) != len(expected)
+                or [row['name'] for row in report['results']] != expected
+                or any(row['status'] != 'passed' for row in report['results'])):
+            raise ValueError(f'Invalid or incomplete {suite} report for {sha[:12]}')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--suite', choices=['smoke', 'extended'], required=True)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument('--suite', choices=['smoke', 'collaboration', 'extended', 'cross-browser'])
+    mode.add_argument('--verify', choices=['smoke', 'full'], help='check the expected reports for this GitHub run')
     parser.add_argument('--report-dir', type=Path, help='New directory for shareable reports')
     args = parser.parse_args()
+    if args.verify:
+        if not args.report_dir:
+            parser.error('--verify requires --report-dir')
+        verify_reports(args.report_dir, args.verify, os.environ['GITHUB_SHA'])
+        with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
+            print(f'verified={args.verify}', file=output)
+        return 0
+    if not __debug__:
+        parser.error('desktop checks require Python assertions')
     os.umask(0o077)
     VERIFY.mkdir(exist_ok=True, parents=True)
     work = Path(tempfile.mkdtemp(prefix='desktop-ci-', dir=VERIFY))
