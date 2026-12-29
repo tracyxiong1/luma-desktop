@@ -81,11 +81,14 @@ def run_case(name, args, logs):
             else:
                 timing = dict(joins=7, median_ms=int(match[1]), max_ms=int(match[2]))
         if status != 'passed':
-            # Only the known entry point, traceback line and bounded flags are shareable.
+            # Only the known entry point, bounded line numbers and flags are shareable.
             log.seek(max(0, log.tell() - 16384))
             tail = log.read()
             lines = re.findall(rb'File "[^"\n]*/' + re.escape(script.encode()) + rb'", line (\d{1,7})', tail)
             location = script + (':' + lines[-1].decode() if lines else '')
+            if script == 'verify-desktop-handoff.py' and len(lines) > 1:
+                # Several joins share one state assertion. Include its caller and the scenario.
+                location += ' via ' + ','.join(line.decode() for line in reversed(lines[-3:-1]))
             if script == 'verify-viewer-selection.py' and (match := NOTES_RESULT.search(tail)):
                 location += ' ' + match[1].decode()
     return dict(name=name, seconds=round(time.monotonic() - start, 3), status=status, location=location, **timing)

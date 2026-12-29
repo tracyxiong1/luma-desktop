@@ -21,6 +21,18 @@ NOTES = runpy.run_path(str(ROOT/'scripts/verify-notes-recovery.py'))
 SESSION = NOTES['helpers']
 
 
+def ready_after_disconnect(page, control):
+    # An explicitly disconnected tab no longer polls for an offer. The seat
+    # can be fenced while the gateway is still closing the other socket.
+    if control.request('remote_input_status')['remote_input']['phase'] != 'fenced':
+        return False
+    session = page.evaluate("""async () => {
+        const {busy, input_ready, input_state} = await (await fetch('/session')).json();
+        return {busy, input_ready, input_state};
+    }""")
+    return not session['busy'] and session['input_ready'] and session['input_state'] == 'fenced'
+
+
 def exercise(browser, partner, run, live, control, report, base, cycles, *, ime):
     errors = []
     pages = []
@@ -63,8 +75,8 @@ def exercise(browser, partner, run, live, control, report, base, cycles, *, ime)
 
     def join(page, dpr, *, keyboard=False):
         if page.locator('body').get_attribute('data-state') == 'disconnected':
-            wait(lambda: control.request('remote_input_status')['remote_input']['phase'] == 'fenced',
-                 'an explicitly disconnected tab waits for a clean seat')
+            wait(lambda: ready_after_disconnect(page, control),
+                 'the gateway releases the previous connection and the input seat is fenced')
         else:
             state(page, 'available')
         before = time.monotonic()
