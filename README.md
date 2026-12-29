@@ -38,6 +38,7 @@ Press **Ctrl+C** in the launcher terminal to end the session. Closing the browse
 | Compositor, shell and remote access | [Architecture](docs/architecture.md) |
 | Built-in apps | [Files](files/README.md) · [System Settings](settings/README.md) |
 | Measuring scroll stalls | [Scroll diagnostics](harness/README.md) |
+| Pull requests, review settings and release checks | [Delivery guide](docs/delivery.md) · [CI suites](docs/ci.md) |
 
 Most detailed guides are in Chinese. For local checks and contributions, see [Contributing](CONTRIBUTING.md). Report sensitive issues through the [private reporting process](SECURITY.md).
 
