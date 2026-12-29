@@ -41,6 +41,12 @@ SHORTCUT_KEYS = (ord('c'), 0xff57, ord('v'))  # C, End, V
 WHEEL_DELTAS = (4, 8, 16, 12, -6, -34, 120, -120)
 
 
+def wheel_status(samples, step):
+    if len(samples) != step:
+        return 'missing' if len(samples) < step else 'extra'
+    return 'match' if tuple(samples) == WHEEL_DELTAS[:step] else 'changed'
+
+
 def observe_input(socket, sent, wheel):
     """Check synthetic shortcuts and wheel steps, never store raw frames."""
     if urlsplit(socket.url).path != '/websocket':
@@ -107,10 +113,13 @@ def exercise(desk, home, sent, wheel):
             positions = {0: 'start', end: 'end'}
             extra = ''
             if stage == 'wheel':
-                # Playwright delivers socket observations only while pumping events.
+                # Compare the trusted browser event and outgoing message separately.
                 try:
+                    events = trace.json_value()
+                    dom = wheel_status(events['deltas'], step) if events['target'] else 'offtarget'
                     connected = page.evaluate("document.body.dataset.state === 'connected'")
                 except Exception:
+                    dom = 'unavailable'
                     connected = False
                 try:
                     desk.control.request('metrics')
@@ -121,8 +130,8 @@ def exercise(desk, home, sent, wheel):
                 position = 'before' if offset < scroll else 'after'
                 if offset in (0, scroll):
                     position = 'match' if offset == scroll else 'top'
-                delivered = tuple(wheel) == WHEEL_DELTAS[:step]
-                extra = (f' step={step} position={position} sent={int(delivered)}'
+                extra = (f' step={step} position={position} dom={dom} wire={wheel_status(wheel, step)}'
+                         f' js_error={int(bool(page_errors))}'
                          f' connected={int(connected)} core={int(live)}')
             print(f"CI_NOTES {stage} editor={int(bool(current.get('focused')))} "
                   f"anchor={positions.get(actual['anchor'], 'other')} "
@@ -142,6 +151,18 @@ def exercise(desk, home, sent, wheel):
         finally:
             desk.send('mouseup', 1)
 
+    # Capture before the viewer handles the event. No round trips between
+    # the browser dispatch and the original application-level assertion.
+    page_errors = []
+    page.on('pageerror', lambda _: page_errors.append(True))
+    trace = desk.remote.canvas.evaluate_handle("""canvas => {
+        const sample = {target: true, deltas: []};
+        window.addEventListener('wheel', e => {
+            sample.target &&= e.isTrusted && e.target === canvas;
+            sample.deltas.push(e.deltaMode || e.deltaX || e.ctrlKey ? null : e.deltaY);
+        }, {capture: true, passive: true});
+        return sample;
+    }""")
     drag(12, 300)
     expect('drag', 0, end, 0)
     scroll = 0
@@ -158,6 +179,8 @@ def exercise(desk, home, sent, wheel):
         return len(wheel) >= len(WHEEL_DELTAS)
 
     wait(wheel_observed, 'all eight wheel events on the viewer socket', 2)
+    events = trace.json_value()
+    assert events['target'] and tuple(events['deltas']) == WHEEL_DELTAS, 'unexpected browser wheel input'
     assert tuple(wheel) == WHEEL_DELTAS, 'viewer changed the wheel sequence'
     print('Pixel deltas, reversals and discrete steps preserve the selected line')
 

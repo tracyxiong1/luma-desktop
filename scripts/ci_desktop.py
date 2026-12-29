@@ -17,7 +17,8 @@ NOTES_RESULT = re.compile(
     rb'^CI_NOTES ((?:burst|focus|copy|end|paste)(?: canvas=[01] editor=[01] sent=[01]{3} copied=[01] end=[01])?'
     rb'|(?:drag|wheel|home|reverse|repeat|rewind|toolbar|refocus) editor=[01] '
     rb'anchor=(?:start|end|other) cursor=(?:start|end|other) scroll_ok=[01]'
-    rb'(?: step=[1-8] position=(?:top|before|after|match) sent=[01] connected=[01] core=[01])?)$',
+    rb'(?: step=[1-8] position=(?:top|before|after|match) dom=(?:missing|extra|changed|match|offtarget|unavailable) '
+    rb'wire=(?:missing|extra|changed|match) js_error=[01] connected=[01] core=[01])?)$',
     re.MULTILINE,
 )
 
