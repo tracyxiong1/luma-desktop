@@ -322,6 +322,7 @@ def verify(version):
     start = viewer.index('function installImageCache(')
     decoder = viewer[start:viewer.index('\n}', start)+2]
     for marker in ('const RECOVERED_RFB_ROUND_TRIP_MS =', 'const HD_SCROLL_BITS_PER_MS =',
+                   'const HD_REFINE_DEADLINE_MS =', 'const HD_PRESSURE_HOLD_MS =',
                    'const mouseButtonBits =', 'const backMask =', 'const heldMouseMask ='):
         start = viewer.index(marker)
         decoder += '\n' + viewer[start:viewer.index(';', start)+1]
@@ -359,7 +360,7 @@ class PointerProbe extends class {
 } {
 ''' + viewer[viewer.index('  trackMouseCapture() {'):viewer.index('  _connect() {')] + viewer[
         viewer.index('  get touchInputInProgress()'):viewer.index('  get inputInProgress()')] + viewer[
-        viewer.index('  endHDScroll() {'):wheel] + viewer[
+        viewer.index('  previewMotion('):wheel] + viewer[
         viewer.index('  _normalMsg() {'):viewer.index('  _resize(width, height) {')] + viewer[
         viewer.index('  requestInputFrame() {'):viewer.index('  trackHDScroll(', mouse)] + viewer[
         wheel:viewer.index('  // On constrained links', start)] + viewer[
@@ -880,6 +881,115 @@ for (const [bytes, age, fragment, scrolling, quality, requests] of [
   hd.checked = true;
 }
 const encodings = {encodingCopyRect:1, pseudoEncodingQualityLevel0:-32};
+// Replay a large HD repaint on a busy 5 Mbps link. The pressure signal
+// comes from the wire, not the much larger cache-expanded RFB stream.
+{
+  const original = {now,rfb,pullCount};
+  const capabilities = {recovery_quality:6, fast_scroll_quality:0, constrained_scroll_quality:1};
+  const probe = (wireBytes, elapsed, overrides={}) => Object.assign(new PointerProbe(), wheel, {
+    _fbWidth:1440, _fbHeight:1080, _fbDepth:24, _FBU:{rects:2,encoding:7},
+    inputConnected:()=>true, transportConnected:true, fullFrameReady:true,
+    health:{limits:capabilities, receivedBytes:500000, frameFragment(){}},
+    imageReuse:{wireBytes:wireBytes+1000}, fragment:true, initialUpdateReceived:true,
+    frameStart:{time:now-elapsed, bytes:0, wire:1000},
+    _sendEncodings:KeyProbe.prototype._sendEncodings, ...overrides
+  });
+  const levels = [];
+  RFB.messages.clientEncodings = (_, values) => {
+    const value = values.find(v => v >= -32 && v <= -23);
+    levels.push(value === undefined ? null : value+32);
+  };
+  // A fast link can still spend several frame intervals on a single
+  // lossless update. Only a recent, expensive transfer warrants starting
+  // the next gesture in quality 6. A cache hit is not a large transfer.
+  for (const [bytes,elapsed,overrides,age,delta,expected] of [
+    [262144,48,{},0,80,true], [262143,48,{},0,80,false],
+    [262144,47,{},0,80,false], [262144,48,{},3000,80,false],
+    [262144,48,{},0,12,false], [262144,48,{frameCopied:true},0,80,false],
+    [262144,48,{_fbWidth:1024},0,80,false],
+    [262144,48,{health:{limits:{}}},0,80,false],
+  ]) {
+    const p = probe(bytes,elapsed,{_fbWidth:1920, _fbHeight:1280, ...overrides});
+    p.observeHDTransfer(p.frameStart, now, true);
+    assert.equal(p.hdPressure, undefined);
+    p.trackHDScroll(now+age,delta,true);
+    assert.deepEqual(levels.splice(0), expected ? [6] : []);
+    clearTimeout(p.scrollEnd);
+  }
+  for (const [bytes, elapsed, overrides] of [
+    [98303,200], [98304,179], [175000,200], [98304,200,{frameCopied:true}],
+    [98304,200,{initialPullDeferred:true}], [98304,200,{waitingForOutputBoundary:true}],
+    [98304,200,{fullFrameReady:false}], [98304,200,{continuousUpdatesSupported:true}],
+    [98304,200,{health:{receivedBytes:500000,limits:{},frameFragment(){}}}],
+  ]) {
+    const p = probe(bytes,elapsed,overrides);
+    p._framebufferUpdate();
+    assert.equal(p.hdPressure,undefined);
+  }
+  // Switching windows can be one slow, lossless update. It must not
+  // trigger a second full repaint behind the next selection. A real
+  // wheel gesture can still use the measured bandwidth immediately.
+  rfb = probe(120000,200,{frameStart:null,extendLaunchPreview(){},requestInputFrame(){}});
+  rfb._handleMouse({type:'mousedown',button:0});
+  rfb.observeHDTransfer({time:now+100,wire:1000},now+380,true);
+  assert.deepEqual(levels,[]);
+  assert.ok(rfb.hdPressure.until > now+380);
+  rfb.trackHDScroll(now+400,80);
+  assert.deepEqual(levels.splice(0),[3]);
+  clearTimeout(rfb.scrollEnd);
+  rfb = probe(120000,200);
+  rfb._framebufferUpdate();
+  assert.equal(rfb.requestInputFrame(),false);
+  const expiry = rfb.hdPressure.until;
+  rfb.trackHDScroll(now,80);
+  rfb.trackHDScroll(now+=60,80);
+  assert.deepEqual(levels,[3,0]);
+  assert.equal(rfb.hdPressure.until,expiry);
+  // Two substantial paints can delay refinement, but only up to the
+  // hard deadline. Pixel input and the final lossless repaint survive.
+  const lastInput = now;
+  const paint = () => rfb.observeHDTransfer({time:now-45, wire:81000},now,true);
+  now+=180; paint();
+  now+=210; paint();
+  assert.ok(rfb.hdPressure.movingUntil>now);
+  rfb.frameStart = null;
+  now=lastInput+500;
+  clearTimeout(rfb.scrollEnd);
+  rfb.finishPreview();
+  assert.deepEqual(levels,[3,0,3]);
+  now=lastInput+1200;
+  // Even after the last paint expires, an unfinished slow frame can
+  // still be blocking the stream. Don't enqueue a full repaint yet.
+  assert.ok(rfb.hdPressure.movingUntil < now);
+  rfb.frameStart = {saturated:true};
+  clearTimeout(rfb.scrollEnd);
+  rfb.finishPreview();
+  assert.deepEqual(levels,[3,0,3]);
+  assert.equal(pullCount,original.pullCount);
+  rfb.frameStart = null;
+  now=lastInput+2400;
+  rfb.hdPressure.movingUntil=now+600;
+  clearTimeout(rfb.scrollEnd);
+  rfb.finishPreview();
+  assert.deepEqual(levels,[3,0,3,null]);
+  assert.equal(pullCount,original.pullCount+1);
+  rfb.observeHDTransfer({time:now+80,wire:1000},now+1600,true);
+  assert.deepEqual(levels,[3,0,3,null]); // slow refinement stays lossless
+  // A medium preview can produce a first large repaint even when no
+  // earlier transfer has seeded the low-bandwidth path.
+  rfb = probe(120000,200,{scrollPreviewQuality:6,frameStart:null});
+  rfb.endHDScroll();
+  rfb.observeHDTransfer({time:now+100,wire:1000},now+1300,true);
+  assert.equal(rfb.scrollPreviewQuality,0);
+  assert.equal(levels.at(-1),null);
+  rfb.fastWheel=true;
+  rfb.scrollPreviewQuality=3;
+  rfb.losslessBitsPerMs=5000;
+  rfb.trackHDScroll(now=rfb.hdPressure.until,10);
+  assert.equal(rfb.fastWheel,false);
+  assert.equal(levels.at(-1),3);
+  now=original.now; rfb=original.rfb; pullCount=original.pullCount;
+}
 {
   hd.checked = false;
   for (const [rate, hdRate, capability, quality] of [

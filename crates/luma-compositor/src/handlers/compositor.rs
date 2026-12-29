@@ -160,6 +160,13 @@ impl CompositorHandler for Luma {
                             || with_renderer_surface_state(surface, |state| state.view())
                                 .flatten()
                                 != previous_view);
+                    if root_contents_committed
+                        && buffer_attached
+                        && self.scrolling.profile.is_some()
+                        && !self.is_shell(&window)
+                    {
+                        self.scrolling.note_buffer(&root);
+                    }
                     let resized = root_contents_committed
                         && !previous_extent.is_empty()
                         && window.bbox().size != previous_extent;

@@ -129,6 +129,7 @@ static int trace_enabled, saved_jpeg_quality = -1, saved_tight_compression;
 static int trace_segments;
 static int64_t encode_started;
 static unsigned encode_initial_bytes;
+static int64_t slow_delivery_until;
 static unsigned long long latest_export;
 static unsigned captures_since_encode;
 static int flat_scroll_strips(rfbClientPtr client) {
@@ -215,6 +216,15 @@ static void hold_probe_copy(rfbClientPtr client) {
     sraRgnDestroy(probe);
 }
 
+// This synchronous exporter writes to a local gateway. A large transfer
+// that actually blocks here has already filled the intervening buffers.
+// Expire the estimate rather than penalizing a recovered link indefinitely.
+static void observe_delivery(int64_t now, unsigned bytes) {
+    int64_t elapsed = now - encode_started;
+    if (bytes < 64 * 1024 || elapsed < 120000) return;
+    if (bytes * 8LL <= elapsed * 10) slow_delivery_until = now + 6000000; // <= 10 Mbit/s
+}
+
 static void finish_delivery(rfbClientPtr client, int result) {
     if (probe_copy) {
         if (result && !sraRgnEmpty(probe_copy)) {
@@ -243,12 +253,20 @@ static void finish_delivery(rfbClientPtr client, int result) {
         saved_jpeg_quality = -1;
         if (trace_enabled) fprintf(stderr, "flat strips %d\n", result);
     }
+    const int64_t finished = monotonic_us();
+    const unsigned encoded = (unsigned)rfbStatGetSentBytes(client) - encode_initial_bytes;
+    if (result) {
+        observe_delivery(finished, encoded);
+        // The viewer can already have measured a slow link when compressed
+        // scrolls fit into the gateway buffer. Protect the first repaint too.
+        if (encoded && (client->tightQualityLevel == 0 || client->tightQualityLevel == 1))
+            slow_delivery_until = finished + 6000000;
+    }
     if (trace_segments) {
         // An update may contain several captures or no new desktop pixels.
         // Preserve those distinctions for the offline correlation.
-        const unsigned encoded = (unsigned)rfbStatGetSentBytes(client) - encode_initial_bytes;
         fprintf(stderr, "delivery_encode %llu %lld %lld %u %d %u\n", latest_export,
-                (long long)encode_started, (long long)monotonic_us(), captures_since_encode, !!result, encoded);
+                (long long)encode_started, (long long)finished, captures_since_encode, !!result, encoded);
         captures_since_encode = 0;
     }
     if (!trace_enabled) return;
@@ -487,10 +505,8 @@ static int single_pixel_or_full_pull(rfbClientPtr client) {
 }
 
 static void track_scroll_damage(rfbClientPtr client) {
-    if (trace_segments) {
-        encode_initial_bytes = (unsigned)rfbStatGetSentBytes(client);
-        encode_started = monotonic_us();
-    }
+    encode_initial_bytes = (unsigned)rfbStatGetSentBytes(client);
+    encode_started = monotonic_us();
     if (trace_enabled) fprintf(stderr, "encode_start %lld\n", (long long)monotonic_ms());
     if (strip.staged) {
         // This hook runs before the first intervening framebuffer update.
@@ -1041,6 +1057,27 @@ static int restore_hover(rfbClientPtr client) {
     return 1;
 }
 
+// On a narrow link a single HD lossless repaint can block the next
+// motion request for seconds. Only split sharpening of pixels already
+// shown during a preview. New desktop damage (including lock and resize)
+// and the viewer's requested region always remain intact.
+static void queue_repaint_band(rfbClientPtr client) {
+    sraRegion *box = sraRgnBBox(refine);
+    sraRect r;
+    int found = sraRgnPopRect(box, &r, 0);
+    sraRgnDestroy(box);
+    if (!found) return;
+    const int rows = (112 * 1024) / (r.x2 - r.x1);
+    sraRegion *band = sraRgnCreateRect(r.x1, r.y1, r.x2, r.y1 + rows);
+    sraRgnAnd(band, refine);
+    rfbMarkRegionAsModified(client->screen, band);
+    // track_scroll_damage credits exactly the delivered intersection.
+    // Until then, repeated calls queue the same band and a new motion
+    // preview can supersede it without losing any outstanding pixels.
+    if (sraRgnAnd(band, client->requestedRegion)) background_due = monotonic_ms() + 1;
+    sraRgnDestroy(band);
+}
+
 static void refine_after_scroll(rfbClientPtr client) {
     if (!refine || !client || scroll_quality(client)) return;
     // Standard mode returns to Tight level 7. Replace the temporary scroll
@@ -1057,6 +1094,11 @@ static void refine_after_scroll(rfbClientPtr client) {
         sraRgnOr(refine, client->copyRegion);
         if (awaiting_refinement || (background_due && monotonic_ms() < background_due)) return;
         background_due = 0;
+        if (client->preferredEncoding == rfbEncodingTight && !text_pending && !dense_pending &&
+            monotonic_us() < slow_delivery_until && region_pixels(refine) > 192 * 1024) {
+            queue_repaint_band(client);
+            return;
+        }
         if (text_pending) {
             if (sraRgnEmpty(client->requestedRegion)) return;
             if (text_job.running && pthread_tryjoin_np(text_job.thread, NULL)) {
@@ -1241,6 +1283,7 @@ static void send_cursor(rfbClientPtr client) {
 }
 
 static void disconnected(rfbClientPtr client) {
+    slow_delivery_until = 0;
     if (probe_copy) sraRgnDestroy(probe_copy);
     probe_copy = NULL;
     cursor_enabled = 0;
@@ -1786,6 +1829,33 @@ static int grid_update(int partial, int area) {
     return partial && area > 512 * 1024 && area <= MAX_GRID_PIXELS;
 }
 
+// A dense redraw can change every tile in a band. Check for one
+// difference per tile, then tighten and copy the run in scanline order.
+// The first and last tiles each contain at least one changed pixel.
+static void refresh_run(rfbScreenInfoPtr screen, const char *pixels, char *base,
+                        int x, int y0, size_t pitch, size_t stride,
+                        int left, int right, int row, int bottom) {
+    const size_t len = (right - left) * 4;
+    while (row < bottom && !memcmp(base + row * pitch + left * 4, pixels + row * stride + left * 4, len))
+        ++row;
+    if (row == bottom) return;
+    while (bottom > row + 1 &&
+           !memcmp(base + (bottom - 1) * pitch + left * 4, pixels + (bottom - 1) * stride + left * 4, len))
+        --bottom;
+    int start = right, end = left;
+    for (int y = row; y < bottom; ++y) {
+        char *dst = base + y * pitch;
+        const char *src = pixels + y * stride;
+        int l = left, r = right;
+        while (l < start && !memcmp(dst + l * 4, src + l * 4, 4)) ++l;
+        while (r > end && !memcmp(dst + (r - 1) * 4, src + (r - 1) * 4, 4)) --r;
+        start = l;
+        end = r;
+        memcpy(dst + left * 4, src + left * 4, len);
+    }
+    rfbMarkRectAsModified(screen, x + start, y0 + row, x + end, y0 + bottom);
+}
+
 // Compare small tiles so a caret blink does not encode a whole desktop.
 // LibVNCServer owns the update regions. We own the writable backing pixels.
 enum refresh_mode { FULL_FRAME, PARTIAL_FRAME, FRAME_BAND };
@@ -1888,7 +1958,7 @@ static void refresh(rfbScreenInfoPtr screen, const char *pixels, int width, int 
             --bottom;
         // Separated runs in a band can change on different scanlines.
         // Retain one rectangle per run but exclude its own unchanged rows.
-        int start = width, end = 0, first = bottom, last = row;
+        int start = width, end = 0;
         for (int left = 0; left < width; left += tile_width) {
             // Skip clean groups between icons without merging separate runs.
             if (tile_width == 8 && !end && !(left % 64) && left + 64 <= width) {
@@ -1909,41 +1979,22 @@ static void refresh(rfbScreenInfoPtr screen, const char *pixels, int width, int 
             int covered = row >= copied.top && bottom <= copied.bottom &&
                           left >= copied.left && right <= copied.right;
             for (int y = row; !covered && y < bottom; ++y) {
-                size_t pos = y * stride + left * 4;
-                // Constant lengths let the compiler inline full eight-pixel tiles.
-                // The final tile can be shorter, even on a single scanline.
-                char *target = base + y * pitch + left * 4;
-                if (bytes == 32 ? memcmp(target, pixels + pos, 32) : memcmp(target, pixels + pos, bytes)) {
-                    // Tighten the two outside edges before replacing the old
-                    // pixels. Interior columns already belong to this run.
-                    char *dst = base + y * pitch;
-                    const char *src = pixels + y * stride;
-                    if (left < start) {
-                        int col = left;
-                        while (col < start && !memcmp(dst + col * 4, src + col * 4, 4)) ++col;
-                        start = col;
-                    }
-                    if (right > end) {
-                        int col = right;
-                        while (col > end && !memcmp(dst + (col - 1) * 4, src + (col - 1) * 4, 4)) --col;
-                        end = col;
-                    }
-                    if (bytes == 32) memcpy(target, pixels + pos, 32);
-                    else memcpy(target, pixels + pos, bytes);
+                const char *src = pixels + y * stride + left * 4;
+                char *dst = base + y * pitch + left * 4;
+                if (bytes == 32 ? memcmp(dst, src, 32) : memcmp(dst, src, bytes)) {
                     changed = 1;
-                    if (y < first) first = y;
-                    if (y >= last) last = y + 1;
+                    break;
                 }
             }
-            if (!changed && end) {
-                rfbMarkRectAsModified(screen, x + start, y0 + first, x + end, y0 + last);
-                start = width;
+            if (changed) {
+                if (!end) start = left;
+                end = right;
+            } else if (end) {
+                refresh_run(screen, pixels, base, x, y0, pitch, stride, start, end, row, bottom);
                 end = 0;
-                first = bottom;
-                last = row;
             }
         }
-        if (end) rfbMarkRectAsModified(screen, x + start, y0 + first, x + end, y0 + last);
+        if (end) refresh_run(screen, pixels, base, x, y0, pitch, stride, start, end, row, bottom);
     }
 }
 

@@ -1,0 +1,287 @@
+//! A dense page on a CPU-rendered remote desktop can spend hundreds of
+//! milliseconds painting a single 2x buffer. Negotiate a cheaper buffer
+//! for that surface only. Output geometry and input coordinates stay fixed.
+use std::cell::RefCell;
+use std::time::{Duration, Instant};
+
+use smithay::{
+    backend::{
+        egl::{EGLDevice, EGLDisplay},
+        input::AxisSource,
+        renderer::utils::{CommitCounter, RendererSurfaceStateUserData},
+    },
+    input::pointer::AxisFrame,
+    reexports::{
+        calloop::{
+            timer::{TimeoutAction, Timer},
+            RegistrationToken,
+        },
+        wayland_server::protocol::wl_surface::WlSurface,
+    },
+    utils::IsAlive,
+    wayland::{compositor::with_states, fractional_scale::with_fractional_scale},
+};
+
+use crate::{focus::KeyboardFocus, ime_gate::chromium_window, Luma};
+
+pub(crate) mod policy;
+use policy::{Cadence, Decision, Motion, Profile, Renderer};
+
+// A key or button press can overtake the last wheel repaint. Allow it to
+// finish at the gesture's density even if another input arrives meanwhile.
+const SETTLE: Duration = Duration::from_millis(300);
+
+#[derive(Default)]
+struct History {
+    previous: Option<CommitCounter>,
+    cadence: Cadence,
+}
+
+// Measure in buffer pixels after Smithay applies the viewport and transform.
+// A small animated banner in a large window should not lower text quality.
+fn large_update(width: i32, height: i32, buffer_pixels: i64) -> bool {
+    let area = i64::from(width) * i64::from(height);
+    area >= 65_536 && area >= buffer_pixels / 4
+}
+
+pub(super) struct Preview {
+    surface: WlSurface,
+    native: f64,
+    decision: Decision,
+    motion: Motion,
+    pending_damage: bool,
+    last_input: Instant,
+    timer: RegistrationToken,
+}
+
+// A binding to wp_fractional_scale is required for per-surface hints.
+// Store history on the surface so destroying it also discards the samples.
+pub(crate) fn watch(surface: &WlSurface) {
+    with_states(surface, |states| {
+        states.data_map.get_or_insert(RefCell::<History>::default);
+    });
+}
+
+impl super::Scrolling {
+    pub(crate) fn enable_preview(&mut self, display: &EGLDisplay) {
+        // A Devbox may have a /dev/dri entry but only a software EGL context.
+        let renderer = match EGLDevice::device_for_display(display) {
+            Ok(device) if device.is_software() => Renderer::Software,
+            Ok(device)
+                if device.render_device_path().is_ok() || device.drm_device_path().is_ok() =>
+            {
+                Renderer::Device
+            }
+            _ => Renderer::Unknown,
+        };
+        self.profile = Some(Profile::new(
+            renderer,
+            std::thread::available_parallelism().ok().map(|n| n.get()),
+        ));
+    }
+
+    pub(crate) fn note_buffer(&mut self, surface: &WlSurface) {
+        with_states(surface, |states| {
+            let Some(history) = states.data_map.get::<RefCell<History>>() else {
+                return;
+            };
+            let mut history = history.borrow_mut();
+            let Some(renderer) = states.data_map.get::<RendererSurfaceStateUserData>() else {
+                return;
+            };
+            let renderer = renderer.lock().unwrap();
+            let Some(size) = renderer.buffer_size() else {
+                return;
+            };
+            let scale = i64::from(renderer.buffer_scale());
+            let pixels = i64::from(size.w) * i64::from(size.h) * scale * scale;
+            let previous = history.previous.replace(renderer.current_commit());
+            if !renderer
+                .damage_since(previous)
+                .iter()
+                .any(|d| large_update(d.size.w, d.size.h, pixels))
+            {
+                return;
+            }
+            let now = Instant::now();
+            if let Some(active) = self.preview.as_mut().filter(|p| p.surface == *surface) {
+                active.motion.commit(now, active.last_input);
+                active.pending_damage = true;
+            } else {
+                history.cadence.commit(now);
+            }
+        });
+    }
+
+    pub(crate) fn take_preview_damage(&mut self) -> bool {
+        self.preview
+            .as_mut()
+            .is_some_and(|p| std::mem::take(&mut p.pending_damage))
+    }
+
+    pub(crate) fn preview_metrics(&self) -> Option<serde_json::Value> {
+        let profile = self.profile.as_ref()?;
+        Some(serde_json::json!({
+            "renderer": profile.renderer,
+            "parallelism": profile.parallelism,
+            "render_ms": profile.render_ms(Instant::now()),
+            "active_scale": self.preview.as_ref().map(|p| p.decision.scale),
+            "last_scale": self.last_preview_scale,
+        }))
+    }
+}
+
+impl Luma {
+    pub(crate) fn stop_scroll_preview(&mut self) {
+        if let Some(preview) = self.scrolling.preview.take() {
+            self.loop_handle.remove(preview.timer);
+            self.restore_scroll_scale(preview, false);
+        }
+    }
+
+    fn restore_scroll_scale(&self, preview: Preview, settled: bool) {
+        if !preview.surface.alive() {
+            return;
+        }
+        with_states(&preview.surface, |states| {
+            if let Some(history) = states.data_map.get::<RefCell<History>>() {
+                let cadence = &mut history.borrow_mut().cadence;
+                if settled {
+                    cadence.finished(preview.native, preview.decision, &preview.motion);
+                } else {
+                    *cadence = Cadence::default();
+                }
+            }
+        });
+        // Re-evaluate the output in case the window moved between displays.
+        self.send_scale(&preview.surface);
+    }
+
+    pub(crate) fn preview_browser_scroll(
+        &mut self,
+        root: &WlSurface,
+        onset: bool,
+        frame: &mut AxisFrame,
+    ) {
+        if frame.axis.1 == 0.0
+            || frame.axis.0 != 0.0
+            || !matches!(frame.source, Some(AxisSource::Wheel | AxisSource::Finger))
+            || !self.pressed_pointer_buttons.is_empty()
+            || self.seat.get_keyboard().is_some_and(|k| {
+                let m = k.modifier_state();
+                m.ctrl || m.alt || m.logo || m.shift
+            })
+        {
+            return;
+        }
+        let now = Instant::now();
+        if let Some(active) = self
+            .scrolling
+            .preview
+            .as_mut()
+            .filter(|p| p.surface == *root)
+        {
+            if now.duration_since(active.last_input) >= super::REMOTE_SCROLL_IDLE {
+                active.motion.resume();
+            }
+            active.last_input = now;
+        } else {
+            // Changing scale inside an existing Chromium scroll animation
+            // can reapply a physical-pixel offset in the new coordinate space.
+            if !onset || !chromium_window(&KeyboardFocus::Wayland(root.clone())) {
+                return;
+            }
+            let Some((native, decision)) = with_states(root, |states| {
+                let native = with_fractional_scale(states, |s| s.preferred_scale())?;
+                let history = states.data_map.get::<RefCell<History>>()?;
+                let decision = history.borrow().cadence.choose(
+                    now,
+                    native,
+                    self.scrolling.profile.as_ref()?,
+                )?;
+                Some((native, decision))
+            }) else {
+                return;
+            };
+            self.stop_scroll_preview();
+            let Ok(timer) = self.loop_handle.insert_source(
+                Timer::from_deadline(now + SETTLE),
+                |_, _, state| {
+                    if let Some(active) = &state.scrolling.preview {
+                        let deadline = active.last_input + SETTLE;
+                        if deadline > Instant::now() {
+                            return TimeoutAction::ToInstant(deadline);
+                        }
+                    }
+                    if let Some(preview) = state.scrolling.preview.take() {
+                        state.restore_scroll_scale(preview, true);
+                    }
+                    TimeoutAction::Drop
+                },
+            ) else {
+                return;
+            };
+            self.scrolling.last_preview_scale = Some(decision.scale);
+            with_states(root, |states| {
+                with_fractional_scale(states, |s| s.set_preferred_scale(decision.scale))
+            });
+            self.scrolling.preview = Some(Preview {
+                surface: root.clone(),
+                native,
+                decision,
+                motion: Motion::default(),
+                pending_damage: false,
+                last_input: now,
+                timer,
+            });
+        }
+        continuous_wheel(frame);
+    }
+}
+
+fn continuous_wheel(frame: &mut AxisFrame) {
+    // Continuous input avoids starting a wheel animation across the scale
+    // transition. Chromium maps one continuous unit to twelve CSS pixels.
+    if let Some((x, y)) = frame.v120.take() {
+        frame.source = Some(AxisSource::Continuous);
+        frame.axis = (f64::from(x) / 12.0, f64::from(y) / 12.0);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use smithay::backend::input::Axis;
+
+    #[test]
+    fn ignore_caret_icons_and_banners_relative_to_the_window() {
+        let pixels = 1920 * 1280;
+        assert!(!large_update(0, 0, pixels));
+        assert!(!large_update(20, 20, 32 * 32));
+        assert!(!large_update(4, 40, pixels));
+        assert!(!large_update(1040, 440, pixels));
+        assert!(large_update(960, 640, pixels));
+        assert!(large_update(1040, 440, 1280 * 720));
+        assert!(large_update(i32::MAX, i32::MAX, pixels));
+    }
+
+    #[test]
+    fn wheel_distance_is_signed_and_finger_units_stay_intact() {
+        for ticks in [-240, -120, 120, 240] {
+            let mut frame = AxisFrame::new(123)
+                .source(AxisSource::Wheel)
+                .v120(Axis::Vertical, ticks);
+            continuous_wheel(&mut frame);
+            assert_eq!(frame.source, Some(AxisSource::Continuous));
+            assert_eq!(frame.time, 123);
+            assert_eq!(frame.v120, None);
+            assert_eq!(frame.axis, (0.0, f64::from(ticks) / 12.0));
+        }
+        let mut finger = AxisFrame::new(234)
+            .source(AxisSource::Finger)
+            .value(Axis::Vertical, -0.75);
+        continuous_wheel(&mut finger);
+        assert_eq!(finger.axis, (0.0, -0.75));
+        assert_eq!(finger.source, Some(AxisSource::Finger));
+    }
+}

@@ -500,6 +500,97 @@ static void check_reverse_delivery(rfbClientPtr client, int peer, int channel[2]
     viewer = old_viewer;
 }
 
+// A slow full-window lossless repaint must remain interruptible. Exercise
+// the actual sender so both LibVNCServer damage and our JPEG debt survive
+// each partial delivery, including a gap with no damaged scanlines.
+static void check_repaint_delivery(rfbClientPtr client, int peer, const unsigned char full[10]) {
+    memset(backing, 0, sizeof(backing));
+    encode_started = monotonic_us();
+    observe_delivery(encode_started + 200000, 1024 * 1024);
+    observe_delivery(encode_started + 200000, 1024);
+    assert(!slow_delivery_until);
+    observe_delivery(encode_started + 500000, 256 * 1024);
+    assert(slow_delivery_until > encode_started);
+    // A pair of distant small changes should not incur extra round trips
+    // merely because the bounding rectangle covers much of the desktop.
+    sraRegion *tiny = sraRgnCreateRect(8, 8, 40, 16);
+    sraRegion *tail = sraRgnCreateRect(PITCH - 48, ROWS - 16, PITCH, ROWS);
+    sraRgnOr(tiny, tail);
+    sraRgnDestroy(tail);
+    refine = sraRgnCreateRgn(tiny);
+    refine_after_scroll(client);
+    assert(!refine);
+    check_damage_and_clear(client, tiny);
+    sraRgnDestroy(tiny);
+
+    // Only Tight delivery tracks individual band completions. An encoding
+    // change must fall back to the ordinary complete repaint.
+    client->preferredEncoding = rfbEncodingRaw;
+    sraRegion *large = sraRgnCreateRect(4, 8, PITCH, 640);
+    refine = sraRgnCreateRgn(large);
+    refine_after_scroll(client);
+    assert(!refine);
+    check_damage_and_clear(client, large);
+    sraRgnDestroy(large);
+    client->preferredEncoding = rfbEncodingTight;
+
+    refine = sraRgnCreateRect(0, 80, PITCH, 190);
+    sraRegion *below = sraRgnCreateRect(0, 740, PITCH, ROWS);
+    sraRgnOr(refine, below);
+    sraRgnDestroy(below);
+    unsigned char wire[4096];
+    int count = 0;
+    while (refine) {
+        size_t before = region_pixels(refine);
+        assert(++count <= 16);
+        refine_after_scroll(client);
+        size_t band = region_pixels(client->modifiedRegion);
+        assert(band && band <= 192 * 1024);
+        if (count == 2) {
+            // A new window position must be delivered in full alongside
+            // the band, without clipping it to already previewed rows.
+            rfbMarkRectAsModified(client->screen, 0, 240, PITCH, 640);
+        }
+        assert(send(peer, full, 10, 0) == 10);
+        rfbProcessClientMessage(client);
+        assert(rfbSendFramebufferUpdate(client, client->modifiedRegion));
+        assert(recv(peer, wire, sizeof(wire), MSG_DONTWAIT) > 0);
+        assert(sraRgnEmpty(client->modifiedRegion));
+        assert((refine ? region_pixels(refine) : 0) == before - band);
+    }
+    assert(count > 2);
+    // A lock or layout change replaces the scene while a band is queued.
+    // A second incremental request cannot narrow the mandatory full refresh.
+    refine = sraRgnCreateRect(0, 40, PITCH, ROWS);
+    refine_after_scroll(client);
+    assert(refine && region_pixels(client->modifiedRegion) <= 192 * 1024);
+    unsigned char reset[10];
+    memcpy(reset, full, sizeof(reset));
+    reset[1] = 0;
+    assert(send(peer, reset, sizeof(reset), 0) == sizeof(reset));
+    rfbProcessClientMessage(client);
+    assert(send(peer, full, 10, 0) == 10);
+    rfbProcessClientMessage(client);
+    assert(rfbSendFramebufferUpdate(client, client->modifiedRegion));
+    assert(recv(peer, wire, sizeof(wire), MSG_DONTWAIT) > 0);
+    assert(!refine && sraRgnEmpty(client->modifiedRegion));
+
+    // A confirmed constrained preview can arm protection before a large
+    // write stalls. Keep the outstanding repaint through disconnect.
+    slow_delivery_until = 0;
+    client->tightQualityLevel = 1;
+    client->turboQualityLevel = 15;
+    rfbMarkRectAsModified(client->screen, 0, 64, PITCH, 384);
+    assert(send(peer, full, 10, 0) == 10);
+    rfbProcessClientMessage(client);
+    assert(rfbSendFramebufferUpdate(client, client->modifiedRegion));
+    assert(recv(peer, wire, sizeof(wire), MSG_DONTWAIT) > 0);
+    assert(refine && slow_delivery_until > monotonic_us());
+    client->tightQualityLevel = client->turboQualityLevel = -1;
+    refine_after_scroll(client);
+    assert(refine && region_pixels(client->modifiedRegion) <= 192 * 1024);
+}
+
 // Use the actual RFB sender. A one-pixel request can retire CopyRect even
 // though the probe does not cover any part of the scrolling pane.
 static void check_probe_delivery(rfbScreenInfoPtr screen) {
@@ -601,7 +692,9 @@ static void check_probe_delivery(rfbScreenInfoPtr screen) {
         sraRgnMakeEmpty(client->modifiedRegion);
     }
     check_reverse_delivery(client, sockets[1], channel, pull);
+    check_repaint_delivery(client, sockets[1], pull);
     disconnected(client);
+    assert(!refine && !background_due && !slow_delivery_until);
     rfbCloseClient(client);
     rfbClientConnectionGone(client);
     close(sockets[1]);

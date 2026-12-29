@@ -15,10 +15,15 @@ use crate::{
     Luma,
 };
 
+pub(crate) mod preview;
+
 const REMOTE_SCROLL_IDLE: Duration = Duration::from_millis(120);
 
 #[derive(Default)]
 pub(crate) struct Scrolling {
+    preview: Option<preview::Preview>,
+    pub(crate) profile: Option<preview::policy::Profile>,
+    last_preview_scale: Option<f64>,
     last_remote_axis: Option<Instant>,
     remote_stop: Option<smithay::reexports::calloop::RegistrationToken>,
     reversed: bool,
