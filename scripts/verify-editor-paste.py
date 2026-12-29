@@ -17,11 +17,14 @@ MIME = 'text/plain;charset=utf-8'
 STAGES = (('text', 'Luma 中文 Café'), ('empty', ''), ('marked-empty', ''), ('marked-text', 'Après 清风'))
 
 
-def transferred(state, generation, size):
+def transferred(state, generation, size, after=0):
     rows = [row for row in state['send']['transfers'] if row['source_generation'] == generation
             and row['mime'] in (MIME, 'text/plain')]
-    return bool(rows) and all(row['done'] and not row['active'] and not row['error'] and
-                              row['bytes'] == row['size'] == size for row in rows)
+    if any(row['active'] for row in rows):
+        return False
+    reads = [row for row in rows if row['id'] > after]
+    return bool(reads) and all(row['done'] and not row['error'] and
+                               row['bytes'] == row['size'] == size for row in reads)
 
 
 def saved(path, value):
@@ -166,13 +169,21 @@ def exercise(base, desk, page, editor, source):
         assert clipboard() == accepted, stage
         activate(window)
         expected = prepare_paste(desk, editor, payload, f'selection{index}', modified)
+        # An X11 focus change can start and cancel its own read. Those
+        # requests must settle, but cannot prove the delayed paste. Plain
+        # offers are captured before the shortcut and may already be retired.
+        after = 0
+        if marker:
+            prior = source.command('sync')['send']['transfers']
+            after = max((row['id'] for row in prior), default=0)
         desk.send('key', 'ctrl+v')
         if marker:
-            source.wait(lambda s: any(row['source_generation'] == generation and row['active']
+            source.wait(lambda s: any(row['id'] > after and row['source_generation'] == generation and row['active']
                                       and row['mime'] == MIME for row in s['send']['transfers']),
                         'delayed protected text request', 4)
             source.command('resume-send')
-        source.wait(lambda s: transferred(s, generation, len(payload.encode())), 'complete transfer', 4)
+        size = len(payload.encode())
+        source.wait(lambda s: transferred(s, generation, size, after), 'complete transfer', 4)
         # The source closes its pipe before the receiving event loop handles EOF.
         page.wait_for_timeout(250)
         save(expected, 'paste')
@@ -182,7 +193,7 @@ def exercise(base, desk, page, editor, source):
             save('x', 'replace')
         state = source.command('sync')
         assert state['source']['offered'] == (not retired) and state['source']['generation'] == generation
-        assert clipboard() == accepted and transferred(state, generation, len(payload.encode()))
+        assert clipboard() == accepted and transferred(state, generation, size, after)
         completed.append(stage)
     return completed
 

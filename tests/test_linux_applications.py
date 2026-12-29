@@ -82,7 +82,7 @@ class LinuxApplications(unittest.TestCase):
                 self.assertEqual(windows['status'](prompt | change), 'failed')
 
     def test_empty_paste_requires_a_completed_text_read_from_this_offer(self):
-        transfer = dict(source_generation=3, bytes=0, size=0, active=False, done=True, error='', mime='text/plain')
+        transfer = dict(id=1, source_generation=3, bytes=0, size=0, active=False, done=True, error='', mime='text/plain')
 
         def read(*items):
             return editor['transferred']({'send': {'transfers': items}}, 3, 0)
@@ -94,6 +94,21 @@ class LinuxApplications(unittest.TestCase):
             with self.subTest(change=change):
                 self.assertFalse(read(transfer | change))
         self.assertFalse(read(transfer, transfer | dict(active=True)))
+
+    def test_protected_paste_must_finish_a_new_read_after_focus(self):
+        earlier = dict(id=8, source_generation=4, mime=editor['MIME'], bytes=13, size=13,
+                       active=False, done=True, error='')
+        aborted = earlier | dict(bytes=0, done=False, error='cancelled')
+        current = earlier | dict(id=9)
+
+        def read(*rows):
+            return editor['transferred']({'send': {'transfers': rows}}, 4, 13, after=8)
+
+        self.assertFalse(read(earlier))
+        self.assertFalse(read(earlier, aborted | dict(id=9)))
+        self.assertFalse(read(earlier | dict(active=True), current))
+        self.assertFalse(read(current, aborted | dict(id=10)))
+        self.assertTrue(read(aborted, current))
 
     def test_file_readback_does_not_trim_text_or_extra_lines(self):
         with tempfile.TemporaryDirectory() as directory:
