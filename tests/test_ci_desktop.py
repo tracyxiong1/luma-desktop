@@ -23,7 +23,11 @@ class DesktopSuiteTest(unittest.TestCase):
         self.assertIn('--headless-viewer', smoke['chrome-paste'])
         self.assertNotIn('--exposed-control', smoke['chrome-paste'])
         self.assertEqual(set(extra), {'chrome-2x', 'chrome-find-2x', 'notes-1x', 'firefox-1x',
-                                      'chrome-notes', 'gtk-activation', 'core-recovery'})
+                                      'chrome-notes', 'gtk-activation', 'core-recovery',
+                                      'editor-mousepad', 'editor-featherpad', 'editor-code', 'shell-frame'})
+        self.assertEqual(extra['shell-frame'], ['verify-shell-frame.py'])
+        for editor in ('mousepad', 'featherpad', 'code'):
+            self.assertEqual(extra['editor-' + editor], ['verify-editor-paste.py', '--editor', editor])
         self.assertEqual(extra['chrome-notes'], ['verify-chrome-text-roundtrip.py', '--headless', '--remote-input'])
         self.assertIn('--find-copy', extra['chrome-find-2x'])
         self.assertEqual(extra['chrome-find-2x'][extra['chrome-find-2x'].index('--scale') + 1], '2')
@@ -35,6 +39,31 @@ class DesktopSuiteTest(unittest.TestCase):
             self.assertEqual('--failure-image' in args, name.startswith(('notes-', 'firefox-')))
             if '--failure-image' in args:
                 self.assertEqual(args[-1], str(report / (name + '.png')))
+
+    def test_editor_requires_its_own_complete_result(self):
+        with tempfile.TemporaryDirectory() as directory, patch.object(ci, 'ROOT', Path(directory)):
+            root = Path(directory)
+            (root / 'scripts').mkdir()
+            args = dict(ci.scenarios('extended', root))['editor-mousepad']
+            script = root / 'scripts' / args[0]
+            complete = 'CI_EDITOR mousepad text empty marked-empty'
+            for output in ('', complete.removesuffix(' marked-empty'), complete.replace('mousepad', 'code'),
+                           complete + ' private-value', complete):
+                with self.subTest(output=output):
+                    script.write_text(f'print({output!r})\n')
+                    row = ci.run_case('editor-mousepad', args, root)
+                    self.assertEqual(row['status'], 'passed' if output == complete else 'failed')
+                    self.assertNotIn('private-value', json.dumps(row))
+
+    def test_shell_frame_requires_the_post_callback_check(self):
+        with tempfile.TemporaryDirectory() as directory, patch.object(ci, 'ROOT', Path(directory)):
+            root = Path(directory)
+            (root / 'scripts').mkdir()
+            args = dict(ci.scenarios('extended', root))['shell-frame']
+            for output in ('', 'CI_SHELL_FRAME 2 delayed visible dock', 'CI_SHELL_FRAME 2 delayed visible dock stable'):
+                (root / 'scripts' / args[0]).write_text(f'print({output!r})\n')
+                row = ci.run_case('shell-frame', args, root)
+                self.assertEqual(row['status'], 'passed' if output.endswith(' stable') else 'failed')
 
     def test_failed_child_is_blocking_and_diagnostics_are_bounded(self):
         with tempfile.TemporaryDirectory() as directory, patch.object(ci, 'ROOT', Path(directory)):

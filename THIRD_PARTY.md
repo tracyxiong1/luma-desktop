@@ -245,6 +245,15 @@ versions in `dependencies/remote-test-requirements.txt`; their original notices
 remain in the project virtual environment. Browser tests use the existing host
 Chromium with a new profile and retain the Chromium sandbox.
 
+The full desktop checks run the distribution packages for
+[Mousepad](https://docs.xfce.org/apps/mousepad/start) and
+[FeatherPad](https://github.com/tsujan/FeatherPad). They also extract the
+[Microsoft Visual Studio Code](https://code.visualstudio.com/) Linux amd64
+package from Microsoft's apt repository to a temporary runner directory.
+The [workflow](.github/workflows/ci.yml) pins its version and SHA-256 digest.
+The Microsoft binary is subject to the [Visual Studio Code license](https://code.visualstudio.com/license).
+These editors are used only for verification and are not included in Luma releases.
+
 Offline encoding measurements extract FFmpeg `7:5.1.9-0+deb12u1`, x264
 `2:0.164.3095+gitbaee400-3`, libvpx `1.12.0-1+deb12u5` and their missing runtime
 packages under `.local/video`. `dependencies/video-packages.txt` and

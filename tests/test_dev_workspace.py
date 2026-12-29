@@ -281,6 +281,30 @@ signal.pause()
         self.assertEqual(item['checks'], ['desktop-handoff', 'codex-collaboration'])
         self.assertNotIn('current_check', item)
 
+    def test_application_checks_keep_separate_logs_and_require_all_paste_results(self):
+        cases = list(dev.cases('applications', self.base))
+        self.assertEqual([name for name, _ in cases], ['gtk3-runtime', 'editor-mousepad',
+                                                       'editor-featherpad', 'editor-code', 'shell-frame'])
+        self.assertIn('--headless', cases[0][1])
+        (self.root/'.local/venv/bin').mkdir(parents=True)
+        (self.root/'.local/venv/bin/python').symlink_to(sys.executable)
+        (self.root/'scripts').mkdir()
+        script = self.root/'scripts/verify-editor-paste.py'
+        self.assertEqual(cases[-1][1], [])
+        for name, flags in cases[1:-1]:
+            editor = name.removeprefix('editor-')
+            self.assertEqual(flags, ['--editor', editor])
+            log = self.root.parent/f'{name}.log'
+            for result in ('text empty', 'text empty marked-empty'):
+                script.write_text(f"import sys\nprint('CI_EDITOR', sys.argv[2], '{result}')\n")
+                if result == 'text empty':
+                    with self.assertRaises(RuntimeError):
+                        dev.check(self.root, name, flags, ())
+                    log.unlink()
+                else:
+                    dev.check(self.root, name, flags, ())
+                    self.assertTrue(log.exists())
+
     def test_all_covers_hosted_scenarios_and_checks_success_markers(self):
         cases = list(dev.cases('all', self.base))
         self.assertEqual([name for name, _ in cases], ['desktop-startup', 'headless-remote',

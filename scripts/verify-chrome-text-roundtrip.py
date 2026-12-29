@@ -115,26 +115,27 @@ def exercise(desk, page, result):
     NOTES['note_state'](desk.run, notes, expected, dirty=True)
     record('Notes copy and immediate return replace the Chrome selection exactly once')
 
-    if result['with_ime']:
-        # Reverse the race. The receiving IME is already active when the
-        # user pastes, but the owner has not yet published its new text.
-        page.evaluate('field.setSelectionRange(0, 4)')
-        start = generation()
-        previous = gate()['grab_generation']
-        with paused(chrome['pid'], 'Chrome client'):
-            desk.send('key', 'ctrl+c', *SWITCH)
-            wait(lambda: active(notes) and ime_ready(previous), 'Notes owns the new keyboard grab')
-            before = gate()['counters']['deferred_pastes']
-            desk.send('key', 'ctrl+End', 'key', 'ctrl+v')
-            wait(lambda: gate()['counters']['deferred_pastes'] > before,
-                 'Notes paste is waiting for Chrome publication')
-            assert generation() == start
-        NOTES['note_state'](desk.run, notes, expected + 'Luma', dirty=True)
-        desk.send('key', 'ctrl+z')
-        NOTES['note_state'](desk.run, notes, expected, dirty=True)
-        desk.send(*SWITCH)
-        wait(lambda: active(chrome), 'Chrome regains focus after delayed publication')
-        record('an active IME does not paste the previous clipboard while Chrome is paused')
+    # Switch to the receiver first. With or without an IME, its paste must
+    # wait for the new selection even though an older one is ready.
+    page.evaluate('field.setSelectionRange(0, 4)')
+    start = generation()
+    previous = gate()['grab_generation']
+    with paused(chrome['pid'], 'Chrome client'):
+        desk.send('key', 'ctrl+c', *SWITCH)
+        wait(lambda: active(notes) and (not result['with_ime'] or ime_ready(previous)),
+             'Notes owns the keyboard before Chrome publishes')
+        before = gate()['counters']['deferred_pastes']
+        desk.send('key', 'ctrl+End', 'key', 'ctrl+v')
+        wait(lambda: gate()['counters']['deferred_pastes'] > before,
+             'Notes paste is waiting for Chrome publication')
+        assert generation() == start
+    NOTES['note_state'](desk.run, notes, expected + 'Luma', dirty=True)
+    assert generation() > start
+    desk.send('key', 'ctrl+z')
+    NOTES['note_state'](desk.run, notes, expected, dirty=True)
+    desk.send(*SWITCH)
+    wait(lambda: active(chrome), 'Chrome regains focus after delayed publication')
+    record('the delayed copy reaches Notes exactly once after Chrome resumes')
 
     # Hold the source after selection so its set_selection cannot overtake
     # the paste. A focus change or remote seat loss must cancel that gesture.
@@ -189,7 +190,7 @@ def exercise(desk, page, result):
     with log.open('rb') as stream:
         stream.seek(offset)
         edges = re.findall(rb'wl_keyboard@\d+\.key\(\d+, \d+, 47, ([01])\)', stream.read())
-    assert edges == [b'1', b'0'] * (3 if result['with_ime'] else 2), edges
+    assert edges == [b'1', b'0'] * 3, edges
     record('each accepted V key pair reached the Wayland client exactly once')
 
 

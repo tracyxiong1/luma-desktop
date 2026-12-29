@@ -20,17 +20,53 @@ DESKTOP_CHECKS = {
     'scripts/verify-release-bundle.py',
     'scripts/verify-remote-input-integration.py',
     'scripts/verify-remote-release-bundle.py',
+    'scripts/verify-transport.py',
     'scripts/verify-viewer-selection.py',
     'scripts/selection_fixture.py',
+    'scripts/validation_apps.py',
+    'scripts/validation_dock.py',
     'scripts/validation_protocols.py',
     'scripts/validation_remote.py',
+    'scripts/verify-session-profile.py',
     'scripts/verify-chrome-text-roundtrip.py',
     'scripts/verify-chromium-paste-menu.py',
+    'scripts/verify-editor-paste.py',
     'scripts/verify-gtk3-runtime.py',
     'scripts/verify-launch-token.py',
+    'scripts/verify-shell-frame.py',
     'tests/clients/dbus_launcher_probe.py',
     'tests/clients/launch_token_probe.c',
+    'tests/clients/selection_protocol.c',
 }
+
+# Select the suite for the code under test as well as for the driver. A
+# Rust module can have both a file (ime_gate.rs) and a directory of children.
+APPLICATION_MODULES = {
+    'applications', 'content_input', 'dock_keyboard', 'focus', 'gtk_shell', 'handlers',
+    'ime_gate', 'input', 'keyboard_layout', 'launch_intents', 'modal', 'pointer_focus',
+    'protected_paste', 'remote_input', 'remote_seat_events', 'remote_text_input', 'shell_input',
+    'switcher', 'switcher_input', 'window_owners', 'x11_layout', 'x11_startup_notifications',
+    'xdg_activation', 'xwayland',
+}
+APPLICATION_PATHS = {
+    'remote/input_owner.py', 'remote/input_state.py', 'remote/rfb_capture.py', 'remote/transport.py',
+    'remote/text-input.js', 'remote/viewer.js',
+    'scripts/gtk3_runtime.py', 'scripts/keyboard_profile.py', 'scripts/launch-ime.py',
+    'scripts/launcher_pinyin.py', 'scripts/native_window_owners.py', 'scripts/restore-x11-ime.py',
+    'scripts/run-session.py', 'scripts/run-session.sh', 'scripts/stock_ime_runtime.py',
+    'scripts/xwayland_supervision.py', 'shell/catalog_search.py', 'shell/launch_actions.py',
+    'shell/launch_owners.py', 'shell/switcher_actions.py',
+}
+
+
+def application_change(path):
+    prefix = 'crates/luma-compositor/src/'
+    if path.startswith(prefix) and path.endswith('.rs'):
+        module = path[len(prefix):-3]
+        return (module.split('/', 1)[0] in APPLICATION_MODULES
+                or module.startswith(('clipboard_', 'remote_clipboard', 'state/input_popup_wire')))
+    return (path in APPLICATION_PATHS or path.startswith(('ime/', 'scripts/application_', 'scripts/fcitx_',
+                                                         'dependencies/smithay/', 'dependencies/qt-wayland/')))
 
 
 def documentation(path):
@@ -44,7 +80,7 @@ def select(event, ref, paths, forced=False):
         return 'full'
     if all(map(documentation, paths)):
         return 'docs'
-    if any(p.startswith('.github/') or p in DESKTOP_CHECKS for p in paths):
+    if any(p.startswith('.github/') or p in DESKTOP_CHECKS or application_change(p) for p in paths):
         return 'full'
     return 'smoke'
 

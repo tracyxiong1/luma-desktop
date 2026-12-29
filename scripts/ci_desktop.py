@@ -23,6 +23,24 @@ NOTES_RESULT = re.compile(
 )
 
 
+def application_checks():
+    return [
+        ('gtk-activation', ['verify-gtk3-runtime.py', '--headless', '--profile', 'release', '--gtk3', 'system']),
+        *((f'editor-{app}', ['verify-editor-paste.py', '--editor', app])
+          for app in ('mousepad', 'featherpad', 'code')),
+        ('shell-frame', ['verify-shell-frame.py']),
+    ]
+
+
+def application_completed(name, log):
+    editor = name.removeprefix('editor-')
+    expected = (b'CI_SHELL_FRAME 2 delayed visible dock stable' if name == 'shell-frame'
+                else f'CI_EDITOR {editor} text empty marked-empty'.encode())
+    with log.open('rb') as stream:
+        stream.seek(max(0, os.fstat(stream.fileno()).st_size - 1024))
+        return stream.read().splitlines()[-1:] == [expected]
+
+
 def scenarios(suite, report):
     def selection(name, scale, browser='chromium', *options):
         args = ['verify-viewer-selection.py', '--headless-viewer', browser, '--scale', str(scale)]
@@ -56,7 +74,7 @@ def scenarios(suite, report):
         selection('chrome-find-2x', 2, 'chromium', '--chrome', '/opt/google/chrome/chrome', '--find-copy'),
         ('chrome-notes', ['verify-chrome-text-roundtrip.py', '--headless', '--remote-input']),
         selection('firefox-1x', 1, 'firefox'),
-        ('gtk-activation', ['verify-gtk3-runtime.py', '--headless', '--profile', 'release', '--gtk3', 'system']),
+        *application_checks(),
         ('core-recovery', [*remote, '--recover-core']),
     ]
 
@@ -73,6 +91,9 @@ def run_case(name, args, logs):
             status = 'failed' if proc.returncode else 'passed'
         except subprocess.TimeoutExpired:
             status = 'timeout'
+        if (status == 'passed' and script in ('verify-editor-paste.py', 'verify-shell-frame.py')
+                and not application_completed(name, Path(log.name))):
+            status = 'failed'
         if status == 'passed' and script == 'verify-desktop-handoff.py':
             log.seek(max(0, log.tell() - 1024))
             match = re.search(rb'^CI_HANDOFF_MS 7 (\d{1,6}) (\d{1,6})$', log.read(), re.MULTILINE)
