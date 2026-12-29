@@ -12,6 +12,9 @@ python scripts/bootstrap-fonts.py
 /usr/bin/python3 scripts/qt_runtime.py
 /usr/bin/python3 scripts/build_native_helpers.py files-placement
 scripts/build-session-lock.sh
-/usr/bin/python3 scripts/build-headless-capture.py --check-scroll-copy
+# Match the launcher's private library path for the linker and the capture probe.
+remote_lib="$PWD/.local/remote/usr/lib/x86_64-linux-gnu"
+LD_LIBRARY_PATH="$remote_lib" /usr/bin/python3 scripts/build-headless-capture.py --check-scroll-copy
+LD_LIBRARY_PATH="$remote_lib" ldd .local/remote/headless-capture | grep -F "libjpeg.so.62 => $remote_lib/libjpeg.so.62 "
 cargo build --release --locked --workspace
 python -m compileall -q shell settings files

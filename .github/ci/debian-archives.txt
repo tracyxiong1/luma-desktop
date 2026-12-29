@@ -27,6 +27,7 @@ c25c2e5f95005d5450a320f5944ed774278d18c8  libglvnd/libglvnd0_1.6.0-1_amd64.deb
 e917c2564058628140ade15b712ec5c9df747b7a  libglvnd/libglx0_1.6.0-1_amd64.deb
 2cc8aff1a4cbd9cb530527c9fec29bf75cf23061  libglvnd/libopengl-dev_1.6.0-1_amd64.deb
 8c2b9025c1f107daa2fcb2c7a14b0c24795a02a1  libglvnd/libopengl0_1.6.0-1_amd64.deb
+c3ae9bbc1795b588c8a05738e35b1b56f67ab7f4  libjpeg-turbo/libjpeg62-turbo_2.1.5-2_amd64.deb
 00199a798f7fbe3cafeaa72d1fa0dffeca0be2ed  libjsoncpp/libjsoncpp25_1.9.5-4_amd64.deb
 1279cb0604356e3707685ec6e324e342fb47ae2c  libpng1.6/libpng-dev_1.6.39-2+deb12u5_amd64.deb
 e3d7c8c1c9a232f8d6b0e776dc319b98062e0d70  libpng1.6/libpng16-16_1.6.39-2+deb12u5_amd64.deb

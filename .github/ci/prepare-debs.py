@@ -71,6 +71,9 @@ if __name__ == '__main__':
         remote = {'python3-websockify'}
         if mode == 'desktop':
             remote.update(['novnc', 'libvncserver1', 'libvncserver-dev'])
+            # Debian LibVNCServer needs the release's turbo implementation. Ubuntu's
+            # libjpeg62 has the same soname but breaks Tight updates in the 2x viewer.
+            prepare('ci-desktop', 'remote-debs', packages={'libjpeg62-turbo'}, unpack='remote')
             prepare('native', 'debs', unpack='sysroot')
             prepare('terminal-vte', 'terminal-debs')
             prepare('locker-build', 'downloads/locker-headers')

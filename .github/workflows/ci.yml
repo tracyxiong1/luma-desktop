@@ -170,7 +170,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends python3-venv python3-pil dbus-daemon dbus-bin \
-            libegl1 libgl1-mesa-dri libgl1 libjpeg62 liblzo2-2 libxkbcommon0 xkb-data \
+            libegl1 libgl1-mesa-dri libgl1 liblzo2-2 libxkbcommon0 xkb-data \
             libwayland-client0 libwayland-cursor0 libwayland-egl1 libwayland-server0 \
             libfontconfig1 libpangoft2-1.0-0 libpangocairo-1.0-0 xdotool
           /usr/bin/python3 -m venv .local/venv
