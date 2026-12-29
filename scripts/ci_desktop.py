@@ -18,7 +18,8 @@ NOTES_RESULT = re.compile(
     rb'|(?:drag|wheel|home|reverse|repeat|rewind|toolbar|refocus) editor=[01] '
     rb'anchor=(?:start|end|other) cursor=(?:start|end|other) scroll_ok=[01]'
     rb'(?: step=[1-8] position=(?:top|before|after|match) '
-    rb'dom=(?:missing|extra|changed|match|offtarget|unavailable|untrusted|capture|ancestor) '
+    rb'dom=(?:missing|extra|changed|match|offtarget|unavailable|untrusted|capture|ancestor|window|toolbar|dialog|notice|desktop|canvas|div) '
+    rb'hit=(?:unknown|canvas|blocked|other|moved) '
     rb'wire=(?:missing|extra|changed|match) js_error=[01] connected=[01] core=[01])?)$',
     re.MULTILINE,
 )

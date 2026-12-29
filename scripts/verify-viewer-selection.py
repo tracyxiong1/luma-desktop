@@ -117,9 +117,11 @@ def exercise(desk, home, sent, wheel):
                 try:
                     events = trace.json_value()
                     dom = events['miss'] or wheel_status(events['deltas'], step)
+                    hit = events['hit']
                     connected = page.evaluate("document.body.dataset.state === 'connected'")
                 except Exception:
                     dom = 'unavailable'
+                    hit = 'unknown'
                     connected = False
                 try:
                     desk.control.request('metrics')
@@ -130,7 +132,7 @@ def exercise(desk, home, sent, wheel):
                 position = 'before' if offset < scroll else 'after'
                 if offset in (0, scroll):
                     position = 'match' if offset == scroll else 'top'
-                extra = (f' step={step} position={position} dom={dom} wire={wheel_status(wheel, step)}'
+                extra = (f' step={step} position={position} dom={dom} hit={hit} wire={wheel_status(wheel, step)}'
                          f' js_error={int(bool(page_errors))}'
                          f' connected={int(connected)} core={int(live)}')
             print(f"CI_NOTES {stage} editor={int(bool(current.get('focused')))} "
@@ -156,17 +158,31 @@ def exercise(desk, home, sent, wheel):
     page_errors = []
     page.on('pageerror', lambda _: page_errors.append(True))
     trace = desk.remote.canvas.evaluate_handle("""canvas => {
-        const sample = {miss: null, covered: false, deltas: []};
+        const sample = {miss: null, hit: 'unknown', covered: false, deltas: []};
+        let x, y;
         canvas.addEventListener('pointermove', e => {
             if (e.buttons === 1 && canvas.hasPointerCapture(e.pointerId) &&
                 document.elementFromPoint(e.clientX, e.clientY)?.id === 'noVNC_mouse_capture_elem')
                 sample.covered = true;
         }, {passive: true});
         window.addEventListener('wheel', e => {
+            x ??= e.clientX;
+            y ??= e.clientY;
             if (!e.isTrusted) sample.miss = 'untrusted';
             else if (e.target !== canvas) {
-                if (e.target.id === 'noVNC_mouse_capture_elem') sample.miss = 'capture';
-                else if (e.target.contains?.(canvas)) sample.miss = 'ancestor';
+                const target = e.target;
+                const current = document.elementFromPoint(e.clientX, e.clientY);
+                sample.hit = (e.clientX !== x || e.clientY !== y) ? 'moved'
+                    : current === canvas ? 'canvas' : current === target ? 'blocked' : 'other';
+                if (target.id === 'noVNC_mouse_capture_elem') sample.miss = 'capture';
+                else if (target.contains?.(canvas)) sample.miss = 'ancestor';
+                else if (target === window) sample.miss = 'window';
+                else if (target.closest?.('header, footer')) sample.miss = 'toolbar';
+                else if (target.closest?.('dialog, [popover]')) sample.miss = 'dialog';
+                else if (target.closest?.('[role="status"], #connection-panel, #owner-panel')) sample.miss = 'notice';
+                else if (target.closest?.('#desktop')) sample.miss = 'desktop';
+                else if (target.tagName === 'CANVAS') sample.miss = 'canvas';
+                else if (target.tagName === 'DIV') sample.miss = 'div';
                 else sample.miss = 'offtarget';
             }
             sample.deltas.push(e.deltaMode || e.deltaX || e.ctrlKey ? null : e.deltaY);
