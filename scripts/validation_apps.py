@@ -16,6 +16,7 @@ from validation_remote import ViewerInput, headless_viewer
 
 ROOT = Path(__file__).resolve().parents[1]
 SESSION = runpy.run_path(str(ROOT/'scripts/verify-session-profile.py'))
+CODE_APP_IDS = ('code', 'com.microsoft.VSCode')
 
 
 @contextmanager

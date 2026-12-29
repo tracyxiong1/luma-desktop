@@ -105,6 +105,20 @@ class LinuxApplications(unittest.TestCase):
                     self.assertEqual(editor['saved'](path, '你好'), suffix in ('', '\n'))
                     self.assertEqual(editor['saved'](path, '你好\n'), suffix == '\n')
 
+    def test_failed_readback_exposes_only_a_fixed_result(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)/'edit.txt'
+            def result():
+                return editor['readback_result'](path, b'old\n', 'seed\n')
+
+            self.assertEqual(result(), 'missing')
+            for data, label in ((b'old\n', 'unchanged'), (b'\n', 'blank'), (b'seed', 'line-ending'),
+                                (b'seed\n', 'matched'), (b'seed\n\n', 'line-ending'), (b'eed\n', 'partial'),
+                                (b'seedold', 'residual'), (b'seedd', 'extra'), (b'private-value', 'changed')):
+                with self.subTest(label=label):
+                    path.write_bytes(data)
+                    self.assertEqual(result(), label)
+
     def test_paste_starts_clean_for_text_and_preserves_one_unsaved_line_for_empty(self):
         for name in editor['EDITORS']:
             for payload in ('你好', ''):

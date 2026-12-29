@@ -91,6 +91,10 @@ class DesktopSuiteTest(unittest.TestCase):
             self.assertEqual(row['location'], 'verify-editor-paste.py:3 empty replace readback unchanged')
             self.assertEqual(row['status'], 'failed')
             self.assertNotIn('private-value', json.dumps(row))
+            for suffix in (b'blank', b'line-ending', b'residual', b'partial', b'extra', b'matched'):
+                line = b'CI_EDITOR_SAVE empty paste readback ' + suffix
+                self.assertTrue(ci.EDITOR_SAVE.fullmatch(line))
+                self.assertFalse(ci.EDITOR_SAVE.search(line + b' private-value'))
 
     def test_failed_child_is_blocking_and_diagnostics_are_bounded(self):
         with tempfile.TemporaryDirectory() as directory, patch.object(ci, 'ROOT', Path(directory)):

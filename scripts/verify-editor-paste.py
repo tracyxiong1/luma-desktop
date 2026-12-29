@@ -6,7 +6,7 @@ import tempfile
 
 from selection_fixture import SelectionFixture, build_client
 from validation import wait
-from validation_apps import ROOT, code_command, desktop, executable, launch, startup_result
+from validation_apps import CODE_APP_IDS, ROOT, code_command, desktop, executable, launch, startup_result
 from validation_dock import activate_window
 
 
@@ -31,7 +31,30 @@ def saved(path, value):
         return False
 
 
-def prepare_paste(desk, editor, payload, seed, code_modified):
+def readback_result(path, before, expected):
+    """Classify a failed synthetic save without exposing bytes or lengths."""
+    try:
+        data = path.read_bytes()
+    except FileNotFoundError:
+        return 'missing'
+    if data == before:
+        return 'unchanged'
+    text = data.rstrip(b'\r\n')
+    want = expected.encode().rstrip(b'\r\n')
+    if not text:
+        return 'blank'
+    if text == want:
+        return 'matched' if data == expected.encode() else 'line-ending'
+    if before.rstrip(b'\r\n') in text:
+        return 'residual'
+    if text in want:
+        return 'partial'
+    if want in text:
+        return 'extra'
+    return 'changed'
+
+
+def prepare_paste(desk, editor, payload, seed, modified):
     # A nonempty paste must be the only edit since the last save. Code
     # can finish saving a dirty seed before its async paste is applied.
     if not payload:
@@ -41,7 +64,7 @@ def prepare_paste(desk, editor, payload, seed, code_modified):
         newline = () if editor in ('gedit', 'gnome-text-editor') else ('key', 'Return')
         desk.send('key', 'ctrl+a', 'type', '--clearmodifiers', seed, *newline)
         if editor == 'code':
-            wait(lambda: code_modified(True), 'Code received the unsaved seed')
+            wait(lambda: modified(True), 'Code received the unsaved seed')
     if editor == 'code':
         before = desk.control.request('metrics')['primary_generation']
     desk.send('key', 'ctrl+a')
@@ -64,9 +87,10 @@ def exercise(base, desk, page, editor, source):
         activate_window(desk.control, desk.run, window['id'], desk.send, settle=True)
         wait(lambda: visible(lambda w: w['id'] == window['id'] and w['active']), 'focused window')
 
-    def code_modified(dirty):
+    def modified(dirty):
+        marker = '●' if editor == 'code' else '*'
         return visible(lambda w: w['id'] == window['id'] and w['active'] and
-                       doc.name in w['title'] and w['title'].startswith('●') == dirty)
+                       doc.name in w['title'] and w['title'].startswith(marker) == dirty)
 
     def save(value, operation):
         assert not saved(doc, value), 'a previous save could mask a missed paste or key'
@@ -78,19 +102,18 @@ def exercise(base, desk, page, editor, source):
         before = doc.read_bytes()
         step = 'modified'
         try:
-            if editor == 'code':
-                wait(lambda: code_modified(True), 'Code received the edit')
+            if editor in ('code', 'gedit'):
+                wait(lambda: modified(True), 'Editor received the edit')
             step = 'readback'
             desk.send('key', 'ctrl+s')
             wait(lambda: saved(doc, value), 'exact contents in the original file', 6)
-            if editor == 'code':
-                # The file changes before the workbench finishes saving.
+            if editor in ('code', 'gedit'):
+                # The file changes before the application finishes saving.
                 # Do not reuse a stale dirty indicator on the following edit.
                 step = 'clean'
-                wait(lambda: code_modified(False), 'Code finished saving the edit')
+                wait(lambda: modified(False), 'Editor finished saving the edit')
         except AssertionError:
-            result = 'missing' if not doc.is_file() else 'unchanged' if doc.read_bytes() == before else 'changed'
-            print('CI_EDITOR_SAVE', stage, operation, step, result, flush=True)
+            print('CI_EDITOR_SAVE', stage, operation, step, readback_result(doc, before, value), flush=True)
             raise
         if editor == 'xfwrite':
             wait(lambda: visible(lambda w: w['id'] == window['id'] and w['title'] == window['title']),
@@ -111,6 +134,7 @@ def exercise(base, desk, page, editor, source):
     pid = window['x11_owner']['pid'] if window['backend'] == 'x11' else window['pid']
     assert Path('/proc', str(pid), 'exe').resolve() == Path(command[0]).resolve()
     if editor == 'code':
+        assert window['app_id'] in CODE_APP_IDS, 'Unexpected Code window identity'
         # The workbench can map before the file pane handles shortcuts.
         page.wait_for_timeout(1200)
         desk.send('key', 'Escape', 'key', 'ctrl+1')
@@ -140,7 +164,7 @@ def exercise(base, desk, page, editor, source):
             source.wait(lambda s: not s['source']['offered'], 'empty offer retired after capture', 4)
         assert clipboard() == accepted, stage
         activate(window)
-        expected = prepare_paste(desk, editor, payload, f'selection{index}', code_modified)
+        expected = prepare_paste(desk, editor, payload, f'selection{index}', modified)
         desk.send('key', 'ctrl+v')
         if marker:
             source.wait(lambda s: any(row['source_generation'] == generation and row['active']

@@ -18,7 +18,7 @@ EDITOR_START = re.compile(
     rb'other-window|no-window|exited|unconfirmed)$', re.MULTILINE)
 EDITOR_SAVE = re.compile(
     rb'^CI_EDITOR_SAVE ((?:text|empty|marked-empty) (?:paste|replace) (?:modified|readback|clean) '
-    rb'(?:missing|unchanged|changed))$', re.MULTILINE)
+    rb'(?:missing|unchanged|changed|matched|blank|line-ending|residual|partial|extra))$', re.MULTILINE)
 NOTES_RESULT = re.compile(
     rb'^CI_NOTES ((?:burst|focus|copy|end|paste)(?: canvas=[01] editor=[01] sent=[01]{3} copied=[01] end=[01])?'
     rb'|(?:drag|wheel|home|reverse|repeat|rewind|toolbar|refocus) editor=[01] '

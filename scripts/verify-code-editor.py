@@ -11,7 +11,7 @@ from application_model import install_fixture_entry
 from control_client import ControlClient
 from session_profile import SessionProfile
 from validation import wait
-from validation_apps import ROOT, SESSION, code_command
+from validation_apps import CODE_APP_IDS, ROOT, SESSION, code_command
 from validation_remote import ViewerInput
 
 
@@ -30,7 +30,7 @@ def main():
     desktop_id = 'org.example.VerifyCode.desktop'
     install_fixture_entry(profile/'data', desktop_id, 'Luma Code Test',
                           code_command(base, doc, binary),
-                          visible=True, app_ids=('code', 'Code', 'code-url-handler'))
+                          visible=True, app_ids=(*CODE_APP_IDS, 'Code', 'code-url-handler'))
     report = dict(passed=False)
     try:
         with SESSION['launch'](run, home, profile, demo=False,

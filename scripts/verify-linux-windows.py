@@ -15,7 +15,7 @@ import time
 
 from application_model import install_fixture_entry
 from validation import wait
-from validation_apps import ROOT, SESSION, code_command, desktop, executable, startup_result
+from validation_apps import CODE_APP_IDS, ROOT, SESSION, code_command, desktop, executable, startup_result
 from validation_dock import activate_window, activate_window_menu
 
 MANIFEST = ROOT / 'tests/fixtures/linux-windows.csv'
@@ -94,6 +94,8 @@ def exercise(desk, page, item, result):
     def belongs(w):
         if name == 'chromium':
             return w['app_id'] in ('chromium', 'chromium-browser')
+        if name == 'code':
+            return w['app_id'] in CODE_APP_IDS
         if name == 'google-chrome' and not w['app_id']:
             return 'Google Chrome' in w['title']
         # The Kdenlive splash is a resizable top-level with its own Dock
