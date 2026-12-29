@@ -52,6 +52,11 @@ def copy(source, target):
                     ignore=shutil.ignore_patterns('__pycache__', '*.pyc'))
 
 
+def matches(archive, checksum):
+    with archive.open('rb') as stream:
+        return hashlib.file_digest(stream, 'sha256').hexdigest() == checksum
+
+
 def packages(root, depot, group, destination):
     for line in (root/f'dependencies/{group}-packages.sha256').read_text().splitlines():
         checksum, name = line.split()
@@ -59,9 +64,8 @@ def packages(root, depot, group, destination):
         if Path(name).name != name:
             raise ValueError(f'Invalid package path in {group}')
         archive = depot / name
-        with archive.open('rb') as stream:
-            if hashlib.file_digest(stream, 'sha256').hexdigest() != checksum:
-                raise ValueError(f'Package differs from lock: {name}')
+        if not matches(archive, checksum):
+            raise ValueError(f'Package differs from lock: {name}')
         if not name.startswith('libvncserver-dev_'):
             run(root, 'dpkg-deb', '-x', archive, destination)
 
@@ -131,13 +135,33 @@ def materialize(root, sdk):
     run(root, PYTHON, 'scripts/build-headless-capture.py', stdout=subprocess.DEVNULL)
 
 
-def bootstrap_runtime(root):
+def bootstrap_runtime(root, source, runtimes):
     # Keep bootstrap's absolute symlinks intact until import is complete.
     checkout = root.parent/'bootstrap'
     copy(root, checkout)
-    for command in (['scripts/bootstrap.sh', '--dev-preview'], ['scripts/bootstrap-remote.sh'],
-                    [PYTHON, 'scripts/bootstrap-fonts.py']):
-        run(checkout, *command)
+    # The large Qt sources are also useful after a failed build or a dependency update.
+    # Never share partial downloads or write into an existing checkout's download folder.
+    archives = private(runtimes/'qt-archives')
+    downloads = private(checkout/'.local/downloads')
+    sources = {}
+    for line in (checkout/'dependencies/qt-wayland-sources.sha256').read_text().splitlines():
+        sha, name = line.split()
+        if Path(name).name != name or len(sha) != 64 or not all(c in '0123456789abcdef' for c in sha):
+            raise ValueError('Invalid Qt archive lock.')
+        archive = downloads/name
+        sources[archive] = archives/sha
+        for candidate in (archives/sha, source/'downloads'/name):
+            if candidate.is_file() and matches(candidate, sha):
+                shutil.copyfile(candidate, archive)
+                break
+    try:
+        for command in (['scripts/bootstrap.sh', '--dev-preview'], ['scripts/bootstrap-remote.sh'],
+                        [PYTHON, 'scripts/bootstrap-fonts.py']):
+            run(checkout, *command)
+    finally:
+        for archive, cached in sources.items():
+            if archive.is_file() and not archive.is_symlink() and matches(archive, cached.name):
+                os.replace(archive, cached)
     return checkout/'.local'
 
 
@@ -150,7 +174,7 @@ def provision(workspace, root, *, donor=None, bootstrap=False, optional=False):
             source = (donor.expanduser().resolve() if donor else workspace.primary())/'.local'
             if bootstrap:
                 print('Preparing locked dependencies in the development cache…', flush=True)
-                source = bootstrap_runtime(root)
+                source = bootstrap_runtime(root, source, runtimes)
             if (not (source/'venv/bin/python').is_file()
                     or not all((source/name).is_dir() for name in (*IMPORT, 'debs', 'compat-debs'))):
                 if optional:

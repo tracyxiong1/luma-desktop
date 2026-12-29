@@ -1,12 +1,15 @@
 """Exercise the worktree boundary without needing a desktop or network on the runner."""
 from contextlib import redirect_stderr, redirect_stdout
+import hashlib
 from io import StringIO
 import json
 import os
 from pathlib import Path
+import shlex
 import subprocess
 import sys
 import tempfile
+import tomllib
 import unittest
 from unittest.mock import patch
 
@@ -43,6 +46,19 @@ class DevWorkspace(unittest.TestCase):
 
     def execute(self, *argv):
         return dev.execute(self.work, dev.parser().parse_args(argv))
+
+    def test_codex_environment_uses_source_only_setup_and_the_same_cli(self):
+        config = tomllib.loads((ROOT/'.codex/environments/environment.toml').read_text())
+        commands = [config['setup']['script'], *(item['command'] for item in config['actions']),
+                    config['cleanup']['script']]
+        actions = []
+        for command in commands:
+            entry, sub, *args = shlex.split(command)
+            self.assertEqual((entry, sub), ('./luma', 'dev'))
+            actions.append(dev.parser().parse_args(args))
+        self.assertTrue(actions[0].if_available)
+        self.assertEqual([a.action for a in actions], ['setup', 'start', 'status', 'test', 'stop', 'clean'])
+        self.assertFalse(actions[-1].shared or actions[-1].tests)
 
     def test_separate_checkouts_share_only_the_clone_cache(self):
         linked = self.base/'linked'
@@ -282,6 +298,41 @@ signal.pause()
         with self.assertRaisesRegex(ValueError, 'differs from lock'), patch.object(dev_runtime, 'run') as run:
             dev_runtime.packages(self.root, self.root, 'native', self.base/'out')
         run.assert_not_called()
+
+    def test_bootstrap_keeps_only_verified_qt_sources_even_on_failure(self):
+        source = private(self.base/'donor')
+        donor = private(source/'downloads')/'qt.tar'
+        runtimes = private(self.work.shared/'runtimes')
+        sha = hashlib.sha256(b'original').hexdigest()
+        cached = runtimes/'qt-archives'/sha
+
+        def attempt(name, data):
+            root = private(self.base/name/'source')
+            (private(root/'dependencies')/'qt-wayland-sources.sha256').write_text(f'{sha}  qt.tar\n')
+
+            def fail(checkout, *args):
+                download = checkout/'.local/downloads/qt.tar'
+                if data is None:
+                    self.assertEqual(download.read_bytes(), b'original')
+                else:
+                    self.assertFalse(download.exists())
+                    download.write_bytes(data)
+                raise RuntimeError('interrupted')
+
+            with patch.object(dev_runtime, 'run', fail), self.assertRaisesRegex(RuntimeError, 'interrupted'):
+                dev_runtime.bootstrap_runtime(root, source, runtimes)
+
+        donor.write_bytes(b'invalid')
+        attempt('partial', b'partial')
+        self.assertFalse(cached.exists())
+        attempt('download', b'original')
+        self.assertEqual(cached.read_bytes(), b'original')
+        attempt('reuse', None)
+        self.assertEqual(donor.read_bytes(), b'invalid')
+        cached.write_bytes(b'invalid')
+        donor.write_bytes(b'original')
+        attempt('restore', None)
+        self.assertEqual(cached.read_bytes(), b'original')
 
     def test_environment_does_not_follow_another_checkout(self):
         with patch.dict(os.environ, LUMA_ENV_ROOT='/other', LUMA_ROOT='/other',
