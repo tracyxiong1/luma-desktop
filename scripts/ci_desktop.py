@@ -18,7 +18,7 @@ NOTES_RESULT = re.compile(
     rb'|(?:drag|wheel|home|reverse|repeat|rewind|toolbar|refocus) editor=[01] '
     rb'anchor=(?:start|end|other) cursor=(?:start|end|other) scroll_ok=[01]'
     rb'(?: step=[1-8] dom=(?:missing|extra|changed|match|replaced|offtarget|unavailable)'
-    rb' wire=(?:missing|extra|changed|match))?)$',
+    rb' wire=(?:missing|extra|changed|match)| same=[01] focus=[01] sent=[01] encoding=[01])?)$',
     re.MULTILINE,
 )
 

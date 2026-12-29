@@ -38,6 +38,7 @@ def type_periods(remote):
 
 
 SHORTCUT_KEYS = (ord('c'), 0xff57, ord('v'))  # C, End, V
+HOME_KEY = 0xff50
 WHEEL_DELTAS = (4, 8, 16, 12, -6, -34, 120, -120)
 
 
@@ -75,7 +76,7 @@ def observe_input(socket, sent, wheel):
             return
         if symbol in (0xffe3, 0xffe4):
             control = down
-        elif control and down and symbol in SHORTCUT_KEYS:
+        elif control and down and (symbol in SHORTCUT_KEYS or symbol == HOME_KEY):
             sent.add(symbol)
 
     socket.on('framesent', frame)
@@ -89,6 +90,14 @@ def exercise(desk, home, sent, wheel):
     path.write_text(body)
     window = desk.open_app('Luma Notes', NOTES['APP'], desktop_id=NOTES['DESKTOP'])
     page = desk.remote.page
+    rejected_encoding = False
+
+    def observe_error(message):
+        nonlocal rejected_encoding
+        if message.type == 'error' and message.text.startswith('Failed while connected: Unsupported encoding'):
+            rejected_encoding = True
+
+    page.on('console', observe_error)
 
     def state():
         return NOTES['diagnostic'](desk.run, window)[1]
@@ -124,6 +133,10 @@ def exercise(desk, home, sent, wheel):
                 except Exception:
                     dom = 'unavailable'
                 extra = f' step={step} dom={dom} wire={wheel_status(wheel, step)}'
+            elif stage in ('home', 'rewind', 'refocus'):
+                events = trace.json_value()
+                extra = (f" same={int(not events['detached'])} focus={int(events['focused'])}"
+                         f" sent={int(HOME_KEY in sent)} encoding={int(rejected_encoding)}")
             print(f"CI_NOTES {stage} editor={int(bool(current.get('focused')))} "
                   f"anchor={positions.get(actual['anchor'], 'other')} "
                   f"cursor={positions.get(actual['cursor'], 'other')} "
@@ -147,6 +160,7 @@ def exercise(desk, home, sent, wheel):
     trace = desk.remote.canvas.evaluate_handle("""canvas => {
         const sample = {miss: false, covered: false, deltas: []};
         Object.defineProperty(sample, 'detached', {enumerable: true, get: () => !canvas.isConnected});
+        Object.defineProperty(sample, 'focused', {enumerable: true, get: () => document.activeElement === canvas});
         canvas.addEventListener('pointermove', e => {
             if (e.buttons === 1 && canvas.hasPointerCapture(e.pointerId) &&
                 document.elementFromPoint(e.clientX, e.clientY)?.id === 'noVNC_mouse_capture_elem')
@@ -181,8 +195,19 @@ def exercise(desk, home, sent, wheel):
     assert tuple(wheel) == WHEEL_DELTAS, 'viewer changed the wheel sequence'
     print('Pixel deltas, reversals and discrete steps preserve the selected line')
 
-    desk.send('key', 'ctrl+Home')
-    expect('home', 0, 0, 0)
+    def home_observed():
+        if HOME_KEY not in sent:
+            page.wait_for_timeout(10)
+        return HOME_KEY in sent
+
+    def rewind(stage):
+        sent.discard(HOME_KEY)
+        desk.send('key', 'ctrl+Home')
+        expect(stage, 0, 0, 0)
+        wait(home_observed, 'Ctrl+Home on the viewer socket', 2)
+        assert not trace.json_value()['detached'], 'viewer reconnected during keyboard navigation'
+
+    rewind('home')
     canvas = desk.remote.canvas
 
     def generation():
@@ -238,8 +263,7 @@ def exercise(desk, home, sent, wheel):
             except Exception:
                 print(f'CI_NOTES {stage}', flush=True)
             raise
-        desk.send('key', 'ctrl+Home')
-        expect('rewind', 0, 0, 0)
+        rewind('rewind')
 
     # A deliberate move to the local toolbar must never be undone.
     drag(300, 12)
@@ -250,8 +274,7 @@ def exercise(desk, home, sent, wheel):
     toolbar.evaluate('el => el.blur()')
     assert not canvas.evaluate('el => document.activeElement === el')
     canvas.focus()
-    desk.send('key', 'ctrl+Home')
-    expect('refocus', 0, 0, 0)
+    rewind('refocus')
     move(40, 31)
     desk.send('click', 1, 'click', 1)
     wait(lambda: state()['selection'] == [0, 5], 'double-click selects only Alpha', 3)

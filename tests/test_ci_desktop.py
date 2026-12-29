@@ -64,6 +64,9 @@ class DesktopSuiteTest(unittest.TestCase):
         self.assertIsNotNone(ci.NOTES_RESULT.fullmatch(wheel))
         self.assertIsNone(ci.NOTES_RESULT.search(wheel.replace(b'step=6', b'step=29')))
         self.assertIsNone(ci.NOTES_RESULT.search(wheel.replace(b'replaced', b'private')))
+        home = flags.replace(b'reverse', b'rewind') + b' same=0 focus=0 sent=0 encoding=1'
+        self.assertIsNotNone(ci.NOTES_RESULT.fullmatch(home))
+        self.assertIsNone(ci.NOTES_RESULT.fullmatch(home.replace(b'same=0', b'same=unknown')))
         for value in (flags + b' extra', flags.replace(b'end', b'private'), flags.replace(b'reverse', b'unknown')):
             self.assertIsNone(ci.NOTES_RESULT.search(value))
 
