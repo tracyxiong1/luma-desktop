@@ -16,6 +16,9 @@ VERIFY = ROOT / '.local/verification'
 EDITOR_START = re.compile(
     rb'^CI_EDITOR_START (sandbox-helper|sandbox-unavailable|namespace|library|display|path-length|'
     rb'other-window|no-window|exited|unconfirmed)$', re.MULTILINE)
+EDITOR_SAVE = re.compile(
+    rb'^CI_EDITOR_SAVE ((?:text|empty|marked-empty) (?:paste|replace) (?:modified|readback|clean) '
+    rb'(?:missing|unchanged|changed))$', re.MULTILINE)
 NOTES_RESULT = re.compile(
     rb'^CI_NOTES ((?:burst|focus|copy|end|paste)(?: canvas=[01] editor=[01] sent=[01]{3} copied=[01] end=[01])?'
     rb'|(?:drag|wheel|home|reverse|repeat|rewind|toolbar|refocus) editor=[01] '
@@ -115,7 +118,7 @@ def run_case(name, args, logs):
                 location += ' via ' + ','.join(line.decode() for line in reversed(lines[-3:-1]))
             if script == 'verify-viewer-selection.py' and (match := NOTES_RESULT.search(tail)):
                 location += ' ' + match[1].decode()
-            if script == 'verify-editor-paste.py' and (match := EDITOR_START.search(tail)):
+            if script == 'verify-editor-paste.py' and (match := EDITOR_START.search(tail) or EDITOR_SAVE.search(tail)):
                 location += ' ' + match[1].decode()
     return dict(name=name, seconds=round(time.monotonic() - start, 3), status=status, location=location, **timing)
 

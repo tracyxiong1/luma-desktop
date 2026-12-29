@@ -43,15 +43,34 @@ def exercise(base, desk, page, editor, source):
         activate_window(desk.control, desk.run, window['id'], desk.send, settle=True)
         wait(lambda: visible(lambda w: w['id'] == window['id'] and w['active']), 'focused window')
 
-    def save(value):
+    def code_modified(dirty):
+        return visible(lambda w: w['id'] == window['id'] and w['active'] and
+                       doc.name in w['title'] and w['title'].startswith('●') == dirty)
+
+    def save(value, operation):
         assert not saved(doc, value), 'a previous save could mask a missed paste or key'
         if editor == 'xfwrite':
             # The XIM commit and the next accelerator need separate event
             # turns. Use the editor's modified indicator as the receipt.
             wait(lambda: visible(lambda w: w['id'] == window['id'] and '(changed)' in w['title']),
                  'XFWrite has processed the edit')
-        desk.send('key', 'ctrl+s')
-        wait(lambda: saved(doc, value), 'exact contents in the original file', 6)
+        before = doc.read_bytes()
+        step = 'modified'
+        try:
+            if editor == 'code':
+                wait(lambda: code_modified(True), 'Code received the edit')
+            step = 'readback'
+            desk.send('key', 'ctrl+s')
+            wait(lambda: saved(doc, value), 'exact contents in the original file', 6)
+            if editor == 'code':
+                # The file changes before the workbench finishes saving.
+                # Do not reuse a stale dirty indicator on the following edit.
+                step = 'clean'
+                wait(lambda: code_modified(False), 'Code finished saving the edit')
+        except AssertionError:
+            result = 'missing' if not doc.is_file() else 'unchanged' if doc.read_bytes() == before else 'changed'
+            print('CI_EDITOR_SAVE', stage, operation, step, result, flush=True)
+            raise
         if editor == 'xfwrite':
             wait(lambda: visible(lambda w: w['id'] == window['id'] and w['title'] == window['title']),
                  'XFWrite finished saving')
@@ -115,11 +134,11 @@ def exercise(base, desk, page, editor, source):
         source.wait(lambda s: transferred(s, generation, len(payload.encode())), 'complete transfer', 4)
         # The source closes its pipe before the receiving event loop handles EOF.
         page.wait_for_timeout(250)
-        save(payload or seed + '\n')
+        save(payload or seed + '\n', 'paste')
         if not payload:
             # A single key must still replace the full original selection.
             desk.send('key', 'x')
-            save('x')
+            save('x', 'replace')
         state = source.command('sync')
         assert state['source']['offered'] == (not retired) and state['source']['generation'] == generation
         assert clipboard() == accepted and transferred(state, generation, len(payload.encode()))

@@ -79,6 +79,19 @@ class DesktopSuiteTest(unittest.TestCase):
             self.assertEqual(row['location'], 'verify-editor-paste.py:4 other-window')
             self.assertNotIn('private-value', json.dumps(row))
 
+    def test_editor_save_diagnostics_never_include_file_contents(self):
+        with tempfile.TemporaryDirectory() as directory, patch.object(ci, 'ROOT', Path(directory)):
+            root = Path(directory)
+            (root / 'scripts').mkdir()
+            args = dict(ci.scenarios('extended', root))['editor-code']
+            (root / 'scripts' / args[0]).write_text(
+                "print('CI_EDITOR_SAVE text paste modified private-value')\n"
+                "print('CI_EDITOR_SAVE empty replace readback unchanged')\nraise AssertionError('private-value')\n")
+            row = ci.run_case('editor-code', args, root)
+            self.assertEqual(row['location'], 'verify-editor-paste.py:3 empty replace readback unchanged')
+            self.assertEqual(row['status'], 'failed')
+            self.assertNotIn('private-value', json.dumps(row))
+
     def test_failed_child_is_blocking_and_diagnostics_are_bounded(self):
         with tempfile.TemporaryDirectory() as directory, patch.object(ci, 'ROOT', Path(directory)):
             root = Path(directory)
