@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Exercise Chromium text-field paste with an unfinished Wayland copy."""
 import argparse
+from contextlib import contextmanager
 from collections import Counter
 import hashlib
 import json
@@ -19,7 +20,7 @@ from selection_fixture import SelectionFixture, build_client
 from validation import record_bundle_seal, source_digests, wait
 from validation_dock import activate_window
 from validation_ime import chromium_input_events, editor_state
-from validation_remote import ViewerInput, desktop_input
+from validation_remote import ViewerInput, desktop_input, headless_viewer
 
 ROOT = Path(__file__).resolve().parents[1]
 SESSION = runpy.run_path(str(ROOT / 'scripts/verify-session-profile.py'))
@@ -771,7 +772,7 @@ def exercise(desk, source, result, exposed_control, late_copy, retirement_contro
     record('the original browser menu can paste the completed copy after the source process exits')
 
 
-def exercise_protected_shortcut(desk, source, result, exposed_control):
+def exercise_protected_shortcut(desk, source, result, exposed_control, *, quick=False):
     trace = desk.run / 'chromium.log'
     payload = desk.run / 'protected-copy.txt'
     marker = 'application/x-luma-sensitive'
@@ -805,19 +806,25 @@ def exercise_protected_shortcut(desk, source, result, exposed_control):
         return [transfer for transfer in source.state()['send']['transfers']
                 if transfer['source_generation'] == generation]
 
-    def publish(preferred=payload, *, alternate=None, held_mime=MIME):
+    def publish(preferred=payload, *, alternate=None, held_mime=MIME, sensitive=True):
         activate(probe)
         last = source.wait(lambda s: s if s['keyboard_focus'] else None, 'Wayland source has focus', 3)
         desk.send('key', 'Tab')
         source.wait(lambda s: s['input_serial'] != last['input_serial'], 'source receives a real key', 3)
         source.command('hold-send', held_mime)
-        formats = (PLAIN, alternate) if alternate is not None else ()
-        generation = source.command('offer', MIME, preferred, marker, payload, *formats)['source']['generation']
+        formats = (marker, payload) if sensitive else ()
+        if alternate is not None:
+            formats += (PLAIN, alternate)
+        generation = source.command('offer', MIME, preferred, *formats)['source']['generation']
         source.command('sync')
         offset = trace.stat().st_size
         activate(chrome)
-        wait(lambda: any(value != 'nil' for value in OFFER.findall(events(offset))),
-             'browser receives the sensitive offer', 4)
+        if sensitive:
+            wait(lambda: any(value != 'nil' for value in OFFER.findall(events(offset))),
+                 'browser receives the sensitive offer', 4)
+        else:
+            source.wait(lambda _: any(item['active'] for item in transfers(generation)),
+                        'a pending ordinary text snapshot', 3)
         desk.send('key', 'ctrl+a')
         # A cancelled paste leaves the same title as the next seed. Observe
         # the transition so a deferred title update cannot satisfy this wait.
@@ -827,10 +834,14 @@ def exercise_protected_shortcut(desk, source, result, exposed_control):
         desk.send('type', '--clearmodifiers', original)
         expect_text(original)
         desk.send('key', 'ctrl+a')
-        assert not transfers(generation)
+        if sensitive:
+            assert not transfers(generation)
         assert not REQUEST.search(events(offset))
         assert desk.control.request('metrics')['clipboard_snapshot_formats'] == 0
         return generation
+
+    def blocked():
+        return desk.control.request('metrics')['ime_gate']['counters']['chromium_paste_blocked']
 
     def paste(generation, shortcut):
         offset = trace.stat().st_size
@@ -842,6 +853,42 @@ def exercise_protected_shortcut(desk, source, result, exposed_control):
     def record(name, **values):
         result['checks'].append(dict(name=name, **values))
         print(name, flush=True)
+
+    if quick:
+        # Exercise a live owner, not just a retired offer. Observe the
+        # selection itself by replacing it with a subsequent real keystroke.
+        empty = desk.run / 'empty-shortcut.txt'
+        empty.touch()
+        for shortcut in ('ctrl+v', 'ctrl+shift+V'):
+            generation = publish(empty, alternate=empty)
+            offset = paste(generation, shortcut)
+            source.command('resume-send')
+            source.wait(lambda _: len(sends := transfers(generation)) == 2
+                        and all(item['done'] and item['bytes'] == 0 for item in sends),
+                        'both empty representations reach EOF')
+            assert source.state()['source']['offered']
+            desk.send('key', 'v')
+            expect_text('v')
+            assert not REQUEST.search(events(offset))
+            generation = publish()
+            offset = paste(generation, shortcut)
+            assert not REQUEST.search(events(offset))
+            source.command('resume-send')
+            expect_text(copied)
+            assert len(transfers(generation)) == 1 and REQUEST.search(events(offset))
+            record('live empty source preserves selection and the next paste replaces it', shortcut=shortcut)
+            # Ordinary text is read at publication. Hold the snapshot until
+            # the compositor has actually seen the paste, even on a slow link.
+            generation = publish(sensitive=False)
+            before = blocked()
+            offset = paste(generation, shortcut)
+            wait(lambda: blocked() > before, 'paste waits for the pending snapshot', 3)
+            assert not REQUEST.search(events(offset))
+            source.command('resume-send')
+            expect_text(copied)
+            assert len(transfers(generation)) == 1 and REQUEST.search(events(offset))
+            record('delayed ordinary text replaces the original selection', shortcut=shortcut)
+        return
 
     generation = publish()
     offset = paste(generation, 'ctrl+v')
@@ -912,15 +959,22 @@ def exercise_protected_shortcut(desk, source, result, exposed_control):
     assert not REQUEST.search(events(offset)) and len(transfers(generation)) == 1
     record('a timed-out read cannot be replayed when its source becomes ready')
 
-    generation = publish()
-    offset = paste(generation, 'ctrl+v')
-    activate(probe)
-    source.command('resume-send')
-    activate(chrome)
-    assert not REQUEST.search(events(offset))
-    assert len(transfers(generation)) == 1
-    expect_text(original)
-    record('switching windows cancels the reading shortcut before returning to the same editor')
+    for sensitive in (True, False):
+        generation = publish(sensitive=sensitive)
+        before = blocked()
+        offset = paste(generation, 'ctrl+v')
+        wait(lambda: blocked() > before, 'shortcut intercepted before focus changes', 3)
+        activate(probe)
+        source.command('resume-send')
+        if not sensitive:
+            wait(lambda: desk.control.request('metrics')['clipboard_snapshot_formats'] > 0,
+                 'snapshot completes away from the destination')
+        activate(chrome)
+        assert not REQUEST.search(events(offset))
+        assert len(transfers(generation)) == 1
+        expect_text(original)
+        record('switching windows cancels the reading shortcut before returning to the same editor',
+               sensitive=sensitive)
 
     empty = desk.run / 'empty-shortcut.txt'
     empty.touch()
@@ -1158,13 +1212,31 @@ def exercise_protected_shortcut(desk, source, result, exposed_control):
 
 def paste_sources(product):
     drivers = ('scripts/verify-chromium-paste-menu.py', 'scripts/verify-session-profile.py',
-               'scripts/selection_fixture.py', 'scripts/validation_ime.py', 'scripts/validation_dock.py',
+               'scripts/selection_fixture.py', 'scripts/validation_protocols.py',
+               'scripts/validation_ime.py', 'scripts/validation_dock.py',
                'scripts/validation_remote.py', 'scripts/validation.py', 'scripts/remote_measurement.py',
                'scripts/browser_fixture.py', 'scripts/application_model.py', 'scripts/control_client.py',
                'scripts/releasectl.py', 'scripts/verify-remote-input-integration.py',
                'tests/clients/chromium.html', 'tests/clients/selection_protocol.c')
     runtime = ('scripts/run-session.py', 'scripts/run-session.sh', 'remote/viewer.js')
     return source_digests(ROOT, product, drivers=drivers, runtime=runtime)
+
+
+@contextmanager
+def paste_input(args, run, session, directory, bundle, control, result):
+    if not args.headless_viewer:
+        with desktop_input(args, run, session, directory, bundle, control, result) as remote:
+            yield remote
+        return
+    from playwright.sync_api import sync_playwright
+    with sync_playwright() as driver, headless_viewer(driver, 'chromium', (1360, 934), 1) as (page, focus):
+        try:
+            page.goto((run / 'remote-url').read_text().strip())
+        except Exception:
+            raise RuntimeError('Could not open the isolated HD viewer') from None
+        page.locator('body[data-state=connected] #desktop canvas').wait_for(timeout=25000)
+        focus()
+        yield ViewerInput(page)
 
 
 def paste_parser():
@@ -1190,6 +1262,11 @@ def paste_parser():
                         help='publish text without using a clipboard shortcut in the source')
     parser.add_argument('--protected-shortcut', action='store_true',
                         help='verify Ctrl+V and Ctrl+Shift+V with a sensitive Wayland source')
+    parser.add_argument('--shortcut-smoke', action='store_true',
+                        help='check live empty and successful shortcut pastes in a fresh desktop')
+    parser.add_argument('--with-ime', action='store_true', help='include the session input method')
+    parser.add_argument('--headless-viewer', action='store_true',
+                        help='drive --direct-desktop from Chromium without a host X server')
     parser.add_argument('--sensitive-menu-control', action='store_true',
                         help='exercise the direct menu path with a sensitive source that ends without bytes')
     parser.add_argument('--require-sensitive-menu-preservation', action='store_true',
@@ -1216,10 +1293,16 @@ def paste_parser():
 def main():
     parser = paste_parser()
     args = parser.parse_args()
+    if args.headless_viewer and not args.direct_desktop:
+        parser.error('--headless-viewer requires --direct-desktop')
     if args.paste_probe and not (args.desktop_browser and args.require_sensitive_menu_preservation):
         parser.error('--paste-probe requires --desktop-browser and --require-sensitive-menu-preservation')
     if args.bundled_browser and not args.installed_bundle:
         parser.error('--bundled-browser requires --installed-bundle')
+    if args.shortcut_smoke:
+        if args.exposed_control:
+            parser.error('--shortcut-smoke cannot run the exposed control')
+        args.protected_shortcut = True
     if args.sensitive_menu_control and args.protected_shortcut:
         parser.error('--sensitive-menu-control and --protected-shortcut require separate sessions')
     if args.sensitive_menu_pointer and not (args.sensitive_menu_control and args.desktop_browser):
@@ -1236,8 +1319,8 @@ def main():
     browser = 'chromium'
     if args.desktop_browser:
         desktop_id, executable = args.desktop_browser
-        if desktop_id not in ('chromium.desktop', 'google-chrome.desktop'):
-            parser.error('--desktop-browser requires chromium.desktop or google-chrome.desktop')
+        if desktop_id not in ('chromium.desktop', 'google-chrome.desktop', 'microsoft-edge.desktop'):
+            parser.error('--desktop-browser requires a supported Chrome, Chromium or Edge desktop file')
         browser = Path(executable).resolve()
         if not browser.is_file():
             parser.error('--desktop-browser executable does not exist')
@@ -1265,6 +1348,8 @@ def main():
         result['browser'] = subprocess.check_output([browser, '--version'], text=True).strip()
         binary = build_client(base / 'build')
         extra_args = ('--profile', args.profile)
+        if args.with_ime:
+            extra_args += ('--with-ime',)
         if desktop_id is None:
             extra_args += ('--with-chromium',)
         if args.direct_desktop:
@@ -1279,14 +1364,15 @@ def main():
                 with browser.open('rb') as stream:
                     result['browser_sha256'] = hashlib.file_digest(stream, 'sha256').hexdigest()
             with ControlClient(session['runtime']) as control, SelectionFixture(binary, session, run) as source:
-                with desktop_input(args, run, session, directory, bundle, control, result) as remote:
+                with paste_input(args, run, session, directory, bundle, control, result) as remote:
                     desktop = SESSION['Desktop'](run, session, control, remote)
                     if desktop_id:
                         launch_desktop_browser(desktop, desktop_id, browser,
                                                ROOT / 'tests/clients/chromium.html', result,
                                                pointer_geometry=args.sensitive_menu_pointer)
                     if args.protected_shortcut:
-                        exercise_protected_shortcut(desktop, source, result, args.exposed_control)
+                        exercise_protected_shortcut(desktop, source, result, args.exposed_control,
+                                                    quick=args.shortcut_smoke)
                     else:
                         exercise(desktop, source, result, args.exposed_control or args.sensitive_menu_control,
                                  args.late_copy, args.retirement_control, result['ordinary_publication'],

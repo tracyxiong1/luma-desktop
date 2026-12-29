@@ -61,42 +61,38 @@ fn blocked_count(state: &Luma) -> u64 {
         .unwrap()
 }
 
-fn exercise(previous: u32, blocked: u32) {
-    let mut event_loop = EventLoop::try_new().unwrap();
-    let mut state =
-        Luma::new(&mut event_loop, Display::new().unwrap(), Default::default()).unwrap();
-    state
-        .input_method_pid
-        .store(std::process::id() as i32, Ordering::Relaxed);
-    let (mut editor, parent) = Peer::connect(&mut state, false);
-    let (mut ime, _) = Peer::connect_with(
-        &mut state,
-        true,
-        &[(MANAGER, "zwp_virtual_keyboard_manager_v1")],
-    );
-    let keyboard = state.seat.get_keyboard().unwrap();
-    let physical = || XkbConfig {
+fn physical() -> XkbConfig<'static> {
+    XkbConfig {
         rules: "evdev",
         model: "pc105",
         layout: "us",
         variant: "",
         options: Some(String::new()),
-    };
-    keyboard.set_xkb_config(&mut state, physical()).unwrap();
+    }
+}
+fn connect_editor(state: &mut Luma) -> (Peer, Peer, super::WlSurface) {
+    state
+        .input_method_pid
+        .store(std::process::id() as i32, Ordering::Relaxed);
+    let (mut editor, parent) = Peer::connect(state, false);
+    let (mut ime, _) =
+        Peer::connect_with(state, true, &[(MANAGER, "zwp_virtual_keyboard_manager_v1")]);
+    let keyboard = state.seat.get_keyboard().unwrap();
+    keyboard.set_xkb_config(state, physical()).unwrap();
     editor.request(SEAT, 1, &[KEYBOARD]);
-    editor.events(&mut state);
+    editor.events(state);
     keyboard.set_focus(
-        &mut state,
+        state,
         Some(KeyboardFocus::Wayland(parent.clone())),
         SERIAL_COUNTER.next_serial(),
     );
-    editor.events(&mut state);
-    ime.events(&mut state);
+    editor.events(state);
+    ime.events(state);
     editor.request(TEXT, 1, &[]);
     editor.request(TEXT, 7, &[]);
-    assert_eq!(ime.events(&mut state), [(IM, 0, vec![]), (IM, 5, vec![])]);
-    grab(&mut ime, &mut state, FIRST_GRAB);
-    editor.events(&mut state);
+    assert_eq!(ime.events(state), [(IM, 0, vec![]), (IM, 5, vec![])]);
+    grab(&mut ime, state, FIRST_GRAB);
+    editor.events(state);
 
     let map = xkb::Keymap::new_from_names(
         &xkb::Context::new(xkb::CONTEXT_NO_FLAGS),
@@ -113,6 +109,14 @@ fn exercise(previous: u32, blocked: u32) {
         ime.request(MANAGER, 0, &[SEAT, device]);
         install_keymap(&ime, device, &file);
     }
+    (editor, ime, parent)
+}
+fn exercise(previous: u32, blocked: u32) {
+    let mut event_loop = EventLoop::try_new().unwrap();
+    let mut state =
+        Luma::new(&mut event_loop, Display::new().unwrap(), Default::default()).unwrap();
+    let (mut editor, mut ime, parent) = connect_editor(&mut state);
+    let keyboard = state.seat.get_keyboard().unwrap();
     ime.request(READER, 2, &[previous, 0, 0, 0]);
     expect_map_and_mask(&editor.events(&mut state), previous);
     ime.request(FIRST_GRAB, 0, &[]); // release the old grab
@@ -158,4 +162,68 @@ fn blocked_shift_press_survives_until_the_next_virtual_key() {
 #[test]
 fn blocked_control_replaces_shift_across_virtual_devices() {
     exercise(1, 4);
+}
+#[test]
+fn only_physical_key_echoes_survive_a_same_surface_ime_restart() {
+    use crate::ime_gate::KeyEvent;
+    use smithay::backend::input::KeyState;
+
+    for boundary in ["restart", "sensitive", "pointer", "focus"] {
+        let mut event_loop = EventLoop::try_new().unwrap();
+        let mut state =
+            Luma::new(&mut event_loop, Display::new().unwrap(), Default::default()).unwrap();
+        let (mut editor, mut ime, _) = connect_editor(&mut state);
+        for (time, key_state) in [(100, KeyState::Pressed), (101, KeyState::Released)] {
+            state.receive_ime_key(KeyEvent {
+                code: 38u32.into(),
+                state: key_state,
+                time,
+                source: state.remote_input.input_source(),
+                origin: None,
+                gesture: None,
+            });
+        }
+        let presses = ime.events(&mut state);
+        assert_eq!(
+            presses
+                .iter()
+                .filter(|(id, op, _)| (*id, *op) == (FIRST_GRAB, 1))
+                .count(),
+            2
+        );
+        editor.events(&mut state);
+        if boundary == "pointer" {
+            state.cancel_ime_gate_for_pointer();
+        }
+        if boundary == "focus" {
+            state.ime_gate.focus_changed();
+        }
+        // The same surface re-enables text-input before Fcitx has replied.
+        editor.request(TEXT, 2, &[]);
+        editor.request(TEXT, 7, &[]);
+        editor.request(TEXT, 1, &[]);
+        if boundary == "sensitive" {
+            editor.request(TEXT, 5, &[0, 8]); // password
+        }
+        editor.request(TEXT, 7, &[]);
+        ime.events(&mut state);
+        assert!(!state.ime_owns_focused_keyboard());
+
+        ime.request(READER, 1, &[99, 30, 1]); // mismatched timestamp
+        ime.request(READER, 1, &[100, 31, 1]); // another key
+        ime.request(READER, 1, &[100, 30, 1]);
+        ime.request(READER, 1, &[100, 30, 1]); // duplicate
+        ime.request(READER, 1, &[101, 30, 0]);
+        let keys: Vec<_> = editor
+            .events(&mut state)
+            .into_iter()
+            .filter(|(id, op, _)| (*id, *op) == (KEYBOARD, 3))
+            .map(|(_, _, args)| args[1..].to_vec())
+            .collect();
+        if boundary == "restart" {
+            assert_eq!(keys, [[100, 30, 1], [101, 30, 0]]);
+        } else {
+            assert!(keys.is_empty(), "{boundary}: {keys:?}");
+        }
+    }
 }

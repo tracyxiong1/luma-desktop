@@ -172,7 +172,8 @@ jobs:
           sudo apt-get install -y --no-install-recommends python3-venv python3-pil dbus-daemon dbus-bin \
             libegl1 libgl1-mesa-dri libgl1 liblzo2-2 libxkbcommon0 xkb-data \
             libwayland-client0 libwayland-cursor0 libwayland-egl1 libwayland-server0 \
-            libfontconfig1 libpangoft2-1.0-0 libpangocairo-1.0-0 xdotool
+            libfontconfig1 libpangoft2-1.0-0 libpangocairo-1.0-0 xdotool \
+            python3-gi gir1.2-gtk-3.0
           /usr/bin/python3 -m venv .local/venv
           source .local/venv/bin/activate
           python -m pip install --only-binary=:all: -r shell/requirements.txt -r dependencies/remote-test-requirements.txt
@@ -181,7 +182,7 @@ jobs:
           echo "LUMA_TEST_CHROMIUM=$(command -v google-chrome)" >> "$GITHUB_ENV"
       - name: Build release compositor, native helpers and headless exporter
         run: bash .github/ci/build-release.sh
-      - name: Verify headless Devbox startup, reconnect, selection and application proxy
+      - name: Verify headless startup, reconnect, selection, application proxy, focus and Chrome paste
         run: .local/venv/bin/python scripts/ci_desktop.py --suite smoke --report-dir "$RUNNER_TEMP/luma-ci/smoke"
       - name: Verify desktop handoff and supervised Codex collaboration
         run: .local/venv/bin/python scripts/ci_desktop.py --suite collaboration --report-dir "$RUNNER_TEMP/luma-ci/collaboration"

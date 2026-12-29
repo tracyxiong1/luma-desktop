@@ -133,6 +133,9 @@ def zip_info(name, info):
 
 def write_zip_file(archive, name, source, size, authorize):
     entry = zip_info(name, os.fstat(source.fileno()))
+    # ZipFile's default records permissions without a file type. Info-ZIP
+    # then reports '?' and readers such as Xarchiver cannot list the file.
+    entry.external_attr = (stat.S_IFREG | 0o600) << 16
     entry.file_size = size
     with archive.open(entry, mode='w') as target:
         for block in blocks(source, size, authorize):

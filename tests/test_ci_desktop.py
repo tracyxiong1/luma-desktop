@@ -15,8 +15,20 @@ class DesktopSuiteTest(unittest.TestCase):
         report = Path('reports')
         smoke = dict(ci.scenarios('smoke', report))
         extra = dict(ci.scenarios('extended', report))
-        self.assertEqual(set(smoke), {'startup', 'gateway-reconnect', 'notes-2x', 'launch-proxy'})
-        self.assertEqual(set(extra), {'chrome-2x', 'notes-1x', 'firefox-1x', 'core-recovery'})
+        self.assertEqual(set(smoke), {'startup', 'gateway-reconnect', 'notes-2x', 'launch-proxy',
+                                      'launch-focus', 'chrome-paste'})
+        self.assertEqual(smoke['launch-focus'], ['verify-launch-token.py', '--remote-input', '--headless',
+                                                  '--profile', 'release'])
+        self.assertIn('--shortcut-smoke', smoke['chrome-paste'])
+        self.assertIn('--headless-viewer', smoke['chrome-paste'])
+        self.assertNotIn('--exposed-control', smoke['chrome-paste'])
+        self.assertEqual(set(extra), {'chrome-2x', 'chrome-find-2x', 'notes-1x', 'firefox-1x',
+                                      'chrome-notes', 'gtk-activation', 'core-recovery'})
+        self.assertEqual(extra['chrome-notes'], ['verify-chrome-text-roundtrip.py', '--headless', '--remote-input'])
+        self.assertIn('--find-copy', extra['chrome-find-2x'])
+        self.assertEqual(extra['chrome-find-2x'][extra['chrome-find-2x'].index('--scale') + 1], '2')
+        self.assertEqual(extra['gtk-activation'], ['verify-gtk3-runtime.py', '--headless', '--profile',
+                                                   'release', '--gtk3', 'system'])
         self.assertNotIn('--recover-core', smoke['gateway-reconnect'])
         self.assertIn('--recover-core', extra['core-recovery'])
         for name, args in (smoke | extra).items():

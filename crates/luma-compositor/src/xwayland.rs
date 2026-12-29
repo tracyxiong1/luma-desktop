@@ -690,6 +690,9 @@ impl XwmHandler for Luma {
         }
         let result = match target {
             SelectionTarget::Clipboard => {
+                let Some(fd) = self.deliver_x11_protected_paste(&mime_type, fd) else {
+                    return;
+                };
                 let Some(fd) =
                     self.deliver_clipboard_snapshot(self.clipboard_generation, &mime_type, fd)
                 else {
@@ -823,18 +826,21 @@ impl XwmHandler for Luma {
     ) {
         use smithay::xwayland::xwm::WmWindowProperty;
         if let Some(window) = self.x11_window(&surface) {
+            // Toolkits reset several hints while withdrawing a window.
+            // Apply their final caption once the XWM batch (including any
+            // unmap) has drained. Never reconfigure an already retired frame.
             if property == WmWindowProperty::TransientFor {
                 self.refresh_window_parent(&window);
                 self.sync_minimized_parent(&window);
                 self.x11_modal_changed();
-                self.refresh_x11_caption(&window);
+                self.deferred_x11_captions.insert(window);
             } else if matches!(
                 property,
                 WmWindowProperty::MotifHints
                     | WmWindowProperty::WindowType
                     | WmWindowProperty::Protocols
             ) {
-                self.refresh_x11_caption(&window);
+                self.deferred_x11_captions.insert(window);
             } else if property == WmWindowProperty::Hints {
                 self.x11_modal_changed();
             } else if property == WmWindowProperty::NormalHints {

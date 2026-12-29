@@ -889,6 +889,11 @@ impl Luma {
     ) {
         self.shell_actions.finish(authority, state);
         self.launch_intents.finish_foreground(authority, state);
+        if state == ActionState::Applied {
+            if let Some(id) = authority.launch_id {
+                self.remember_startup_focus(id);
+            }
+        }
     }
 
     pub(crate) fn close_window_for_user(

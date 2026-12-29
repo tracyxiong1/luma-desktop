@@ -201,15 +201,24 @@ scripts/bootstrap-xwayland.sh
 scripts/run-session.sh --with-demo --with-gtk --with-chromium --with-x11
 /usr/bin/python3 scripts/verify-compat.py
 /usr/bin/python3 scripts/verify-xwayland-lifecycle.py
+/usr/bin/python3 scripts/verify-x11-glx.py
 ```
 
 以上样例要求宿主已有 GTK 3.24.38、Chromium、xdpyinfo；Python GI 和 XWayland
-构建依赖由脚本解包到项目目录。当前 XWayland 构建禁用 glamor/GLX/DRI3，
-只用于软件渲染功能检查。源归档、开发包和构建工具版本均在 `dependencies/` 中固定。
+构建依赖由脚本解包到项目目录。XWayland 使用独立构建的 Mesa softpipe 提供 GLX，
+避免在每个 X11 会话的服务端常驻 LLVM。私有 X 显示启动时会并行打开一次 GDK 连接，
+由 GTK 3 缓存可用的显示格式，减少首个普通窗口的内存占用。
+直接渲染的应用继续使用宿主的 Mesa 软件驱动。
+glamor、DRI3 和 DRM 保持禁用。首次构建需要额外编译 Mesa。更新旧的工作区后，
+运行 `scripts/bootstrap-xwayland.sh` 重新构建，再用 `verify-x11-glx.py`
+创建 OpenGL 3.3 上下文并核对渲染像素。源归档、开发包和构建工具版本由
+`dependencies/` 固定。
 
 在支持主选区的应用中，选中文字后可用鼠标中键粘贴到另一个应用。主选区（PRIMARY）和 Ctrl+C、Ctrl+V 使用的剪贴板各自保留内容。GTK、Qt Notes 和 XWayland 的会话内路径已经实测。
 
-**在系统 Chromium 151 或 Google Chrome 151 的网页输入框中替换选中文字时，建议按 Ctrl+V 或 Ctrl+Shift+V。** 浏览器原生菜单的“粘贴”如果读到空文本，可能删除选中的文字。本地和 RFB 实测中，带敏感标记的来源提供的两种文本格式都为空时，这两种快捷键都保留了原选区。
+**在网页输入框中替换选中文字时，建议按 Ctrl+V 或 Ctrl+Shift+V。** Chrome 151、Chromium 151、Edge 155、Firefox ESR、GNOME Web 和 Falkon 在本次空文本测试中，用这两种快捷键都保留了原选区。
+
+Chrome 151 和 Chromium 151 的原生右键菜单读到带敏感标记的空文本时，仍可能删除选区。GNOME Web 43 和 Falkon 22.12 的右键菜单在普通空文本测试中也有这种情况。遇到误删，先按 Ctrl+Z 确认原文已经恢复，再保存。
 
 本地会话可从 **Controls → Clipboard History** 开启 **Keep copied text**。随后可单独打开 **Also keep HTML and Markdown**，以保留原生应用随纯文本提供的格式内容。PNG 图片由 **Also keep PNG images** 单独控制。搜索后可用方向键逐条聚焦，按 Enter 将选中条目写回普通剪贴板，再用 Ctrl+V 粘贴。历史仅保存在当前会话，锁屏会清空。
 
@@ -333,7 +342,11 @@ scripts/run-session.sh --with-demo --with-gtk --with-chromium --with-ime
 
 当前版本的 `releasectl.py stage` 会自动装配 Backports 运行时，启动时传入 `--with-ime` 即可。历史版本使用其封存清单中的运行时。有明确的系统 Fcitx 兼容性验证需求时，工作区使用 `--with-ime --stock-ime`，装配使用 `stage --with-stock-ime`。
 
-运行 `scripts/bootstrap-compat.sh` 准备原版 GTK3、GTK4 前端和 Backports Fcitx。启动时加入 `--with-x11 --with-ime --with-x11-ime`，XWayland 上的 GTK 应用优先通过 Fcitx 模块连接本会话的私有 D-Bus。GTK3 使用会话内模块注册表。GTK3 找不到 Fcitx 模块时可回退到 XIM，内置的 X11 验证样例也使用 XIM。原生 Wayland GTK3 和 GTK4 使用 text-input-v3。
+运行 `scripts/bootstrap-compat.sh` 准备 GTK、Qt 5 输入法模块和 Backports Fcitx。启用 `--with-ime` 后，外部 Qt 5 应用可通过 Fcitx 输入中文。兼容多个输入法后端的 Qt 版本优先使用 Wayland。内置应用沿用原有设置。
+
+启动时加入 `--with-x11 --with-ime --with-x11-ime`，XWayland 上的 GTK 应用优先通过 Fcitx 模块连接本会话的私有 D-Bus。GTK3 使用会话内模块注册表。GTK3 找不到 Fcitx 模块时可回退到 XIM，内置的 X11 验证样例也使用 XIM。原生 Wayland GTK3 和 GTK4 使用 text-input-v3。
+
+Backports 会话单独加载 [Luma 的 XIM 前端](../ime/xim.cpp)。它在 Fcitx 事件循环中使用独立的 X 连接，按顺序交还按键。准备脚本把编译产物放在 `.local/fcitx-xim`，启动时校验摘要。已有工作区更新后请重新运行准备脚本。显式指定 `--stock-ime` 时继续使用系统 XIM 前端。
 
 远程会话使用原版 Fcitx 的 GTK 前端时，XWayland 应用的未确认拼音显示在候选窗内。断开远程连接会取消这段拼音，已确认的文字保留。
 
@@ -983,6 +996,8 @@ scripts/run-session.sh --profile release --with-ime
 启动器和 Files 通过私有总线启动 `DBusActivatable=true` 的应用，运行需要 `busctl`。启动器普通启动使用 `Activate`。Files 的默认打开和 Open With 使用 `Open` 交付所选文件，已验证冷启动、复用同一阅读器及失败反馈。固定项和完整目录兼容仍待验收。
 
 有前台启动授权时，Luma 通过 `XDG_ACTIVATION_TOKEN` 向 `Exec` 子进程交付启动令牌，通过 `activation-token` 参数向 D-Bus 应用交付。原生 Wayland 应用可以指定本次启动要激活的窗口，包括尚未映射的窗口。令牌只能使用一次，用户重新选择前台窗口后，旧令牌随即失去前台权限。
+
+启动命令将令牌转交给同名 GTK 服务时，应用服务会核对该服务在本次会话总线上的唯一名称和进程。核对通过后，只有令牌指定的新窗口能获得这次焦点。服务进程仍由原启动方管理。桌面条目的可见性和文件关联保持不变。
 
 原生 Wayland 前台应用也可以凭刚收到的键盘或鼠标事件申请一次性令牌，并将焦点交给另一个应用的指定窗口。目标在其他工作区时，Luma 等窗口就绪后切换到它所在的工作区。令牌从按下时起有效五秒，前台改选或远程输入租约结束会撤销授权。
 

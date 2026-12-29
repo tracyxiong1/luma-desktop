@@ -17,6 +17,14 @@ fn quote(value: &str) -> String {
     format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\""))
 }
 
+// Splash screens can belong to a launcher process and disappear before the
+// document opens, even when the document itself uses native Wayland.
+pub(super) fn accepts_startup_focus(window: &Window) -> bool {
+    window.x11_surface().is_none_or(|surface| {
+        !surface.is_override_redirect() && surface.window_type() != Some(WmWindowType::Splash)
+    })
+}
+
 impl Luma {
     fn send_x11_startup(&self, message: String) -> bool {
         let Some(xwm) = self.xwm.as_ref() else {
@@ -71,9 +79,7 @@ impl Luma {
                 (*owner == instance
                     && self.mapped_windows.contains(window)
                     && self.window_workspace_admitted(window)
-                    && !window
-                        .x11_surface()
-                        .is_some_and(|x| x.is_override_redirect()))
+                    && accepts_startup_focus(window))
                 .then_some(window)
             })
     }
@@ -97,6 +103,9 @@ impl Luma {
     ) -> Option<Window> {
         if fallback.x11_surface().is_none() {
             return Some(fallback);
+        }
+        if !accepts_startup_focus(&fallback) {
+            return None;
         }
         let Some((&id, sequence)) =
             self.launch_intents

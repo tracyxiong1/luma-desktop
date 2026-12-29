@@ -58,14 +58,16 @@ def client(origin):
     for url, expected in [(PROBE + '/client', b'proxy'), (origin + '/local', b'direct')]:
         with urlopen(url, timeout=5) as response:
             assert response.read() == expected
-    # Reuse the installed entry and the product's GTK policy. Only the
-    # disposable fixture skips the interactive first-run dialog.
+    # Keep the installed entry, GTK policy and proxy settings. A fresh test
+    # HOME has no unlocked login keyring. Avoid that modal in the disposable
+    # profile, which receives only synthetic responses and no credentials.
     name = 'google-chrome.desktop'
     entry = read_entry(name, Path('/usr/share/applications') / name, os.environ)
     argv = entry.argv(os.environ)
     env = application_environment(os.environ, entry, argv[0], browser_gtk=True)
     os.execve(argv[0], [*argv, '--no-first-run', '--no-default-browser-check',
-                        '--disable-background-networking', '--disable-gpu', '--ozone-platform=wayland',
+                        '--password-store=basic', '--disable-background-networking',
+                        '--disable-gpu', '--ozone-platform=wayland',
                         '--user-data-dir=' + str(Path.home() / 'test-profile'), PROBE + '/browser'], env)
 
 

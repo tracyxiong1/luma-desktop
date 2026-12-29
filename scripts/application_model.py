@@ -28,6 +28,12 @@ class Launch:
             return True
         if self.pid != window['pid']:
             return False
+        if (window['backend'] == 'wayland' and self.x11_instance_generation is not None
+                and window.get('launch_instance_generation') == self.x11_instance_generation
+                and (window.get('gtk_application') or {}).get('id') in self.app_ids):
+            # Only use GTK's alternate ID after Core verified this specific
+            # surface against the registered D-Bus owner and held process.
+            return True
         if window['backend'] != 'x11' or self.x11_instance_generation is None:
             return window['app_id'] in self.app_ids
         return (window.get('x11_owner') is not None

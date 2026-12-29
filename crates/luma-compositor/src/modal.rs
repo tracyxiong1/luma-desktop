@@ -118,6 +118,32 @@ impl Luma {
         self.enforce_modal_focus();
     }
 
+    // An embedded editor may put its own child XID in WM_TRANSIENT_FOR.
+    // That XID is not a managed toplevel. Never infer ownership from it or
+    // install a lasting parent relation. Only consider the active launch,
+    // with both processes independently admitted by XRes and the worker.
+    pub(crate) fn foreground_embedded_dialog(&self, dialog: &Window) -> bool {
+        let Some(parent) = dialog.x11_surface().and_then(|x| x.is_transient_for()) else {
+            return false;
+        };
+        let Some(active) = self.active_window.as_ref() else {
+            return false;
+        };
+        self.modal_hint(dialog)
+            && !self.is_x11_group_modal(dialog)
+            && self.window_ids.get(dialog) > self.window_ids.get(active)
+            && self.verified_x11_owner_process(active).is_some()
+            && self.verified_x11_owner_process(dialog).is_some()
+            && self.launch_same_client(dialog, active)
+            && self.popup_return_target_valid(active)
+            && self.on_current_workspace(dialog)
+            && !self.window_ids.keys().any(|window| {
+                window
+                    .x11_surface()
+                    .is_some_and(|x| x.window_id() == parent)
+            })
+    }
+
     fn is_x11_group_modal(&self, window: &Window) -> bool {
         self.xwm
             .as_ref()

@@ -27,6 +27,17 @@ class ScopeTest(unittest.TestCase):
             self.assertEqual(select('push', MAIN, [path]), 'full')
             self.assertEqual(select('pull_request', 'refs/pull/42/merge', [path]), 'full')
 
+    def test_application_probes_follow_the_desktop_plan(self):
+        paths = ('scripts/verify-chromium-paste-menu.py', 'scripts/verify-chrome-text-roundtrip.py',
+                 'scripts/verify-launch-token.py', 'scripts/verify-gtk3-runtime.py',
+                 'tests/clients/launch_token_probe.c', 'tests/clients/dbus_launcher_probe.py',
+                 'scripts/selection_fixture.py', 'scripts/validation_protocols.py', 'scripts/validation_remote.py')
+        for event, ref in (('push', MAIN), ('pull_request', 'refs/pull/42/merge')):
+            expected = select(event, ref, ['scripts/ci_desktop.py'])
+            for path in paths:
+                with self.subTest(event=event, path=path):
+                    self.assertEqual(select(event, ref, ['docs/guide.md', path]), expected)
+
     def test_full_coverage_without_a_normal_diff(self):
         docs = ['docs/guide.md']
         for event in ('workflow_dispatch', 'schedule'):

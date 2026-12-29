@@ -2,7 +2,6 @@
 """Exercise selection, scrolling and typing in Notes or stock Chrome via the HD browser viewer."""
 import argparse
 from contextlib import contextmanager
-import os
 from pathlib import Path
 import runpy
 import tempfile
@@ -10,10 +9,11 @@ from urllib.parse import urlsplit
 
 from playwright.sync_api import sync_playwright
 
+from application_model import install_fixture_entry
 from browser_fixture import BrowserFixture
 from control_client import ControlClient
 from validation import wait
-from validation_remote import ViewerInput
+from validation_remote import ViewerInput, headless_viewer
 
 ROOT = Path(__file__).resolve().parents[1]
 ENCODING = runpy.run_path(str(ROOT/'scripts/verify-notes-encoding.py'))
@@ -306,6 +306,90 @@ def exercise(desk, home, sent, wheel):
     print('Notes receives each physical period once and preserves Shift+Period')
 
 
+def exercise_find_copy(desk, binary):
+    """Copy the result of a rapid native Find over a previously seeded clipboard."""
+    tabs = []
+    for name in ('Alpha', 'Beta'):
+        target = desk.run / (name + '.html')
+        target.write_text("""<!doctype html><meta charset="utf-8">
+            <input autofocus style="display:block;width:95%;height:180px">
+            <a href="#match">LumaSearch</a>
+            <script>
+            const field = document.querySelector('input');
+            function report() {
+                document.title = ['TAB', field.value, document.activeElement.tagName,
+                                  +document.hasFocus(), getSelection().toString(), 'end'].join('|');
+            }
+            for (const e of ['focus','blur','input','selectionchange','pageshow'])
+                addEventListener(e, report, true);
+            report();
+            </script>""".replace('TAB', name))
+        tabs.append(target.as_uri())
+    app = 'org.example.FindCopy.desktop'
+    install_fixture_entry(desk.run / 'data', app, 'Find and Copy', [
+        str(binary), '--no-first-run', '--no-default-browser-check', '--disable-background-networking',
+        '--ozone-platform=wayland', '--password-store=basic',
+        '--user-data-dir=' + str(desk.run / 'find-profile'), *tabs,
+    ], visible=True)
+    desk.request_app(app)
+
+    def window():
+        return next((w for w in desk.state()['windows'] if w['role'] == 'application'
+                     and w['backend'] == 'wayland' and w['visible'] and w['active'] and w['buffer']
+                     and w['title'].startswith(('Alpha|', 'Beta|'))), None)
+
+    def check(prefix):
+        return wait(lambda: (w := window()) and w['title'].startswith(prefix) and w,
+                    'Chrome reports ' + prefix, 5)
+
+    def focus(tab, name):
+        desk.send('key', 'ctrl+' + tab)
+        target = check(name + '|')
+        point = desk.hit_point(target, dict(x=150, y=190, width=0, height=0))
+        desk.send('mousemove', *point, 'click', 1)
+        wait(lambda: (w := window()) and w['title'].startswith(name + '|')
+             and '|INPUT|1|' in w['title'], 'Chrome text field receives focus')
+
+    def copy():
+        old = desk.control.request('metrics')['clipboard_generation']
+        desk.send('key', 'ctrl+c')
+        wait(lambda: desk.control.request('metrics')['clipboard_generation'] > old,
+             'Copy publishes a fresh clipboard selection', 3)
+
+    wait(window, 'Chrome opens the local tabs', 20)
+    for attempt in range(4):
+        marker = 'old' + str(attempt)
+        focus('1', 'Alpha')
+        desk.send('key', 'ctrl+a', 'type', '--clearmodifiers', '--', marker)
+        check('Alpha|' + marker + '|INPUT|1|')
+        desk.send('key', 'ctrl+a')
+        copy()
+        desk.send('key', 'a')
+        check('Alpha|a|INPUT|1|')
+        focus('2', 'Beta')
+        desk.send('key', 'ctrl+a', 'key', 'b')
+        check('Beta|b|INPUT|1|')
+        desk.send('key', 'ctrl+f')
+        check('Beta|b|INPUT|0|')
+        desk.send('type', '--clearmodifiers', '--', 'lumasearch', 'key', 'Escape')
+        check('Beta|b|A|1|LumaSearch|')
+        copy()
+        desk.send('key', 'ctrl+1')
+        check('Alpha|a|INPUT|1|')
+        desk.send('key', 'End', 'key', 'ctrl+v')
+        check('Alpha|aLumaSearch|INPUT|1|')
+        desk.send('key', 'ctrl+z')
+        check('Alpha|a|INPUT|1|')
+    print('Four Find results replaced stale clipboard contents across browser tabs')
+
+
+def chrome_selection_sample(title):
+    # Mouse and scroll positions are CSS pixels. An intermediate subpixel
+    # offset must not abort polling or be rounded to a passing endpoint.
+    x, y, sx, sy, anchor, focus, length = title.split('|')[1:8]
+    return [float(x), float(y), float(sx), float(sy), int(anchor), int(focus), int(length)]
+
+
 def exercise_chrome(desk, binary):
     # Read only the synthetic page's title through the compositor. Input must
     # traverse the normal viewer, including the system browser's window frame.
@@ -335,7 +419,7 @@ def exercise_chrome(desk, binary):
         return next(w for w in desk.state()['windows'] if w['id'] == result['launcher']['window'])
 
     def sample():
-        return list(map(int, window()['title'].split('|')[1:8]))
+        return chrome_selection_sample(window()['title'])
 
     def move(x, y):
         point = desk.hit_point(window(), dict(x=x, y=y, width=0, height=0))
@@ -372,21 +456,8 @@ def exercise_chrome(desk, binary):
 def viewer(driver, directory, home, args):
     size = (940, 1084)
     if args.headless_viewer:
-        if args.headless_viewer == 'firefox':
-            browser = driver.firefox.launch(executable_path=os.getenv('LUMA_TEST_FIREFOX'))
-        else:
-            # Keep the native and emulated scale equal. Otherwise Chromium
-            # divides Playwright wheel deltas by the emulated DPR.
-            browser = driver.chromium.launch(
-                executable_path=os.getenv('LUMA_TEST_CHROMIUM', '/usr/bin/chromium'),
-                chromium_sandbox=True, args=['--disable-gpu', '--disable-background-networking',
-                                              f'--force-device-scale-factor={args.scale}'])
-        try:
-            page = browser.new_page(viewport={'width': size[0], 'height': size[1]},
-                                    device_scale_factor=args.scale)
-            yield page, page.bring_to_front
-        finally:
-            browser.close()
+        with headless_viewer(driver, args.headless_viewer, size, args.scale) as active:
+            yield active
     else:
         browser = BrowserFixture(directory, driver, size=size, environment={'HOME': str(home)},
                                  device_scale_factor=args.scale, chromium_native_scale=True)
@@ -401,9 +472,13 @@ def main():
     parser.add_argument('--profile', choices=['release', 'debug'], default='release')
     parser.add_argument('--scale', type=int, choices=[1, 2], default=1)
     parser.add_argument('--chrome', type=Path, help='exercise the installed Google Chrome executable')
+    parser.add_argument('--find-copy', action='store_true', help='use two regular Chrome tabs and native Find')
+    parser.add_argument('--with-ime', action='store_true', help='exercise Chrome with the session input method')
     parser.add_argument('--headless-viewer', choices=['chromium', 'firefox'])
     parser.add_argument('--failure-image', type=Path, help='save only the synthetic desktop canvas on failure')
     args = parser.parse_args()
+    if (args.find_copy or args.with_ime) and not args.chrome:
+        parser.error('--find-copy and --with-ime require --chrome')
     parent = ROOT/'.local/verification'
     parent.mkdir(exist_ok=True, parents=True)
     directory = Path(tempfile.mkdtemp(prefix='viewer-selection-', dir=parent))
@@ -412,6 +487,8 @@ def main():
     with tempfile.TemporaryDirectory(prefix='luma-selection-') as temporary:
         home = Path(temporary)
         flags = ['--direct-desktop', '--profile', args.profile]
+        if args.with_ime:
+            flags.append('--with-ime')
         profile = None if args.chrome else directory/'profile'
         with SESSION.launch(run, home, profile, demo=False, extra_args=flags,
                             extra_env={'LUMA_VERIFY_NOTE_DIGEST': '1'}) as (_, live), \
@@ -431,7 +508,8 @@ def main():
                 wait(lambda: desk.state()['outputs'][0]['scale'] == args.scale, 'viewer output scale')
                 focus()
                 if args.chrome:
-                    exercise_chrome(desk, args.chrome.resolve(strict=True))
+                    verify = exercise_find_copy if args.find_copy else exercise_chrome
+                    verify(desk, args.chrome.resolve(strict=True))
                 else:
                     exercise(desk, home, sent, wheel)
             except Exception:

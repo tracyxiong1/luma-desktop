@@ -19,21 +19,26 @@ use smithay::{
     reexports::wayland_server::{backend::ObjectId, Resource},
     utils::{IsAlive, Logical, Rectangle, Serial, SERIAL_COUNTER},
     wayland::{
-        compositor::with_states,
         input_method::{InputMethodKeyboardGrab, InputMethodSeat},
-        shell::xdg::XdgToplevelSurfaceData,
         text_input::TextInputHandle,
     },
 };
 
-use crate::{focus::KeyboardFocus, remote_input::InputSource, shell_input::F10_EVDEV, Luma};
+use crate::{
+    focus::KeyboardFocus,
+    protected_paste::{chromium_clipboard_window, paste_binding},
+    remote_input::InputSource,
+    shell_input::F10_EVDEV,
+    Luma,
+};
 
+mod echo;
 mod field;
 mod modifiers;
 
 const CLICK_LIMIT: Duration = Duration::from_millis(40);
-const MAX_KEYS: usize = 128;
-const WAIT_LIMIT: Duration = Duration::from_secs(1);
+pub(crate) const MAX_KEYS: usize = 128;
+pub(crate) const WAIT_LIMIT: Duration = Duration::from_secs(1);
 // Winit/evdev key codes include the XKB offset of eight.
 const SPACE_KEY: u32 = 57 + 8;
 
@@ -75,11 +80,13 @@ struct Counters {
     virtual_keys_blocked: u64,
     virtual_modifiers_blocked: u64,
     remote_text_blocked: u64,
+    deferred_pastes: u64,
     chromium_paste_blocked: u64,
 }
 
 #[derive(Default)]
 pub struct ImeGate {
+    echoes: echo::Echoes,
     pending: Option<Pending>,
     click: Option<(ObjectId, Instant)>,
     // Keys whose presses were canceled must not send orphan releases/repeats.
@@ -155,6 +162,7 @@ impl ImeGate {
     }
 
     pub(crate) fn clear_text_fields(&mut self) {
+        self.echoes.clear();
         self.pending_text_input.clear();
         self.popup_caret = None;
     }
@@ -163,12 +171,21 @@ impl ImeGate {
         self.click = None;
     }
 
+    pub(crate) fn new_keyboard_grab(&mut self) {
+        self.echoes.clear();
+        self.grab_generation += 1;
+    }
+
     pub(crate) fn keyboard_idle(&self) -> bool {
         self.pending.is_none() && self.suppressed.is_empty()
     }
 
     pub(crate) fn focus_epoch(&self) -> u64 {
         self.focus_epoch
+    }
+
+    pub(crate) fn first_grab_since_focus(&self) -> bool {
+        self.grab_generation == self.focus_grab_generation + 1
     }
 
     pub(crate) fn quarantine(&mut self) {
@@ -187,6 +204,7 @@ impl ImeGate {
 
     // Called by KeyboardTarget, without re-entering Smithay's keyboard lock.
     pub fn focus_changed(&mut self) {
+        self.echoes.clear();
         self.popup_commands = None;
         self.reset_click();
         self.focus_epoch += 1;
@@ -275,7 +293,19 @@ impl Luma {
     /// Fcitx may still echo a key from the previous focus before processing
     /// deactivate/activate. Its new grab is the pinned frontend's ordered
     /// acknowledgement; virtual keys have no focus epoch of their own.
-    pub(crate) fn allow_ime_virtual_input(&mut self, current_ime: bool, is_key: bool) -> bool {
+    pub(crate) fn allow_ime_virtual_input(
+        &mut self,
+        current_ime: bool,
+        key: Option<(u32, u32, u32)>,
+    ) -> bool {
+        let echo = current_ime
+            && key.is_some_and(|key| {
+                self.ime_gate.echoes.take(
+                    self.remote_text_input.ordinary_field(),
+                    self.remote_input.input_source(),
+                    key,
+                )
+            });
         let ready = !self.session_locked()
             && self.remote_input.allows_input()
             && current_ime
@@ -284,9 +314,14 @@ impl Luma {
                 .seat
                 .get_keyboard()
                 .and_then(|keyboard| keyboard.current_focus())
-                .is_some_and(|focus| self.ime_ready_for(&focus));
+                .is_some_and(|focus| {
+                    self.ime_ready_for(&focus)
+                        || (echo
+                            && self.ime_gate.required_grab_generation
+                                > self.ime_gate.grab_generation)
+                });
         if !ready {
-            if is_key {
+            if key.is_some() {
                 self.ime_gate.counters.virtual_keys_blocked += 1;
             } else {
                 self.ime_gate.counters.virtual_modifiers_blocked += 1;
@@ -353,6 +388,7 @@ impl Luma {
     }
 
     pub fn cancel_ime_gate_for_pointer(&mut self) {
+        self.ime_gate.echoes.clear();
         self.ime_gate.reset_click();
         // A lone held Ctrl belongs to the pointer gesture. Recheck its
         // original focus and IME generation before forwarding it. Never
@@ -409,6 +445,18 @@ impl Luma {
                 .unwrap_or(false)
     }
 
+    // Only the input-method grab for this exact field can coexist with a
+    // deferred paste. In particular a popup grab is not an IME permission.
+    pub(crate) fn paste_ime_grab(&self, focus: &KeyboardFocus) -> Option<Serial> {
+        self.seat
+            .get_keyboard()?
+            .with_grab(|serial, grab| {
+                grab.downcast_ref::<InputMethodKeyboardGrab>()
+                    .map(|_| serial)
+            })?
+            .filter(|_| self.ime_active_for(focus) && !self.remote_text_input.composing())
+    }
+
     fn forward_key(&mut self, event: KeyEvent) {
         if event.state == KeyState::Pressed {
             self.clipboard_reads.end_menu_replay();
@@ -417,22 +465,16 @@ impl Luma {
         // client has already been told to deactivate and may destroy the proxy
         // before dispatching those keys. Keep popup grabs unchanged.
         let keyboard = self.seat.get_keyboard().unwrap();
-        let stale_ime = keyboard
+        let ime_grab = keyboard
             .with_grab(|_, grab| grab.downcast_ref::<InputMethodKeyboardGrab>().is_some())
-            .unwrap_or(false)
+            .unwrap_or(false);
+        let stale_ime = ime_grab
             && keyboard
                 .current_focus()
                 .is_none_or(|focus| !self.ime_ready_for(&focus));
         if stale_ime {
             keyboard.unset_grab(self);
         }
-        let chromium = event.state == KeyState::Pressed
-            && keyboard.modifier_state().ctrl
-            && event.source == self.remote_input.input_source()
-            && event.source.is_some()
-            && keyboard
-                .current_focus()
-                .is_some_and(|focus| chromium_window(&focus));
         let code = event.code.raw().saturating_sub(8);
         let shift_f10 = code == F10_EVDEV && event.state == KeyState::Pressed && {
             // Keep the seat's modifier state at delivery, before Shift can be released.
@@ -474,6 +516,7 @@ impl Luma {
                             return FilterResult::Intercept(());
                         }
                         if event.state == KeyState::Pressed
+                            && event.source.is_some()
                             && event.source == state.remote_input.input_source()
                             && modifiers.ctrl
                             && !modifiers.alt
@@ -484,17 +527,46 @@ impl Luma {
                                 .raw_latin_sym_or_raw_current_sym()
                                 .and_then(|symbol| symbol.key_char())
                                 == Some('v')
-                            && (state.defer_cross_window_paste(&keyboard, *modifiers, event)
-                                || (chromium
-                                    && (state.chromium_clipboard_unavailable()
-                                        || state
-                                            .begin_protected_paste(&keyboard, *modifiers, event))))
                         {
-                            state.ime_gate.blocked_pastes.insert(event.code);
-                            if chromium {
-                                state.ime_gate.counters.chromium_paste_blocked += 1;
+                            let target = keyboard.current_focus();
+                            let binding = target
+                                .as_ref()
+                                .is_some_and(|focus| paste_binding(focus, modifiers.shift));
+                            let deferred =
+                                state.defer_pending_paste(&keyboard, *modifiers, event, binding);
+                            if deferred {
+                                state.ime_gate.counters.deferred_pastes += 1;
                             }
-                            return FilterResult::Intercept(());
+                            if deferred
+                                || (binding
+                                    && (state.clipboard_text_unavailable()
+                                        || state
+                                            .begin_protected_paste(&keyboard, *modifiers, event)))
+                            {
+                                state.ime_gate.blocked_pastes.insert(event.code);
+                                if target.as_ref().is_some_and(chromium_clipboard_window) {
+                                    state.ime_gate.counters.chromium_paste_blocked += 1;
+                                }
+                                return FilterResult::Intercept(());
+                            }
+                        }
+                        if ime_grab
+                            && !stale_ime
+                            && !modifiers.ctrl
+                            && !modifiers.alt
+                            && !modifiers.logo
+                            && !modifiers.iso_level3_shift
+                            && !modifiers.iso_level5_shift
+                            && keysym
+                                .modified_sym()
+                                .key_char()
+                                .is_some_and(|ch| !ch.is_control())
+                        {
+                            if let (Some(field), Some(source)) =
+                                (state.remote_text_input.ordinary_field(), event.source)
+                            {
+                                state.ime_gate.echoes.sent(field, source, event);
+                            }
                         }
                         if event.state == KeyState::Pressed {
                             state.remember_clipboard_copy(
@@ -790,21 +862,7 @@ impl Luma {
 }
 
 pub(crate) fn chromium_window(focus: &KeyboardFocus) -> bool {
-    let KeyboardFocus::Wayland(surface) = focus else {
-        return false;
-    };
-    with_states(surface, |states| {
-        states
-            .data_map
-            .get::<XdgToplevelSurfaceData>()
-            .is_some_and(|data| {
-                data.lock()
-                    .unwrap()
-                    .app_id
-                    .as_deref()
-                    .is_some_and(chromium_app_id)
-            })
-    })
+    focus.wayland_app_matches(chromium_app_id)
 }
 
 pub(crate) fn chromium_app_id(id: &str) -> bool {

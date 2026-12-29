@@ -40,6 +40,11 @@ pub(crate) struct RemoteTextInput {
 }
 
 impl RemoteTextInput {
+    pub(crate) fn ordinary_field(&self) -> Option<&ObjectId> {
+        let (id, sensitive) = self.context.as_ref()?;
+        (!sensitive && !self.composing()).then_some(id)
+    }
+
     pub(crate) fn composing(&self) -> bool {
         self.native_preedit || self.native_transaction
     }

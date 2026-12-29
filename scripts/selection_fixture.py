@@ -16,20 +16,17 @@ from pathlib import Path
 import subprocess
 import time
 
+from validation_protocols import client_protocols
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
 def build_client(build_dir):
-    """Return the compiled client path; reuse the repository's fixed Wayland SDK."""
+    """Use the same Wayland protocols as the local SDK or compositor build."""
     build = Path(build_dir).resolve()
     build.mkdir(parents=True, exist_ok=True, mode=0o700)
     scanner = ROOT / '.local/sysroot/usr/bin/wayland-scanner'
-    protocol_dir = ROOT / '.local/qt-sdk/share/qt6/wayland/protocols'
-    protocols = {
-        'xdg-shell': protocol_dir / 'xdg-shell/xdg-shell.xml',
-        'primary-selection': protocol_dir / 'wp-primary-selection/wp-primary-selection-unstable-v1.xml',
-        'text-input': protocol_dir / 'text-input/v3/text-input-unstable-v3.xml',
-    }
+    protocols = client_protocols(ROOT, 'xdg-shell', 'primary-selection', 'text-input')
     source = ROOT / 'tests/clients/selection_protocol.c'
     for name, protocol in protocols.items():
         for mode, suffix in [('client-header', '-client.h'), ('private-code', '.c')]:
@@ -40,7 +37,7 @@ def build_client(build_dir):
                     str(source), *(str(build / (name + '.c')) for name in protocols), '-l:libwayland-client.so.0',
                     '-o', str(binary)], check=True)
     evidence = {str(path.relative_to(ROOT)): hashlib.sha256(path.read_bytes()).hexdigest()
-                for path in [source, Path(__file__), *protocols.values()]}
+                for path in [source, Path(__file__), ROOT/'scripts/validation_protocols.py', *protocols.values()]}
     (build / 'selection-build.json').write_text(json.dumps({
         'source_sha256': evidence, 'client_sha256': hashlib.sha256(binary.read_bytes()).hexdigest(),
     }, indent=2) + '\n')

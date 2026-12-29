@@ -53,6 +53,9 @@ impl Luma {
             available.set(Control::Minimize, x.server_caption_can_minimize());
             available.set(Control::Maximize, x.server_caption_can_maximize());
         }
+        if available.contains(Control::Maximize) && crate::tiling::fixed_size(window) {
+            available.remove(Control::Maximize);
+        }
         available
     }
 

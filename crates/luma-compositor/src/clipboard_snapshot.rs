@@ -302,9 +302,9 @@ impl Luma {
             .map_or(0, |snapshot| snapshot.text.len())
     }
 
-    pub(crate) fn chromium_clipboard_unavailable(&mut self) -> bool {
+    pub(crate) fn clipboard_text_unavailable(&mut self) -> bool {
         self.refresh_clipboard_snapshot();
-        // Chromium can replace selected text with an empty string even when
+        // Some clients replace selected text with an empty string even when
         // there is no advertised clipboard offer.
         (self.clipboard_retired_generation == Some(self.clipboard_generation)
             && current_selection_mime_types(&self.seat, SelectionTarget::Clipboard)

@@ -81,7 +81,11 @@ def main():
 
     try:
         with ExitStack() as resources:
-            references = resources.enter_context(pin_paths(paths))
+            # A headless devbox may have no :1. Existing inodes stay pinned
+            # and absent paths must still be absent after the test.
+            references = resources.enter_context(pin_paths(p for p in paths if path_identity(p) is not None))
+            for path in paths:
+                references.setdefault(path, None)
             ime_flags = ('--with-ime', '--with-x11-ime') if recover_ime else ()
             with helpers['launch'](run, home, None, remote=args.remote_input,
                                    extra_args=('--with-x11', '--with-gtk', *ime_flags), session_root=product,
@@ -185,7 +189,7 @@ def main():
                             from stock_ime_runtime import observe_daemon
 
                             runtime = Path(session.get('ime_backports_root') or '/')
-                            result['system_fcitx'] = observe_daemon(ime_pid, runtime)
+                            result['system_fcitx'] = observe_daemon(ime_pid, runtime, xim=True)
                         else:
                             classicui = runpy.run_path(str(product/'scripts/fcitx_classicui_runtime.py'))['load']()
                             module = classicui/'libclassicui.so'
@@ -216,6 +220,9 @@ def main():
                         desk.send('key', 'space')
                         note_text += '你好'
                         wait(lambda: input_log.read_text() == note_text, 'native Notes commits the original composition')
+                        # The Launcher shares the active Wayland input method.
+                        # Return to Latin before typing a desktop ID into it.
+                        desk.send('key', 'ctrl+space')
                         record('XWayland recovery restores XIM without interrupting the original Wayland preedit')
 
                     if args.case == 'limit':
@@ -364,8 +371,6 @@ def main():
 
                     current_note = activate(notes_title)
                     assert (current_note['id'], current_note['pid']) == (note['id'], note['pid'])
-                    if recover_ime:
-                        desk.send('key', 'ctrl+space')
                     desk.send('type', '--clearmodifiers', '--', '-still-usable')
                     wait(lambda: input_log.read_text() == note_text+'-still-usable',
                          'original Notes still accepts text')

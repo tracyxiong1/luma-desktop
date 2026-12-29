@@ -14,10 +14,10 @@ from release_archive import check_link
 
 SYSTEM_ROOT = Path('/usr/lib/luma-desktop')
 LAUNCHER_PACKAGE = 'luma-desktop-launcher'
-LAUNCHER_VERSION = '0.1.1'
+LAUNCHER_VERSION = '0.1.2'
 LAUNCHER_MODULES = (
     'application_model.py', 'control_client.py', 'control_frames.py', 'desktop_catalog.py',
-    'novnc_assets.py', 'orca_runtime.py', 'profile_record.py', 'release_archive.py',
+    'fcitx_xim.py', 'novnc_assets.py', 'orca_runtime.py', 'profile_record.py', 'release_archive.py',
     'release_deb.py', 'releasectl.py', 'stock_ime_runtime.py', 'terminal_session.py',
 )
 HOST_RUNTIME = ('bash', 'coreutils', 'dbus-bin', 'dbus-daemon', 'libcairo2', 'libegl1',

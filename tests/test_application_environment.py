@@ -2,15 +2,81 @@
 from dataclasses import replace
 from pathlib import Path
 import sys
+import tempfile
 import unittest
 from unittest.mock import patch
 
 with patch.object(sys, 'path', [str(Path(__file__).resolve().parents[1]/'scripts'), *sys.path]):
-    from application_environment import application_environment, proxy_environment
+    from application_environment import adopts_components, application_environment, external_environment, proxy_environment
     from desktop_catalog import DesktopEntry, SYSTEM_BROWSER_COMMANDS
 
 
 class ApplicationEnvironment(unittest.TestCase):
+    def test_only_resident_office_wrappers_adopt_components(self):
+        session = dict(DISPLAY=':290', XAUTHORITY='/private/authority')
+        with patch.object(Path, 'is_file', return_value=True) as installed, \
+                patch('application_environment.os.open', return_value=42) as opened, \
+                patch('application_environment.os.read', return_value=b'#!/bin/bash\n') as read, \
+                patch('application_environment.os.close') as close:
+            for executable in ('/opt/test/wps', '/usr/bin/bash', 'wpp', '/usr/bin/writer'):
+                self.assertFalse(adopts_components(session, executable))
+            self.assertFalse(adopts_components({}, '/usr/bin/wps'))
+            self.assertFalse(adopts_components(dict(DISPLAY=':1'), '/usr/bin/wps'))
+            installed.return_value = False
+            self.assertFalse(adopts_components(session, '/usr/bin/et'))
+            opened.assert_not_called()
+            installed.return_value = True
+            for name in ('wps', 'wpp', 'et', 'wpspdf'):
+                self.assertTrue(adopts_components(session, '/usr/bin/'+name))
+            read.return_value = b'\x7fELF'
+            self.assertFalse(adopts_components(session, '/usr/bin/wps'))
+            read.side_effect = PermissionError()
+            self.assertFalse(adopts_components(session, '/usr/bin/wps'))
+            self.assertEqual(close.call_count, opened.call_count)
+
+    def test_external_qt_defaults_are_shared_with_dbus_and_do_not_reach_the_shell(self):
+        session = dict(QT_QUICK_BACKEND='software', LIBGL_ALWAYS_SOFTWARE='1',
+                       QT_QPA_PLATFORM='wayland', QT_PLUGIN_PATH='/custom')
+        app = DesktopEntry('org.example.App.desktop', Path('app.desktop'), 'Test', '', '', 'app', '', (), '')
+        with tempfile.TemporaryDirectory() as root, patch('application_environment.QT5_PLUGINS', Path(root)):
+            enabled = external_environment(session, with_ime=True)
+            self.assertEqual(enabled['QT_PLUGIN_PATH'], '/custom')
+            plugin = Path(root)/'platforminputcontexts/libfcitx5platforminputcontextplugin.so'
+            plugin.parent.mkdir()
+            plugin.touch()
+            enabled = external_environment(session, with_ime=True)
+            self.assertEqual(enabled['QT_PLUGIN_PATH'], '/custom:'+root)
+            self.assertEqual(enabled['QT_IM_MODULE'], 'fcitx')
+            self.assertEqual(enabled['QT_IM_MODULES'], 'wayland;fcitx')
+            self.assertEqual(enabled, external_environment(enabled, with_ime=True))
+            self.assertEqual(enabled, application_environment(session, app, 'app', browser_gtk=False, with_ime=True))
+            self.assertNotIn('QT_QUICK_BACKEND', enabled)
+            self.assertEqual(enabled['LIBGL_ALWAYS_SOFTWARE'], '1')
+            disabled = external_environment(session, with_ime=False)
+            self.assertNotIn('QT_IM_MODULE', disabled)
+            self.assertNotIn('QT_IM_MODULES', disabled)
+            self.assertEqual(disabled['QT_PLUGIN_PATH'], '/custom')
+            builtin = replace(app, desktop_id='org.luma.Notes.desktop')
+            self.assertEqual(application_environment(session, builtin, 'app', browser_gtk=False, with_ime=True), session)
+        self.assertEqual(session['QT_QUICK_BACKEND'], 'software')
+        override = external_environment(dict(QT_IM_MODULE='custom', QT_QUICK_BACKEND='custom'), with_ime=True)
+        self.assertEqual(override['QT_IM_MODULE'], 'custom')
+        self.assertNotIn('QT_IM_MODULES', override)
+        self.assertEqual(override['QT_QUICK_BACKEND'], 'custom')
+
+    def test_xid_embedding_requires_the_private_x_display(self):
+        session = dict(DISPLAY=':290', XAUTHORITY='/private/authority', QT_QPA_PLATFORM='wayland')
+        entry = DesktopEntry('smplayer.desktop', Path('smplayer.desktop'), 'Player', '', '', 'smplayer', '', (), '')
+        def platform(argv, **extra):
+            return application_environment({**session, **extra}, entry, argv, browser_gtk=False)['QT_QPA_PLATFORM']
+        self.assertEqual(platform('smplayer'), 'xcb')
+        self.assertEqual(platform('/usr/bin/smplayer'), 'xcb')
+        self.assertEqual(platform('smplayer', DISPLAY=''), 'wayland')
+        self.assertEqual(platform('smplayer', XAUTHORITY=''), 'wayland')
+        self.assertEqual(platform('smplayer', QT_QPA_PLATFORM='other'), 'other')
+        self.assertEqual(platform('/opt/vendor/smplayer'), 'wayland')
+        self.assertEqual(platform('mpv'), 'wayland')
+
     def test_proxy_defaults_preserve_case_and_explicit_opt_out(self):
         session = dict(HTTP_PROXY='http://a', http_proxy='', HTTPS_PROXY='http://b',
                        ALL_PROXY='socks5://c', NO_PROXY='localhost,.example.test',

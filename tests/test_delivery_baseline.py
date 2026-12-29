@@ -102,3 +102,16 @@ class BaselineTest(unittest.TestCase):
             self.assertNotIn('private-value', json.dumps(row))
             script.write_text("print('CI_HANDOFF_MS 7 145 290 private-value')\n")
             self.assertEqual(ci.run_case('handoff', [script.name], directory)['status'], 'failed')
+
+    def test_failed_handoff_identifies_the_caller_of_the_shared_state_check(self):
+        with tempfile.TemporaryDirectory() as temp, patch.object(ci, 'ROOT', Path(temp)):
+            directory = Path(temp)
+            (directory / 'scripts').mkdir()
+            script = directory / 'scripts/verify-desktop-handoff.py'
+            script.write_text("def state():\n    raise AssertionError('private-value')\n"
+                              "def join():\n    state()\ndef exercise():\n    join()\nexercise()\n")
+            row = ci.run_case('handoff', [script.name], directory)
+            self.assertEqual(row['status'], 'failed')
+            self.assertEqual(row['location'], 'verify-desktop-handoff.py:2 via 4,6')
+            self.assertNotIn('private-value', json.dumps(row))
+            self.assertNotIn(temp, json.dumps(row))

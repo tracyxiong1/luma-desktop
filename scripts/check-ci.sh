@@ -67,7 +67,19 @@ if [[ ${1:-} == --devbox ]]; then
     python scripts/verify-transport.py
     python scripts/verify-capture-channel.py --profile release
     python scripts/verify-headless.py --profile release
+    python scripts/verify-x11-glx.py
+    python scripts/verify-x11-ime.py --remote-input
+    python scripts/verify-xwayland-restart.py --remote-input --case ime
+    python scripts/verify-x11-startup.py --remote-input
+    python scripts/verify-launch-token.py --remote-input
+    python scripts/verify-gtk3-runtime.py
     python scripts/ci_desktop.py --suite smoke
+    python scripts/verify-chromium-paste-menu.py --direct-desktop --headless-viewer --with-ime \
+        --desktop-browser google-chrome.desktop /opt/google/chrome/chrome --shortcut-smoke
+    python scripts/verify-viewer-selection.py --headless-viewer chromium --scale 2 \
+        --chrome /opt/google/chrome/chrome --find-copy --with-ime
+    python scripts/verify-chrome-text-roundtrip.py --headless --remote-input --with-ime
+    python scripts/verify-switcher-ime.py
     python scripts/verify-desktop-handoff.py --cycles 1
     python scripts/verify-codex-collaboration.py
     python scripts/verify-viewer-selection.py --profile release --scale 2

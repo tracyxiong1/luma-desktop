@@ -11,8 +11,10 @@ use smithay::{
 };
 
 use crate::{
-    focus::KeyboardFocus, ime_gate::chromium_window, protected_paste::sensitive_plain_clipboard,
-    remote_input::InputSource, Luma,
+    focus::KeyboardFocus,
+    protected_paste::{chromium_clipboard_window, sensitive_plain_clipboard},
+    remote_input::InputSource,
+    Luma,
 };
 
 const MENU_REQUEST_TIMEOUT: Duration = Duration::from_millis(750);
@@ -75,7 +77,7 @@ impl Luma {
         while let Some(parent) = get_parent(&root) {
             root = parent;
         }
-        if !chromium_window(&KeyboardFocus::Wayland(root.clone()))
+        if !chromium_clipboard_window(&KeyboardFocus::Wayland(root.clone()))
             || self
                 .clipboard_menu
                 .open

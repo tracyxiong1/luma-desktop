@@ -5,6 +5,7 @@ from pathlib import Path
 import select
 import signal
 import stat
+import subprocess
 import sys
 
 
@@ -41,14 +42,40 @@ def remove_owned_display_paths(display, compositor_pid):
 
 
 class XwaylandSupervisor:
-    def __init__(self, runtime, display, binary):
+    def __init__(self, runtime, display, binary, authority):
         self.receipt = runtime/'xwayland-state.json'
         self.display = display
         self.binary = binary.resolve()
+        self.authority = authority
+        self.probe = None
         self.snapshot = {}
         self.stamp = None
         self.pid = None
         self.pidfd = None
+
+    def prime_visuals(self):
+        # GTK3 caches the GLX visual selection on each new X screen. Perform
+        # discovery in a short-lived GDK client so the first ordinary GTK app
+        # doesn't retain a full GL driver just to choose its window visual.
+        # Use the server's driver here only. Actual GL clients choose their own.
+        drivers = self.binary.parent.parent / 'mesa/lib/dri'
+        if not (drivers/'swrast_dri.so').is_file():
+            return
+        env = dict(DISPLAY=f':{self.display}', XAUTHORITY=self.authority,
+                   HOME=str(self.receipt.parent), GDK_BACKEND='x11',
+                   LIBGL_ALWAYS_SOFTWARE='1', LIBGL_DRIVERS_PATH=str(drivers))
+        try:
+            self.probe = subprocess.Popen(
+                ['/usr/bin/python3', '-IS', __file__], env=env, stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except OSError:
+            pass  # Optional optimization. GDK can still populate the cache itself.
+
+    def stop_probe(self):
+        if self.probe is not None:
+            self.probe.kill()
+            self.probe.wait()
+            self.probe = None
 
     def read_state(self):
         try:
@@ -74,6 +101,8 @@ class XwaylandSupervisor:
                     os.close(self.pidfd)
                 self.pidfd, self.pid = fd, pid
                 fd = None
+                self.stop_probe()
+                self.prime_visuals()
         except FileNotFoundError:
             pass
         finally:
@@ -81,6 +110,8 @@ class XwaylandSupervisor:
                 os.close(fd)
 
     def observe(self, compositor_pid):
+        if self.probe is not None and self.probe.poll() is not None:
+            self.probe = None
         self.read_state()
         phase = self.snapshot.get('phase', 'starting')
         current = self.snapshot.get('pid')
@@ -95,6 +126,7 @@ class XwaylandSupervisor:
                     xwayland_generation=self.snapshot.get('generation'))
 
     def close(self, compositor_pid):
+        self.stop_probe()
         if self.pidfd is not None:
             try:
                 # The parent-death signal also covers children that died before
@@ -108,3 +140,12 @@ class XwaylandSupervisor:
                 os.close(self.pidfd)
                 self.pidfd = self.pid = None
         remove_owned_display_paths(self.display, compositor_pid)
+
+
+if __name__ == '__main__':
+    # No toolkit or GL initialization in the long-lived supervisor.
+    import ctypes
+    signal.alarm(3)
+    gdk = ctypes.CDLL('libgdk-3.so.0')
+    if gdk.gdk_init_check(None, None):
+        gdk.gdk_flush()

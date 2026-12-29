@@ -3,6 +3,7 @@ from contextlib import ExitStack, contextmanager
 import hashlib
 import importlib.util
 import json
+import os
 from pathlib import Path
 import struct
 import subprocess
@@ -323,6 +324,23 @@ class HDViewer(ViewerInput):
         assert retired['expected_terminal'] == retired['terminal_count']
         assert all(retired[key] == self.connection[key] for key in ('owner_generation', 'lease_generation'))
         return {key: retired[key] for key in ('phase', 'allows_input', 'terminal_count')}
+
+
+@contextmanager
+def headless_viewer(driver, kind, size, scale):
+    if kind == 'firefox':
+        browser = driver.firefox.launch(executable_path=os.getenv('LUMA_TEST_FIREFOX'))
+    else:
+        # Equal native and emulated DPR keeps wheel deltas in CSS pixels.
+        browser = driver.chromium.launch(
+            executable_path=os.getenv('LUMA_TEST_CHROMIUM', '/usr/bin/chromium'),
+            chromium_sandbox=True, args=['--disable-gpu', '--disable-background-networking',
+                                          f'--force-device-scale-factor={scale}'])
+    try:
+        page = browser.new_page(viewport={'width': size[0], 'height': size[1]}, device_scale_factor=scale)
+        yield page, page.bring_to_front
+    finally:
+        browser.close()
 
 
 @contextmanager

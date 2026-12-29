@@ -25,7 +25,7 @@ import sys
 from threading import Event
 import time
 
-from application_environment import application_environment
+from application_environment import adopts_components, application_environment
 from application_model import Launch, process_start
 from application_catalog_watch import CatalogWatch
 from application_process import OwnedApplicationProcess
@@ -230,10 +230,11 @@ class Peer:
 class ApplicationService(NativeWindowOwners):
     def __init__(self, model, runtime, run, environment, *, bootstrap_capability=None,
                  owned_processes=(), recovery=None, document_recovery=None, portal_socket=None,
-                 usage_state=None, files_fonts=None, file_reveals=None):
+                 usage_state=None, files_fonts=None, file_reveals=None, with_ime=False):
         self.model = model
         self.runtime, self.run = Path(runtime), Path(run)
         self.environment = dict(environment)
+        self.with_ime = with_ime
         self.browser_gtk_trial = self.environment.pop('LUMA_EXPERIMENTAL_BROWSER_GTK', '') == '1'
         self.environment.pop('LUMA_CONTROL_TOKEN', None)
         self.environment.pop(WORKER_PID, None)
@@ -263,6 +264,8 @@ class ApplicationService(NativeWindowOwners):
         self.children = []
         self.bus_jobs = ThreadPoolExecutor(max_workers=MAX_BUS_ACTIVATIONS, thread_name_prefix='app-bus')
         self.bus_pending = {}
+        self.service_activation = None
+        self.last_service_launch = None
         self.bootstrap_capability = bootstrap_capability
         self.worker_control = None
         self.worker_generation = None
@@ -1098,7 +1101,8 @@ class ApplicationService(NativeWindowOwners):
             self.journal_call('adopt', slot.instance, slot.desktop_id, **fields)
             try:
                 reply = self.worker_request('worker_register_portal_instance', portal_sequence=str(slot.portal_sequence),
-                    desktop_id=slot.desktop_id, bus_app_id=slot.dbus_name, lock_generation=lock_generation, **fields)
+                    desktop_id=slot.desktop_id, bus_app_id=slot.dbus_name, bus_owner=invocation.owner,
+                    lock_generation=lock_generation, **fields)
                 if reply.get('registered') is not True or not decimal(reply.get('instance_generation')):
                     self.fail_worker('Invalid portal application registration acknowledgement')
                     raise EntryError('Invalid portal application registration acknowledgement')
@@ -1117,7 +1121,7 @@ class ApplicationService(NativeWindowOwners):
                              x11_app_ids=slot.app_ids, x11_instance_generation=slot.instance_generation)
             self.model.save(self.run/'application-launches.json')
             for window in self.core_state['windows']:
-                if window.get('pid') == invocation.pid and window.get('app_id') == slot.dbus_name:
+                if self.bus_window_matches(slot, window):
                     self.binding_failures.pop(str(window['id']), None)
         finally:
             if identity is not None:
@@ -1194,7 +1198,8 @@ class ApplicationService(NativeWindowOwners):
                     process = dict(pid=pid, start_ticks=start, process_handle_generation=identity.generation)
                     self.journal_call('update_instance', slot.instance, 'gated', **process)
                     reply = self.worker_request('worker_register_instance', launch_id=claim['launch_id'],
-                        claim_id=claim['claim_id'], instance=slot.instance, bus_app_id=slot.dbus_name, **process)
+                        claim_id=claim['claim_id'], instance=slot.instance, bus_app_id=slot.dbus_name,
+                        bus_owner=owner, **process)
                     if reply.get('registered') is not True or reply.get('instance_generation') != slot.instance_generation:
                         raise EntryError('D-Bus application process registration failed')
                     slot.identity, identity = identity, None
@@ -1205,7 +1210,7 @@ class ApplicationService(NativeWindowOwners):
                                      x11_app_ids=slot.app_ids, x11_instance_generation=slot.instance_generation)
                     self.model.save(self.run/'application-launches.json')
                     for window in self.core_state['windows']:
-                        if window.get('pid') == pid and window.get('app_id') == slot.dbus_name:
+                        if self.bus_window_matches(slot, window):
                             self.binding_failures.pop(str(window['id']), None)
                 elif not slot.identity.live() or (pid, start, owner) != (slot.identity.pid, slot.identity.start_ticks, slot.process.owner):
                     raise BusOwnerChanged('The D-Bus application changed during activation. Choose it again.')
@@ -1253,7 +1258,7 @@ class ApplicationService(NativeWindowOwners):
             directory = self.run/'applications'/slot.instance
             directory.mkdir(parents=True, mode=0o700)
             environment = application_environment(self.environment, entry, slot.argv[0],
-                                                  browser_gtk=self.browser_gtk_trial)
+                                                  browser_gtk=self.browser_gtk_trial, with_ime=self.with_ime)
             environment.update(LUMA_APPLICATION_INSTANCE=slot.instance,
                 LUMA_APPLICATION_STATE_DIR=str(directory), LUMA_TEST_INPUT_LOG=str(directory/'input.txt'),
                 LUMA_IME_STATE_LOG=str(directory/'ime.json'))
@@ -1276,6 +1281,8 @@ class ApplicationService(NativeWindowOwners):
             status_read, status_write = os.pipe2(os.O_CLOEXEC)
             command = [sys.executable, str(Path(__file__).with_name('application_exec_gate.py')),
                        '--go-fd', str(go_read), '--status-fd', str(status_write)]
+            if adopts_components(environment, slot.argv[0]):
+                command.append('--adopt-components')
             if slot.content is not None:
                 content_fd=create_sealed_content(slot.content,slot.argv);command.extend(['--content-fd',str(content_fd)])
             for reader in portal_readers:
@@ -1659,7 +1666,18 @@ class ApplicationService(NativeWindowOwners):
                     if ticks != slot.identity.start_ticks or not slot.identity.live():
                         return None
                     break
-                if parent <= 1 or current in [value[0] for value in chain]:
+                if parent <= 1:
+                    # spawn() uses start_new_session. Only descendants can
+                    # inherit the live leader's session, even after a double
+                    # fork. A process group alone is not this proof. Never
+                    # infer a shared service's clients from its session.
+                    if (slot.spawned and not slot.adopted and not slot.dbus_name
+                            and os.getsid(pid) == slot.identity.pid
+                            and os.getsid(slot.identity.pid) == slot.identity.pid
+                            and slot.identity.live()):
+                        break
+                    return None
+                if current in [value[0] for value in chain]:
                     return None
                 fd = os.pidfd_open(current)
                 chain.append((current, parent, ticks, fd))
@@ -1667,7 +1685,7 @@ class ApplicationService(NativeWindowOwners):
             else:
                 return None
             # Recheck the complete observed chain while all pidfds are held.
-            # Reparented/vanished ancestry is not replaced with app_id or pgrp.
+            # Neither app_id nor pgrp can substitute for these checks.
             for child, parent, ticks, fd in chain:
                 data = Path('/proc', str(child), 'stat').read_text().rsplit(') ', 1)[1].split()
                 if select.select([fd], [], [], 0)[0] or data[19] != ticks or int(data[1]) != parent:
@@ -1687,15 +1705,26 @@ class ApplicationService(NativeWindowOwners):
             for _, _, _, fd in chain:
                 os.close(fd)
 
-    def match_process(self, pid, ticks=None, app_id=None):
+    @staticmethod
+    def bus_window_matches(slot, window):
+        return (bool(slot.dbus_name) and slot.identity.pid == window.get('pid')
+                and not slot.process.disconnected
+                and (window.get('app_id') == slot.dbus_name or window.get('gtk_application') == {
+                    'id': slot.dbus_name, 'owner': slot.process.owner}))
+
+    def match_process(self, pid, ticks=None, app_id=None, *, gtk_application=None):
         if type(pid) is not int or pid <= 0:
             return None
         candidates = [slot for slot in self.slots.values()
             if not slot.retired and slot.instance_generation and slot.identity and slot.identity.live()]
-        for slot in candidates:
-            if (slot.dbus_name and slot.dbus_name == app_id and slot.identity.pid == pid
-                    and not slot.process.disconnected):
-                return slot, slot.identity
+        if app_id or gtk_application:
+            window = dict(pid=pid, app_id=app_id, gtk_application=gtk_application)
+            matches = [slot for slot in candidates if self.bus_window_matches(slot, window)
+                       and (ticks is None or slot.identity.start_ticks == ticks)]
+            if len(matches) > 1:
+                raise EntryError('Window has conflicting D-Bus application identities')
+            if matches:
+                return matches[0], matches[0].identity
         candidates = [slot for slot in candidates if not slot.dbus_name]
         for slot in candidates:
             identity = slot.identity if slot.identity.pid == pid else slot.children.get(pid)
@@ -2068,7 +2097,8 @@ class ApplicationService(NativeWindowOwners):
                     generation = window.get('client_generation')
                     if not decimal(generation):
                         raise EntryError('Wayland connection identity is unavailable')
-                    matched = self.match_process(window.get('pid'), app_id=window.get('app_id'))
+                    matched = self.match_process(window.get('pid'), app_id=window.get('app_id'),
+                                                 gtk_application=window.get('gtk_application'))
                     fields['client_generation'] = generation
                 if matched is None:
                     raise EntryError('Window process is not a held application instance')
@@ -2329,6 +2359,8 @@ class ApplicationService(NativeWindowOwners):
                         if self.worker_control is not None:
                             self.adopt_owned()
                             self.bind_windows()
+                            if self.worker_control is not None:
+                                self.confirm_service_activation(OWNER_PROOF_BUDGET)
                         if not stopped.is_set():
                             self.record_recovery()
                         self.control_status = 'running'

@@ -6,6 +6,8 @@ use std::{
 };
 
 mod capacity;
+mod service_activation;
+mod startup_focus;
 mod x11_startup;
 
 use serde_json::{json, Value};
@@ -15,7 +17,8 @@ use smithay::{
 };
 
 use crate::{
-    shell_actions::ActivationAuthority, shell_gestures::HOST_TTL, shell_input::InputOrigin, Luma,
+    gtk_shell::BusApplication, shell_actions::ActivationAuthority, shell_gestures::HOST_TTL,
+    shell_input::InputOrigin, Luma,
 };
 
 const MAX_PLANS: usize = 256;
@@ -35,6 +38,15 @@ fn text(v: &Value, max: usize) -> Result<String, &'static str> {
         .filter(|s| !s.is_empty() && s.len() <= max && !s.contains('\0'))
         .map(str::to_owned)
         .ok_or("invalid_launch_identity")
+}
+fn bus_application(v: &Value) -> Result<Option<BusApplication>, &'static str> {
+    match (v.get("bus_app_id"), v.get("bus_owner")) {
+        (None, None) => Ok(None),
+        (Some(id), Some(owner)) => BusApplication::new(text(id, 248)?, text(owner, 255)?)
+            .map(Some)
+            .ok_or("invalid_launch_identity"),
+        _ => Err("invalid_launch_identity"),
+    }
 }
 fn hex(v: &Value, n: usize) -> Result<String, &'static str> {
     let s = text(v, n)?;
@@ -155,7 +167,7 @@ struct Instance {
     fingerprint: String,
     worker: u64,
     process: Option<Process>,
-    bus_app_id: Option<String>,
+    bus_application: Option<BusApplication>,
     profile_window_slots: bool,
     document_window_profile: Option<DocumentWindowProfile>,
     restore_layout: bool,
@@ -166,6 +178,13 @@ struct Instance {
     status: String,
     exit_code: Option<i32>,
 }
+
+impl Instance {
+    fn accepts_direct_focus(&self) -> bool {
+        !self.retired && !matches!(self.status.as_str(), "exec_failed" | "exited")
+    }
+}
+
 struct Launch {
     workspace: u64,
     target: LaunchTarget,
@@ -181,8 +200,9 @@ struct Launch {
     content_source: Option<crate::content_input::ContentInput>,
     bus_invocation_pending: bool,
     activation_window: Option<Window>,
+    service_request: Option<Box<service_activation::ServiceRequest>>,
     exec_action_owner: Option<u64>,
-    exec_action_window_floor: Option<u64>,
+    activation_window_floor: Option<u64>,
 }
 struct WindowChallenge {
     id: u64,
@@ -203,6 +223,7 @@ struct InboxReveal {
 }
 
 pub struct LaunchIntents {
+    startup_focus: Option<startup_focus::StartupFocus>,
     inbox_reveal: Option<InboxReveal>,
     expected_pid: Option<i32>,
     capability: Option<String>,
@@ -222,6 +243,7 @@ pub struct LaunchIntents {
 impl Default for LaunchIntents {
     fn default() -> Self {
         Self {
+            startup_focus: None,
             inbox_reveal: None,
             expected_pid: std::env::var("LUMA_APPLICATION_WORKER_PID")
                 .ok()
@@ -246,6 +268,7 @@ impl Default for LaunchIntents {
 }
 impl LaunchIntents {
     pub(crate) fn revoke_foreground(&mut self) {
+        self.startup_focus = None;
         self.inbox_reveal = None;
         for launch in self.launches.values_mut() {
             if matches!(launch.foreground, "pending" | "claimed") {
@@ -345,7 +368,8 @@ impl LaunchIntents {
                 bus_invocation_pending: plan.bus_entry_fingerprint.is_some(),
                 activation_window: None,
                 exec_action_owner: plan.exec_action_owner,
-                exec_action_window_floor: None,
+                activation_window_floor: None,
+                service_request: None,
                 workspace,
                 target,
                 instance: plan.instance_generation,
@@ -381,7 +405,7 @@ impl LaunchIntents {
     fn owner_is_managed(&self, worker: u64, pid: i32, start: u64) -> bool {
         self.instances.values().any(|instance| {
             instance.worker == worker
-                && instance.bus_app_id.is_none()
+                && instance.bus_application.is_none()
                 && instance
                     .process
                     .iter()
@@ -393,7 +417,7 @@ impl LaunchIntents {
         let mut matches = self.instances.iter().filter(|(_, instance)| {
             instance.worker == worker
                 && !instance.retired
-                && instance.bus_app_id.is_none()
+                && instance.bus_application.is_none()
                 && instance
                     .process
                     .iter()
@@ -423,7 +447,7 @@ impl LaunchIntents {
             .iter()
             .find(|(_, i)| {
                 !i.retired
-                    && i.bus_app_id.is_none()
+                    && i.bus_application.is_none()
                     && birth >= i.birth_floor
                     && i.process.as_ref().is_some_and(|p| p.pid == pid)
             })
@@ -436,20 +460,22 @@ impl LaunchIntents {
         self.instances.get(&id).is_some_and(|instance| {
             instance.worker == worker
                 && instance.desktop == desktop
-                && instance.bus_app_id.is_none()
+                && instance.bus_application.is_none()
                 && instance.process.is_some()
-                && !instance.retired
-                && !matches!(instance.status.as_str(), "exec_failed" | "exited")
+                && instance.accepts_direct_focus()
         })
     }
 
-    fn revoke_instance_foreground(&mut self, id: u64, exited_cleanly: bool) {
+    fn finish_instance_foreground(&mut self, id: u64) {
+        let instance = &self.instances[&id];
         for launch in self.launches.values_mut().filter(|launch| {
             launch.instance == id && matches!(launch.foreground, "pending" | "claimed")
         }) {
-            // Short-lived Exec commands can pass the token to their registered
-            // application. Its original deadline still applies.
-            if !exited_cleanly || launch.exec_action_owner.is_none() {
+            // Clean exit can arrive before the service's Wayland request.
+            // Retain only the original token, never first-map focus.
+            if instance.exit_code != Some(0)
+                || (launch.exec_action_owner.is_none() && !launch.can_finish_service(instance))
+            {
                 launch.foreground = "revoked";
             }
         }
@@ -461,6 +487,13 @@ impl LaunchIntents {
             && l.started.elapsed() < HOST_TTL
     }
     fn consume_foreground(&mut self, instance: u64, origin: Option<InputOrigin>) -> bool {
+        if !self
+            .instances
+            .get(&instance)
+            .is_some_and(Instance::accepts_direct_focus)
+        {
+            return false;
+        }
         let choice = self.choice;
         let mut granted = false;
         for l in self.launches.values_mut().filter(|l| {
@@ -507,10 +540,9 @@ impl LaunchIntents {
             .get(&l.target.plan)
             .is_some_and(|p| p.bus_entry_fingerprint.is_some())
             || succeeded
-                && !self
-                    .instances
-                    .get(&l.instance)
-                    .is_some_and(|i| !i.retired && i.process.is_some() && i.bus_app_id.is_some())
+                && !self.instances.get(&l.instance).is_some_and(|i| {
+                    !i.retired && i.process.is_some() && i.bus_application.is_some()
+                })
         {
             return Err("invalid_launch_request");
         }
@@ -587,14 +619,32 @@ impl LaunchIntents {
                 "execution_state":self.instances.get(&l.instance).map(|i|i.status.as_str()),
                 "content_source":l.content_source.as_ref().map(|source|source.public())})
         }).collect();
-        json!({"worker_generation":self.worker.as_ref().map(|w| w.generation.to_string()),
+        // Outstanding ownership checks must not depend on the truncated
+        // recent-history diagnostic. Only the latest foreground choice is live.
+        let mut pending = 0;
+        let mut service = None;
+        for (id, launch) in &self.launches {
+            if matches!(launch.foreground, "pending" | "claimed") {
+                pending += 1;
+                if let Some(request) = &launch.service_request {
+                    if launch.foreground == "pending" && launch.started.elapsed() < HOST_TTL {
+                        service = Some(request.snapshot(*id));
+                    }
+                }
+            }
+        }
+        let mut snapshot = json!({"worker_generation":self.worker.as_ref().map(|w| w.generation.to_string()),
             "issued_plan_high_water":self.worker.as_ref().map(|w|w.plan_high_water.to_string()),
             "issued_slot_high_water":self.worker.as_ref().map(|w|w.slot_high_water.to_string()),
             "total_accepted":(self.next_launch-1).to_string(),
             "focus_choice_generation":self.choice.to_string(), "prepared":self.plans.len(),
             "instances":self.instances.len(), "accepted":self.launches.len(),
-            "pending_foreground":self.launches.values().filter(|l| matches!(l.foreground,"pending"|"claimed")).count(),
-            "trusted_windows":self.windows.len(), "recent":recent, "limits":{"plans":MAX_PLANS,"instances":MAX_INSTANCES,"launches":MAX_LAUNCHES}})
+            "pending_foreground":pending,
+            "trusted_windows":self.windows.len(), "recent":recent, "limits":{"plans":MAX_PLANS,"instances":MAX_INSTANCES,"launches":MAX_LAUNCHES}});
+        if let Some(request) = service {
+            snapshot["service_activation"] = request;
+        }
+        snapshot
     }
 }
 
@@ -762,7 +812,7 @@ impl Luma {
         self.launch_intents
             .instances
             .get(&instance)
-            .is_some_and(|slot| slot.bus_app_id.is_none())
+            .is_some_and(|slot| slot.bus_application.is_none())
     }
 
     pub(crate) fn profiled_slot_window(&self, window: &Window) -> bool {
@@ -1009,6 +1059,14 @@ impl Luma {
         instance: u64,
         origin: Option<InputOrigin>,
     ) -> Option<crate::shell_actions::ActivationAuthority> {
+        if !self
+            .launch_intents
+            .instances
+            .get(&instance)?
+            .accepts_direct_focus()
+        {
+            return None;
+        }
         self.launch_intents
             .launches
             .iter()
@@ -1033,7 +1091,7 @@ impl Luma {
                 .filter(|(w, i)| {
                     **i == instance
                         && self.mapped_windows.contains(*w)
-                        && !w.x11_surface().is_some_and(|x| x.is_override_redirect())
+                        && x11_startup::accepts_startup_focus(w)
                 })
                 .max_by_key(|(w, _)| self.window_ids.get(*w).copied().unwrap_or(0))
                 .map(|(w, _)| w.clone())
@@ -1064,6 +1122,15 @@ impl Luma {
             })
         })
     }
+    fn gtk_application(window: &Window) -> Option<BusApplication> {
+        crate::gtk_shell::bus_properties(window.toplevel()?.wl_surface()).application
+    }
+    fn bus_window_matches(window: &Window, app: &BusApplication) -> bool {
+        // A process can own multiple bus names and display unrelated windows.
+        // GTK's fallback must match the exact service AND its registered owner.
+        Self::native_app_id_matches(window, &app.id)
+            || Self::gtk_application(window).as_ref() == Some(app)
+    }
     fn launch_token_current(&self, id: u64) -> bool {
         self.launch_intents.launches.get(&id).is_some_and(|l| {
             self.launch_intents
@@ -1082,7 +1149,9 @@ impl Luma {
                     .instances
                     .get(&l.instance)
                     .is_some_and(|i| {
-                        !i.retired || i.exit_code == Some(0) && self.exec_action_owner_is_live(l)
+                        i.accepts_direct_focus()
+                            || i.exit_code == Some(0)
+                                && (self.exec_action_owner_is_live(l) || l.can_finish_service(i))
                     })
         })
     }
@@ -1122,7 +1191,11 @@ impl Luma {
                     && self.matches_exec_action_owner(launch, window))
                 .then_some(id)
             })?;
-        let launch = self.launch_intents.launches.get_mut(&id).unwrap();
+        self.claim_forwarded_activation(id)
+    }
+
+    fn claim_forwarded_activation(&mut self, id: u64) -> Option<ActivationAuthority> {
+        let launch = self.launch_intents.launches.get_mut(&id)?;
         launch.foreground = "claimed";
         Some(crate::shell_actions::ActivationAuthority {
             launch_id: Some(id),
@@ -1152,8 +1225,8 @@ impl Luma {
             return None;
         }
         let launch = self.launch_intents.launches.get_mut(&id).unwrap();
-        if launch.exec_action_owner.is_some() {
-            launch.exec_action_window_floor = Some(self.next_window_id);
+        if launch.exec_action_owner.is_some() || launch.execution == "spawn_once" {
+            launch.activation_window_floor = Some(self.next_window_id);
         }
         let (token, data) = self.xdg_activation_state.create_external_token(None);
         data.user_data
@@ -1176,7 +1249,7 @@ impl Luma {
         let destination = launch.workspace;
         if launch.activation_window.as_ref() == Some(window)
             && launch
-                .exec_action_window_floor
+                .activation_window_floor
                 .zip(self.window_ids.get(window))
                 .is_some_and(|(floor, window_id)| *window_id >= floor)
             && self.window_group_root(window) == *window
@@ -1208,10 +1281,16 @@ impl Luma {
         };
         let forwarded = self.matches_exec_action_owner(launch, &window);
         if let Some(bound) = self.launch_window_instance(&window) {
-            if bound != instance && !forwarded {
+            if !forwarded
+                && (bound != instance
+                    || !self.launch_intents.instances[&instance].accepts_direct_focus())
+            {
                 return false;
             }
+        } else if self.reserve_service_activation(id, &window) {
+            return true;
         } else {
+            let launch = &self.launch_intents.launches[&id];
             // A bus client can request activation before its method returns
             // and before the worker binds its Wayland window. Retain only a
             // candidate. It cannot win focus without that exact later bind.
@@ -1229,7 +1308,8 @@ impl Luma {
                 .process
                 .as_ref()
                 .is_some_and(|p| self.window_pid(&window) != Some(p.pid))
-                || !Self::native_app_id_matches(&window, name)
+                || !(Self::native_app_id_matches(&window, name)
+                    || Self::gtk_application(&window).is_some_and(|hint| hint.id == name))
             {
                 return false;
             }
@@ -1268,12 +1348,12 @@ impl Luma {
                                     bound == instance || self.matches_exec_action_owner(launch, w)
                                 }
                                 None => slot
-                                    .bus_app_id
+                                    .bus_application
                                     .as_ref()
                                     .zip(slot.process.as_ref())
                                     .is_some_and(|(name, p)| {
                                         self.window_pid(w) == Some(p.pid)
-                                            && Self::native_app_id_matches(w, name)
+                                            && Self::bus_window_matches(w, name)
                                     }),
                             }
                     })
@@ -1285,6 +1365,12 @@ impl Luma {
         for launch in self.launch_intents.launches.values_mut() {
             if launch.activation_window.as_ref() == Some(window) {
                 launch.activation_window = None;
+                if launch.service_request.take().is_some() {
+                    if launch.foreground == "pending" {
+                        launch.foreground = "revoked";
+                    }
+                    continue;
+                }
                 if launch.foreground == "pending" {
                     fallback = Some(launch.instance);
                 }
@@ -1355,6 +1441,7 @@ impl Luma {
         }
         let worker = self.launch_intents.worker(peer, pid, v)?;
         match command {
+            "worker_confirm_service_activation" => self.confirm_service_activation(worker, v),
             "worker_prepare_plan" => {
                 let content_binding = if let Some(value) = v.get("content_source") {
                     let source = crate::content_input::ContentInput::parse(value)?;
@@ -1461,18 +1548,16 @@ impl Luma {
                         "start_ticks",
                         "process_handle_generation",
                         "bus_app_id",
+                        "bus_owner",
                         "lock_generation",
                         "reveal_choice",
                     ],
                 )?;
                 let sequence = decimal(&v["portal_sequence"])?;
                 let desktop = text(&v["desktop_id"], 512)?;
-                let bus_app_id = v
-                    .get("bus_app_id")
-                    .map(|value| text(value, 248))
-                    .transpose()?;
+                let bus_app_id = bus_application(v)?;
                 if let Some(app_id) = bus_app_id.as_ref() {
-                    if desktop.strip_suffix(".desktop") != Some(app_id.as_str()) {
+                    if desktop.strip_suffix(".desktop") != Some(app_id.id.as_str()) {
                         return Err("invalid_launch_request");
                     }
                     if decimal(&v["lock_generation"])? != self.session_lock.generation {
@@ -1526,7 +1611,7 @@ impl Luma {
                         fingerprint: String::new(),
                         worker,
                         process: Some(process),
-                        bus_app_id,
+                        bus_application: bus_app_id,
                         profile_window_slots: false,
                         document_window_profile: None,
                         restore_layout: false,
@@ -1554,6 +1639,7 @@ impl Luma {
                         "start_ticks",
                         "process_handle_generation",
                         "bus_app_id",
+                        "bus_owner",
                         "profile_window_slots",
                         "restore_layout",
                         "document_placement",
@@ -1563,10 +1649,7 @@ impl Luma {
                     None => false,
                     Some(value) => value.as_bool().ok_or("invalid_launch_request")?,
                 };
-                let bus_app_id = v
-                    .get("bus_app_id")
-                    .map(|value| text(value, 248))
-                    .transpose()?;
+                let bus_app_id = bus_application(v)?;
                 let restore_layout = match v.get("restore_layout") {
                     None => false,
                     Some(value) => value.as_bool().ok_or("invalid_launch_request")?,
@@ -1643,7 +1726,7 @@ impl Luma {
                                 fingerprint: String::new(),
                                 worker,
                                 process: None,
-                                bus_app_id: None,
+                                bus_application: None,
                                 profile_window_slots: false,
                                 document_window_profile: None,
                                 restore_layout: false,
@@ -1696,7 +1779,7 @@ impl Luma {
                     adopt
                         || profile_window_slots
                         || document_window_profile.is_some()
-                        || i.desktop.strip_suffix(".desktop") != Some(app_id.as_str())
+                        || i.desktop.strip_suffix(".desktop") != Some(app_id.id.as_str())
                 }) {
                     return Err("invalid_launch_request");
                 }
@@ -1711,7 +1794,7 @@ impl Luma {
                         ))
                     || (i.process.is_some()
                         && (i.profile_window_slots != profile_window_slots
-                            || i.bus_app_id != bus_app_id
+                            || i.bus_application != bus_app_id
                             || i.document_window_profile != document_window_profile
                             || i.restore_layout != restore_layout))
                 {
@@ -1719,7 +1802,7 @@ impl Luma {
                 }
                 if i.process.is_none() {
                     i.process = Some(process);
-                    i.bus_app_id = bus_app_id;
+                    i.bus_application = bus_app_id;
                     i.profile_window_slots = profile_window_slots;
                     i.document_window_profile = document_window_profile;
                     i.restore_layout = restore_layout;
@@ -1762,7 +1845,7 @@ impl Luma {
                     i.children.retain(|old| old != &p);
                     return Ok(json!({"retired":true}));
                 }
-                if i.bus_app_id.is_some() {
+                if i.bus_application.is_some() {
                     return Err("launch_process_mismatch");
                 }
                 if let Some(old) = i
@@ -1882,7 +1965,7 @@ impl Luma {
                 if let Some(x) = w.x11_surface() {
                     // The XRes proof must already tie a D-Bus window to this
                     // instance. X11 window metadata is not a service identity.
-                    if i.bus_app_id.is_some()
+                    if i.bus_application.is_some()
                         && (v.get("owner_binding").is_none()
                             || self.workspace_owner_instance(&w) != Some(id))
                     {
@@ -1913,8 +1996,8 @@ impl Luma {
                     }
                 } else {
                     // One Wayland connection can present windows for distinct app IDs.
-                    if let Some(app_id) = i.bus_app_id.as_ref() {
-                        if !Self::native_app_id_matches(&w, app_id) {
+                    if let Some(app_id) = i.bus_application.as_ref() {
+                        if !Self::bus_window_matches(&w, app_id) {
                             return Err("launch_window_mismatch");
                         }
                     }
@@ -1923,7 +2006,7 @@ impl Luma {
                         .ok_or("launch_window_mismatch")?;
                     if self.window_pid(&w) != Some(pid)
                         || decimal(&v["client_generation"])? != generation
-                        || (i.bus_app_id.is_none() && generation < i.birth_floor)
+                        || (i.bus_application.is_none() && generation < i.birth_floor)
                     {
                         return Err("launch_window_mismatch");
                     }
@@ -1940,7 +2023,7 @@ impl Luma {
                     if old != 0 && old != id {
                         return Err("launch_window_conflict");
                     }
-                    if i.bus_app_id.is_none() {
+                    if i.bus_application.is_none() {
                         data.launch_instance
                             .store(id, std::sync::atomic::Ordering::Relaxed);
                     }
@@ -1959,6 +2042,7 @@ impl Luma {
                 self.launch_intents.windows.insert(w.clone(), id);
                 self.bind_launch_workspace(&w);
                 self.promote_launch_instance(id);
+                self.resume_mapped_window_focus(&w);
                 self.enforce_modal_focus();
                 Ok(json!({"bound":true,"window":window.to_string()}))
             }
@@ -2004,8 +2088,7 @@ impl Luma {
                 i.exit_code = exit_code;
                 i.status = status;
                 if matches!(i.status.as_str(), "exec_failed" | "exited") {
-                    self.launch_intents
-                        .revoke_instance_foreground(id, exit_code == Some(0));
+                    self.launch_intents.finish_instance_foreground(id);
                 }
                 Ok(json!({"retired_generation":id.to_string()}))
             }
@@ -2098,7 +2181,7 @@ pub(crate) mod tests {
                     start: 456,
                     handle: 1,
                 }),
-                bus_app_id: None,
+                bus_application: None,
                 profile_window_slots: false,
                 document_window_profile: None,
                 restore_layout: false,
@@ -2288,7 +2371,8 @@ pub(crate) mod tests {
     #[test]
     fn bus_owner_does_not_claim_every_window_or_connection_of_its_pid() {
         let (mut ledger, _) = ledger();
-        ledger.instances.get_mut(&1).unwrap().bus_app_id = Some("org.luma.BusProbe".into());
+        ledger.instances.get_mut(&1).unwrap().bus_application =
+            BusApplication::new("org.luma.BusProbe".into(), ":1.22".into());
         assert_eq!(ledger.instance_for_pid(123, 10), None);
         assert_eq!(ledger.owner_instance(1, 123, 456), None);
         assert!(!ledger.owner_is_managed(1, 123, 456));
@@ -2310,6 +2394,59 @@ pub(crate) mod tests {
         l.instances.get_mut(&1).unwrap().retired = true;
         assert_eq!(l.instance_for_pid(123, 11), None);
     }
+    #[test]
+    fn clean_helper_exit_retains_only_an_issued_service_token() {
+        for (exit, desktop, issued, keep) in [
+            (Some(0), "org.luma.Fixture.desktop", true, true),
+            (Some(0), "org.luma.Fixture.desktop", false, false),
+            (Some(0), "helper.desktop", true, false),
+            (Some(1), "org.luma.Fixture.desktop", true, false),
+            (None, "org.luma.Fixture.desktop", true, false),
+        ] {
+            let (mut l, mut target) = ledger();
+            target.desktop = desktop.into();
+            l.instances.get_mut(&1).unwrap().desktop = desktop.into();
+            l.plans.get_mut(&target.plan).unwrap().target = target.clone();
+            let started = Instant::now();
+            let id = l.accept(target, "c".repeat(32), origin(1), started, 0, 1);
+            let launch = l.launches.get_mut(&id).unwrap();
+            launch.execution = "spawn_once";
+            launch.claim = Some(id);
+            launch.activation_window_floor = issued.then_some(3);
+            let instance = l.instances.get_mut(&1).unwrap();
+            instance.status = "exited".into();
+            instance.exit_code = exit;
+            l.finish_instance_foreground(1);
+            assert!(!l.consume_foreground(1, Some(origin(1))));
+            l.retire_instance(
+                1,
+                &json!({"worker_generation":"1","instance_generation":"1","pid":123,"start_ticks":"456"}),
+            )
+            .unwrap();
+            assert!(!l.consume_foreground(1, Some(origin(1))));
+            let launch = &l.launches[&id];
+            assert_eq!(launch.started, started);
+            assert_eq!(
+                LaunchIntents::token_foreground(launch, Some(origin(1)), l.choice),
+                keep
+            );
+            assert!(!LaunchIntents::token_foreground(
+                launch,
+                Some(origin(2)),
+                l.choice
+            ));
+            assert!(l.snapshot().get("service_activation").is_none());
+            l.launches.get_mut(&id).unwrap().started = Instant::now() - HOST_TTL;
+            assert!(!LaunchIntents::token_foreground(
+                &l.launches[&id],
+                Some(origin(1)),
+                l.choice
+            ));
+            l.note_choice();
+            assert_eq!(l.launches[&id].foreground, "revoked");
+        }
+    }
+
     #[test]
     fn only_clean_exit_preserves_a_pending_exec_action_for_its_registered_owner() {
         for (exit_code, expected) in [

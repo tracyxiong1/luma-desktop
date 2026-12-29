@@ -31,8 +31,7 @@ use smithay::{
 use crate::{
     clipboard_history::{ClipboardCapture, ClipboardWake, TEXT_TYPES},
     focus::KeyboardFocus,
-    ime_gate::chromium_window,
-    protected_paste::sensitive_plain_clipboard,
+    protected_paste::{chromium_clipboard_window, sensitive_plain_clipboard},
     Luma,
 };
 
@@ -486,7 +485,7 @@ impl Luma {
         } else {
             None
         };
-        let withdraw_empty_offer = chromium_window(&focus);
+        let withdraw_empty_offer = chromium_clipboard_window(&focus);
         if (!withdraw_empty_offer && alternate_mime.is_none()) || !clipboard_pipe(&destination) {
             return Some(destination);
         }

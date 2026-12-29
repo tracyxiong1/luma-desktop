@@ -9,9 +9,11 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
 
+import fcitx_xim
 import releasectl
+import stock_ime_runtime as ime
 from novnc_assets import ASSETS as NOVNC_ASSETS, PACKAGES as REMOTE_PACKAGES, fingerprint as novnc_fingerprint
-from release_deb import LAUNCHER_VERSION, launcher_deb
+from release_deb import LAUNCHER_VERSION, SYSTEM_ROOT, launcher_deb, system_slot
 
 
 class ReleaseSourceArchiveTests(unittest.TestCase):
@@ -43,7 +45,7 @@ class ReleaseSourceArchiveTests(unittest.TestCase):
                 log.seek(0)
                 self.assertIn(b'transport.py', log.read())
 
-    def test_extracted_debian_launcher_runs_without_workspace_imports(self):
+    def test_extracted_debian_launcher_validates_backports_with_and_without_xim(self):
         with tempfile.TemporaryDirectory() as temporary:
             stage = Path(temporary)
 
@@ -52,10 +54,52 @@ class ReleaseSourceArchiveTests(unittest.TestCase):
 
             with patch('release_deb.build_deb', side_effect=populate):
                 launcher_deb(stage/'launcher.deb', LAUNCHER_VERSION)
-            environment = dict(os.environ, XDG_STATE_HOME=str(stage/'state'), PYTHONPATH='')
-            result = subprocess.check_output([stage/'usr/bin/luma-desktop', 'status'],
-                                             cwd=stage, env=environment, text=True)
-            self.assertIsNone(json.loads(result)['active'])
+            environment = dict(HOME=temporary, PATH='/usr/bin:/bin', XDG_STATE_HOME=str(stage/'state'))
+
+            def run(*args):
+                result = subprocess.check_output([stage/'usr/bin/luma-desktop', *args],
+                                                 cwd=stage, env=environment, text=True)
+                return json.loads(result)
+
+            self.assertIsNone(run('status')['active'])
+            # A status query alone never imports the Backports validators.
+            # Use sealed fixtures, without loading a module or launching a desktop.
+            versions = stage/SYSTEM_ROOT.relative_to('/')/'versions'
+            versions.mkdir()
+            slots = []
+            for name in ('legacy', 'current'):
+                bundle = stage/name
+                compositor = bundle/'target/release/luma-compositor'
+                compositor.parent.mkdir(parents=True)
+                compositor.touch(mode=0o755)
+                gtk = bundle/'.local/compat'/ime.GTK4_MODULE
+                gtk.parent.mkdir(parents=True)
+                gtk.write_bytes(b'gtk')
+                (bundle/'dependencies').mkdir()
+                (bundle/ime.FILE_LOCK).write_text(f'{ime.digest(gtk)}  {ime.GTK4_MODULE}\n')
+                (bundle/ime.PACKAGE_LOCK).touch()
+                (bundle/ime.BACKPORTS_PACKAGES).touch()
+                (bundle/ime.BACKPORTS).mkdir()
+                (bundle/ime.BACKPORTS_RECEIPT).write_text(ime.runtime_digest(bundle/ime.BACKPORTS))
+                if name == 'current':
+                    for source in fcitx_xim.INPUTS:
+                        (bundle/source).parent.mkdir(parents=True, exist_ok=True)
+                        (bundle/source).touch()
+                    frontend = fcitx_xim.destination(bundle)
+                    (frontend/'addon').mkdir(parents=True)
+                    (frontend/'addon/lumaxim.conf').touch()
+                    (frontend/fcitx_xim.MODULE).write_bytes(b'xim')
+                    (frontend/'module.sha256').write_text(ime.digest(frontend/fcitx_xim.MODULE))
+                metadata = ime.bundle_metadata(bundle, runtime='backports')
+                self.assertEqual('xim_sha256' in metadata, name == 'current')
+                manifest = dict(schema=releasectl.BUNDLE_SCHEMA, name=name, commit='1'*40, profile='release',
+                                ime=metadata, payload=releasectl.fingerprint(bundle, seal=True))
+                (bundle/releasectl.MANIFEST).write_text(json.dumps(manifest))
+                slot = system_slot(manifest)
+                bundle.rename(versions/slot)
+                slots.append('system:' + slot)
+                self.assertEqual(run('activate', slots[-1])['active'], slots[-1])
+            self.assertEqual(run('rollback')['active'], slots[0])
 
     def test_stock_bundle_rejects_resealed_novnc_asset_changes(self):
         with tempfile.TemporaryDirectory() as temporary:

@@ -49,7 +49,37 @@ struct SurfaceHints(Mutex<Vec<Weak<GtkSurface1>>>);
 pub struct GtkSurfaceData {
     surface: WlSurface,
     modal: AtomicBool,
-    menu: Mutex<Option<MenuExport>>,
+    properties: Mutex<Option<BusProperties>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub(crate) struct BusApplication {
+    pub id: String,
+    pub owner: String,
+}
+
+impl BusApplication {
+    pub(crate) fn valid_id(id: &str) -> bool {
+        id.len() <= 248
+            && id.contains('.')
+            && id.split('.').all(|part| {
+                !part.is_empty()
+                    && !part.as_bytes()[0].is_ascii_digit()
+                    && part
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+            })
+    }
+
+    pub fn new(id: String, owner: String) -> Option<Self> {
+        (Self::valid_id(&id) && unique_bus(&owner)).then_some(Self { id, owner })
+    }
+}
+
+#[derive(Clone, Default)]
+pub(crate) struct BusProperties {
+    pub application: Option<BusApplication>,
+    pub menu: Option<MenuExport>,
 }
 
 #[derive(Clone, Serialize)]
@@ -99,11 +129,18 @@ pub(crate) fn unique_bus(bus: &str) -> bool {
         })
 }
 
-pub fn menu_export(surface: &WlSurface) -> Option<MenuExport> {
+pub(crate) fn bus_properties(surface: &WlSurface) -> BusProperties {
     surfaces(surface)
         .iter()
         .rev()
-        .find_map(|hint| hint.data::<GtkSurfaceData>()?.menu.lock().ok()?.clone())
+        .find_map(|hint| {
+            hint.data::<GtkSurfaceData>()?
+                .properties
+                .lock()
+                .ok()?
+                .clone()
+        })
+        .unwrap_or_default()
 }
 
 pub fn x11_menu_export(surface: &X11Surface) -> Option<MenuExport> {
@@ -240,7 +277,7 @@ impl Dispatch<GtkShell1, ()> for Luma {
                     GtkSurfaceData {
                         surface: surface.clone(),
                         modal: AtomicBool::new(false),
-                        menu: Mutex::new(None),
+                        properties: Mutex::new(None),
                     },
                 );
                 with_states(&surface, |states| {
@@ -286,19 +323,25 @@ impl Dispatch<GtkSurface1, GtkSurfaceData> for Luma {
                 state.enforce_modal_focus();
             }
             gtk_surface1::Request::SetDbusProperties {
+                application_id,
                 menubar_path,
                 app_menu_path,
                 unique_bus_name,
                 window_object_path,
                 application_object_path,
-                ..
             } => {
-                *data.menu.lock().unwrap() = MenuExport::new(
+                // GTK publishes this even when the application exports no menu.
+                // A hint is useful only alongside a verified launch and bus owner.
+                let application = application_id
+                    .zip(unique_bus_name.clone())
+                    .and_then(|(id, owner)| BusApplication::new(id, owner));
+                let menu = MenuExport::new(
                     menubar_path.or(app_menu_path),
                     unique_bus_name,
                     window_object_path,
                     application_object_path,
                 );
+                *data.properties.lock().unwrap() = Some(BusProperties { application, menu });
             }
             gtk_surface1::Request::Present { .. } | gtk_surface1::Request::RequestFocus { .. } => {}
             _ => unreachable!(),
