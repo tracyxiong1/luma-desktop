@@ -38,10 +38,11 @@ def type_periods(remote):
 
 
 SHORTCUT_KEYS = (ord('c'), 0xff57, ord('v'))  # C, End, V
+WHEEL_DELTAS = (4, 8, 16, 12, -6, -34, 120, -120)
 
 
-def observe_keys(socket, sent):
-    """Count only the synthetic shortcuts leaving the viewer, never store raw frames."""
+def observe_input(socket, sent, wheel):
+    """Check synthetic shortcuts and wheel steps, never store raw frames."""
     if urlsplit(socket.url).path != '/websocket':
         return
 
@@ -50,6 +51,12 @@ def observe_keys(socket, sent):
     def frame(payload):
         nonlocal control
         if not isinstance(payload, bytes):
+            return
+        if len(payload) == 9 and payload[0] == 254:
+            wheel.append(int.from_bytes(payload[7:], 'big', signed=True) / 16)
+            return
+        if len(payload) == 6 and payload[0] == 5 and payload[1] in (8, 16):
+            wheel.append(120 if payload[1] == 16 else -120)
             return
         if len(payload) == 8 and payload[0] == 4:
             down = bool(payload[1])
@@ -67,7 +74,7 @@ def observe_keys(socket, sent):
     socket.on('framesent', frame)
 
 
-def exercise(desk, home, sent):
+def exercise(desk, home, sent, wheel):
     line = 'Alpha Bravo 项目 📝'
     end = len(line.encode('utf-16-le')) // 2
     body = '\n'.join([line] * 80)
@@ -97,10 +104,26 @@ def exercise(desk, home, sent):
             current = state()
             actual = current['chrome']['editorView']
             positions = {0: 'start', end: 'end'}
+            extra = ''
+            if stage == 'wheel':
+                # Playwright delivers socket observations only while pumping events.
+                connected = page.evaluate("document.body.dataset.state === 'connected'")
+                try:
+                    desk.control.request('metrics')
+                    live = True
+                except Exception:
+                    live = False
+                offset = actual['scroll_y']
+                position = 'before' if offset < scroll else 'after'
+                if offset in (0, scroll):
+                    position = 'match' if offset == scroll else 'top'
+                delivered = tuple(wheel) == WHEEL_DELTAS[:step]
+                extra = (f' step={step} position={position} sent={int(delivered)}'
+                         f' connected={int(connected)} core={int(live)}')
             print(f"CI_NOTES {stage} editor={int(bool(current.get('focused')))} "
                   f"anchor={positions.get(actual['anchor'], 'other')} "
                   f"cursor={positions.get(actual['cursor'], 'other')} "
-                  f"scroll_ok={int(actual['scroll_y'] == scroll)}", flush=True)
+                  f"scroll_ok={int(actual['scroll_y'] == scroll)}{extra}", flush=True)
             raise AssertionError((expected, actual)) from None
 
     def move(x, y):
@@ -118,7 +141,7 @@ def exercise(desk, home, sent):
     drag(12, 300)
     expect('drag', 0, end, 0)
     scroll = 0
-    for dy in (4, 8, 16, 12, -6, -34, 120, -120):
+    for step, dy in enumerate(WHEEL_DELTAS, 1):
         page.mouse.wheel(0, dy)
         scroll += dy if abs(dy) < 50 else (48 if dy > 0 else -48)
         expect('wheel', 0, end, scroll)
@@ -339,8 +362,9 @@ def main():
                 ControlClient(live['runtime']) as control, sync_playwright() as driver, \
                 viewer(driver, directory, home, args) as (page, focus):
             sent = set()
+            wheel = []
             if not args.chrome:
-                page.on('websocket', lambda socket: observe_keys(socket, sent))
+                page.on('websocket', lambda socket: observe_input(socket, sent, wheel))
             try:
                 page.goto((run/'remote-url').read_text().strip())
             except Exception:
@@ -353,7 +377,7 @@ def main():
                 if args.chrome:
                     exercise_chrome(desk, args.chrome.resolve(strict=True))
                 else:
-                    exercise(desk, home, sent)
+                    exercise(desk, home, sent, wheel)
             except Exception:
                 if args.failure_image:
                     try:

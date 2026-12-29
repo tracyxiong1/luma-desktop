@@ -60,6 +60,9 @@ class DesktopSuiteTest(unittest.TestCase):
     def test_selection_diagnostic_allows_only_known_stages_and_positions(self):
         flags = b'CI_NOTES reverse editor=1 anchor=end cursor=start scroll_ok=0'
         self.assertEqual(ci.NOTES_RESULT.fullmatch(flags)[1], flags.removeprefix(b'CI_NOTES '))
+        wheel = flags.replace(b'reverse', b'wheel') + b' step=2 position=top sent=1 connected=1 core=1'
+        self.assertIsNotNone(ci.NOTES_RESULT.fullmatch(wheel))
+        self.assertIsNone(ci.NOTES_RESULT.search(wheel.replace(b'step=2', b'step=29')))
         for value in (flags + b' extra', flags.replace(b'end', b'private'), flags.replace(b'reverse', b'unknown')):
             self.assertIsNone(ci.NOTES_RESULT.search(value))
 
