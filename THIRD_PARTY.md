@@ -191,8 +191,19 @@ The software XWayland build uses the unmodified X.Org release archives
 `dependencies/xwayland-sources.sha256`; download URLs and build options are in
 `scripts/bootstrap-xwayland.sh`. Source license notices remain in the extracted
 archives. XWayland upstream: https://gitlab.freedesktop.org/xorg/xserver .
-This validation build disables glamor, GLX and DRI3 and is not a GPU acceptance
-result or a finished distribution package.
+For GLX the private X server loads a software rasterizer built from the
+unmodified Mesa 22.3.6 source archive (Debian original tarball, checksum in
+the same manifest). The server uses softpipe without LLVM. Direct-rendering
+clients keep their own drivers. Glamor, DRM and DRI3 remain disabled.
+The [Mesa licenses](https://docs.mesa3d.org/license.html) and source notices
+are also available in the extracted source tree.
+
+The default XIM frontend for sessions using the private Backports runtime is
+[part of Luma](ime/xim.cpp). It links to Fcitx 5, xcb-imdkit, XCB and
+xkbcommon using the [pinned development packages](dependencies/fcitx5/xim-build-packages.txt).
+The build stores the frontend separately from the unmodified Debian runtime.
+Qt 5 applications can use the Debian Fcitx Qt plugin in the
+[compatibility packages](dependencies/compat-packages.txt).
 
 Early native IME validation used the host's unmodified Fcitx 5.0.21, Chinese Addons
 5.0.16 and libime 1.0.16 packages. Exact Debian package versions are checked
