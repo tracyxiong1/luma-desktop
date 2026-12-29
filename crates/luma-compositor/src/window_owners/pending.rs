@@ -294,6 +294,7 @@ impl Luma {
                         p.stage = OwnerStage::Bound;
                         p.terminal_at.get_or_insert(Instant::now());
                         self.refresh_owner_relations();
+                        self.resume_mapped_window_focus(&window);
                     }
                     Err(reason) => p.fail(reason, Instant::now()),
                 }

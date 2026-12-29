@@ -29,9 +29,14 @@ class StartupWindows(X11Windows):
                                          C.c_uint, C.c_int, C.c_uint, C.c_void_p, C.c_ulong, C.c_void_p]
         self.x.XCreateWindow.restype = C.c_ulong
         self.x.XWindowEvent.argtypes = [C.c_void_p, C.c_ulong, C.c_long, C.POINTER(Event)]
+        self.x.XUnmapWindow.argtypes = [C.c_void_p, C.c_ulong]
+        self.x.XCheckTypedWindowEvent.argtypes = [C.c_void_p, C.c_ulong, C.c_int, C.POINTER(Event)]
         self.x.XSendEvent.argtypes = [C.c_void_p, C.c_ulong, C.c_int, C.c_long, C.POINTER(Event)]
         atom = lambda name: self.x.XInternAtom(self.display, name, 0)
         self.startup_id = atom(b'_NET_STARTUP_ID')
+        self.window_type = atom(b'_NET_WM_WINDOW_TYPE')
+        self.splash_type = atom(b'_NET_WM_WINDOW_TYPE_SPLASH')
+        self.atom = atom(b'ATOM')
         self.utf8 = atom(b'UTF8_STRING')
         self.begin = atom(b'_NET_STARTUP_INFO_BEGIN')
         self.more = atom(b'_NET_STARTUP_INFO')
@@ -44,6 +49,66 @@ class StartupWindows(X11Windows):
     def set_startup(self, window, startup_id):
         value = startup_id.encode()
         self.x.XChangeProperty(self.display, window, self.startup_id, self.utf8, 8, 0, value, len(value))
+        self.x.XSync(self.display, 0)
+
+    def decorate(self, window):
+        self.motif = self.x.XInternAtom(self.display, b'_MOTIF_WM_HINTS', 0)
+        hints = (C.c_ulong * 5)(2, 0, 1, 0, 0)
+        self.x.XChangeProperty(self.display, window, self.motif, self.motif, 32, 0,
+                               C.cast(hints, C.c_char_p), len(hints))
+
+    def withdraw_decorated(self, window):
+        # Keep the withdrawn window alive to observe any stale ConfigureNotify
+        # that would have produced BadWindow if the toolkit had destroyed it.
+        self.x.XSelectInput(self.display, window, 1 << 17)  # StructureNotifyMask
+        self.x.XDeleteProperty(self.display, window, self.motif)
+        self.x.XUnmapWindow(self.display, window)
+        self.x.XSync(self.display, 0)
+
+    def synthetic_configure(self, window):
+        event = Event()
+        self.x.XSync(self.display, 0)
+        while self.x.XCheckTypedWindowEvent(self.display, window, 22, C.byref(event)):
+            if event.key.send_event:
+                return True
+        return False
+
+    def show_splash(self, name, startup_id):
+        window = self.create(name)
+        value = C.c_ulong(self.splash_type)
+        self.x.XChangeProperty(self.display, window, self.window_type, self.atom, 32, 0,
+                               C.cast(C.byref(value), C.c_char_p), 1)
+        self.set_startup(window, startup_id)
+        self.map(window)
+        return window
+
+    def dialog(self, name, *, embedded=False):
+        window = self.create(name)
+        atom = lambda name: self.x.XInternAtom(self.display, name, 0)
+        def property32(key, kind, value):
+            data = C.c_ulong(value)
+            self.x.XChangeProperty(self.display, window, key, kind, 32, 0,
+                                   C.cast(C.byref(data), C.c_char_p), 1)
+        property32(self.window_type, self.atom, atom(b'_NET_WM_WINDOW_TYPE_DIALOG'))
+        if embedded:
+            # Some toolkits own their modal from a child widget without a
+            # separate managed toplevel. The XID alone grants no authority.
+            child = self.x.XCreateSimpleWindow(self.display, self.root, 0, 0, 1, 1, 0, 0, 0)
+            property32(atom(b'WM_TRANSIENT_FOR'), atom(b'WINDOW'), child)
+            property32(atom(b'_NET_WM_STATE'), self.atom, atom(b'_NET_WM_STATE_MODAL'))
+        self.map(window)
+        return window
+
+    def fullscreen(self, window):
+        event = Event()
+        message = event.client
+        message.type, message.display, message.window = 33, self.display, window
+        message.message_type = self.x.XInternAtom(self.display, b'_NET_WM_STATE', 0)
+        message.format = 32
+        message.data[0] = 1  # _NET_WM_STATE_ADD
+        message.data[1] = self.x.XInternAtom(self.display, b'_NET_WM_STATE_FULLSCREEN', 0)
+        message.data[3] = 1  # application request
+        assert self.x.XSendEvent(self.display, self.root, 0, (1 << 19) | (1 << 20), C.byref(event))
         self.x.XSync(self.display, 0)
 
     def set_group(self, window, leader):
@@ -137,6 +202,20 @@ def wait_for(path):
         time.sleep(.01)
 
 
+def open_secondary_windows(connection, directory):
+    for name in ('Unrequested', 'Chooser', 'Repeated', 'Modal', 'Cancelled', 'Presenter'):
+        wait_for(directory/name)
+        if name in ('Cancelled', 'Presenter'):
+            window = connection.create(name)
+            connection.map(window)
+            wait_for(directory/(name+'-fullscreen'))
+            connection.fullscreen(window)
+        else:
+            window = connection.dialog(name, embedded=name == 'Modal')
+        wait_for(directory/(name+'-close'))
+        connection.destroy(window)
+
+
 def group_windows(connection, directory, name, mode, startup_id):
     other = StartupWindows(os.environ['DISPLAY'], os.environ['XAUTHORITY']) if mode == 'group-foreign' else connection
     leader = other.input_only() if mode == 'group-input' else other.create(name+' leader')
@@ -194,13 +273,19 @@ def main(name, mode):
         connection.close()
         return 0
     wait_for(directory/'map')
+    if mode == 'splash':
+        splash = connection.show_splash(name+' splash', startup_id)
+        wait_for(directory/'dismiss-splash')
+        connection.destroy(splash)
     sibling = connection.create(name+' sibling')
     connection.map(sibling)
-    if mode == 'exact':
+    if mode in ('exact', 'splash'):
         wait_for(directory/'map-target')
         target = connection.create(name+' target')
         connection.set_startup(target, startup_id)
         connection.map(target)
+        if mode == 'splash':
+            open_secondary_windows(connection, directory)
     wait_for(directory/'exit')
     connection.close()
     return 0

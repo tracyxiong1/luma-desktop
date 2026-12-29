@@ -46,7 +46,7 @@ def exercise(desk, x11, owners, record, groups):
         ('Rebound', 'group-rebound', 'a fresh real WM_HINTS write can associate the new leader with its member'),
     ]
     entries = [(name, mode, True) for name, mode, _ in group_cases] if groups else [
-        ('Exact', 'exact', True), ('Disabled', 'disabled', False), ('Failed', 'failed', True),
+        ('Exact', 'splash', True), ('Disabled', 'disabled', False), ('Failed', 'failed', True),
         ('Revoked', 'exact', True), ('Fallback', 'fallback', True), ('Idle', 'idle', True),
     ]
     for suffix, mode, notify in entries:
@@ -69,10 +69,7 @@ def exercise(desk, x11, owners, record, groups):
         return helpers.read(run/'shell-state.json')
 
     def choose(desktop_id, *, expect_error=False):
-        bounds = wait(lambda: shell().get('switcher_ui', {}).get('buttons', {}).get('launcher'), 'Launcher geometry')
-        dock = next(w for w in desk.state()['windows'] if w.get('shell_panel') == 'dock')
-        desk.click(dock, bounds)
-        wait(lambda: shell().get('switcher_ui', {}).get('catalog_popup_native_focused'), 'Launcher actual focus')
+        desk.open_launcher()
         desk.send('key', 'ctrl+a')
         desk.send('type', '--clearmodifiers', '--', desktop_id)
         wait(lambda: [row['desktop_id'] for row in shell().get('filtered_catalog', [])] == [desktop_id], 'exact catalog entry')
@@ -154,15 +151,26 @@ def exercise(desk, x11, owners, record, groups):
 
     foreign = x11.create('Unrelated connection')
     x11.set_startup(foreign, startup)
+    x11.decorate(foreign)
     x11.map(foreign)
     unowned = wait(lambda: w if (w := window('Unrelated connection')) and w['x11_owner'] else None,
                    'different X11 client has its own proven owner')
     assert unowned['x11_owner']['pid'] == os.getpid() and not unowned['active']
     assert unowned['launch_instance_generation'] is None and removed(startup) == 0
     record('the startup property on another X11 client cannot match launch ownership or complete startup')
+    x11.withdraw_decorated(foreign)
+    wait(lambda: not window('Unrelated connection'), 'the decorated window withdraws')
+    assert not x11.synthetic_configure(foreign), 'the WM reconfigured a withdrawn window'
     x11.destroy(foreign)
 
     (directory/'map').touch()
+    splash = wait(lambda: w if (w := window('Exact splash')) and w['launch_instance_generation'] else None,
+                  'an owned X11 splash bearing the exact startup ID')
+    assert not splash['active'] and removed(startup) == 0
+    record('retiring decoration hints on close preserves ownership of the next X11 window')
+    (directory/'dismiss-splash').touch()
+    wait(lambda: not window('Exact splash'), 'the splash withdraws before the document')
+    record('a verified splash with the exact startup ID cannot consume document activation')
     sibling = wait(lambda: w if (w := window('Exact sibling')) and w['launch_instance_generation'] else None,
                    'first window is mapped and bound to the real application')
     assert not sibling['active'] and removed(startup) == 0
@@ -172,6 +180,42 @@ def exercise(desk, x11, owners, record, groups):
     assert target['x11_owner'] and target['launch_instance_generation'] and not sibling['active']
     assert sibling['id'] < target['id']
     record('the verified startup target takes focus over an earlier sibling from the same process')
+
+    def secondary(name, *, focused=False, fullscreen=False):
+        (directory/name).touch()
+        def admitted():
+            candidate = window(name)
+            return candidate and candidate['launch_instance_generation'] and candidate
+        mapped = wait(admitted, 'secondary X11 role admitted: '+name)
+        assert mapped['launch_instance_generation'] == target['launch_instance_generation']
+        if fullscreen:
+            assert not mapped['active'] and not mapped['fullscreen']
+            (directory/(name+'-fullscreen')).touch()
+            wait(lambda: (w := window(name)) and w['fullscreen'], 'fullscreen after first buffer')
+        if focused:
+            wait(lambda: active(name), 'foreground passed to '+name)
+        else:
+            assert active('Exact target') and not active(name), name
+        (directory/(name+'-close')).touch()
+        wait(lambda: not window(name) and active('Exact target'), 'editor retains keyboard focus')
+
+    desk.send('key', 'o')
+    secondary('Unrequested')
+    desk.send('key', 'ctrl+o')
+    secondary('Chooser', focused=True)
+    secondary('Repeated')
+    record('only one verified X11 chooser receives foreground after Ctrl+O')
+    unrelated = x11.dialog('Unrelated modal', embedded=True)
+    wait(lambda: (w := window('Unrelated modal')) and w['x11_owner'], 'unrelated X11 modal is mapped')
+    assert active('Exact target') and not active('Unrelated modal')
+    x11.destroy(unrelated)
+    secondary('Modal', focused=True)
+    record('a modal owned by an embedded widget requires the same verified launch instance')
+    desk.send('key', 'F5', 'key', 'Escape')
+    secondary('Cancelled', fullscreen=True)
+    desk.send('key', 'F5')
+    secondary('Presenter', focused=True, fullscreen=True)
+    record('F5 follows late X11 fullscreen only if no other input intervened')
 
     choose(APP+'Exact.desktop')
     assert len(new_entries(APP+'Exact.desktop')) == 1

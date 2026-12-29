@@ -267,7 +267,7 @@ impl LaunchIntents {
                 || i.desktop != target.desktop
                 || !i.fingerprint.is_empty() && &i.fingerprint != instance_fingerprint
                 || bus_entry_fingerprint.is_some()
-                    && (mode != "existing" || i.bus_app_id.is_none() || i.process.is_none())
+                    && (mode != "existing" || i.bus_application.is_none() || i.process.is_none())
             {
                 return Err("launch_instance_conflict");
             }
@@ -300,7 +300,7 @@ impl LaunchIntents {
                     fingerprint: instance_fingerprint.clone(),
                     worker,
                     process: None,
-                    bus_app_id: None,
+                    bus_application: None,
                     children: Vec::new(),
                     birth_floor,
                     profile_window_slots: false,
@@ -597,7 +597,8 @@ mod tests {
             "launch_instance_conflict"
         );
 
-        l.instances.get_mut(&1).unwrap().bus_app_id = Some("org.luma.Fixture".into());
+        l.instances.get_mut(&1).unwrap().bus_application =
+            crate::gtk_shell::BusApplication::new("org.luma.Fixture".into(), ":1.23".into());
         let mut wrong = second.clone();
         wrong["bus_entry_fingerprint"] = json!("d".repeat(64));
         assert_eq!(

@@ -31,7 +31,7 @@ struct ClientInput {
     started: Instant,
     choice: u64,
     next_window_id: u64,
-    presenter: Option<u64>,
+    pending_role: Option<u64>,
     press: u32,
     release: Option<u32>,
     control_press: Option<u64>,
@@ -99,6 +99,9 @@ impl Luma {
                             && prior.window == *window
                             && prior.edge.origin() == edge.origin()
                             && prior.edge.entry_order() < edge.entry_order()
+                            && (window.x11_surface().is_none()
+                                || prior.edge.entry_order().checked_add(1)
+                                    == Some(edge.entry_order()))
                     })
                     .and_then(|prior| prior.edge.id());
                 self.client_activation.input = Some(ClientInput {
@@ -109,7 +112,7 @@ impl Luma {
                     started,
                     choice,
                     next_window_id: self.next_window_id,
-                    presenter: None,
+                    pending_role: None,
                     press: serial,
                     release: None,
                     control_press,
@@ -123,6 +126,18 @@ impl Luma {
                 }) {
                     if input.edge.id() == edge.id() {
                         input.release = Some(serial);
+                        if edge.kind() == GestureKind::Button
+                            && edge.code() == 0x110
+                            && !input.issued
+                            && input.edge.entry_order().checked_add(1) == Some(edge.entry_order())
+                            && edge.entry_order() == self.shell_input.last_order()
+                        {
+                            let floor = input.next_window_id;
+                            let started = input.started;
+                            if let Some(origin) = edge.origin() {
+                                self.remember_window_click(floor, origin, started);
+                            }
+                        }
                     } else if edge.id().is_some()
                         && edge.id() == input.control_press
                         && input.edge.origin() == edge.origin()
@@ -139,42 +154,61 @@ impl Luma {
         }
     }
 
-    // Some native clients open a separate fullscreen presenter after F5
-    // without requesting an xdg-activation token. Consume only the same
-    // client's delivered key, never an app id or a shared XWayland seat.
-    pub(crate) fn take_presentation_focus(&mut self, target: &Window) -> bool {
+    // Some clients open a separate presenter or unparented file chooser
+    // without an activation request. This is a single delivered gesture,
+    // rechecked when the new window and its ownership are both ready.
+    pub(crate) fn take_gesture_focus(&mut self, target: &Window) -> bool {
         let Some(input) = self.client_activation.input.as_ref() else {
             return false;
         };
-        const KEY_F5: u32 = 63; // evdev
+        let x11 = input.window.x11_surface().is_some();
+        let eligible = match (input.edge.kind(), input.edge.code()) {
+            (GestureKind::Key, 63) => self.window_is_fullscreen(target), // F5
+            (GestureKind::Button, 0x110) if x11 => self.window_is_fullscreen(target),
+            (GestureKind::Key, 24) if x11 && input.control_press.is_some() => {
+                target.x11_surface().is_some_and(|x| {
+                    x.window_type() == Some(smithay::xwayland::xwm::WmWindowType::Dialog)
+                })
+            }
+            _ => false,
+        };
         if input.issued
-            || input.edge.kind() != GestureKind::Key
-            || input.edge.code() != KEY_F5
+            || !eligible
             || input.started.elapsed() >= Duration::from_secs(1)
-            || input
-                .edge
-                .entry_order()
-                .checked_add(u64::from(input.release.is_some()))
-                != Some(self.shell_input.last_order())
+            || input.edge.entry_order().checked_add(
+                u64::from(input.release.is_some()) + u64::from(input.control_release.is_some()),
+            ) != Some(self.shell_input.last_order())
             || input.edge.origin().is_none()
             || input.edge.origin() != self.capture_shell_input_origin()
             || input.choice != self.launch_intents.choice
             || self.active_window.as_ref() != Some(&input.window)
             || !self.popup_return_target_valid(&input.window)
-            || input
-                .window
-                .toplevel()
-                .is_none_or(|top| top.wl_surface() != &input.surface)
+            || KeyboardFocus::for_window(&input.window)
+                .is_none_or(|focus| focus.surface() != &input.surface)
             || self
                 .window_ids
                 .get(target)
                 .is_none_or(|id| *id < input.next_window_id)
-            || target
-                .toplevel()
-                .and_then(|top| top.wl_surface().client())
-                .is_none_or(|client| client.id() != input.client)
-            || !self.window_is_fullscreen(target)
             || !self.on_current_workspace(target)
+        {
+            return false;
+        }
+        if x11 {
+            // All X11 clients use the same Wayland connection. Require
+            // independent XRes admission and the same live launch or X client.
+            if target
+                .x11_surface()
+                .is_none_or(|x| x.is_override_redirect())
+                || self.verified_x11_owner_process(&input.window).is_none()
+                || self.verified_x11_owner_process(target).is_none()
+                || !self.trusted_transient_relation(target, &input.window)
+            {
+                return false;
+            }
+        } else if target
+            .toplevel()
+            .and_then(|top| top.wl_surface().client())
+            .is_none_or(|client| client.id() != input.client)
         {
             return false;
         }
@@ -182,11 +216,11 @@ impl Luma {
         // check completes. Reserve one role, then recheck the entire input
         // and workspace decision when its owner is admitted.
         let id = self.window_ids[target];
-        if input.presenter.is_some_and(|pending| pending != id) {
+        if input.pending_role.is_some_and(|pending| pending != id) {
             return false;
         }
         if !self.window_workspace_admitted(target) {
-            self.client_activation.input.as_mut().unwrap().presenter = Some(id);
+            self.client_activation.input.as_mut().unwrap().pending_role = Some(id);
             return false;
         }
         self.client_activation.input.as_mut().unwrap().issued = true;
@@ -194,18 +228,19 @@ impl Luma {
         true
     }
 
-    pub(crate) fn resume_presentation_focus(&mut self, target: &Window) {
-        if self
-            .client_activation
-            .input
-            .as_ref()
-            .and_then(|input| input.presenter)
-            .is_some_and(|id| self.window_ids.get(target) == Some(&id))
-            && self.mapped_windows.contains(target)
+    pub(crate) fn resume_gesture_focus(&mut self, target: &Window) {
+        if self.client_activation.input.as_ref().is_some_and(|input| {
+            // X11 can request fullscreen after its first buffer, and
+            // its independent XRes check may finish after either event.
+            input.window.x11_surface().is_some() && target.x11_surface().is_some()
+                || input
+                    .pending_role
+                    .is_some_and(|id| self.window_ids.get(target) == Some(&id))
+        }) && self.mapped_windows.contains(target)
             && self.window_has_buffer(target)
             && self.window_store.parent(target).is_none()
             && !self.minimized_windows.contains_key(target)
-            && self.take_presentation_focus(target)
+            && self.take_gesture_focus(target)
         {
             self.activate(target);
         }
@@ -332,6 +367,7 @@ impl XdgActivationHandler for Luma {
             return false;
         };
         if Seat::from_resource(&seat).as_ref() != Some(&self.seat)
+            || input.window.x11_surface().is_some()
             || seat.client().is_none_or(|owner| owner.id() != client)
             || input.client != client
             || input.issued
@@ -363,6 +399,7 @@ impl XdgActivationHandler for Luma {
             pending: None,
         };
         self.trace_client_activation(&grant, "issued");
+        self.cancel_window_click();
         self.client_activation.input.as_mut().unwrap().issued = true;
         if let Some(previous) = self.client_activation.grant.replace(grant) {
             self.trace_client_activation(&previous, "superseded");

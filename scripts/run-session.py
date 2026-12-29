@@ -25,7 +25,7 @@ from urllib.parse import quote
 from control_client import ControlClient
 from capture_recovery import CaptureRecovery
 from core_recovery import CoreRecovery
-from application_environment import proxy_environment
+from application_environment import external_environment, proxy_environment
 from application_model import SessionApplications, install_fixture_entry
 from application_service import ApplicationService, WORKER_PID, WORKER_CAPABILITY
 from application_process import OwnedApplicationProcess
@@ -1346,7 +1346,7 @@ def launch_generation(parser, args, core_recovery=None):
         # /run/user/<uid> alias. Applications verify the bus against their
         # XDG_RUNTIME_DIR. Outside clients need the original socket path.
         env['DBUS_SESSION_BUS_ADDRESS'] = f'unix:path={xdg_runtime / "bus"}'
-        bus_env = env.copy()
+        bus_env = external_environment(env, with_ime=args.with_ime)
         popup_preedit = args.with_remote and args.stock_ime and args.with_x11_ime
         if popup_preedit:
             # The stock GTK Fcitx frontend can commit inline preedit on X11
@@ -1664,6 +1664,7 @@ def launch_generation(parser, args, core_recovery=None):
         if remote_files:
             reveal_worker, reveal_gateway = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
         application_service = ApplicationService(application_model, runtime, run, app_env,
+            with_ime=args.with_ime,
             bootstrap_capability=worker_capability, recovery=recovery,
             file_reveals=(reveal_worker, tuple(files_command)) if remote_files else None,
             files_fonts=(tuple(files_command), verified_fonts) if verified_fonts is not None else None,

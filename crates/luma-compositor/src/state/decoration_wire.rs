@@ -196,6 +196,39 @@ fn mapped_fixture(s: &mut Luma) -> (Peer, smithay::desktop::Window) {
 }
 
 #[test]
+fn fixed_toplevel_refuses_fill_until_the_limits_are_lifted() {
+    use crate::placement_protocol::Control;
+    let mut event_loop = EventLoop::try_new().unwrap();
+    let mut state =
+        Luma::new(&mut event_loop, Display::new().unwrap(), Default::default()).unwrap();
+    let (mut peer, window) = mapped_fixture(&mut state);
+    let origin = state.space.element_location(&window);
+    assert!(state.allows_control(&window, Control::Maximize));
+    peer.request(TOP, 7, &[640, 480]); // set_max_size
+    peer.request(TOP, 8, &[640, 480]); // set_min_size
+    peer.request(ROOT, 6, &[]);
+    peer.events(&mut state);
+    assert!(!state.allows_control(&window, Control::Maximize));
+    assert!(state.allows_control(&window, Control::Minimize));
+    assert!(!state.set_window_layout(&window, "maximize"));
+
+    // The client request still requires a configure response, even if refused.
+    peer.request(TOP, 9, &[]);
+    let serial = configure(&peer.events(&mut state));
+    peer.request(XDG, 4, &[serial]);
+    peer.request(ROOT, 6, &[]);
+    peer.events(&mut state);
+    assert_eq!(state.space.element_location(&window), origin);
+    assert!(!state.window_is_maximized(&window));
+
+    peer.request(TOP, 7, &[0, 0]); // an unlimited maximum with a real minimum
+    peer.request(ROOT, 6, &[]);
+    peer.events(&mut state);
+    assert!(state.allows_control(&window, Control::Maximize));
+    assert!(state.set_window_layout(&window, "maximize"));
+}
+
+#[test]
 fn mapped_window_drops_decoration_without_unmapping_and_restores_after_fullscreen() {
     use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::State;
     let mut event_loop = EventLoop::try_new().unwrap();

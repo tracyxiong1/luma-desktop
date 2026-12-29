@@ -14,11 +14,13 @@ from application_model import install_fixture_entry
 from control_client import ControlClient
 from portal_runtime import verify as verify_runtime
 from validation import path_identity, wait
+from validation_protocols import client_protocols
 from validation_remote import RemoteInput
 
 ROOT = Path(__file__).resolve().parents[1]
 EARLY = 'org.luma.EarlyTokenProbe'
 LATE = 'org.luma.LateTokenProbe'
+STARTUP = 'org.example.StartupProbe'
 BUS = 'org.luma.TokenBusProbe'
 SOURCE = 'org.luma.ClientActivationSource'
 DESTINATION = 'org.luma.ClientActivationTarget'
@@ -35,10 +37,8 @@ def build_probe(build):
     build.mkdir()
     scanner = ROOT/'.local/sysroot/usr/bin/wayland-scanner'
     generated, hashes = [], {}
-    protocols = ROOT/'.local/qt-sdk/share/qt6/wayland/protocols'
-    for name, filename in [('xdg-activation', 'xdg-activation-v1.xml'), ('xdg-shell', 'xdg-shell.xml')]:
-        path = protocols/name/filename
-        hashes[filename] = sha(path)
+    for name, path in client_protocols(ROOT, 'xdg-activation', 'xdg-shell').items():
+        hashes[path.name] = sha(path)
         source = build/(name+'.c')
         subprocess.run([scanner, 'client-header', path, build/(name+'-client.h')], check=True)
         subprocess.run([scanner, 'private-code', path, source], check=True)
@@ -107,7 +107,7 @@ def issue_probe_token(directory, serial, source=0, mode='surface'):
 def exercise(desk, binary, owners, record):
     run = desk.run
     base = run.parent
-    for app, mode in [(EARLY, 'early'), (LATE, 'late')]:
+    for app, mode in [(EARLY, 'early'), (LATE, 'late'), (STARTUP, 'startup')]:
         install_fixture_entry(run/'data', app+'.desktop', app, [binary, app, mode], visible=True)
     (run/'data/applications'/(BUS+'.desktop')).write_text(
         f'[Desktop Entry]\nType=Application\nName={BUS}\nDBusActivatable=true\n')
@@ -125,10 +125,7 @@ def exercise(desk, binary, owners, record):
                      if row['desktop_id'] == app+'.desktop' and row['pid']), None)
 
     def choose(app):
-        state = wait(lambda: shell().get('switcher_ui', {}).get('buttons', {}).get('launcher'), 'Launcher geometry')
-        dock = next(w for w in desk.state()['windows'] if w.get('shell_panel') == 'dock')
-        desk.click(dock, state)
-        wait(lambda: shell().get('switcher_ui', {}).get('catalog_popup_native_focused'), 'Launcher actual focus')
+        desk.open_launcher()
         desk.send('key', 'ctrl+a')
         desk.send('type', '--clearmodifiers', '--', app)
         wait(lambda: [row['desktop_id'] for row in shell().get('filtered_catalog', [])] == [app+'.desktop'],
@@ -192,6 +189,25 @@ def exercise(desk, binary, owners, record):
                       'the bus request selects its own later mapped window')
     assert bus_target['pid'] == bus_sibling['pid'] and bus_target['id'] != bus_sibling['id']
     record('cold D-Bus activation refuses a different app ID on the same connection and waits for the exact window bind')
+
+    transient, _ = start(STARTUP)
+    wait(lambda: (w := window(STARTUP, 'sibling')) and w['active'], 'the verified startup window has focus')
+    (transient/'dismiss').touch()
+    wait(lambda: not window(STARTUP, 'sibling'), 'startup window destroyed before the main window maps')
+    (transient/'show-target').touch()
+    editor = wait(lambda: w if (w := window(STARTUP, 'target')) and w['active'] else None,
+                  'the editor replaces the application startup window')
+    click_window(desk, editor['id'])
+    wait((transient/'button-up').is_file, 'the editor receives the original pointer release')
+    (transient/'choose').touch()
+    chooser = wait(lambda: w if (w := window(STARTUP, 'chooser')) and w['active'] else None,
+                   'a fresh click opens the same process chooser in front')
+    assert chooser['client_generation'] != editor['client_generation'] and chooser['pid'] == editor['pid']
+    click_window(desk, note['id'])
+    (transient/'later').touch()
+    late = wait(lambda: window(STARTUP, 'background'), 'the late same-client window appears')
+    assert not late['active'] and note['id'] in actives()
+    record('startup replacement and a clicked chooser preserve focus until the next user choice')
     trace = (run/'application-authority.jsonl').read_text()
     assert '"activation_token"' not in trace and '"activation-token"' not in trace
     record('the public worker diagnostic omits token values')
@@ -462,10 +478,14 @@ def exercise_client_input(desk, binary, owners, record, *, cross_workspace=False
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--headless', action='store_true')
+    parser.add_argument('--profile', choices=('debug', 'release'))
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument('--client-input', action='store_true')
     modes.add_argument('--client-workspaces', action='store_true')
     args = parser.parse_args()
+    if args.headless and not args.remote_input:
+        parser.error('--headless requires --remote-input')
     client = args.client_input or args.client_workspaces
     suite = 'client-workspace-activation' if args.client_workspaces else 'client-activation' if client else 'launch-token'
     base = ROOT/'.local/verification'/f'{suite}-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
@@ -473,7 +493,7 @@ def main():
     home.mkdir(parents=True, mode=0o700)
     sources = [Path(__file__), ROOT/'tests/clients/launch_token_probe.c', ROOT/'tests/clients/dbus_launcher_probe.py',
                *[ROOT/'scripts'/name for name in ('verify-session-profile.py', 'validation_dock.py',
-                 'validation_remote.py', 'application_service.py', 'application_dbus.py', 'run-session.py')],
+                 'validation_protocols.py', 'validation_remote.py', 'application_service.py', 'application_dbus.py', 'run-session.py')],
                *[ROOT/'crates/luma-compositor/src'/name for name in
                  ('xdg_activation.rs', 'launch_intents.rs', 'state.rs', 'focus.rs', 'main.rs',
                   'shell_input.rs', 'shell_gestures.rs', 'pointer_focus.rs', 'ime_gate.rs', 'remote_seat.rs',
@@ -494,7 +514,10 @@ def main():
         binary, result['protocol_sha256'] = build_probe(base/'build')
         result['probe_sha256'] = sha(binary)
         result['shared_probe_sha256'] = sha(base/'build/token-probe.so')
-        with helpers.launch(run, home, None, remote=args.remote_input,
+        flags = ['--headless'] if args.headless else []
+        if args.profile:
+            flags.extend(['--profile', args.profile])
+        with helpers.launch(run, home, None, remote=args.remote_input, extra_args=flags,
                             extra_env={'XDG_DATA_DIRS': str(base/'empty-system-data'),
                                        'PYTHONPATH': str(verify_runtime())}) as (_, session):
             result['compositor_sha256'] = session['compositor_build']['sha256']
@@ -513,7 +536,7 @@ def main():
                 finally:
                     if desk.remote:
                         desk.remote.close(control)
-        assert len(owners) == (2 if client else 3)
+        assert len(owners) == (2 if client else 4)
         assert all(select.select([fd], [], [], 3)[0] for fd in owners.values())
         assert [path_identity(path) for path in paths] == reference
         assert all(sha(ROOT/path) == expected for path, expected in hashes.items())

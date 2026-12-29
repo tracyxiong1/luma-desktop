@@ -1252,6 +1252,7 @@ impl Luma {
             .is_some_and(|x| x.is_override_redirect())
             || self.is_shell(window)
             || self.output_rect().is_none()
+            || (command == "maximize" && crate::tiling::fixed_size(window))
         {
             return false;
         }

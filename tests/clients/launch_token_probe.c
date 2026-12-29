@@ -299,6 +299,34 @@ int main(int argc, char **argv) {
     struct window sibling = {0}, target = {0};
     connect_windows(&sibling, &target, argv[1]);
     record("ready", "received");
+    if (!strcmp(argv[2], "startup")) {
+        free(token);
+        if (!seat)
+            return 2;
+        wl_pointer_add_listener(wl_seat_get_pointer(seat), &pointer_listener, NULL);
+        show(&sibling, 0xff6a4545);
+        wait_for_file("dismiss");
+        xdg_toplevel_destroy(sibling.top);
+        xdg_surface_destroy(sibling.role);
+        wl_surface_destroy(sibling.surface);
+        roundtrip();
+        wait_for_file("show-target");
+        show(&target, 0xff456a54);
+        // GTK choosers can run on a second connection in the editor process.
+        wait_for_file("choose");
+        struct wl_display *original = display;
+        struct window chooser = {0}, later = {0};
+        connect_windows(&chooser, &later, argv[1]);
+        xdg_toplevel_set_title(chooser.top, "Launch token chooser");
+        show(&chooser, 0xff404080);
+        wait_for_file("later");
+        xdg_toplevel_set_title(later.top, "Launch token background");
+        show(&later, 0xff804040);
+        wait_for_file("exit");
+        wl_display_disconnect(display);
+        wl_display_disconnect(original);
+        return 0;
+    }
     if (!strcmp(argv[2], "late"))
         wait_for_file("request");
     xdg_activation_v1_activate(activation, token, target.surface);

@@ -239,6 +239,26 @@ fn within_maximum(size: Size<i32, Logical>, max: Size<i32, Logical>) -> bool {
     (max.w <= 0 || size.w <= max.w) && (max.h <= 0 || size.h <= max.h)
 }
 
+/// Both axes must be explicitly locked. A zero upper bound in xdg-shell
+/// means unlimited and a minimum by itself is not a fixed-size declaration.
+pub(crate) fn fixed_size(window: &Window) -> bool {
+    if let Some(x) = window.x11_surface() {
+        return x.size_hints().is_some_and(|hints| {
+            hints
+                .min_size
+                .zip(hints.max_size)
+                .is_some_and(|(min, max)| min == max && min.0 > 0 && min.1 > 0)
+        });
+    }
+    window.toplevel().is_some_and(|top| {
+        with_states(top.wl_surface(), |states| {
+            let mut cached = states.cached_state.get::<SurfaceCachedState>();
+            let limits = cached.current();
+            limits.min_size == limits.max_size && limits.max_size.w > 0 && limits.max_size.h > 0
+        })
+    })
+}
+
 /// Fit a floating window independently on each axis. If the work area is
 /// smaller than the client's minimum on one axis, use that axis's minimum.
 pub(crate) fn fit_wayland_size(

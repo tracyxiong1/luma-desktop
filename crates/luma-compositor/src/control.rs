@@ -1152,6 +1152,7 @@ impl Control {
                         | "worker_prepare_plan"
                         | "worker_finish_plan"
                         | "worker_claim_launch"
+                        | "worker_confirm_service_activation"
                         | "worker_complete_bus_invocation"
                         | "worker_register_instance"
                         | "worker_portal_lock_generation"
@@ -2061,12 +2062,16 @@ impl Luma {
                     window.x11_surface().map(|_| json!(self.x11_document_window_key(window).is_some())));
                 windows_changed |= update_optional_field(&mut value, "explicit_srgb",
                     surface.as_deref().is_some_and(crate::color_management::explicit_srgb).then_some(Value::Bool(true)));
-                let menu = match window.x11_surface() {
-                    Some(x11) if has_x11_owner => crate::gtk_shell::x11_menu_export(x11),
-                    Some(_) => None,
-                    None => surface.as_deref().and_then(crate::gtk_shell::menu_export),
+                let gtk = match window.x11_surface() {
+                    Some(x11) if has_x11_owner => crate::gtk_shell::BusProperties {
+                        menu: crate::gtk_shell::x11_menu_export(x11),
+                        ..Default::default()
+                    },
+                    Some(_) => Default::default(),
+                    None => surface.as_deref().map(crate::gtk_shell::bus_properties).unwrap_or_default(),
                 };
-                windows_changed |= update_optional_field(&mut value, "gtk_menu", menu.map(|menu| json!(menu)));
+                windows_changed |= update_optional_field(&mut value, "gtk_menu", gtk.menu.map(|menu| json!(menu)));
+                windows_changed |= update_optional_field(&mut value, "gtk_application", gtk.application.map(|app| json!(app)));
                 let qt_menu = match window.x11_surface() {
                     Some(x11) if has_x11_owner => crate::qt_appmenu::x11_menu_export(x11),
                     Some(_) => None,

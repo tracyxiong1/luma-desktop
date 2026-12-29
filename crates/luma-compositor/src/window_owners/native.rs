@@ -14,6 +14,18 @@ pub(super) struct NativeOwner {
 }
 
 impl Luma {
+    pub(crate) fn native_owner_binding(
+        &self,
+        window: &smithay::desktop::Window,
+        worker: u64,
+    ) -> Option<u64> {
+        self.window_owners
+            .native_bindings
+            .get(window)
+            .filter(|owner| owner.worker == worker)
+            .map(|owner| owner.id)
+    }
+
     pub(crate) fn native_window_owner_command(
         &mut self,
         peer: u64,
@@ -106,7 +118,7 @@ impl Luma {
         // A transient can map before its window owner is verified. Once it
         // becomes eligible to block its parent, reconcile the active chain.
         self.enforce_modal_focus();
-        self.resume_presentation_focus(&window);
+        self.resume_mapped_window_focus(&window);
         Ok(json!({"owner_binding":binding.to_string()}))
     }
 }

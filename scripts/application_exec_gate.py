@@ -13,10 +13,23 @@ import select
 import sys
 
 
+def adopt_components():
+    """Retain orphan ancestry at the launcher, never at the shared worker."""
+    import ctypes
+    # PR_SET_CHILD_SUBREAPER survives exec but is not inherited on fork.
+    # No new process, signal handler or permission to signal another group.
+    pr_set_child_subreaper = 36
+    if ctypes.CDLL(None, use_errno=True).prctl(pr_set_child_subreaper, 1, 0, 0, 0):
+        # A restricted runtime can decline this optional feature. Run the
+        # program with the usual ownership checks and no adopted children.
+        print('Component adoption unavailable:', os.strerror(ctypes.get_errno()), file=sys.stderr)
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--go-fd', type=int, required=True)
     parser.add_argument('--status-fd', type=int, required=True)
+    parser.add_argument('--adopt-components', action='store_true')
     parser.add_argument('--content-fd', type=int)
     parser.add_argument('--portal-reader', type=int, action='append', default=[])
     parser.add_argument('command', nargs=argparse.REMAINDER)
@@ -55,6 +68,8 @@ def main():
             finally:
                 os.close(args.content_fd)
         stage = 'exec'
+        if args.adopt_components:
+            adopt_components()
         if args.portal_reader:
             from portal_launch_lifetime import require_live_request
             for reader in args.portal_reader:

@@ -216,6 +216,7 @@ impl Luma {
         if window
             .x11_surface()
             .is_none_or(|x| x.is_override_redirect())
+            || (axes != (false, false) && crate::tiling::fixed_size(window))
         {
             return;
         }
@@ -611,6 +612,10 @@ impl Luma {
         }
         if layout.minimize_on_commit {
             self.minimize_window_state(window);
+        } else if layout.fullscreen {
+            // _NET_WM_STATE can be requested after map. Only the committed
+            // buffer proves that the presentation actually entered fullscreen.
+            self.resume_gesture_focus(window);
         }
         if layout.save_on_commit && !follow_pointer {
             self.save_committed_window_layout(window, &layout);

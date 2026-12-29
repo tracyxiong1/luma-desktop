@@ -175,7 +175,13 @@ impl KeyboardTarget<Luma> for KeyboardFocus {
                         .pressed(surface, data.remote_input.input_source());
                 }
             }
-            Self::X11(_, window) => {
+            Self::X11(surface, window) => {
+                // The X server forwards these to its focused client. Only
+                // capture gestures that can open a new toplevel.
+                let code = key.raw_code().raw().saturating_sub(8);
+                if matches!(code, 29 | 97 | 24 | 63) {
+                    data.issue_shell_key(seat, surface, code, state, serial, time);
+                }
                 KeyboardTarget::key(&**window, seat, data, key, state, serial, time)
             }
         }
@@ -625,7 +631,7 @@ impl Luma {
                 || self.active_window.as_ref() == Some(&parent)
                     && self.trusted_transient_relation(window, &parent)
         } else {
-            launch_foreground || first && self.take_presentation_focus(window)
+            launch_foreground || first && self.take_new_window_focus(window)
         };
         if take_focus {
             let result = self.activate_with_authority(window, launch_authority.clone());
@@ -778,6 +784,7 @@ impl Luma {
             self.restore_after_borrow_loss(target);
         } else if was_active && !self.return_from_desktop_items_dialog(window) {
             self.focus_next_window(parent.or(group_return));
+            self.startup_window_withdrawn(window);
         }
         self.complete_pending_activation();
         self.enforce_modal_focus();

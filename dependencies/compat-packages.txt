@@ -1,4 +1,5 @@
 fcitx5-frontend-gtk4=5.0.21-1
+fcitx5-frontend-qt5=5.0.16-1+b3
 gir1.2-atk-1.0=2.46.0-5
 gir1.2-freedesktop=1.74.0-3
 gir1.2-gdkpixbuf-2.0=2.42.10+dfsg-1+deb12u4
@@ -10,6 +11,7 @@ gir1.2-harfbuzz-0.0=6.0.0+dfsg-3
 gir1.2-pango-1.0=1.50.12+ds-1
 libcairo-script-interpreter2=1.16.0-7
 libcloudproviders0=0.3.1-2
+libfcitx5-qt1=5.0.16-1+b3
 libfcitx5gclient2=5.0.21-1
 libgirepository-1.0-1=1.74.0-3
 libgraphene-1.0-0=1.10.8-1

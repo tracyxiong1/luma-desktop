@@ -6,7 +6,9 @@ from dataclasses import dataclass
 import os
 from pathlib import Path
 import select
+import subprocess
 import time
+from application_dbus import bus_command, prepare_activation
 from desktop_catalog import EntryError
 
 
@@ -24,6 +26,49 @@ class NativeWindowOwner:
 
 
 class NativeWindowOwners:
+    def confirm_service_activation(self, budget):
+        """Verify the GTK service named by an explicitly forwarded Exec token.
+
+        The application already owns its bus name. Hold only one pending
+        lookup and keep all bus I/O off the service and compositor loops.
+        """
+        request = self.core_state.get('launch_intents', {}).get('service_activation')
+        pending = self.service_activation
+        if pending is not None:
+            job, original, owner = pending
+            if not job.done():
+                return
+            self.service_activation = None
+            if original != request or self.native_owners.get((owner.window, owner.client)) is not owner:
+                return
+            try:
+                proof = job.result()
+                identity = owner.identity
+                app = request['application']
+                if (identity.live() and time.monotonic() < proof.deadline
+                        and (proof.pid, proof.start) == (identity.pid, identity.start_ticks)
+                        and (proof.name, proof.owner) == (app['id'], app['owner'])):
+                    self.worker_request('worker_confirm_service_activation', launch_id=request['launch_id'],
+                        window=owner.window, owner_binding=owner.binding, bus_app_id=proof.name, bus_owner=proof.owner)
+            except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+                self.audit('service_activation_unavailable', window=owner.window, reason=str(error)[:256])
+            return
+        if not request or self.last_service_launch == request['launch_id']:
+            return
+        app, wid = request['application'], request['window']
+        window = next((w for w in self.core_state['windows'] if str(w['id']) == wid
+                       and w.get('mapped') and w.get('buffer') and w.get('gtk_application') == app), None)
+        owner = window and self.native_owners.get(self.native_owner_key(window))
+        if not owner or not owner.identity.live() or not app['owner']:
+            return
+        self.last_service_launch = request['launch_id']
+        try:
+            job = self.bus_jobs.submit(verify_service, bus_command(self.environment),
+                                       app['id'], app['owner'], time.monotonic()+budget)
+            self.service_activation = (job, request, owner)
+        except (OSError, ValueError, RuntimeError) as error:
+            self.audit('service_activation_unavailable', window=wid, reason=str(error)[:256])
+
     def native_owner_key(self, window):
         if window.get('backend') != 'wayland' or window.get('role') != 'application':
             return None
@@ -137,3 +182,11 @@ class NativeWindowOwners:
             finally:
                 if identity is not None:
                     identity.close()
+
+
+def verify_service(command, name, owner, deadline):
+    # The expected unique name prevents prepare_activation from starting a
+    # service. Recheck ownership after reading the process and uid.
+    proof = prepare_activation(command, name, expected_owner=owner, deadline=deadline)
+    proof.check_owner()
+    return proof
