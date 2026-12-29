@@ -202,7 +202,7 @@ impl XdgShellHandler for Luma {
             let presentation_anchor = self
                 .presentation_fit(&window)
                 .map(|fit| fit.unproject(start_data.location) - initial_window_rect.loc.to_f64());
-            let grab = MoveSurfaceGrab {
+            let mut grab = MoveSurfaceGrab {
                 start_data,
                 initial_window_rect,
                 pointer_remap: Default::default(),
@@ -216,6 +216,13 @@ impl XdgShellHandler for Luma {
                 save_move: false,
             };
 
+            // A client can wait for a drag threshold before requesting the move.
+            // Its last motion may already have arrived in the same input batch.
+            // A tiled window still waits for a subsequent gesture to detach.
+            let location = pointer.current_location();
+            if grab.layout_drag.is_none() && location != grab.start_data.location {
+                grab.move_to_pointer(self, location);
+            }
             pointer.set_grab(self, grab, serial, Focus::Clear);
             self.set_operation_cursor(Some(smithay::input::pointer::CursorIcon::Grabbing));
         }

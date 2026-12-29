@@ -133,6 +133,8 @@ flowchart TB
 2. **输入与重连**。网关从 RFB 消息中分离键鼠事件，将输入交给合成器。断线后先释放旧连接持有的输入，再允许新连接接管。浏览器重连可以继续使用原来打开的窗口。[RFB 消息处理](../remote/rfb_capture.py) · [远程输入](../crates/luma-compositor/src/remote_seat.rs)
 3. **尺寸适配**。查看器依据视口和设备像素比请求尺寸与缩放，合成器更新逻辑输出，应用按新配置提交缓冲。查看器还要等到对应尺寸的画面到达，才能按新坐标映射指针。[查看器尺寸协调](../remote/viewer.js) · [输出配置](../crates/luma-compositor/src/output.rs)
 4. **可选通道**。WebRTC 视频目前依赖 X11 宿主窗口，启用后可传送 VP8，保留 RFB 回退和控制连接。声音和麦克风通过会话私有 PulseAudio 设备接入。文件交换、剪贴板和音频分别启用。[视频](../remote/remote_video.py) · [音频](../scripts/remote_audio.py) · [文件交换](../scripts/remote_files.py)
+5. **观看与交接**。原窗口确认请求后，网关只向指定的观看方转发短时有效的桌面预览。观看方没有 RFB 连接。交接时，合成器先释放上一条连接的输入，新窗口再手动接手。锁屏或原窗口失联会撤销委托。同机的 Codex 命令从指定会话目录读取当前入口，借助独立浏览器走同一套流程。[协作说明](collaboration.md) · [网关状态](../remote/collaboration.py) · [本机命令](../scripts/collaborate.py)
+6. **定位上传文件**。网关核对本次上传的文件版本，应用服务再核对收件箱中的对应条目，并启动内置 Files。合成器仅允许这次请求对应的 Files 实例在五秒内取得一次焦点。锁屏、换人或新的焦点选择会使请求失效。网关等到 Files 确实位于前台才报告成功，查看器随后把键盘焦点交回画布。[应用服务](../scripts/application_service.py) · [窗口激活](../crates/luma-compositor/src/launch_intents.rs)
 
 ## 六、持久化与故障恢复
 

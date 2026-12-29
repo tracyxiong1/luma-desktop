@@ -80,7 +80,7 @@ def exercise(desk, viewer, target, base, result):
     desk.panel.locator('#files-input').set_input_files(source)
     assert not any(inbox.iterdir())
     desk.panel.locator('#files-upload').click()
-    expect(desk.status).to_contain_text('已存入远端 Remote Inbox')
+    expect(desk.status).to_contain_text('已存入远端收件箱')
     desk.close_panel()
     assert (inbox/FILENAME).read_bytes() == PAYLOAD and not any(staging.iterdir())
     assert not desk.window(APP)
@@ -208,12 +208,13 @@ def exercise_batch_reconnect(desk, viewer, result):
             assert desk.post('/files/upload/progress', offer, lease=old) == (409, {'error':'stale_connection'})
             desk.button.click()
             expect(upload).to_be_enabled()
-            expect(upload).to_have_text('重试剩余 3 个文件')
+            expect(upload).to_have_text('重试剩余 2 个文件')
 
         upload.press('Enter')
         expect(desk.status).to_have_text('已上传 2 个，剩余 1 个。')
-        expect(upload).to_have_text('重试剩余 1 个文件')
-        expect(desk.panel.locator('#files-results')).to_contain_text(target.name+' · 已存入远端 Remote Inbox。')
+        expect(upload).to_be_disabled()
+        expect(desk.panel.locator('#files-results input')).to_be_enabled()
+        expect(desk.panel.locator('#files-results')).to_contain_text(target.name+' · 已上传')
         assert len(attempts) == 2 and probes == [(lease, ticket) for lease in desk.leases[-2:]]
         assert target.stat().st_ino == published and target.read_bytes() == PAYLOAD
         assert conflict.stat().st_ino == original and conflict.read_bytes() == b'original'

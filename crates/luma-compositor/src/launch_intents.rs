@@ -14,7 +14,9 @@ use smithay::{
     wayland::seat::WaylandFocus, xwayland::xwm::WmWindowType,
 };
 
-use crate::{shell_gestures::HOST_TTL, shell_input::InputOrigin, Luma};
+use crate::{
+    shell_actions::ActivationAuthority, shell_gestures::HOST_TTL, shell_input::InputOrigin, Luma,
+};
 
 const MAX_PLANS: usize = 256;
 const MAX_INSTANCES: usize = 128;
@@ -189,7 +191,19 @@ struct WindowChallenge {
     issued: Instant,
 }
 
+// Unlike an ordinary portal open, "Show in Files" is a foreground choice
+// from the current viewer. It belongs only to the one worker-registered
+// Files instance created for that upload, never to a pre-existing window.
+struct InboxReveal {
+    authority: ActivationAuthority,
+    lock_generation: u64,
+    workspace: u64,
+    instance: Option<u64>,
+    claimed: bool,
+}
+
 pub struct LaunchIntents {
+    inbox_reveal: Option<InboxReveal>,
     expected_pid: Option<i32>,
     capability: Option<String>,
     worker: Option<Worker>,
@@ -208,6 +222,7 @@ pub struct LaunchIntents {
 impl Default for LaunchIntents {
     fn default() -> Self {
         Self {
+            inbox_reveal: None,
             expected_pid: std::env::var("LUMA_APPLICATION_WORKER_PID")
                 .ok()
                 .and_then(|s| s.parse().ok()),
@@ -231,6 +246,7 @@ impl Default for LaunchIntents {
 }
 impl LaunchIntents {
     pub(crate) fn revoke_foreground(&mut self) {
+        self.inbox_reveal = None;
         for launch in self.launches.values_mut() {
             if matches!(launch.foreground, "pending" | "claimed") {
                 launch.foreground = "revoked";
@@ -861,6 +877,82 @@ impl Luma {
             }
         }
     }
+    pub(crate) fn begin_inbox_reveal(&mut self) -> Option<String> {
+        let origin = self.capture_shell_input_origin()?;
+        if !matches!(
+            origin.source,
+            crate::remote_input::InputSource::Remote { .. }
+        ) || self.launch_intents.worker.is_none()
+            || self.session_locked()
+            || self.launch_intents.choice == u64::MAX
+        {
+            return None;
+        }
+        self.note_focus_choice_without_receipt();
+        let choice = self.launch_intents.choice;
+        self.launch_intents.inbox_reveal = Some(InboxReveal {
+            authority: ActivationAuthority {
+                origin,
+                action_id: format!("inbox-{choice}"),
+                order: self.focus_choice_order(),
+                started: Instant::now(),
+                choice,
+                launch_id: None,
+            },
+            lock_generation: self.session_lock.generation,
+            workspace: self.workspaces.active,
+            instance: None,
+            claimed: false,
+        });
+        Some(choice.to_string())
+    }
+
+    fn current_inbox_reveal(&self) -> Option<&InboxReveal> {
+        self.launch_intents.inbox_reveal.as_ref().filter(|reveal| {
+            !self.session_locked()
+                && self.session_lock.generation == reveal.lock_generation
+                && self.workspaces.active == reveal.workspace
+                && reveal.authority.started.elapsed().as_secs() < 5
+                && self.activation_authority_valid(&reveal.authority)
+        })
+    }
+
+    pub(crate) fn inbox_reveal_focused(&mut self, choice: &Value, cancel: bool) -> Option<bool> {
+        let reveal = self.current_inbox_reveal()?;
+        if decimal(choice).ok()? != reveal.authority.choice {
+            return None;
+        }
+        if cancel {
+            self.launch_intents.inbox_reveal = None;
+            return None;
+        }
+        Some(
+            reveal.claimed
+                && self
+                    .active_window
+                    .as_ref()
+                    .is_some_and(|window| self.launch_window_instance(window) == reveal.instance),
+        )
+    }
+
+    fn claim_inbox_reveal(
+        &mut self,
+        instance: u64,
+        window: &Window,
+    ) -> Option<ActivationAuthority> {
+        let reveal = self.current_inbox_reveal()?;
+        if reveal.instance != Some(instance)
+            || reveal.claimed
+            || window.toplevel()?.parent().is_some()
+            || !Self::native_app_id_matches(window, "org.luma.Files")
+        {
+            return None;
+        }
+        let authority = reveal.authority.clone();
+        self.launch_intents.inbox_reveal.as_mut()?.claimed = true;
+        Some(authority)
+    }
+
     pub(crate) fn launch_first_map(
         &mut self,
         w: &Window,
@@ -869,6 +961,7 @@ impl Luma {
             self.launch_intents.windows.insert(w.clone(), i);
             if let Some(authority) = self
                 .claim_files_window(w)
+                .or_else(|| self.claim_inbox_reveal(i, w))
                 .or_else(|| self.claim_exec_action_activation(w))
             {
                 return (true, Some(authority));
@@ -1369,6 +1462,7 @@ impl Luma {
                         "process_handle_generation",
                         "bus_app_id",
                         "lock_generation",
+                        "reveal_choice",
                     ],
                 )?;
                 let sequence = decimal(&v["portal_sequence"])?;
@@ -1399,6 +1493,17 @@ impl Luma {
                 if self.session_locked() {
                     return Err("session_locked");
                 }
+                let reveal = v.get("reveal_choice").map(decimal).transpose()?;
+                if let Some(choice) = reveal {
+                    if desktop != "org.luma.Files.desktop"
+                        || bus_app_id.is_some()
+                        || !self.current_inbox_reveal().is_some_and(|pending| {
+                            pending.authority.choice == choice && pending.instance.is_none()
+                        })
+                    {
+                        return Err("file_reveal_expired");
+                    }
+                }
                 let owner = self.launch_intents.worker.as_mut().unwrap();
                 if sequence <= owner.portal_high_water {
                     return Err("launch_instance_retired");
@@ -1409,6 +1514,9 @@ impl Luma {
                 let id = self.launch_intents.next_instance;
                 self.launch_intents.next_instance = id.checked_add(1).ok_or("launch_capacity")?;
                 owner.portal_high_water = sequence;
+                if reveal.is_some() {
+                    self.launch_intents.inbox_reveal.as_mut().unwrap().instance = Some(id);
+                }
                 self.launch_intents.instances.insert(
                     id,
                     Instance {

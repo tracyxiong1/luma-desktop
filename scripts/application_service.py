@@ -39,6 +39,8 @@ from control_client import ControlClient, SnapshotPoller
 from desktop_catalog import EntryError, desktop_paths, scan_catalog,read_entry,resolve_entry_path
 from launcher_pinyin import pinyin_forms
 from application_content import FOLDER_HANDLER,TERMINAL_HANDLER,ContentIntent,ContentInput,create_sealed_content,entry_plan
+from application_content import ContentSource, current_identity
+from remote_files import FileError, FileTransfer, revision
 from document_recovery import DocumentLaunch, FAILURE_MESSAGES
 from font_profile import FILES_FONTS_ENV, verified_profile_fd
 from usage_store import UsageStore, can_limit_launches
@@ -146,6 +148,7 @@ class LaunchSlot:
     desktop_action: str = ''
     portal_sequence: int = 0
     portal_deadline_ns: int = 0
+    reveal_choice: str | None = None
 
     def public(self):
         return dict(desktop_id=self.desktop_id, instance=self.instance, name=self.name,
@@ -227,7 +230,7 @@ class Peer:
 class ApplicationService(NativeWindowOwners):
     def __init__(self, model, runtime, run, environment, *, bootstrap_capability=None,
                  owned_processes=(), recovery=None, document_recovery=None, portal_socket=None,
-                 usage_state=None, files_fonts=None):
+                 usage_state=None, files_fonts=None, file_reveals=None):
         self.model = model
         self.runtime, self.run = Path(runtime), Path(run)
         self.environment = dict(environment)
@@ -277,6 +280,7 @@ class ApplicationService(NativeWindowOwners):
         self.selector = selectors.DefaultSelector()
         self.server = None
         self.portal_socket = portal_socket
+        self.file_reveals = file_reveals
         self.portal_sequence = 0
         self.portal_waiting = None
         self.portal_bus_open = None
@@ -511,6 +515,9 @@ class ApplicationService(NativeWindowOwners):
         for key, events in self.selector.select(timeout):
             if key.data == 'portal':
                 self.receive_portal_launch()
+                continue
+            if key.data == 'inbox':
+                self.receive_inbox_reveal()
                 continue
             if key.data is None:
                 connection, _ = self.server.accept()
@@ -944,18 +951,8 @@ class ApplicationService(NativeWindowOwners):
                 self.start_portal_bus_open(request, entry, content, fingerprint, deadline, tuple(readers))
                 del readers[:]
                 return
-            if len(self.slots) >= MAX_LAUNCHES:
-                raise EntryError('The session has reached its application-instance limit')
-            self.portal_sequence += 1
-            slot = LaunchSlot(desktop_id, f'portal-{self.worker_generation}-{self.portal_sequence}',
-                              entry.name, fingerprint, argv, cwd, entry.app_ids, spawned=True,
-                              content=content, portal_sequence=self.portal_sequence, portal_deadline_ns=deadline)
-            self.spawn(slot, None, None, portal_readers=tuple(readers), portal_activation_token=activation_token)
-            if slot.process is not None:
-                self.slots[slot.instance] = slot
-            if slot.status_fd is None:
-                raise EntryError('Portal launch did not reach the execution gate')
-            self.portal_waiting = (request, slot)
+            self.spawn_portal(entry, content, (fingerprint, argv, cwd), deadline, tuple(readers),
+                              lambda accepted: self.portal_result(request, accepted), activation_token)
         except (OSError, ValueError, TypeError, RuntimeError) as error:
             self.audit('portal_launch_rejected', reason=str(error)[:256])
             if hex_id(request):
@@ -966,17 +963,80 @@ class ApplicationService(NativeWindowOwners):
             for reader in readers:
                 os.close(reader)
 
+    def receive_inbox_reveal(self):
+        # Only the supervised file gateway receives the peer. It supplies
+        # one Inbox leaf and a per-request lifetime, never a command or path.
+        channel, command = self.file_reveals
+        data, fds, flags, _ = socket.recv_fds(channel, 2048, 1, socket.MSG_CMSG_CLOEXEC)
+        if not data:
+            self.selector.unregister(channel)
+        if len(fds) != 1 or flags & (socket.MSG_TRUNC | socket.MSG_CTRUNC):
+            for fd in fds:
+                os.close(fd)
+            return
+        reply = socket.socket(fileno=fds[0])
+
+        def finish(accepted):
+            with reply:
+                try:
+                    reply.send(b'1' if accepted else b'0', socket.MSG_DONTWAIT)
+                except OSError:
+                    pass
+
+        try:
+            name, expected, generation, deadline, choice = json.loads(data)
+            if (self.portal_waiting or self.portal_bus_open or type(generation) is not int
+                    or type(deadline) is not int or not 0 < deadline - time.monotonic_ns() <= 5_000_000_000
+                    or not decimal(choice)):
+                raise EntryError('File reveal is unavailable')
+            store = FileTransfer(self.run/'remote-files')
+            folder, item = store.inbox_entry(name)
+            if revision(item) != expected:
+                raise EntryError('The upload changed before reveal')
+            path = store.path/'Inbox'
+            parent, child = current_identity(folder), current_identity(item)
+            intent = ContentIntent((ContentSource(path.as_uri(), parent, parent),),
+                                   ContentSource((path/name).as_uri(), child, child), desktop_reveal=True)
+            content = ContentIntent.parse(intent.public())
+            entry = self.plan_entry(FOLDER_HANDLER, content)
+            if entry is None or entry.dbus_name or self.entry_plan(entry)[1] != command:
+                raise EntryError('The built-in file manager is unavailable')
+            plan = self.entry_plan(entry, content)
+            self.require_launch_budget(FOLDER_HANDLER)
+            self.reclaim_slots()
+            self.worker_request('worker_portal_lock_generation', lock_generation=str(generation))
+            require_live_request(reply.fileno())
+            self.spawn_portal(entry, content, plan, deadline, (reply.fileno(),), finish, reveal_choice=choice)
+        except (FileError, OSError, ValueError, TypeError, RuntimeError) as error:
+            self.audit('file_reveal_rejected', reason=str(error)[:256])
+            finish(False)
+
+    def spawn_portal(self, entry, content, plan, deadline, readers, finish, activation_token='', *, reveal_choice=None):
+        if len(self.slots) >= MAX_LAUNCHES:
+            raise EntryError('The session has reached its application-instance limit')
+        self.portal_sequence += 1
+        slot = LaunchSlot(entry.desktop_id, f'portal-{self.worker_generation}-{self.portal_sequence}',
+                          entry.name, *plan, entry.app_ids, spawned=True,
+                          content=content, portal_sequence=self.portal_sequence, portal_deadline_ns=deadline,
+                          reveal_choice=reveal_choice)
+        self.spawn(slot, None, None, portal_readers=readers, portal_activation_token=activation_token)
+        if slot.process is not None:
+            self.slots[slot.instance] = slot
+        if slot.status_fd is None:
+            raise EntryError('Portal launch did not reach the execution gate')
+        self.portal_waiting = (finish, slot)
+
     def finish_portal_launch(self):
         if self.portal_waiting is None:
             return
-        request, slot = self.portal_waiting
+        finish, slot = self.portal_waiting
         self.read_exec_status(slot)
         if slot.status_fd is not None and time.monotonic_ns() < slot.portal_deadline_ns:
             return
         self.portal_waiting = None
         if slot.status_fd is not None:
             slot.process.stop()
-        self.portal_result(request, slot.execution_state == 'executed')
+        finish(slot.execution_state == 'executed')
 
     def start_portal_bus_open(self, request, entry, content, fingerprint, deadline, readers):
         if len(self.bus_pending) >= MAX_BUS_ACTIVATIONS or any(
@@ -1240,6 +1300,8 @@ class ApplicationService(NativeWindowOwners):
                 placement_fields['document_placement'] = dict(fingerprint=slot.fingerprint, app_ids=slot.app_ids)
             if slot.portal_sequence:
                 self.journal_call('adopt', slot.instance, slot.desktop_id, **process_fields)
+                if slot.reveal_choice:
+                    process_fields['reveal_choice'] = slot.reveal_choice
                 reply = self.worker_request('worker_register_portal_instance',
                     portal_sequence=str(slot.portal_sequence), desktop_id=slot.desktop_id, **process_fields)
                 if not decimal(reply.get('instance_generation')) or reply.get('registered') is not True:
@@ -2247,6 +2309,8 @@ class ApplicationService(NativeWindowOwners):
             self.server.listen(MAX_CLIENTS)
             self.server.setblocking(False)
             self.selector.register(self.server, selectors.EVENT_READ, None)
+            if self.file_reveals:
+                self.selector.register(self.file_reveals[0], selectors.EVENT_READ, 'inbox')
             if self.portal_socket is not None:
                 self.portal_socket.setblocking(False)
                 self.selector.register(self.portal_socket, selectors.EVENT_READ, 'portal')
@@ -2300,6 +2364,11 @@ class ApplicationService(NativeWindowOwners):
             else:
                 self.portal_socket.close()
                 self.portal_socket = None
+        if self.file_reveals:
+            self.file_reveals[0].close()
+        if self.portal_waiting:
+            self.portal_waiting[0](False)
+            self.portal_waiting = None
         self.selector.close()
         (self.runtime/'applications.sock').unlink(missing_ok=True)
         for key in list(self.window_owners):

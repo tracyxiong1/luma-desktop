@@ -40,7 +40,7 @@
 
 同一 PR 的新提交会取消旧运行。主干的耗时任务按事件、引用和测试范围分别去重，纯文档推送不会取消正在执行的代码检查，夜间回归也不会被日常推送中断。Debug 和 Release 分开缓存 Cargo 下载与编译依赖，缓存键包含工具链、依赖锁和本地依赖来源。应用代码仍交给 Cargo 构建。快测与扩展回归共用同一个 Release 构建，只有完整回归才会下载 Firefox。
 
-准备好本地开发环境、系统安装的 Google Chrome 和 Chromium 后，在可信工作区运行以下命令。它会做离线构建、基础检查、快测和已有的带窗口查看器、Files 与预览恢复测试。将基线设为待检查变更之前的提交。
+准备好本地开发环境、系统安装的 Google Chrome 和 Chromium 后，在可信工作区运行以下命令。它会做离线构建、基础检查、快测、双窗口交接、Codex 协作命令和带窗口查看器、Files 与预览恢复测试。交接与命令测试分别使用临时的 Notes、文件和测试锁屏，需要本地 XWayland、Fcitx、音频支持及 Playwright。将基线设为待检查变更之前的提交。
 
 ```sh
 LUMA_CI_BASE=origin/main scripts/check-ci.sh --devbox
@@ -56,6 +56,25 @@ python scripts/ci_desktop.py --suite smoke
 export PLAYWRIGHT_BROWSERS_PATH="$PWD/.local/ci-browsers"
 python -m playwright install firefox
 python scripts/ci_desktop.py --suite extended
+```
+
+需要单独验证[桌面交接](collaboration.md)时，使用以下命令。第一条由 Chrome 发起，Firefox 接手。加 `--firefox` 可对调浏览器，去掉 `--cross-browser` 可用同一浏览器的两个隔离窗口。第二条从工作区启动协作命令，测试同意、锁屏、收回控制和网关重启。两条命令都接受 `--installed-bundle STORE NAME`，无需切换默认桌面。
+
+```sh
+python scripts/verify-desktop-handoff.py --cross-browser --cycles 4
+python scripts/verify-codex-collaboration.py
+```
+
+验证用户切到其他本机窗口时的按键释放和拖动撤销，使用独立的桌面版 Firefox，例如 Firefox ESR。把 `NATIVE_FIREFOX` 设为实际运行的可执行文件路径。脚本在专用 X 显示器上切换窗口，根据顶部工具栏或旧版底栏的实际位置校验画布变化。
+
+```sh
+python scripts/verify-direct-firefox.py --installed-bundle "$TEST_STORE" "$NAME" --firefox-executable "$NATIVE_FIREFOX"
+```
+
+部分自动化版 Firefox 在窗口切走后仍向网页报告有焦点。若已确认该浏览器漏发失焦事件，可用以下命令单独验证回到桌面后的首个输入。这个场景不能证明切走时立即释放了按键。
+
+```sh
+python scripts/verify-remote-firefox.py --profile release --native-firefox "$TEST_FIREFOX" --native-switcher-focus --expect-switcher-blur missed
 ```
 
 - 在 Actions 摘要中查看失败场景及脚本位置。每组继续收集其余场景，单项上限 240 秒，不自动重试。构建、依赖准备失败时直接查看相应步骤。

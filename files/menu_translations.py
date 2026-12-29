@@ -64,6 +64,8 @@ class FilesTranslator(QTranslator):
         'Show Favorites': '展开个人收藏', 'Hide Favorites': '折叠个人收藏',
         'Favorites': '个人收藏', 'Locations': '位置', 'Volumes': '宗卷', 'Home': '个人', 'Desktop': '桌面',
         'Pictures': '图片', 'Music': '音乐', 'Movies': '影片',
+        'Inbox': '收件箱', 'Outbox': '发件箱',
+        'Uploads from the browser': '从浏览器上传', 'Downloads to the browser': '下载到浏览器',
         'Documents': '文稿', 'Downloads': '下载', 'Filesystem': '文件系统', 'Trash': '废纸篓',
         ', unavailable location': '，位置不可用', ', read-only location': '，只读位置',
         'File': '文件', 'Edit': '编辑', 'View': '显示', 'Go': '前往',

@@ -109,7 +109,7 @@ def files(page, root, run, checks):
     panel.locator('#files-input').set_input_files(source)
     assert not any(inbox.iterdir())
     panel.locator('#files-upload').click()
-    expect(status).to_contain_text('已存入远端 Remote Inbox')
+    expect(status).to_contain_text('已存入远端收件箱')
     incoming = inbox/source.name
     assert incoming.read_bytes() == source.read_bytes() and not any(staging.iterdir())
     checks['upload'] = dict(bytes=incoming.stat().st_size, sha256=digest(incoming))

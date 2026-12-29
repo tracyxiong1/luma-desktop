@@ -71,7 +71,8 @@ class FirefoxViewportTests(unittest.TestCase):
         self.assertEqual(len(view.attempts), 1)
         self.assertEqual(view.attempts[0]['stale'], 2)
         canvas = view.page.evaluate_handle.return_value
-        view.page.locator.assert_called_once_with('#fit')
+        view.page.locator.assert_called_once_with('#display-options:visible, #fit:visible')
+        view.page.locator.return_value.first.focus.assert_called_once_with()
         canvas.evaluate.assert_called_once()
         canvas.dispose.assert_called_once()
 

@@ -30,7 +30,7 @@ from PIL import Image, ImageChops
 from playwright.sync_api import Error as PlaywrightError, expect, sync_playwright
 
 from browser_fixture import (
-    apply_short_preview_size, chromium_profile, focus_window_menu_action, return_from_window_menu,
+    apply_short_preview_size, chromium_profile, focus_window_menu_action, pan_native_preview, return_from_window_menu,
     scroll_toolbar_with_wheel,
 )
 from capture import capture
@@ -653,8 +653,7 @@ try:
             def preview_scroll():
                 return screen.evaluate('screen => [screen.scrollLeft, screen.scrollTop]')
 
-            screen.evaluate('screen => screen.scrollTo(224, 160)')
-            panned = preview_scroll()
+            panned = pan_native_preview(screen, 224, 160)
             assert panned == [224, 160], panned
 
             result['stage'] = 'native-pan-during-viewport-resize'
@@ -665,8 +664,7 @@ try:
             wait(lambda: preview_scroll() == panned, 'original pan restored when the viewport narrows')
             page.set_viewport_size({'width': 1440, 'height': 700})
             wait(lambda: preview_scroll() == [0, 160], 'the widened viewport clamps only the horizontal offset')
-            screen.evaluate('screen => screen.scrollTo(0, 112)')
-            assert preview_scroll() == [0, 112]
+            assert pan_native_preview(screen, 0, 112) == [0, 112]
             page.set_viewport_size({'width': 900, 'height': 700})
             panned = [224, 112]
             wait(lambda: preview_scroll() == panned, 'the new vertical offset and old horizontal offset are kept')
@@ -687,7 +685,7 @@ try:
             returned['reconnected'] = preview_scroll()
             assert returned['reconnected'] == panned and leases[-1] != default_lease, returned
             reconnected = leases[-1]
-            screen.evaluate('screen => screen.scrollTo(192, 140)')
+            assert pan_native_preview(screen, 192, 140) == [192, 140]
             page.set_viewport_size({'width': 1440, 'height': 1040})
             wait(lambda: preview_scroll() == [0, 0], 'the current offsets are clamped before reloading')
             page.reload(wait_until='domcontentloaded')
@@ -929,6 +927,7 @@ try:
             assert '连接链接无效' in page.locator('#link-status').inner_text()
             assert follow_layout()['area'] == desktop_area
             editor()
+            assert not page.locator('#link-status').inner_text()
             page.keyboard.type('kept', delay=30)
             wait(lambda: client_state().get('text') == 'kept', 'same connection still sends input after rejected link')
             page.keyboard.press('Control+a')
@@ -1060,6 +1059,8 @@ try:
             page.locator('#fit').uncheck()
             page.locator('#resize').focus()
             page.keyboard.press('Tab')
+            assert page.evaluate('document.activeElement.id') == 'fixed-size-open'
+            page.keyboard.press('Tab')
             assert page.evaluate('document.activeElement.id') == 'preview-pan'
             page.keyboard.press('Enter')
             pan_view = page.get_by_role('region', name='预览视野')
@@ -1084,14 +1085,30 @@ try:
             record('a live output change keeps keyboard panning focused and usable', view=changed)
 
             result['stage'] = 'minimum-output-local-resize'
+            # The browser quantizes CSS pixels before converting back to
+            # framebuffer coordinates. Across different fit scales the two
+            # endpoints can round differently. Check each on the wire and
+            # require an exact match between that delta and the window.
+            def drag_point(x, y, *, press=False, steps=1):
+                def at_target(frame):
+                    if not isinstance(frame, bytes) or len(frame) != 6 or frame[:2] != b'\x05\x01':
+                        return False
+                    px, py = struct.unpack('>HH', frame[2:])
+                    return abs(px - x) <= 2 and abs(py - y) <= 2
+
+                with rfb_sockets[-1].expect_event('framesent', at_target, timeout=3000) as sent:
+                    page.mouse.move(*point(x, y), steps=steps)
+                    if press:
+                        page.mouse.down()
+                return struct.unpack('>HH', sent.value[2:])
+
             original = window()
             original_output = control.state()['state']['outputs'][0]['configuration_id']
             request_count = len(output_requests)
             active_lease = leases[-1]
             editor()
             page.keyboard.down('Control')
-            page.mouse.move(*point(original['x'] + 210, original['y'] + 24))
-            page.mouse.down()
+            start_x, start_y = drag_point(original['x'] + 210, original['y'] + 24, press=True)
             try:
                 held = wait(lambda: (actual if (actual := held_input())['keys'] and actual['buttons'] else None),
                             'mouse and modifier reach the server before resizing')
@@ -1110,14 +1127,35 @@ try:
                 assert resized['fitted'] != narrow['fitted'] and resized['pixels'] == narrow['pixels'], trace
                 assert trace['output_before'] == trace['output_after'] and trace['output_posts'] == 0, trace
                 assert trace['lease_unchanged'], trace
-                page.mouse.move(*point(original['x'] + 240, original['y'] + 44), steps=6)
-                wait(lambda: window()['x'] == original['x'] + 30 and window()['y'] == original['y'] + 20,
+                end_x, end_y = drag_point(original['x'] + 240, original['y'] + 44, steps=6)
+                trace.update(press=[start_x, start_y], motion=[end_x, end_y])
+                wait(lambda: window()['x'] == original['x'] + end_x - start_x and
+                     window()['y'] == original['y'] + end_y - start_y,
                      'the held pointer continues moving the original window at its new scale')
             finally:
                 page.mouse.up()
                 page.keyboard.up('Control')
             wait(lambda: held_input() == {'keys': [], 'buttons': 0}, 'normal release after local fit')
             record('resizing at the minimum output preserves held input and the original drag', **trace)
+
+            result['stage'] = 'single-motion-after-modifier'
+            original = window()
+            start_x, start_y = drag_point(original['x'] + 210, original['y'] + 24, press=True)
+            try:
+                wait(lambda: held_input()['buttons'], 'the title press precedes the modifier')
+                page.keyboard.down('Control')
+                wait(lambda: held_input()['keys'], 'Ctrl is held before the drag threshold')
+                # The window must reach the endpoint without another motion
+                # even if the client requests its move only after this event.
+                end_x, end_y = drag_point(original['x'] + 274, original['y'] + 56)
+                wait(lambda: window()['x'] == original['x'] + end_x - start_x and
+                     window()['y'] == original['y'] + end_y - start_y,
+                     'a single motion starts the drag using the held pointer press')
+            finally:
+                page.mouse.up()
+                page.keyboard.up('Control')
+            wait(lambda: held_input() == {'keys': [], 'buttons': 0}, 'normal release after a single drag motion')
+            record('a modifier between press and drag preserves the pointer grab and its final position')
 
             result['stage'] = 'compact-toolbar'
             page.set_viewport_size({'width': 320, 'height': 240})
@@ -1148,10 +1186,10 @@ try:
             finally:
                 input_diagnostics['active'] = False
             assert control.state()['state']['outputs'][0]['configuration_id'] == original_output
-            record('the pointer wheel scrolls to the local Disconnect button and still sends wheel input over the canvas',
+            record('Disconnect stays visible through local toolbar scrolling and the canvas keeps wheel input',
                    toolbar=wheel, canvas_wheel_packets=canvas_packets)
             page.locator('#fit').focus()
-            for _ in range(page.locator('header .actions :enabled').count()):
+            for _ in range(page.locator('header :enabled').count()):
                 page.keyboard.press('Tab')
                 if page.evaluate('document.activeElement?.id') == 'disconnect':
                     break
@@ -1159,7 +1197,7 @@ try:
               const disconnect = document.querySelector('#disconnect').getBoundingClientRect();
               const controls = element.getBoundingClientRect();
               return { focused: document.activeElement?.id, scroll: element.scrollLeft,
-                       visible: disconnect.left >= controls.left && disconnect.right <= controls.right,
+                       visible: disconnect.left >= controls.right && disconnect.right <= innerWidth,
                        document_size: [document.body.scrollWidth, document.body.scrollHeight] };
             }""")
             assert toolbar['focused'] == 'disconnect' and toolbar['scroll'] > 0 and toolbar['visible'], toolbar

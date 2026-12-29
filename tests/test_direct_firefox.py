@@ -1,4 +1,4 @@
-"""The remote canvas ends before Firefox's two-pixel scale status bar."""
+"""Locate the 2x remote canvas in a standalone Firefox client window."""
 from pathlib import Path
 import runpy
 import sys
@@ -33,3 +33,17 @@ class ViewerBoundsTests(unittest.TestCase):
         image.putpixel((image.width-5, image.height-63), (0, 0, 0))
         for sample in (image, self.image(23), self.image(540), Image.new('RGB', (3, 200))):
             self.assertIsNone(desktop_bottom(sample))
+
+    def test_toolbar_and_centered_canvas_use_actual_window_pixels(self):
+        for chrome in (150, 170):
+            for gap in range(8):
+                with self.subTest(chrome=chrome, gap=gap):
+                    end = chrome + 88
+                    image = Image.new('RGB', (300, end + gap + 960), 'black')
+                    image.paste((249, 250, 252), (0, chrome, image.width, end - 2))
+                    image.paste((220, 225, 234), (0, end - 2, image.width, end))
+                    image.putpixel((150, chrome + 42), (0, 0, 0))
+                    self.assertEqual(desktop_bottom(image, 960), end + (gap + 1) // 2 + 960)
+                    self.assertIsNone(desktop_bottom(image, 952))
+                    image.putpixel((4, end - 1), (0, 0, 0))
+                    self.assertIsNone(desktop_bottom(image, 960))

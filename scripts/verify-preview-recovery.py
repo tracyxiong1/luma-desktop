@@ -1154,7 +1154,7 @@ window.dockDelivery = () => ({
         assert len(failures) == 4 and failures[-1] == 503, failures
         assert page.locator('#desktop').evaluate('el=>el.inert')
         assert button.is_enabled() and button.inner_text() == '立即重试'
-        countdown = page.locator('#status span[aria-hidden=true]')
+        countdown = page.locator('#connection-detail span[aria-hidden=true]')
         initial = countdown.inner_text()
         page.wait_for_timeout(1200)
         results['countdown'] = [initial, countdown.inner_text()]
@@ -1166,7 +1166,7 @@ window.dockDelivery = () => ({
         assert page.locator('#desktop').evaluate('el=>el.inert')
         assert page.locator('#reconnect').is_enabled()
         assert page.locator('#disconnect').is_disabled()
-        results['stopped_message'] = page.locator('#status').inner_text()
+        results['stopped_message'] = page.locator('#connection-detail').inner_text()
         assert '自动重连已停止' in results['stopped_message']
         assert '重新连接' in results['stopped_message']
         # Restoring connectivity alone must not restart exhausted retries.
@@ -1307,6 +1307,10 @@ window.dockDelivery = () => ({
             results['wallpaper_changes'].append(changed)
             assert changed > 0, 'expected a transient compressed HD recovery frame'
         # A click after recovery must affect the actual desktop.
+        assert canvas.evaluate("""c => {
+            const box = c.getBoundingClientRect();
+            return document.elementFromPoint(box.x + 26, box.y + 14) === c;
+        }"""), 'toolbar controls must not cover the remote menu'
         page.mouse.click(box['x']+26, box['y']+14)
         page.wait_for_function("""() => {
             const c = document.querySelector('#desktop canvas');

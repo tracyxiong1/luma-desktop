@@ -141,7 +141,8 @@ class ControlContractTests(unittest.TestCase):
         session = dict(session_status='running', session_pid=os.getpid(), session_start_ticks='7',
                        runtime='unused', locker_retry_supported=True)
         stat = '1 (owner) ' + '0 ' * 19 + '7'
-        with (patch.object(sys, 'argv', ['sessionctl.py', 'unused', 'restart-locker']),
+        with (patch.object(sys, 'path', [str(ROOT/'scripts'), *sys.path]),
+              patch.object(sys, 'argv', ['sessionctl.py', 'unused', 'restart-locker']),
               patch.object(sys, 'dont_write_bytecode', True),
               patch.object(Path, 'read_text', side_effect=[json.dumps(session), stat, stat]),
               patch.object(Path, 'read_bytes', return_value=b'scripts/run-session.py\0'),

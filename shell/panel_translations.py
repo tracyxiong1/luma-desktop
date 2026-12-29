@@ -69,6 +69,8 @@ class PanelTranslator(QTranslator):
             'Disconnect Secondary Display': '断开副显示器连接', 'Reset': '重置', 'Apply': '应用',
             'Larger scale makes text and controls easier to read. Changes apply to this desktop session.':
                 '放大文字和控件，让内容更易读。更改仅在当前桌面会话中生效。',
+            'Managed by your browser. Use the desktop size or Display button in the top toolbar to resize. Fit changes only the preview.':
+                '由浏览器管理。点击顶部工具栏中的桌面尺寸或“显示”调整桌面大小。“缩放预览”只改变本机画面的显示比例。',
             'Keep these display settings?': '保留这些显示设置吗？',
             'The previous display settings will return in %1 seconds.': '%1 秒后将恢复之前的显示设置。',
             'Revert': '恢复', 'Keep': '保留',
@@ -104,6 +106,10 @@ class PanelTranslator(QTranslator):
             'Untitled': '未命名', 'Open Note': '打开备忘录', 'Save Note': '存储备忘录',
             'Discard unsaved changes?': '要放弃未存储的更改吗？', 'Changes since the last save will be lost.': '上次存储后的更改将丢失。', 'Recover Other Windows': '恢复其他窗口',
             'Recover Draft': '恢复草稿', 'Discard Draft…': '放弃草稿…',
+            'Temporary note · Press Ctrl+S to save a file': '临时备忘录 · 按 Ctrl+S 存储到文件',
+            'File changed on disk': '磁盘上的文件已更改', 'Save before closing?': '关闭前要存储吗？',
+            'Reload': '重新载入', 'Compare': '比较', 'Compare changes': '比较更改',
+            'In Notes': '当前内容', 'On disk': '磁盘上的内容', 'File unavailable': '无法读取文件',
         },
         'BuiltinApplication': {
             'Files': '文件管理器', 'Luma Terminal': '终端',

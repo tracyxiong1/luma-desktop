@@ -7,15 +7,8 @@ from pathlib import Path
 import signal
 import sys
 
-
-def matches_owner(process, manifest):
-    try:
-        ticks = (process / "stat").read_text().rsplit(") ", 1)[1].split()[19]
-        argv = (process / "cmdline").read_bytes().split(b"\0")
-        return (process.stat().st_uid == os.getuid() and ticks == manifest["session_start_ticks"]
-                and any(argument.endswith(b"scripts/run-session.py") for argument in argv))
-    except (OSError, KeyError, IndexError):
-        return False
+sys.dont_write_bytecode = True
+from session_owner import matches_owner
 
 
 parser = argparse.ArgumentParser()
@@ -49,7 +42,6 @@ elif args.command in ('restart-logind', 'restart-locker'):
     else:
         if manifest.get('locker_retry_supported') is not True:
             raise SystemExit("This session does not support locker retry; no signal sent")
-        sys.dont_write_bytecode = True
         from control_client import ControlClient
         from control_status import RuntimeStatus
         try:

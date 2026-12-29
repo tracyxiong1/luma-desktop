@@ -174,14 +174,17 @@ def exercise_batch(desk, inbox, outbox, downloads, record):
     expect(results).to_contain_text('已有同名文件')
     expect(results).to_contain_text(next_name)
     assert (inbox/conflict).read_bytes()==marker and (inbox/next_name).read_bytes()==PAYLOAD
-    (inbox/conflict).unlink()
-    expect(upload).to_have_text('重试剩余 1 个文件')
-    upload.click()
-    expect(desk.status).to_contain_text('已存入远端 Remote Inbox')
-    assert (inbox/conflict).read_bytes()==b'upload' and (inbox/next_name).read_bytes()==PAYLOAD
+    expect(upload).to_be_disabled()
+    name = results.get_by_role('textbox')
+    expect(name).to_have_value('batch-conflict (2).bin')
+    name.fill('renamed.bin')
+    results.get_by_role('button', name='改名上传').click()
+    expect(desk.status).to_contain_text('已存入远端收件箱')
+    assert (inbox/conflict).read_bytes()==marker and (inbox/next_name).read_bytes()==PAYLOAD
+    assert (inbox/'renamed.bin').read_bytes() == b'upload'
     expect(results.locator('li')).to_have_count(2)
     desk.close_panel()
-    record('browser selects multiple files, reports per-file conflict, and retries only the remaining upload')
+    record('a batch can rename only the conflicted upload and retain both original files')
 
     empty = outbox/'空文件.txt'
     empty.touch()
@@ -293,7 +296,7 @@ def exercise_panel_reopen(desk, inbox, outbox, record):
         assert page.locator('#files-input').evaluate('(input) => input.files[0]?.name') == draft.name
         expect(page.locator('#files-upload')).to_be_enabled()
         page.locator('#files-upload').click()
-        expect(desk.status).to_contain_text('已存入远端 Remote Inbox')
+        expect(desk.status).to_contain_text('已存入远端收件箱')
         assert draft.read_text() == 'new draft'
         assert desk.leases[-1] == original_lease and desk.owner()['browser_lease'] == original_lease
         desk.close_panel()
@@ -510,11 +513,11 @@ def exercise_background_transfer(desk, inbox, outbox, downloads, record):
             use_notes('editing during upload confirmation')
             page.evaluate('() => window.backgroundUpload.release()')
             expect(label).to_have_text('查看结果')
-            expect(status).to_contain_text('已存入远端 Remote Inbox')
+            expect(status).to_contain_text('已存入远端收件箱')
             expect(desk.canvas).to_be_focused()
             assert received.read_bytes() == payload
             desk.button.click()
-            expect(desk.status).to_contain_text('已存入远端 Remote Inbox')
+            expect(desk.status).to_contain_text('已存入远端收件箱')
             expect(page.locator('#files-results')).to_contain_text(name)
             desk.close_panel()
         finally:
@@ -918,7 +921,11 @@ def exercise_folder_upload(desk, inbox, staging, record, *, native_drop=True):
     send.click()
     expect(desk.status).to_contain_text('已有同名')
     assert (target/'子目录'/'字节.bin').read_bytes()==PAYLOAD
-    record('the native browser folder picker preserves UTF-8 paths and refuses to overwrite an existing folder')
+    expect(send).to_be_disabled()
+    page.locator('#files-folder-result input').press('Enter')
+    expect(desk.status).to_contain_text('文件夹已存入')
+    assert (inbox/(source.name+' (2)')/'子目录'/'字节.bin').read_bytes()==PAYLOAD
+    record('renaming a folder preserves UTF-8 paths and both copies')
 
     dropped = desk.run/'拖放目录'
     (dropped/'空目录').mkdir(parents=True)
@@ -1203,7 +1210,7 @@ def exercise_resumable_upload(desk, inbox, staging, record):
         old = reconnect()
         assert desk.post('/files/upload/progress',offer,lease=old) == (409, {'error':'stale_connection'})
         page.locator('#files-upload').click()
-        expect(desk.status).to_contain_text('已存入远端 Remote Inbox')
+        expect(desk.status).to_contain_text('已存入远端收件箱')
         expect(page.locator('#files-progress')).to_be_hidden()
         assert upload_observation(page) == second and target.stat().st_ino == published and target.read_bytes() == payload
         record('after a lost final reply the next lease confirms the original publication without uploading it twice')
@@ -1312,7 +1319,7 @@ def exercise(desk, commands, downloads, playwright, record):
     picker = page.locator('#files-input')
     picker.set_input_files({'name':FILENAME,'mimeType':'application/octet-stream','buffer':PAYLOAD})
     page.locator('#files-upload').click()
-    expect(desk.status).to_contain_text('已存入远端 Remote Inbox')
+    expect(desk.status).to_contain_text('已存入远端收件箱')
     assert (inbox/FILENAME).read_bytes()==PAYLOAD
     picker.set_input_files({'name':FILENAME,'mimeType':'application/octet-stream','buffer':b'replacement'})
     page.locator('#files-upload').click()

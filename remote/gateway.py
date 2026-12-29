@@ -34,22 +34,24 @@ sys.path.insert(0, str(ROOT / 'scripts'))
 from websockify.websocketproxy import LibProxyServer, ProxyRequestHandler
 from websockify.websocket import WebSocketWantReadError, WebSocketWantWriteError
 from clipboard_png import MAX_BYTES as PNG_MAX_BYTES, check_png, clipboard_buffer, load_png, store_png
+from collaboration import Collaboration
 from input_owner import CLIPBOARD_MAX_BYTES, TEXT_INPUT_MAX_BYTES, InputOwner, OwnerError
 from remote_audio import (AUDIO_FORMAT, AUDIO_PROFILES, VOICE_AUDIO_FORMAT, MICROPHONE_FORMAT, MICROPHONE_FRAME_BYTES,
                           AudioRuntime, AudioUnavailable, read_frame)
 from remote_files import (CAPABILITY, MAX_BATCH_BYTES, MAX_DIRECTORY_MANIFEST_BYTES, MAX_FILE_BYTES,
                           MAX_NAME_BYTES, MAX_OUTBOX_LIST_REQUEST, TRANSFER_BUDGET_BYTES_PER_SECOND, FileError, FileTransfer,
-                          blocks, check_name, check_offer, check_upload_offer, read_directory_manifest)
+                          blocks, check_name, check_offer, check_upload_offer, read_directory_manifest, revision)
 from remote_origin import https_origin
 from transport import BoundedWebSocket, BROWSER_LIMITS, DeliveryTrace, Expired, LIMITS, proxy
 from remote_video import MAX_OFFER, RemoteVideo, TurnRelay
 
 FILE_UPLOADS = ('/files/upload', '/files/upload/resume', '/files/upload-directory')
 FILE_ARCHIVES = ('/files/archive', '/files/archive-directory')
-FILE_ROUTES = (*FILE_UPLOADS, *FILE_ARCHIVES, '/files/upload/progress', '/files/list', '/files/download')
+FILE_ROUTES = (*FILE_UPLOADS, *FILE_ARCHIVES, '/files/upload/progress', '/files/list', '/files/download', '/files/reveal')
 MICROPHONE_LOCK_CLOSE_GRACE = .35
 MICROPHONE_TRACE_LIMIT = 512
-VIEWER_ASSETS = ('/viewer.js', '/canvas-damage.js', '/connection-health.js', '/wheel-input.js', '/audio.js', '/files.js',
+VIEWER_ASSETS = ('/viewer.js', '/toolbar.js', '/collaboration.js', '/canvas-damage.js', '/connection-health.js',
+                 '/wheel-input.js', '/audio.js', '/files.js',
                  '/text-input.js', '/video.js', '/microphone.js', '/microphone-processor.js', '/style.css')
 
 
@@ -108,6 +110,11 @@ class GatewayServer(LibProxyServer):
 
     def service_actions(self):
         super().service_actions()
+        with self.state_lock:
+            self.room.expire()
+            retire = self.connection if self.room.retiring() else None
+        if retire is not None and not retire.stop.is_set():
+            stop_connection(self, retire)
         if self.input_owner.control_connection_lost():
             raise ControlConnectionLost()
 
@@ -140,6 +147,7 @@ class GatewayServer(LibProxyServer):
 @dataclass
 class Connection:
     browser_lease: str
+    viewer: str = ''
     receipts: bool = False
     image_cache: int = 0
     interactive: bool = False
@@ -150,6 +158,7 @@ class Connection:
     socket: object = None
     video_sequence: int = 0
     microphone_active: threading.Event = field(default_factory=threading.Event)
+    uploads: dict = field(default_factory=dict)
 
 
 @dataclass
@@ -222,6 +231,10 @@ class Handler(ProxyRequestHandler):
             return False
 
     def json_response(self, code, value, cookie=None, *, close=False):
+        if isinstance(value, dict) and isinstance(value.get('remote_input'), dict):
+            # A second authenticated window needs readiness, never the
+            # active browser's input/control handle.
+            value = dict(value, remote_input={k: v for k, v in value['remote_input'].items() if k != 'browser_lease'})
         body = json.dumps(value).encode()
         self.send_response(code)
         self.send_header('Content-Type', 'application/json')
@@ -278,10 +291,12 @@ class Handler(ProxyRequestHandler):
             previous_digest = query.get('previous_connection_digest', [''])[0]
             with self.server.state_lock:
                 connection = self.server.connection
-                state = {'authenticated': authenticated, 'busy': connection is not None,
+                reserved = authenticated and self.server.room.reserved(self.headers.get('X-Luma-Viewer'))
+                state = {'authenticated': authenticated, 'busy': connection is not None or reserved,
                          'ime': self.server.ime}
                 if authenticated:
                     state.update(input_state)
+                    state['collaboration'] = True
                     if previous_lease:
                         state['previous_connection'] = connection is not None and connection.browser_lease == previous_lease
                     elif previous_digest:
@@ -299,6 +314,7 @@ class Handler(ProxyRequestHandler):
                         state['video'] = self.server.video.capability
                     state['microphone'] = MICROPHONE_FORMAT if self.server.microphone else None
                     state['files'] = CAPABILITY if self.server.files else None
+                    state['file_reveal'] = self.server.reveal is not None
                     state['text_input'] = {'max_bytes': TEXT_INPUT_MAX_BYTES} if self.server.ime else None
                     browser = BROWSER_LIMITS
                     # Stock X11 capture also uses control input but lacks
@@ -369,7 +385,8 @@ class Handler(ProxyRequestHandler):
         audio = self.path == '/audio'
         video = self.path in ('/video/prepare', '/video/offer', '/video/stop', '/video/watch')
         text_input = self.path == '/text-input'
-        if (files or clipboard or audio or text_input or video) and not self.authenticated():
+        collaboration = self.path == '/collaboration'
+        if (files or clipboard or audio or text_input or video or collaboration) and not self.authenticated():
             return self.json_response(403, {'error': 'authentication'}, close=True)
         if files and self.server.files is None:
             return self.json_response(403, {'error': 'files_disabled'}, close=True)
@@ -391,7 +408,7 @@ class Handler(ProxyRequestHandler):
             size = int(self.headers.get('Content-Length', '0'))
         except ValueError:
             return self.json_response(400, {'error': 'request'}, close=True)
-        limit = (MAX_OFFER + 2048 if self.path == '/video/offer' else
+        limit = (360000 if collaboration else MAX_OFFER + 2048 if self.path == '/video/offer' else
                  MAX_OUTBOX_LIST_REQUEST if self.path == '/files/list' else
                  20480 if clipboard or text_input or self.path == '/files/archive' else 2048)
         if self.headers.get('Transfer-Encoding') or not 0 < size <= limit:
@@ -402,6 +419,8 @@ class Handler(ProxyRequestHandler):
             return self.json_response(400, {'error': 'request'})
         if not isinstance(data, dict):
             return self.json_response(400, {'error': 'request'})
+        if collaboration:
+            return self.collaborate(data)
         if self.path == '/session':
             token = data.get('token', '')
             if not isinstance(token, str) or not token.isascii() or not hmac.compare_digest(token, self.server.secret):
@@ -479,6 +498,62 @@ class Handler(ProxyRequestHandler):
                 return self.json_response(error.status, {'error': error.reason})
             return self.json_response(202, {'configuration_id': reply['configuration_id']})
         self.json_response(403, {'error': 'authentication'})
+
+    def collaborate(self, data):
+        viewer, action = data.get('viewer'), data.get('action')
+        if (not isinstance(viewer, str) or not re.fullmatch(r'[0-9a-f]{32}', viewer)
+                or action not in ('status', 'control', 'watch', 'allow', 'decline', 'frame',
+                                  'reclaim', 'return', 'withdraw', 'stop')):
+            return self.json_response(400, {'error': 'request'})
+        if action == 'frame':
+            image = data.get('image')
+            if image is None:
+                refresh = data.get('refresh')
+                if not isinstance(refresh, str) or not re.fullmatch(r'[0-9a-f]{24}', refresh):
+                    return self.json_response(400, {'error': 'frame'})
+            elif not isinstance(image, str) or not re.fullmatch(r'/9j/[A-Za-z0-9+/]{2,350000}={0,2}', image):
+                return self.json_response(400, {'error': 'image'})
+        room, owner = self.server.room, self.server.input_owner
+        with self.server.state_lock:
+            connection = self.server.connection
+            needs_output = room.needs_output(action)
+        if connection is None:
+            status = owner.refresh()
+            with self.server.state_lock:
+                ready = (self.server.connection is None and status['input_ready'] and status['input_state'] == 'fenced')
+                result = (room.idle(viewer, ready, action) if self.server.connection is None
+                          else dict(role='waiting'))
+                if status['input_state'] in ('blocked', 'unavailable'):
+                    result = dict(role='blocked')
+            return self.json_response(200, result)
+        if connection.viewer == viewer and connection.browser_lease != data.get('lease'):
+            return self.json_response(409, {'error': 'stale_connection'})
+        if not connection.lease or connection.stop.is_set():
+            return self.json_response(200, dict(role='waiting'))
+        output = None
+        unavailable = None
+        if needs_output:
+            try:
+                output = owner.video_state(connection.lease, foreground=True)
+            except OwnerError as error:
+                unavailable = error.reason
+        with self.server.state_lock:
+            if connection is not self.server.connection or connection.stop.is_set():
+                result = dict(role='waiting')
+            elif unavailable or (not output and room.needs_output(action)):
+                # Never publish a previous layout or carry consent through
+                # a lock. Output RPCs run outside the gateway state lock.
+                room.frame = None
+                if unavailable and unavailable != 'video_layout_pending':
+                    room.locked = unavailable == 'video_locked'
+                    room.revoke()
+                result = dict(role='paused', locked=unavailable == 'video_locked')
+            else:
+                result = room.update(viewer, action, data, output)
+            retire = connection is self.server.connection and room.retiring()
+        if retire and not connection.stop.is_set():
+            stop_connection(self.server, connection)
+        return self.json_response(200, result)
 
     def clipboard_png(self):
         operation = self.headers.get('X-Luma-Clipboard-Operation')
@@ -568,6 +643,54 @@ class Handler(ProxyRequestHandler):
         finally:
             self.server.clipboard_image_lock.release()
 
+    def reveal_upload(self, connection, generation, name, authorize):
+        expected = connection.uploads.get(check_name(name))
+        if not self.server.reveal or not expected or expected[0] != generation:
+            raise FileError('file_changed')
+        if revision(self.server.files.inbox_entry(name)[1]) != expected[1]:
+            raise FileError('file_reveal_failed')
+        owner = self.server.input_owner
+        choice = owner.begin_file_reveal(connection.lease, generation)
+        deadline = time.monotonic_ns() + 5_000_000_000
+        packet = json.dumps([name, expected[1], generation, deadline, choice]).encode()
+        try:
+            local, peer = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+            with local:
+                with peer:
+                    authorize(force=True)
+                    socket.send_fds(self.server.reveal, [packet], [peer.fileno()])
+                # Closing this endpoint cancels a pending execution gate.
+                while time.monotonic_ns() < deadline:
+                    authorize()
+                    if select.select([local], [], [], .05)[0]:
+                        if local.recv(1) != b'1':
+                            raise FileError('file_reveal_failed')
+                        break
+            # The execution gate is earlier than the first Wayland buffer.
+            # Don't return keyboard focus to the previously active editor.
+            while time.monotonic_ns() < deadline:
+                authorize()
+                focused = owner.file_reveal_focused(connection.lease, choice)
+                if focused is True:
+                    return
+                if focused is None:
+                    break
+                connection.stop.wait(.05)
+            raise FileError('file_reveal_failed')
+        finally:
+            try:
+                owner.file_reveal_focused(connection.lease, choice, cancel=True)
+            except OwnerError:
+                pass
+
+    def remember_upload(self, connection, generation, offer):
+        pending = self.server.files.find_upload(offer)
+        if not self.server.reveal or not pending or not pending.published_revision:
+            return
+        if len(connection.uploads) >= CAPABILITY['max_items'] and offer.name not in connection.uploads:
+            connection.uploads.pop(next(iter(connection.uploads)))
+        connection.uploads[offer.name] = (generation, pending.published_revision)
+
     def file_operation(self, browser_lease, data):
         owner = self.server.input_owner
         store = self.server.files
@@ -606,7 +729,7 @@ class Handler(ProxyRequestHandler):
                     raise FileError('file_timeout', 408)
                 if connection.stop.is_set() or self.server.stopping.is_set() or not owner.pump_allowed(lease):
                     raise FileError('stale_connection')
-                if archive and select.select([self.connection], [], [], 0)[0]:
+                if (archive or self.path == '/files/reveal') and select.select([self.connection], [], [], 0)[0]:
                     raise FileError('stale_connection')
                 if force or now >= next_check:
                     if owner.transfer_generation(lease, 'files') != generation:
@@ -624,6 +747,9 @@ class Handler(ProxyRequestHandler):
                 started = True
                 return self.json_response(status, result, close=True)
 
+            if self.path == '/files/reveal':
+                self.reveal_upload(connection, generation, data.get('name'), authorize)
+                return finish(200, {})
             if self.path == '/files/list':
                 result = store.list_outbox(data.get('query', ''), data.get('tracked'))
                 authorize(force=True)
@@ -651,6 +777,8 @@ class Handler(ProxyRequestHandler):
                             if upload_control
                             else store.upload_progress(offer))
                 authorize(force=True)
+                if progress.get('complete'):
+                    self.remember_upload(connection, generation, offer)
                 return finish(200, progress)
             if self.path == '/files/upload/resume':
                 manifest_bytes = self.file_manifest_length()
@@ -672,6 +800,8 @@ class Handler(ProxyRequestHandler):
 
                 progress = store.resume_upload(offer, int(offset), length, generation, self.rfile.read1, authorize,
                                                lease=lease, stop=stop_upload)
+                if progress['complete']:
+                    self.remember_upload(connection, generation, offer)
                 return finish(201 if progress['complete'] else 202, progress)
 
             offset = data.get('offset', 0)
@@ -1126,19 +1256,28 @@ class Handler(ProxyRequestHandler):
                 return self.json_response(409 if readiness['input_state'] in ('active', 'draining', 'fenced') else 503,
                                           {'error': 'input_unavailable', **readiness})
             images = params.get('images')
-            connection = Connection(lease, receipts=params.get('receipt') == ['1'],
+            viewer = params.get('viewer', [''])[0]
+            if viewer and not re.fullmatch(r'[0-9a-f]{32}', viewer):
+                return self.send_error(400)
+            connection = Connection(lease, viewer=viewer, receipts=params.get('receipt') == ['1'],
                                     image_cache=int(images[0]) if images in (['1'], ['2'], ['3']) else 0,
                                     capture_frame_required=readiness['remote_input'].get('capture_frame_required') is True,
                                     interactive=params.get('interactive') == ['1'])
             self.connection_context = connection
             with self.server.state_lock:
-                self.server.connection = connection
+                reserved = self.server.room.reserved(viewer)
+                if not reserved:
+                    self.server.room.joined(viewer)
+                    self.server.connection = connection
+            if reserved:
+                return self.send_error(409)
             super().handle_upgrade()
         finally:
             if connection is not None:
                 with self.server.state_lock:
                     if self.server.connection is connection:
                         self.server.connection = None
+                        self.server.room.closed()
                 connection.done.set()
             self.server.connection_lock.release()
 
@@ -1161,6 +1300,7 @@ def main():
     parser.add_argument('--audio', action='store_true')
     parser.add_argument('--microphone', action='store_true')
     parser.add_argument('--files', action='store_true')
+    parser.add_argument('--reveal-fd', type=int)
     parser.add_argument('--video-address')
     parser.add_argument('--video-client-address')
     parser.add_argument('--video-turn-config', type=Path)
@@ -1199,6 +1339,7 @@ def main():
     server.connection_lock = threading.Lock()
     server.state_lock = threading.Lock()
     server.connection = None
+    server.room = Collaboration()
     server.stopping = threading.Event()
     server.last_transport = None
     server.run = args.run
@@ -1216,6 +1357,9 @@ def main():
     server.microphone = AudioRuntime(server.runtime) if args.microphone else None
     server.microphone_lock = threading.Lock()
     server.files = FileTransfer(args.run / 'remote-files') if args.files else None
+    server.reveal = socket.socket(fileno=args.reveal_fd) if args.reveal_fd is not None else None
+    if server.reveal:
+        server.reveal.setblocking(False)
     if server.files:
         try:
             server.files.cleanup_staging()
@@ -1258,7 +1402,7 @@ def main():
     query = f'?lite=1&hd={int(not args.low_bandwidth)}' if args.interactive_preview else ''
     link.write_text(base_url + '/' + query + '#token=' + server.secret + '\n')
     link.chmod(0o600)
-    metadata = {'url': base_url + '/', 'port': server.server_address[1], 'pid': os.getpid(),
+    metadata = {'url': base_url + '/', 'port': server.server_address[1], 'pid': os.getpid(), 'collaboration': True,
                 'url_file': str(link), 'transport': 'lossless RFB over authenticated loopback WebSocket',
                 'source_epoch': args.source_epoch, 'exporter_pid': args.exporter_pid,
                 'exporter_start_ticks': args.exporter_start_ticks,
@@ -1285,6 +1429,8 @@ def main():
         server.stopping.set()
         # Stop accepting TCP connections before waiting on lease and media cleanup.
         server.server_close()
+        if server.reveal:
+            server.reveal.close()
         link.unlink(missing_ok=True)
         with server.state_lock:
             connection = server.connection

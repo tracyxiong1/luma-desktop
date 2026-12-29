@@ -6,7 +6,7 @@ from pathlib import Path
 import re
 import stat
 
-from PySide6.QtCore import QObject, Property, QIODevice, QSaveFile, QTimer, QUrl, Signal, Slot
+from PySide6.QtCore import QFileSystemWatcher, QObject, Property, QIODevice, QSaveFile, QTimer, QUrl, Signal, Slot
 from PySide6.QtGui import QTextDocument
 from PySide6.QtQuick import QQuickTextDocument
 
@@ -137,6 +137,13 @@ class NoteDocument(QObject):
         self.restore = restore
         self.checkpoint = QTimer(self, singleShot=True, interval=250)
         self.checkpoint.timeout.connect(self.write_checkpoint)
+        self.disk_changed = self.pending = False
+        self.watcher = QFileSystemWatcher(self)
+        self.watcher.fileChanged.connect(self.checkDisk)
+        self.retry_watch = QTimer(self, singleShot=True, interval=1500)
+        self.retry_watch.timeout.connect(self.checkDisk)
+        if record is None:
+            return
         try:
             self.saved_state = read_note_state(record)
         except (OSError, ValueError, RecursionError):
@@ -195,6 +202,49 @@ class NoteDocument(QObject):
     def dirty(self):
         return self.modified
 
+    @Property(bool, constant=True)
+    def temporary(self):
+        return self.record is None
+
+    @Property(bool, notify=changed)
+    def externalChange(self):
+        return self.disk_changed or self.conflict
+
+    @Slot()
+    def checkDisk(self):
+        # An atomic replacement (including our own QSaveFile commit)
+        # invalidates the watch on the old inode. Re-arm it before stat.
+        self.retry_watch.stop()
+        for previous in self.watcher.files():
+            if previous != str(self.path):
+                self.watcher.removePath(previous)
+        changed = False
+        if self.path:
+            name = str(self.path)
+            if name not in self.watcher.files() and not self.watcher.addPath(name):
+                self.retry_watch.start()
+            try:
+                changed = disk_revision(self.path) != self.version
+            except (OSError, ValueError):
+                changed = True
+        if changed != self.disk_changed:
+            self.disk_changed = changed
+            self.changed.emit()
+
+    @Slot(result='QVariantMap')
+    def diskPreview(self):
+        if self.path:
+            try:
+                return dict(text=self.read_file(self.path)[0])
+            except (OSError, ValueError):
+                pass
+        return {}
+
+    @Slot()
+    def reloadNote(self):
+        if self.path:
+            self.openNote(QUrl.fromLocalFile(str(self.path)))
+
     @Property(bool, notify=changed)
     def pendingDraft(self):
         return self.pending
@@ -210,6 +260,8 @@ class NoteDocument(QObject):
         return QUrl.fromLocalFile(str(self.path.parent if self.path else Path.home()))
 
     def remember(self, state):
+        if self.record is None:
+            return True
         if not self.writable:
             return False
         if state == self.saved_state:
@@ -226,6 +278,7 @@ class NoteDocument(QObject):
 
     def start(self):
         self.ready = True
+        self.checkDisk()
         if self.restore and not self.modified and self.saved_state.get('draft'):
             self.write_checkpoint()
         elif not self.restore and not self.saved_state.get('draft'):
@@ -233,6 +286,9 @@ class NoteDocument(QObject):
         self.changed.emit()
 
     def write_checkpoint(self):
+        if self.record is None:
+            self.changed.emit()
+            return
         state = document_state(self.path)
         if self.modified:
             try:
@@ -266,6 +322,7 @@ class NoteDocument(QObject):
         if self.pending:
             self.pending = False
             self.restore_checkpoint()
+            self.checkDisk()
             if not self.modified:
                 self.write_checkpoint()
             self.replaceText.emit(self.editor_text, self.editor_view)
@@ -287,6 +344,7 @@ class NoteDocument(QObject):
         self.base_sha256 = text_digest(text)
         self.modified = self.conflict = False
         self.error = self.recovery_notice = ''
+        self.checkDisk()
         self.replaceText.emit(text, {})
         self.changed.emit()
 
@@ -323,7 +381,7 @@ class NoteDocument(QObject):
             self.checkpoint.stop()
             self.write_checkpoint()
             return
-        if not self.checkpoint.isActive():
+        if self.record and not self.checkpoint.isActive():
             self.checkpoint.start()
         if self.modified != previously_dirty:
             self.changed.emit()
@@ -349,7 +407,7 @@ class NoteDocument(QObject):
         view = dict(anchor=anchor, cursor=cursor, scroll_y=scroll_y) if anchor or cursor or scroll_y else {}
         if view != self.editor_view or self.view_text != self.editor_text:
             self.editor_view, self.view_text = view, self.editor_text
-            if (self.path is not None or self.modified) and not self.checkpoint.isActive():
+            if self.record and (self.path is not None or self.modified) and not self.checkpoint.isActive():
                 self.checkpoint.start()
 
     def save_to(self, path, text):
@@ -375,6 +433,7 @@ class NoteDocument(QObject):
         self.base_sha256 = text_digest(text)
         self.modified = self.conflict = False
         self.error = self.recovery_notice = ''
+        self.checkDisk()
         self.checkpoint.stop()
         self.write_checkpoint()
 
@@ -393,7 +452,7 @@ class NoteDocument(QObject):
         self.changed.emit()
 
     def check_document_path(self, path):
-        if RECOVERY_FILENAME.fullmatch(path.name) and path.parent.samefile(self.record.parent):
+        if self.record and RECOVERY_FILENAME.fullmatch(path.name) and path.parent.samefile(self.record.parent):
             raise ValueError('Choose a document outside the Notes recovery records.')
 
     def read_file(self, path):

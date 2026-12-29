@@ -149,6 +149,33 @@ def reload_previous_connection(desk, *, timeout_record=None):
                 new_generation=updated['lease_generation'])
 
 
+def reload_during_capture_pause(desk):
+    # Stock x11vnc has no say in the input fence. Reload both the connected
+    # page and its pending successor while the first banner is still delayed.
+    page = desk.page
+    exporter = desk.session['remote_exporter']['pid']
+    previous = desk.owner()
+    generations = [previous['lease_generation']]
+    os.kill(exporter, signal.SIGSTOP)
+    try:
+        for _ in range(2):
+            page.reload(wait_until='commit')
+            page.locator('body[data-state=connecting]').wait_for(timeout=8000)
+            current = wait(lambda: value if (value := desk.owner())['phase'] == 'active'
+                           and value['lease_generation'] > generations[-1] else None,
+                           'the compositor fences the old connection independently of capture')
+            assert page.locator('#desktop').evaluate('element => element.inert')
+            assert desk.leases[-1] == current['browser_lease'] != previous['browser_lease']
+            stale_clipboard(desk, previous['browser_lease'])
+            generations.append(current['lease_generation'])
+            previous = current
+    finally:
+        os.kill(exporter, signal.SIGCONT)
+    desk.ready()
+    assert desk.owner()['lease_generation'] == generations[-1]
+    return dict(generations=generations, input_paused_until_banner=True)
+
+
 def background_reconnect(desk, browser, destination, *, toolbar_focus):
     page = desk.page
     previous = desk.leases[-1]
@@ -227,6 +254,15 @@ def background_reconnect(desk, browser, destination, *, toolbar_focus):
         other.close()
 
 
+def resume_visible_viewer(desk):
+    # A newly foregrounded tab refreshes the presentation before accepting
+    # input. Do not start typing into an inert canvas mid-refresh.
+    desk.page.bring_to_front()
+    desk.page.wait_for_function("""() => !document.hidden && document.hasFocus() &&
+        document.body.dataset.state === 'connected' && !document.querySelector('#desktop').inert""")
+    desk.ready()
+
+
 def retry_with_active_peer(desk, result):
     page = desk.page
     previous = desk.leases[-1]
@@ -265,7 +301,7 @@ def retry_with_active_peer(desk, result):
         stale_clipboard(desk, previous)
         notes = desk.run/'input.txt'
         before = notes.read_text()
-        peer_page.bring_to_front()
+        resume_visible_viewer(peer)
         peer.click_window(APP, 100, 180)
         peer_page.keyboard.press('End')
         peer_page.keyboard.type(' active-peer')
@@ -291,7 +327,7 @@ def retry_with_active_peer(desk, result):
         assert desk.leases[-1] == previous and reloaded['input_paused']
         assert peer.owner()['browser_lease'] == peer_owner['browser_lease']
         stale_clipboard(desk, previous)
-        peer_page.bring_to_front()
+        resume_visible_viewer(peer)
         peer.click_window(APP, 100, 180)
         peer_page.keyboard.press('End')
         peer_page.keyboard.type(' after-reload')
@@ -417,8 +453,9 @@ def exercise(base, args, result):
                                 for name in ('remote/gateway.py', 'remote/index.html', 'remote/viewer.js')}
     home, run = base/'home', base/'session'
     home.mkdir(mode=0o700)
+    build = ['--remote-exporter-build', str(args.remote_exporter_build)] if args.remote_exporter_build else []
     with away_page() as destination, CLIPBOARD['LAUNCH'](
-            run, home, None, remote=True, extra_args=['--with-remote-clipboard', '--profile', profile],
+            run, home, None, remote=True, extra_args=['--with-remote-clipboard', '--profile', profile, *build],
             session_root=product, launcher=launcher) as (_, session), \
             ControlClient(session['runtime']) as control, sync_playwright() as playwright:
         browser = BrowserFixture(run, playwright, firefox=args.firefox_executable is not None,
@@ -458,13 +495,18 @@ def exercise(base, args, result):
 
             type_at_end('history')
             expected = 'history'
-            result['cases']['reload-previous-connection'] = reload_previous_connection(desk)
+            stock_capture = '-viewonly' in session['remote_exporter']['argv']
+            if stock_capture:
+                result['cases']['reload-paused-capture'] = reload_during_capture_pause(desk)
+            else:
+                result['cases']['reload-previous-connection'] = reload_previous_connection(desk)
             type_at_end(' reload-owner')
             expected += ' reload-owner'
-            result['cases']['reload-retirement-timeout'] = {}
-            reload_previous_connection(desk, timeout_record=result['cases']['reload-retirement-timeout'])
-            type_at_end(' reload-timeout')
-            expected += ' reload-timeout'
+            if not stock_capture:
+                result['cases']['reload-retirement-timeout'] = {}
+                reload_previous_connection(desk, timeout_record=result['cases']['reload-retirement-timeout'])
+                type_at_end(' reload-timeout')
+                expected += ' reload-timeout'
             result['cases']['active-peer-retry'] = {}
             retry_with_active_peer(desk, result['cases']['active-peer-retry'])
             expected += ' active-peer after-reload'
@@ -500,6 +542,8 @@ def main():
     parser.add_argument('--bundle-store', type=Path)
     parser.add_argument('--bundle')
     parser.add_argument('--firefox-executable', type=Path)
+    parser.add_argument('--remote-exporter-build', type=Path,
+                        help='exercise the historical X11 input barrier and retirement timeout')
     parser.add_argument('--profile', choices=['debug', 'release'], default='debug')
     parser.add_argument('--expect', choices=['restored', 'reloaded'], required=True)
     parser.add_argument('--legacy-no-store', action='store_true', help='expect the previous root cache policy')

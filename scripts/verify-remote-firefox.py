@@ -25,7 +25,8 @@ from playwright.sync_api import expect, sync_playwright
 
 from browser_fixture import (
     BrowserFixture, apply_short_preview_size, clipboard_action_layout, dialog_action_layout, file_archive_selection_on_refresh,
-    file_transfer_keyboard_focus, focus_window_menu_action, read_clipboard_with_keyboard, return_from_window_menu,
+    file_transfer_keyboard_focus, focus_window_menu_action, pan_native_preview, read_clipboard_with_keyboard,
+    return_from_window_menu,
     scroll_toolbar_with_wheel, upload_long_folder_in_short_preview,
 )
 from capture import capture
@@ -268,7 +269,7 @@ def exercise_firefox(desk, browser, run, browser_home, record, *, encoding_prefe
     page.set_viewport_size({'width': 320, 'height': 240})
     wheel = scroll_toolbar_with_wheel(page)
     assert display_state(desk, 1280, 800, DPR)['configuration_id'] == fixed['configuration_id']
-    record('Firefox scrolls to the Disconnect button with a vertical wheel and preserves the fixed desktop', toolbar=wheel)
+    record('Firefox keeps Disconnect visible while a vertical wheel scrolls the other tools', toolbar=wheel)
     page.set_viewport_size(initial_viewport)
     assert display_state(desk, 1280, 800, DPR)['configuration_id'] == fixed['configuration_id']
     record('Firefox fits the entire fractional-DPR desktop by default without changing the fixed output', view=fitted)
@@ -720,7 +721,7 @@ def exercise_firefox(desk, browser, run, browser_home, record, *, encoding_prefe
     screen = page.locator('#desktop > div')
     def current_scroll():
         return screen.evaluate('screen => [screen.scrollLeft, screen.scrollTop]')
-    scroll = screen.evaluate('screen => { screen.scrollTo(192, 140); return [screen.scrollLeft, screen.scrollTop]; }')
+    scroll = pan_native_preview(screen, 192, 140)
     assert scroll == [192, 140], scroll
     output = display_state(desk, 1280, 800, DPR)
     page.set_viewport_size({'width':1440, 'height':1040})
@@ -754,6 +755,8 @@ def exercise_firefox(desk, browser, run, browser_home, record, *, encoding_prefe
     assert page.evaluate('document.activeElement.id') == 'fit'
     page.keyboard.press('Tab')
     assert page.evaluate('document.activeElement.id') == 'resize'
+    page.keyboard.press('Tab')
+    assert page.evaluate('document.activeElement.id') == 'fixed-size-open'
     page.keyboard.press('Tab')
     assert page.evaluate('document.activeElement.id') == 'preview-pan'
     frame_index = len(input_frames)

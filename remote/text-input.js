@@ -32,7 +32,7 @@ export class ViewerKeyGuard {
   consumes(event, canvas) {
     const key = event.code || event.key;
     // The canvas is a child of the local panning region.
-    let local = event.target !== canvas && event.target.closest?.('dialog, header, .preview-scroll');
+    let local = event.target !== canvas && event.target.closest?.('dialog, header, .preview-scroll, #owner-panel, #connection-panel');
     // Enter activates on keydown. Disconnect and file selection can focus
     // another button in the same toolbar or dialog before keyup.
     if (local && (key === 'Enter' || key === 'NumpadEnter')) local = event.target;
@@ -66,6 +66,14 @@ export class TextInputPanel {
     this.result = document.querySelector('#local-text-result');
     this.submit = document.querySelector('#local-text-submit');
     this.reselect = document.querySelector('#local-text-reselect');
+    this.confirm = document.querySelector('#discard-text');
+    document.querySelector('#keep-text').addEventListener('click', () => this.confirm.close());
+    document.querySelector('#discard-text-confirm').addEventListener('click', () => {
+      if (this.confirm.open && !this.edit?.submitting) this.close({ refocus: true });
+    });
+    this.confirm.addEventListener('close', () => {
+      if (this.edit && this.dialog.open && !this.confirm.open) this.field.focus();
+    });
     this.lease = null;
     this.limit = 0;
     this.ready = false;
@@ -133,7 +141,9 @@ export class TextInputPanel {
   }
 
   dismiss() {
-    if (!this.edit?.submitting) this.close({ refocus: true });
+    if (this.edit?.submitting || this.composing || this.confirm.open) return;
+    if (this.field.value) this.confirm.showModal();
+    else this.close({ refocus: true });
   }
 
   showError(edit, message, fallback) {
@@ -220,6 +230,7 @@ export class TextInputPanel {
       }).catch(() => {});
     }
     this.composing = false;
+    if (this.confirm.open) this.confirm.close();
     if (!keepDraft) this.field.value = '';
     if (this.dialog.open) this.dialog.close();
     if (refocus) this.refocus();

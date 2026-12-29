@@ -124,21 +124,19 @@ def exercise(desk, remote, managed, hold, result):
     def enter(text):
         desk.send('type', '--clearmodifiers', '--', text)
 
-    def editor_contains(text):
-        _, state = NOTES['diagnostic'](desk.run, original)
-        if managed:
-            return state.get('note', {}).get('text_sha256') == NOTES['digest'](text)
-        return state.get('text') == text
+    def check_editor(text):
+        NOTES['note_state'](desk.run, original, text, dirty=True)
 
     wait(lambda: NOTES['diagnostic'](desk.run, original)[1].get('focused'), 'Notes editor has keyboard focus')
     enter('Before')
-    wait(lambda: editor_contains('Before'), 'real Notes text input before changing output')
+    check_editor('Before')
     assert configure(640, 480) == narrow
     resized = wait(lambda: state if (state := observe(original, 'after_shrink')) and fits(state, narrow) else None,
                    'the original Notes window fits the new work area')
-    assert resized['pid'] == original['pid'] and editor_contains('Before')
+    assert resized['pid'] == original['pid']
+    check_editor('Before')
     enter(' after')
-    wait(lambda: editor_contains('Before after'), 'same Notes editor accepts input after changing output')
+    check_editor('Before after')
     result['checks'].append('live_resize_keeps_window_and_editable_text')
 
     move_area = configure(800, 480)
@@ -161,7 +159,7 @@ def exercise(desk, remote, managed, hold, result):
     enlarged = wait(lambda: s if (s := observe(original, 'expanded_after_move')) and fits(s, wide) else None,
                     'Notes expands at its new position')
     assert enlarged['x'] == moved['x'] and enlarged['y'] == moved['y']
-    assert editor_contains('Before after')
+    check_editor('Before after')
     result['checks'].append('moving_the_fitted_window_keeps_its_original_size_and_new_position')
     if managed:
         _, diagnostic = NOTES['diagnostic'](desk.run, enlarged)
@@ -218,7 +216,7 @@ def exercise(desk, remote, managed, hold, result):
         assert saved_origin()
         result['checks'].append('reopening_on_a_short_output_keeps_the_saved_rectangle_for_expansion')
         enter('Before after')
-        wait(lambda: editor_contains('Before after'), 'the reopened Notes window accepts input')
+        check_editor('Before after')
     assert configure(640, 480) == narrow
     resized = wait(lambda: s if (s := observe(original, 'before_manual_resize')) and fits(s, narrow) else None,
                    'Notes fits again before manual resizing')
@@ -231,22 +229,32 @@ def exercise(desk, remote, managed, hold, result):
             return dict(x=handle['x'], y=handle['y'], width=handle['w'], height=handle['h'])
 
     handle = wait(resize_handle, 'the fitted window has a real bottom-right resize handle')
-    NOTES['application'].placement.drag(desk, handle, -60, -32, window=resized)
+    dx, dy = -60, -32
+    NOTES['application'].placement.drag(desk, handle, dx, dy, window=resized)
+
     def manually_resized():
         state = observe(original, 'manual_resize')
-        if state and abs(state['width'] - 540) <= 1 and abs(state['height'] - 300) <= 1:
+        if (state and abs(state['width'] - (resized['width'] + dx)) <= 1
+                and abs(state['height'] - (resized['height'] + dy)) <= 1):
             return state['width'], state['height']
 
     chosen = wait(manually_resized, 'user resize commits a new floating size')
     assert configure(960, 720) == wide
     wait(lambda: (state := observe(original, 'after_expand')) and fits(state, wide, chosen),
          'wider output preserves the user-selected size')
-    assert editor_contains('Before after')
+    check_editor('Before after')
     result['checks'].append('manual_resize_takes_precedence_over_the_pre_fit_size')
 
 
 def rect(window):
     return [window[key] for key in ('x', 'y', 'width', 'height')]
+
+
+def fit_rect(preferred, area):
+    x, y, width, height = preferred
+    width, height = min(width, area['width']), min(height, area['height'])
+    return [max(area['x'], min(x, area['x'] + area['width'] - width)),
+            max(area['y'], min(y, area['y'] + area['height'] - height)), width, height]
 
 
 def configure_secondary_canvas(desk, remote, height, width=1920):
@@ -283,12 +291,20 @@ def exercise_secondary_reopen(desk, remote, result, *, reconnect=False):
         return w
 
     placement = desk.run.parent/'profile/state/window-placements.json'
-    _, right = configure_secondary_canvas(desk, remote, 800)
+    left, right = configure_secondary_canvas(desk, remote, 800)
     original = desk.open_app('Luma Notes', APP, desktop_id=DESKTOP)
+    initial = capture('primary_initial', original)
+    # The profile keeps the requested work-area offset even when the smaller
+    # display temporarily clamps the visible window to its right edge.
+    saved = [initial[axis] + right['work_area'][axis] - left['work_area'][axis] for axis in ('x', 'y')]
+    saved.extend(rect(initial)[2:])
+    result['secondary_preferred'] = saved.copy()
     activate_window_menu(desk.control, desk.run, original['id'], desk.send, operation='move_to_other_display')
     wait(lambda: (w := desk.window(APP)) and w['x'] >= right['x'] and not w['layout_pending'], 'Notes moves to secondary')
-    moved = capture('secondary_saved', original)
-    saved = rect(moved)
+    moved = capture('secondary_fitted', original)
+    fitted = rect(moved)
+    assert fitted == fit_rect(saved, right['work_area']), (saved, fitted)
+    assert fitted[0] < saved[0], 'the narrower display must exercise temporary clamping'
 
     def checkpoint(layout):
         return wait(lambda: value if (value := SESSION.read(placement).get('windows', {}).get('notes'))
@@ -313,7 +329,7 @@ def exercise_secondary_reopen(desk, remote, result, *, reconnect=False):
         assert [first['buffer'][axis] for axis in ('width', 'height')] == rect(first)[2:]
         checkpoint(None)
         _, target = hotplug(True)
-        expected = [saved[0]+target['x']-right['x'], *saved[1:]]
+        expected = fit_rect([saved[0]+target['x']-right['x'], *saved[1:]], target['work_area'])
         result['expected_after_reconnect'] = expected
 
         def settled():
@@ -363,7 +379,7 @@ def exercise_secondary_reopen(desk, remote, result, *, reconnect=False):
         assert rect(retained) == saved and [retained['buffer'][axis] for axis in ('width', 'height')] == saved[2:]
         result['checks'].append('a_real_primary_title_drag_supersedes_the_deferred_display_restore')
         return
-    _, wide = configure_secondary_canvas(desk, remote, 800, width=2800)
+    _, wide = configure_secondary_canvas(desk, remote, 800, width=3000)
     assert saved[0] + saved[2]/2 < wide['x'], (saved, wide)
     reopened = desk.open_app('Luma Notes', APP, desktop_id=DESKTOP)
     shifted = [saved[0]+wide['x']-right['x'], *saved[1:]]
@@ -375,18 +391,16 @@ def exercise_secondary_reopen(desk, remote, result, *, reconnect=False):
     result['checks'].append('reopening_after_the_seam_moves_preserves_the_secondary_and_relative_position')
     close(first, wide)
     _, small = configure_secondary_canvas(desk, remote, 480)
-    area = small['work_area']
-    width, height = min(saved[2], area['width']), min(saved[3], area['height'])
-    fitted_rect = [min(saved[0], area['x']+area['width']-width), min(saved[1], area['height']-height), width, height]
+    fitted_rect = fit_rect(saved, small['work_area'])
     reopened = desk.open_app('Luma Notes', APP, desktop_id=DESKTOP)
     assert reopened['pid'] != original['pid']
     first = capture('secondary_first_floating', reopened, first=True)
     assert rect(first) == fitted_rect, result['secondary_first_floating']
-    assert [first['buffer'][key] for key in ('width', 'height')] == [round(axis*small['scale']) for axis in (width, height)]
+    assert [first['buffer'][key] for key in ('width', 'height')] == [round(axis*small['scale']) for axis in fitted_rect[2:]]
     result['checks'].append('first_floating_buffer_uses_the_saved_display_work_area_and_scale')
 
     _, right = configure_secondary_canvas(desk, remote, 800)
-    wait(lambda: rect(desk.window(APP)) == saved, 'the saved secondary position and size return')
+    wait(lambda: rect(desk.window(APP)) == fitted, 'the fitted secondary position and size return')
     expanded = capture('secondary_expanded', reopened)
     _, smaller = configure_secondary_canvas(desk, remote, 800, width=1280)
     area = smaller['work_area']
@@ -416,12 +430,20 @@ def exercise_secondary_recovery(desk, remote, result):
          and rect(w) == [area['x'], saved[1], area['width'], saved[3]],
          'exiting fill restores the fitted floating window on the saved display')
     _, expanded = configure_secondary_canvas(desk, remote, 800)
-    expected = [saved[0]+expanded['x']-right['x'], *saved[1:]]
+    expected = fit_rect([saved[0]+expanded['x']-right['x'], *saved[1:]], expanded['work_area'])
     restored = wait(lambda: w if (w := desk.window(APP)) and rect(w) == expected
                     and not w['layout_pending'] else None, 'the same application recovers its complete secondary rectangle')
     assert (restored['id'], restored['pid']) == (first_fill['id'], first_fill['pid'])
     result['secondary_expanded_after_fill'] = restored
-    result['checks'].append('leaving_fill_on_the_smaller_display_preserves_the_saved_rectangle')
+    result['checks'].append('leaving_fill_on_the_smaller_display_preserves_the_fitted_rectangle')
+    # Make room for the full offset again after restoring the saved session.
+    configure_secondary_canvas(desk, remote, 800, width=3000)
+    wide = wait(lambda: w if (w := desk.window(APP)) and not w['layout_pending']
+                and rect(w) == result['secondary_moved_seam_expected'] else None,
+                'the original offset returns on a wide display')
+    assert (wide['id'], wide['pid']) == (restored['id'], restored['pid'])
+    result['secondary_preferred_after_fill'] = wide
+    result['checks'].append('the_original_offset_survives_fill_restart_and_repeated_output_changes')
 
 
 def main():

@@ -321,10 +321,16 @@ def exercise(view, browser, record, use_system_ime):
 
     field = view.open_editor()
     field.fill('只在浏览器')
+    page.keyboard.press('Escape')
+    expect(page.locator('#keep-text')).to_be_focused()
+    page.keyboard.press('Escape')
+    expect(field).to_be_focused()
+    expect(field).to_have_value('只在浏览器')
     page.locator('#local-text-close').click()
+    page.locator('#discard-text-confirm').click()
     expect(field).to_have_value('')
     read(qt_log, '你好')
-    record('closing the browser dialog discards unsent text')
+    record('Escape protects a draft and only explicit discard clears unsent text')
 
     focus(GTK_EDITOR, ('gtk-geometry.json','entry'))
     field = view.open_editor()
@@ -556,6 +562,7 @@ def exercise(view, browser, record, use_system_ime):
     receipt_ticket = replies[0][1]
     assert replies == [('commit', receipt_ticket), ('receipt', receipt_ticket)], replies
     page.locator('#local-text-close').click()
+    page.locator('#discard-text-confirm').click()
     read(qt_log, '你好核对🙂保留🙂')
     assert view.text_input('receipt', ticket=ticket) == (200, {'committed': False})
     assert view.text_input('receipt', ticket=receipt_ticket) == (200, {'committed': True})

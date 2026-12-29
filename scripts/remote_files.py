@@ -77,6 +77,7 @@ class UploadProgress:
     temporary: str | None
     expires: float
     offset: int = 0
+    published_revision: str | None = None
 
     def reply(self):
         return dict(offset=self.offset, complete=self.temporary is None)
@@ -275,6 +276,13 @@ class FileTransfer:
                 if DIRECTORY_PART_NAME.fullmatch(row.name) and row.is_dir(follow_symlinks=False):
                     shutil.rmtree(row.name, dir_fd=directory)
 
+    def inbox_entry(self, name):
+        with self.directories('Inbox') as (inbox,):
+            item = os.stat(check_name(name), dir_fd=inbox, follow_symlinks=False)
+            if not (readable_file(item) or stat.S_ISDIR(item.st_mode)):
+                raise FileError('file_changed')
+            return os.fstat(inbox), item
+
     def list_outbox(self, query='', tracked=None):
         if not isinstance(query, str) or len(query) > MAX_OUTBOX_QUERY:
             raise FileError('file_request', 400)
@@ -381,7 +389,7 @@ class FileTransfer:
             finally:
                 os.unlink(temporary, dir_fd=staging)
 
-    def upload_directory(self, manifest, length, read, authorize, *, expected_name=None):
+    def upload_directory(self, manifest, length, read, authorize, *, expected_name=None, pending=None):
         name, directories, files, total = directory_upload_manifest(manifest)
         if expected_name is not None and name != expected_name:
             raise FileError('file_upload_identity', 400)
@@ -412,12 +420,18 @@ class FileTransfer:
                         os.fsync(output.fileno())
                 self.check_inbox(inbox, name, total)
                 authorize(force=True)
-                if rename(staging, os.fsencode(temporary), inbox, os.fsencode(name), RENAME_NOREPLACE):
-                    error = ctypes.get_errno()
-                    if error == errno.EEXIST:
-                        raise FileError('file_exists')
-                    raise OSError(error, os.strerror(error), name)
-                published = True
+                directory = os.open(temporary, DIRECTORY_FLAGS, dir_fd=staging)
+                try:
+                    if rename(staging, os.fsencode(temporary), inbox, os.fsencode(name), RENAME_NOREPLACE):
+                        error = ctypes.get_errno()
+                        if error == errno.EEXIST:
+                            raise FileError('file_exists')
+                        raise OSError(error, os.strerror(error), name)
+                    published = True
+                    if pending:
+                        pending.published_revision = revision(os.fstat(directory))
+                finally:
+                    os.close(directory)
             finally:
                 if not published:
                     shutil.rmtree(temporary, dir_fd=staging)
@@ -515,19 +529,23 @@ class FileTransfer:
                         manifest = read_directory_manifest(output.read, offer.manifest_bytes, authorize,
                                                            offer.manifest_revision)
                         self.upload_directory(manifest, offer.payload_bytes, output.read, authorize,
-                                              expected_name=offer.name)
+                                              expected_name=offer.name, pending=pending)
                     except FileError as error:
                         if error.status in (400, 413) or error.reason == 'file_exists':
                             self.discard_pending_upload()
                         raise
-            if pending.offset == offer.size:
-                if not offer.manifest_bytes:
-                    self.publish_upload(inbox, staging, pending.temporary, offer.name, offer.size, authorize)
-                temporary = pending.temporary
-                pending.temporary = None
-                os.unlink(temporary, dir_fd=staging)
-            else:
-                authorize(force=True)
+                if pending.offset == offer.size:
+                    if not offer.manifest_bytes:
+                        self.publish_upload(inbox, staging, pending.temporary, offer.name, offer.size, authorize)
+                    temporary = pending.temporary
+                    pending.temporary = None
+                    os.unlink(temporary, dir_fd=staging)
+                    # Bind the receipt to the published descriptor, even if the
+                    # viewer loses the reply and a same-name replacement arrives.
+                    if not offer.manifest_bytes:
+                        pending.published_revision = revision(os.fstat(output.fileno()))
+                else:
+                    authorize(force=True)
         return pending.reply()
 
     @contextmanager

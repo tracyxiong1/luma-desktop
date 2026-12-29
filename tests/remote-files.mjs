@@ -3,7 +3,18 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
 const source = readFileSync(new URL('../remote/files.js', import.meta.url));
-const { RemoteFiles } = await import(`data:text/javascript;base64,${source.toString('base64')}`);
+const { RemoteFiles, copyName } = await import(`data:text/javascript;base64,${source.toString('base64')}`);
+
+test('copy suggestions fit the Inbox byte limit and preserve file extensions', () => {
+  assert.equal(copyName('folder.v1', true), 'folder.v1 (2)');
+  assert.equal(copyName('a (9).txt'), 'a (10).txt');
+  assert.equal(copyName('.hidden'), 'hidden (2)');
+  for (const name of ['🌱'.repeat(59), '好'.repeat(78), 'x'.repeat(236)]) {
+    const copy = copyName(name + '.txt');
+    assert.ok(copy.endsWith(' (2).txt') && !copy.includes('\ufffd'));
+    assert.ok(Buffer.byteLength(copy) <= 240);
+  }
+});
 
 function panel(t, fetch) {
   const previous = {window: globalThis.window, document: globalThis.document, fetch: globalThis.fetch};
@@ -55,8 +66,9 @@ for (const complete of [false, true]) {
     assert.deepEqual(requests[2], ['progress', 'second', 'interrupted', ticket]);
     if (!complete) assert.deepEqual(requests[3], ['upload', 'second', 'interrupted', ticket, 3, 'errupted']);
     const remaining = requests.slice(complete ? 3 : 4);
-    assert.deepEqual(remaining.map(r => [r[1], r[2], r[4]]), [['second', 'conflict', 0], ['second', 'last', 0]]);
-    assert.equal(files.queue.length, 0);
+    assert.deepEqual(remaining.map(r => [r[1], r[2], r[4]]), [['second', 'last', 0]]);
+    assert.deepEqual(files.queue.map(file => file.name), ['conflict']);
+    assert.equal(files.upload.disabled, true);
     assert.equal(files.uploadAttempt, null);
   });
 }

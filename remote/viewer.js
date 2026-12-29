@@ -12,6 +12,8 @@ import { RemoteVideo } from '/video.js';
 import { RemoteAudio } from '/audio.js';
 import { RemoteMicrophone } from '/microphone.js';
 import { RemoteFiles } from '/files.js';
+import { arrangeToolbar } from '/toolbar.js';
+import { Collaboration } from '/collaboration.js';
 import { needsPeriodFallback, TextInputPanel, ViewerKeyGuard } from '/text-input.js';
 
 const modifierFlags = new Map([
@@ -2018,6 +2020,12 @@ class ClearRFB extends RFB {
 
 const status = document.querySelector('#status');
 const linkStatus = document.querySelector('#link-status');
+// Dismiss a rejected link once the user resumes the still-connected desktop.
+function dismissLinkStatus() {
+  if (connected && linkStatus.textContent) linkStatus.textContent = '';
+}
+document.addEventListener('pointerdown', dismissLinkStatus, true);
+document.addEventListener('keydown', dismissLinkStatus, true);
 const responseNotice = document.querySelector('#response-notice');
 const reconnect = document.querySelector('#reconnect');
 const disconnect = document.querySelector('#disconnect');
@@ -2028,7 +2036,7 @@ const startupBitsPerSecond = startupDownloadRate();
 const audio = new RemoteAudio(document.querySelector('#audio'), document.querySelector('#audio-status'),
   document.querySelector('#audio-voice'), isNarrowDownload(startupBitsPerSecond));
 const microphone = new RemoteMicrophone(document.querySelector('#microphone'), document.querySelector('#microphone-status'));
-const files = new RemoteFiles();
+const files = new RemoteFiles(focusDesktop);
 const previewOptions = new URLSearchParams(location.search);
 const interactive = previewOptions.get('lite') === '1';
 const hd = document.querySelector('#preview-hd');
@@ -2059,6 +2067,7 @@ hd.addEventListener('change', () => {
 });
 const fit = document.querySelector('#fit');
 const previewScale = document.querySelector('#preview-scale');
+const toggleFit = document.querySelector('#toggle-fit');
 const fitDescription = fit.getAttribute('aria-description');
 
 function showPreviewScale(ratio) {
@@ -2067,6 +2076,7 @@ function showPreviewScale(ratio) {
   const text = percent > 0 && percent < 100 ? `${percent}%` : '';
   if (previewScale.textContent === text) return;
   previewScale.textContent = text;
+  updateCompactScale();
   const description = text ? `${fitDescription}当前预览为原尺寸的 ${text}。` : fitDescription;
   fit.setAttribute('aria-description', description);
   fit.parentElement.title = `缩放预览 · ${description}`;
@@ -2118,17 +2128,7 @@ if (interactive) {
   fixedSizeOpen.setAttribute('aria-label', '设置固定桌面尺寸');
   fixedSizeOpen.setAttribute('aria-describedby', 'desktop-size render-scale');
   document.querySelector('footer').hidden = true;
-  if ('showPopover' in displayTools) {
-    const compact = matchMedia('(max-width: 760px)');
-    function arrangeTools() {
-      const returnFocus = displayTools.contains(document.activeElement) || document.activeElement === displayOptions;
-      displayOptions.hidden = !compact.matches;
-      displayTools.popover = compact.matches ? 'auto' : null;
-      if (returnFocus) (compact.matches ? displayOptions : fit).focus();
-    }
-    arrangeTools();
-    compact.addEventListener('change', arrangeTools);
-  }
+  arrangeToolbar(toolbar, fit);
 }
 const video = new RemoteVideo(desktop, document.querySelector('#video-mode'), document.querySelector('#video-status'));
 const clipboardOpen = document.querySelector('#clipboard-open');
@@ -2173,6 +2173,8 @@ let clipboardAbort = null;
 let textInputCapability = null;
 const viewerKeys = new ViewerKeyGuard();
 const textInput = new TextInputPanel(release, () => rfb?.focus(), () => rfb?.health.check());
+const collaboration = new Collaboration(() => rfb, state, () => disconnectViewer(true));
+let waitForConsent = previewOptions.get('join') === '1';
 
 function loadSessionOptions(key) {
   try {
@@ -2228,19 +2230,36 @@ function saveEncodingOptions() {
   } catch { /* The current page can still use the choices. */ }
 }
 
+function updateCompactScale() {
+  if (!interactive) return;
+  toggleFit.hidden = !connected || (fit.checked && !previewScale.textContent);
+  toggleFit.textContent = fit.checked ? '适应 ' + previewScale.textContent : '原尺寸';
+  toggleFit.setAttribute('aria-pressed', String(fit.checked));
+  toggleFit.setAttribute('aria-label', fit.checked ? '切换至原尺寸' : '适合窗口');
+}
+
 function updatePanButton() {
   previewPan.hidden = fit.checked;
   previewPan.disabled = !connected;
+  updateCompactScale();
 }
 
 function state(name, text, canCancelConnect = false) {
   responseNotice.textContent = '';
   document.body.dataset.state = name;
-  status.textContent = text;
-  reconnect.textContent = name === 'retrying' ? '立即重试' : '重新连接';
+  const shortStatus = { connected: '我在操作', resizing: '调整中', busy: '已占用', available: '可接手',
+    watching: '仅观看', disconnected: '已断开', retrying: '重连中', failed: '连接失败', blocked: '已暂停',
+    lost: '已中断', unauthorized: '链接失效', draining: '交接中', validating: '验证中', connecting: '连接中' };
+  status.textContent = interactive ? shortStatus[name] ?? text : text;
+  const panel = document.querySelector('#connection-panel');
+  panel.hidden = name === 'connected' || (!interactive && !['busy', 'available', 'watching', 'resizing', 'blocked'].includes(name));
+  document.querySelector('#connection-detail').textContent = name === 'resizing' ? text + ' 暂时无法输入。' : text;
+  reconnect.textContent = name === 'retrying' ? '立即重试' : name === 'available' ? '接手桌面' : '重新连接';
   if (name === 'retrying') reconnect.disabled = !navigator.onLine;
   if (!connected && name === 'connected') viewerKeys.beginCanvas();
   connected = name === 'connected';
+  document.querySelector('#return-desktop').hidden = !connected;
+  document.querySelector('#pan-hint').hidden = true;
   updatePanButton();
   if (!connected && name !== 'resizing') {
     desktopSize.textContent = '';
@@ -2253,11 +2272,12 @@ function state(name, text, canCancelConnect = false) {
   if (!activeLease && fixedSizePanel.open) fixedSizePanel.close();
   if (!connected) video.update(videoConfig, activeLease);
   disconnect.disabled = activeLease === null && !canCancelConnect;
-  disconnect.querySelector('span').textContent = canCancelConnect ? '取消连接' : '断开';
+  disconnect.querySelector('span').textContent = canCancelConnect ? '取消连接' : interactive ? '断开连接' : '断开';
   disconnect.title = canCancelConnect ? '取消连接' : '断开连接，桌面应用继续运行';
   if (!activeLease) {
     fillViewport.hidden = true;
     if (displayTools.popover) displayTools.hidePopover();
+    document.querySelector('#more-tools').hidePopover?.();
   }
   showContinuousUpdates(rfb);
   ime.disabled = !connected || !imeEnabled;
@@ -2275,8 +2295,15 @@ function state(name, text, canCancelConnect = false) {
     audio.button.hidden = !audio.format;
     clipboardOpen.hidden = !clipboardMax;
     files.button.hidden = !fileCapability;
-    reconnect.hidden = connected || name === 'resizing';
   }
+  // The regular viewer also supports reconnecting a live lease. Keep that
+  // action with its scrollable tools until it becomes the way back in.
+  if (!interactive) {
+    if (activeLease && reconnect.parentElement !== toolbar) toolbar.append(reconnect);
+    if (!activeLease && reconnect.parentElement === toolbar) disconnect.before(reconnect);
+  }
+  reconnect.hidden = Boolean(interactive && activeLease) || name === 'watching';
+  disconnect.hidden = disconnect.disabled;
   secondaryDisplay.disabled = !connected || secondaryDisplay.hidden;
   secondaryRotation.disabled = !connected || secondaryOrientation.hidden;
   previewOutput.disabled = !connected || previewOutputControl.hidden;
@@ -2286,6 +2313,7 @@ function state(name, text, canCancelConnect = false) {
   else if (clipboardPanel.open) updateClipboardButtons();
   desktop.inert = !connected;
   desktop.setAttribute('aria-disabled', String(!connected));
+  collaboration.sync(name, activeLease);
 }
 
 function stopClient(client) {
@@ -2351,7 +2379,6 @@ function focusReconnect() {
   const closedDialog = active?.closest('dialog:not([open])');
   if (!document.hidden && document.hasFocus() && !document.querySelector('dialog[open]') &&
       (!active || active === document.body || active.matches(':disabled') || closedDialog)) {
-    // Let focus scroll the button into view in a narrow toolbar.
     reconnect.focus();
   }
 }
@@ -2390,7 +2417,7 @@ function retryPreview(retirement) {
   clearTimeout(recoveryTimer);
   if (recoveryAttempts >= 3 || sessionFailures >= retryDelaysSeconds.length) {
     recoverable = false;
-    state('failed', '自动重连已停止。网络恢复后，请点击“重新连接”。');
+    state('failed', '自动重连已停止。网络恢复后，请点击“重新连接”。若网关已重启，请用会话目录中最新的连接链接。');
     offerReconnect();
     return;
   }
@@ -2405,7 +2432,7 @@ function retryPreview(retirement) {
   // Keep the live announcement stable while the visible time counts down.
   const remaining = document.createElement('span');
   remaining.setAttribute('aria-hidden', 'true');
-  status.append(remaining);
+  (interactive ? document.querySelector('#connection-detail') : status).append(remaining);
   function countdown() {
     if (generation !== connectGeneration || !remaining.isConnected) return;
     const ms = deadline - performance.now();
@@ -2441,6 +2468,7 @@ window.addEventListener('online', resumePreview);
 
 function connectionLost(client, connectionLease, reason, details) {
   if (rfb !== client) return;
+  const delegated = collaboration.delegated;
   if (client?.fullFrameReady) slowRecovery = client.hdScrollQuality === SLOW_SCROLL_QUALITY;
   outputGeneration++;
   outputAbort?.abort();
@@ -2449,13 +2477,13 @@ function connectionLost(client, connectionLease, reason, details) {
   stopClient(client);
   document.body.dataset.healthReason = reason;
   if (details) document.body.dataset.healthDetails = JSON.stringify(details);
-  state(reason === 'peer_closed' ? 'disconnected' : 'lost',
+  state(delegated ? 'busy' : reason === 'peer_closed' ? 'disconnected' : 'lost',
     CONNECTION_END_MESSAGES[reason] ?? '连接已失去响应，已暂停操作。请重新连接。');
   offerReconnect();
   // Closing a browser WebSocket may flush bytes it already queued. Revoke
   // only this lease when the independent control request can still arrive.
   const retirement = retireLease(connectionLease);
-  if (['transport_closed', 'probe_timeout', 'graphics_timeout', 'handshake_closed',
+  if (!delegated && ['transport_closed', 'probe_timeout', 'graphics_timeout', 'handshake_closed',
        'connect_timeout', 'send_timeout'].includes(reason)) retryPreview(retirement);
 }
 
@@ -2510,7 +2538,7 @@ async function connect(recovering = false) {
       // A transient HTTP outage can outlast the socket retry budget while
       // the browser still reports online. No desktop connection exists yet.
       sessionUnavailable = true;
-      const response = await request(sessionPath);
+      const response = await request(sessionPath, {headers: {'X-Luma-Viewer': collaboration.viewer}});
       if ([502, 503, 504].includes(response.status)) throw new Error('Session temporarily unavailable');
       // fetch resolves on headers. A truncated successful response is
       // still a session outage and has not attempted a desktop socket.
@@ -2530,10 +2558,11 @@ async function connect(recovering = false) {
       if (!current()) return;
     }
     if (!session.authenticated) {
-      state('unauthorized', '请使用当前会话的连接链接。');
+      state('unauthorized', '入口已失效，请用会话目录中最新的连接链接。');
       offerReconnect();
       return;
     }
+    collaboration.supported = session.collaboration === true;
     if (session.input_state === 'blocked' || session.input_state === 'unavailable') {
       state('blocked', session.input_state === 'blocked'
         ? '远程输入已关闭，当前桌面不能重新接受远程操作。应用仍在运行。'
@@ -2542,7 +2571,7 @@ async function connect(recovering = false) {
       return;
     }
     if (busyElsewhere) {
-      state('busy', '此桌面已在另一个窗口连接，请先断开。');
+      state('busy', '另一个窗口正在操作');
       offerReconnect();
       return;
     }
@@ -2555,6 +2584,11 @@ async function connect(recovering = false) {
         return;
       }
       state('draining', '旧连接尚未结束，操作仍已暂停。请稍后重新连接。');
+      offerReconnect();
+      return;
+    }
+    if (waitForConsent) {
+      state('available', '桌面已空闲，可以接手。');
       offerReconnect();
       return;
     }
@@ -2577,7 +2611,7 @@ async function connect(recovering = false) {
     audioVoiceFormat = session.audio_voice;
     audioHandoff = session.audio_handoff === true;
     microphoneFormat = session.microphone;
-    fileCapability = session.files;
+    fileCapability = session.files && { ...session.files, reveal: session.file_reveal };
     fileSource = session.remote_input?.source_epoch;
     videoConfig = session.video;
     clipboardOpen.title = clipboardMax ? '手动传输文本' : '此会话未启用剪贴板传输';
@@ -2597,6 +2631,7 @@ async function connect(recovering = false) {
     lease = connectionLease;
     outputSequence = 0;
     const parameters = new URLSearchParams({lease});
+    if (collaboration.supported) parameters.set('viewer', collaboration.viewer);
     if (session.transport.browser.receipt_window_bytes) parameters.set('receipt', '1');
     if (interactive) parameters.set('interactive', '1');
     if (interactive && parameters.has('receipt') && [1, 2].includes(session.transport.browser.image_cache)) {
@@ -2650,6 +2685,8 @@ async function connect(recovering = false) {
     client.viewOnly = true;
     client.scaleViewport = fit.checked;
     client.resizeSession = false;
+    client._canvas.setAttribute('aria-label', '远端桌面，按 Ctrl+Alt+Shift+P 进入本机工具栏');
+    client._canvas.setAttribute('aria-keyshortcuts', 'Control+Alt+Shift+P');
     client._canvas.addEventListener('keydown', event => {
       if (rfb !== client || !client.inputConnected()) return;
       if (needsPeriodFallback(event)) {
@@ -2726,7 +2763,7 @@ async function connect(recovering = false) {
     });
   } catch {
     if (!current()) return;
-    state('failed', '无法连接，请检查会话是否仍在运行。');
+    state('failed', '无法连接，请检查网络和会话状态。若网关已重启，请用会话目录中最新的连接链接。');
     offerReconnect();
     if (recovering) {
       if (sessionUnavailable) {
@@ -3318,11 +3355,13 @@ clipboardCopy.addEventListener('click', async () => {
 });
 
 reconnect.addEventListener('click', () => {
+  waitForConsent = false;
   // Advancing a pending attempt must not discard the rest of the retry budget.
   if (document.body.dataset.state === 'retrying') resumePreview();
   else void connect();
 });
-disconnect.addEventListener('click', () => {
+disconnect.addEventListener('click', () => disconnectViewer(false));
+function disconnectViewer(handoff) {
   clearTimeout(recoveryTimer);
   recoverable = false;
   const cancelling = ['retrying', 'validating', 'connecting', 'draining'].includes(document.body.dataset.state);
@@ -3335,10 +3374,11 @@ disconnect.addEventListener('click', () => {
   outputAbort?.abort();
   clearTimeout(outputTimer);
   outputTimer = null;
-  state('disconnected', cancelling ? '已取消连接。' : '已断开，桌面应用继续运行。');
+  if (handoff) state('busy', '正在交接控制权…');
+  else state('disconnected', cancelling ? '已取消连接。' : '已断开，桌面应用继续运行。');
   offerReconnect();
   void retireLease(lease);
-});
+}
 const fullscreenButton = document.querySelector('#preview-fullscreen');
 const fullscreenStatus = document.querySelector('#fullscreen-status');
 if (document.fullscreenEnabled) {
@@ -3402,6 +3442,29 @@ function revealToolbarFocus(target) {
     toolbar.scrollLeft += Math.ceil(bounds.right - visible.right + margin);
   }
 }
+const returnDesktop = document.querySelector('#return-desktop');
+function focusDesktop() {
+  if (!connected || !rfb?.inputConnected() || document.querySelector('dialog[open]')) return;
+  document.querySelector('header :popover-open')?.hidePopover();
+  rfb.focus();
+}
+returnDesktop.addEventListener('click', focusDesktop);
+document.querySelector('header').addEventListener('keydown', event => {
+  if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing ||
+      event.repeat || !connected) return;
+  event.preventDefault();
+  focusDesktop();
+});
+// Esc explicitly returns to the desktop. A form's Close button retains
+// native focus restoration for users continuing through the toolbar.
+for (const dialog of [files.panel, clipboardPanel, shortcutPanel, fixedSizePanel]) {
+  dialog.addEventListener('cancel', event => {
+    if (!connected || event.defaultPrevented) return;
+    event.preventDefault();
+    dialog.close();
+    focusDesktop();
+  });
+}
 toolbar.addEventListener('focusin', ({ target }) => revealToolbarFocus(target));
 new ResizeObserver(() => revealToolbarFocus(document.activeElement)).observe(toolbar);
 toolbar.addEventListener('wheel', event => {
@@ -3416,6 +3479,8 @@ toolbar.addEventListener('wheel', event => {
   toolbar.scrollLeft += event.deltaY * unit;
   if (toolbar.scrollLeft !== before) event.preventDefault();
 }, { passive: false });
+let panHintTimer;
+toggleFit.addEventListener('click', () => fit.click());
 fit.addEventListener('change', () => {
   if (rfb?.inputConnected()) rememberNativeScroll(rfb);
   saveDisplayOptions();
@@ -3423,6 +3488,12 @@ fit.addEventListener('change', () => {
   if (!rfb) return;
   rfb.scaleViewport = fit.checked;
   if (rfb.inputConnected() && !fit.checked) rfb.restorePreviewScroll(nativePreviewScroll[rfb.previewView]);
+  if (interactive) {
+    const hint = document.querySelector('#pan-hint');
+    clearTimeout(panHintTimer);
+    hint.hidden = fit.checked || !connected;
+    if (!hint.hidden) panHintTimer = setTimeout(() => { hint.hidden = true; }, 4500);
+  }
 });
 previewOutput.addEventListener('change', () => {
   const client = rfb;
@@ -3449,7 +3520,10 @@ fixedSizeOpen.addEventListener('click', () => {
     displayTools.hidePopover();
     displayOptions.focus();
   }
-  showFixedSize(fixedSize);
+  const current = rfb.presentedSize;
+  document.querySelector('#fixed-size-actual').textContent =
+    `当前桌面 ${current.width}×${current.height} · ${renderScale.textContent} 渲染。下方为目标尺寸。`;
+  showFixedSize(interactive && resizeDesktop.checked ? current : fixedSize);
   fixedSizePanel.showModal();
 });
 fixedSizeCurrent.addEventListener('click', () => {
@@ -3603,6 +3677,7 @@ for (const type of ['keydown', 'keyup', 'pointermove', 'pointerdown', 'pointerup
   }, true);
 }
 window.addEventListener('pagehide', () => {
+  collaboration.leave();
   clearTimeout(recoveryTimer);
   recoverable = false;
   cancelLinkValidation();

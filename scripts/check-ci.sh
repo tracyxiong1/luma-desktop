@@ -68,6 +68,8 @@ if [[ ${1:-} == --devbox ]]; then
     python scripts/verify-capture-channel.py --profile release
     python scripts/verify-headless.py --profile release
     python scripts/ci_desktop.py --suite smoke
+    python scripts/verify-desktop-handoff.py --cycles 1
+    python scripts/verify-codex-collaboration.py
     python scripts/verify-viewer-selection.py --profile release --scale 2
     python scripts/verify-files.py --profile release --remote-input --list-navigation
     python scripts/verify-preview-recovery.py

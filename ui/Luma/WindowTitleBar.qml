@@ -898,14 +898,36 @@ Rectangle {
     component TitleDragArea: Item {
         id: titleArea
         enabled: !chrome.modalBlocked
-        DragHandler {
-            target: null; acceptedButtons: Qt.LeftButton
-            grabPermissions: PointerHandler.TakeOverForbidden
+        // Request the move while Qt still has the pointer press serial.
+        // A modifier delivered through the IME can replace it before the
+        // first motion. The compositor decides when to detach a tiled window.
+        MouseArea {
+            anchors.fill: parent
+            acceptedButtons: Qt.LeftButton
             enabled: chrome.targetWindow.visibility === Window.Windowed
                   || chrome.targetWindow.visibility === Window.Maximized
-            onActiveChanged: if (active) chrome.targetWindow.startSystemMove()
+            // A system move takes the pointer away from Qt. When it returns
+            // after Esc, a quick retry at the original position can look
+            // like a double click even though the pointer travelled away.
+            hoverEnabled: true
+            property point pressPosition
+            property bool withinClick: false
+            property bool secondClick: false
+            onPositionChanged: mouse => {
+                if (withinClick && Math.hypot(mouse.x - pressPosition.x, mouse.y - pressPosition.y) > Qt.styleHints.startDragDistance)
+                    withinClick = false
+            }
+            onPressed: mouse => {
+                secondClick = withinClick
+                withinClick = true
+                pressPosition = Qt.point(mouse.x, mouse.y)
+                chrome.targetWindow.startSystemMove()
+            }
+            onDoubleClicked: {
+                if (secondClick)
+                    chrome.doubleClickTitleBar()
+            }
         }
-        TapHandler { acceptedButtons: Qt.LeftButton; onDoubleTapped: chrome.doubleClickTitleBar() }
         TapHandler {
             acceptedButtons: Qt.RightButton
             onTapped: point => chrome.openWindowMenu(titleArea, point.position.x, point.position.y, false)

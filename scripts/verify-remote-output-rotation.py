@@ -71,7 +71,9 @@ def exercise(desk, report, fixed_scale, record):
     def pixels(degrees, canvas):
         width, height = (canvas[key] for key in ('physical_width', 'physical_height'))
         x = desk.state()['outputs'][0]['physical_width']
-        points = ((65, 65), (x + 65, 65), (width - 65, 65), (x + 65, height - 65), (width - 65, height - 65))
+        # Stay inside the desktop edges, outside the Qt frame's drop shadow
+        # even on the 400 × 500 logical secondary at 2×.
+        points = ((65, 65), (x + 16, 16), (width - 16, 16), (x + 16, height - 16), (width - 16, height - 16))
         expected = [list(mixed.LEFT), *(list(rotation_fixture.QUADRANTS[i])
                      for i in rotation_fixture.CORNER_ORDER[degrees])]
         return wait(lambda: sample if (sample := desk.pixels(*points)) == expected else None,
@@ -85,7 +87,7 @@ def exercise(desk, report, fixed_scale, record):
             x, y, width, height = (box[key] for key in ('x', 'y', 'width', 'height'))
             assert abs(width * output['height'] / output['width'] - height) <= 2, box
             points = [(round(x + width * fx), round(y + height * fy))
-                      for fy in (0.08, 0.92) for fx in (0.08, 0.92)]
+                      for fy in (0.02, 0.98) for fx in (0.02, 0.98)]
             viewport_width, viewport_height = page.evaluate('() => [innerWidth, innerHeight]')
 
             def painted():
@@ -106,18 +108,10 @@ def exercise(desk, report, fixed_scale, record):
         try:
             box = page.locator('.preview-frame').bounding_box()
             pixels_per_unit = box['width'] / output['width']
-            page.mouse.click(box['x'] + x * pixels_per_unit, box['y'] + y * pixels_per_unit)
-            return wait(lambda: point if (point := helpers.read(report).get('click'))
-                        and abs(point[0]-x) <= 2 and abs(point[1]-y) <= 2 else None,
-                        'the upright preview reaches the same fullscreen window')
+            at = box['x'] + x * pixels_per_unit, box['y'] + y * pixels_per_unit
+            return desk.click_probe(report, output, x, y, at=at)
         finally:
             preview.select_option('all')
-
-    def click_probe(output, x, y):
-        page.mouse.click(*desk.window_point(desk.window(dual.APP), output, x, y))
-        return wait(lambda: point if (point := helpers.read(report).get('click'))
-                    and abs(point[0]-x) <= 2 and abs(point[1]-y) <= 2 else None,
-                    'rotated browser coordinates hit the real Qt client')
 
     def choose(degrees):
         with page.expect_response(lambda response: response.url.endswith(ROTATE)
@@ -137,7 +131,8 @@ def exercise(desk, report, fixed_scale, record):
     original = desk.open_app('Output Probe', dual.APP)
     page.mouse.move(*desk.window_point(original, left, 30, 15))
     page.mouse.down()
-    page.mouse.move(*desk.point(1050, 315), steps=12)
+    # Leave wallpaper above and below the restored window after a quarter turn.
+    page.mouse.move(*desk.point(1050, 160), steps=12)
     page.mouse.up()
     wait(lambda: (w := desk.window(dual.APP))['x'] >= right['x'], 'original window crosses the physical seam')
     shifted = desk.window_after_drag(dual.APP)
@@ -171,7 +166,7 @@ def exercise(desk, report, fixed_scale, record):
         assert fullscreen(right)['id'] == original['id']
         assert [canvas[k] for k in ('physical_width', 'physical_height', 'scale')] == [
             before[k] for k in ('physical_width', 'physical_height', 'scale')]
-        point = click_probe(right, 94, 120)
+        point = desk.click_probe(report, right, 94, 120)
         record('90 degree rotation keeps the RFB extent and fences browser input until client commit',
                canvas=canvas, output=dual.rect(right), click=point)
         page.keyboard.press('F11')
@@ -190,7 +185,7 @@ def exercise(desk, report, fixed_scale, record):
         screen_modes((left, right))
         upside_down = pixels(180, canvas)
         upright[180] = upright_pixels(right)
-        point = click_probe(right, 82, 110)
+        point = desk.click_probe(report, right, 82, 110)
         record('decoded quadrant pixels and logical clicks match both quarter and half turns',
                pixels_90=colors, pixels_180=upside_down, click=point)
         page.keyboard.press('F11')
@@ -198,7 +193,7 @@ def exercise(desk, report, fixed_scale, record):
         oriented_clicks = {180: upright_click(right, 103, 124)}
         # The view switch returns focus to the toolbar. Keep the original
         # fullscreen client focused before the next output operation.
-        click_probe(right, 82, 111)
+        desk.click_probe(report, right, 82, 111)
 
         preview.select_option('secondary')
         signal.pidfd_send_signal(process, signal.SIGSTOP)
@@ -220,7 +215,7 @@ def exercise(desk, report, fixed_scale, record):
         assert [path for path, _ in requests[count:]] == [ROTATE, '/output']
         assert preview.input_value() == 'secondary'
         oriented_clicks[270] = upright_click(right, 121, 130)
-        point = click_probe(right, 112, 135)
+        point = desk.click_probe(report, right, 112, 135)
         record('viewport and DPR changes queued during a 270 degree rotation preserve fullscreen and input',
                canvas=canvas, outputs=[dual.rect(o) for o in (left, right)], click=point)
         page.keyboard.press('F11')
@@ -287,7 +282,7 @@ def exercise(desk, report, fixed_scale, record):
     assert [path for path, _ in requests[count:]] == [ROTATE, '/output']
     assert desk.window(dual.APP)['id'] == original['id']
     assert helpers.read(report)['window']['name'] == left['name']
-    point = click_probe(left, 82, 110)
+    point = desk.click_probe(report, left, 82, 110)
     assert not errors, errors
     record('rotation resumes an in-flight viewport negotiation before it submitted a resize',
            before_rotation_resize_posts=0, canvas=canvas, click=point)

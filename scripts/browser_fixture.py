@@ -16,6 +16,15 @@ from validation import wait
 from display_lease import DisplayLease, wait_xserver
 
 
+def pan_native_preview(screen, x, y):
+    # scrollTo changes offsets immediately. Wait for the browser to deliver
+    # that scroll before a larger viewport can clamp both axes to zero.
+    return screen.evaluate("""(view, point) => new Promise(resolve => {
+        view.scrollTo(...point);
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve([view.scrollLeft, view.scrollTop])));
+    })""", [x, y])
+
+
 def focus_window_menu_action(page, shell_state, window_id, label):
     page.keyboard.press('Meta+F2')
     wait(lambda: (panel := shell_state()['top_panel'])['native_focused'] and panel['desktop_focused'],
@@ -412,23 +421,27 @@ def scroll_toolbar_with_wheel(page):
     def scroll_left():
         return toolbar.evaluate('element => element.scrollLeft')
 
-    page.mouse.wheel(0, 120)
-    wait(lambda: scroll_left() > 0, 'vertical wheel scrolls the local toolbar', 2)
-
-    def disconnect_visible():
+    def disconnect_bounds():
         return toolbar.evaluate("""toolbar => {
             const area = toolbar.getBoundingClientRect();
-            const button = toolbar.querySelector('#disconnect');
+            const button = document.querySelector('#disconnect');
             const box = button.getBoundingClientRect();
             const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
-            if (box.left < area.left || box.right > area.right || !button.contains(hit)) return null;
-            return toolbar.scrollLeft;
+            if (box.left < area.right || box.right > innerWidth || !button.contains(hit)) return null;
+            return [box.left, box.right];
         }""")
 
+    pinned = wait(disconnect_bounds, 'Disconnect is visible before scrolling', 2)
+    page.mouse.wheel(0, 120)
+    wait(lambda: scroll_left() > 0, 'vertical wheel scrolls the local toolbar', 2)
+    assert disconnect_bounds() == pinned
     page.mouse.wheel(0, 4096)
-    end = wait(disconnect_visible, 'Disconnect is reachable by the real pointer', 2)
+    end = wait(lambda: toolbar.evaluate("""bar => bar.scrollWidth - bar.clientWidth - bar.scrollLeft <= 1
+               && bar.scrollLeft"""), 'wheel reaches the last local tool', 2)
+    assert disconnect_bounds() == pinned
     page.mouse.wheel(0, -4096)
     wait(lambda: scroll_left() == 0, 'reverse wheel returns the toolbar to its first control', 2)
+    assert disconnect_bounds() == pinned
     assert page.locator('#desktop').bounding_box() == viewport
     assert page.evaluate(focus) == focused
     return {'scroll_end': end, 'desktop': viewport}

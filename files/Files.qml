@@ -4810,10 +4810,13 @@ ApplicationWindow {
                             readonly property string dropMode: placesDrop.showingTarget && placesDrop.row === index
                                 ? placesDrop.mode : ""
                             readonly property bool readOnlyLocation: modelData.available && modelData.read_only
-                            text: modelData.standard ? qsTr(modelData.label) : modelData.label
+                            text: modelData.exchange === "Inbox" ? qsTr("Inbox")
+                                : modelData.exchange === "Outbox" ? qsTr("Outbox")
+                                : modelData.standard ? qsTr(modelData.label) : modelData.label
                             enabled: modelData.available
                             highlighted: browser.path === modelData.path && !favoriteList.showsCurrent
-                            Accessible.description: modelData.path
+                            Accessible.description: modelData.exchange === "Inbox" ? qsTr("Uploads from the browser")
+                                : modelData.exchange === "Outbox" ? qsTr("Downloads to the browser") : modelData.path
                             SidebarPathHint { row: placeRow; list: places; receivingDrag: placesDrop.containsDrag }
                             Accessible.name: text + (!modelData.available ? qsTr(", unavailable location")
                                 : readOnlyLocation ? qsTr(", read-only location") : "")

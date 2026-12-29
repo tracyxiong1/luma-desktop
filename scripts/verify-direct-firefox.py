@@ -36,12 +36,26 @@ def sha256(path):
         return hashlib.file_digest(stream, 'sha256').hexdigest()
 
 
-def desktop_bottom(image):
-    # The status footer can occupy a fractional number of CSS pixels.
-    # Measure its actual padding on both edges of the client window.
-    background = (238, 241, 247)
+def desktop_bottom(image, desktop_height=None):
     if image.width < 10:
         return None
+
+    # The direct viewer centers the framebuffer below a 44 CSS pixel
+    # toolbar. At 2x, aligning to four logical pixels leaves 0..7 spare
+    # device pixels. Find both painted edges, independent of Firefox chrome.
+    if desktop_height is not None and desktop_height > 0:
+        toolbar, border = (249, 250, 252), (220, 225, 234)
+        for gap in range(8):
+            end = image.height - desktop_height - gap
+            if end < 88:
+                break
+            if all(image.getpixel((x, end - offset)) == (border if offset <= 2 else toolbar)
+                   for x in (4, image.width - 5) for offset in range(1, 89)):
+                return image.height - gap // 2
+
+    # Older installed bundles have a status footer instead. Its CSS
+    # height can be fractional, so measure the actual padding at each edge.
+    background = (238, 241, 247)
 
     def edge(x):
         for offset in range(1, min(192, image.height)):
@@ -203,7 +217,7 @@ def exercise(run, session, control, proxy, report, wid, outside, send, frame):
 
     def desktop_pixels():
         image = frame()
-        assert image.size == geometry and desktop_bottom(image) == bottom
+        assert image.size == geometry and desktop_bottom(image, report['initial']['height']) == bottom
         return image.crop((0, top, image.width, bottom))
 
     def pixel_difference(reference, area):
@@ -285,8 +299,9 @@ def exercise(run, session, control, proxy, report, wid, outside, send, frame):
          o['configuration_id'] == o['presented_configuration_id'] and o['physical_width'] == geometry[0],
          'presented 2x output fills the client window')
     report['initial'] = connection()
-    bottom = wait(lambda: desktop_bottom(frame()), 'visible viewer status bar')
-    top = bottom-report['initial']['height']
+    height = report['initial']['height']
+    bottom = wait(lambda: desktop_bottom(frame(), height), 'visible viewer toolbar or status footer')
+    top = bottom-height
     assert top > 0
     report['desktop_bounds'] = [0, top, geometry[0], bottom]
     assert metrics()['system_keys']['remote_cancel_key'] == 202

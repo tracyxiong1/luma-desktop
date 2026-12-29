@@ -1,7 +1,8 @@
 const messages = {
   file_name: '文件名不可传输，请在本机或远端重命名。',
   file_size: '文件超过单次传输上限。',
-  file_exists: '远端收件箱已有同名文件，请重命名后重试。',
+  file_exists: '收件箱已有同名文件，原件已保留。',
+  file_reveal_failed: '无法定位，文件可能已移动。请在远端文件管理器中查看收件箱。',
   inbox_full: '远端收件箱已满，请移出文件后重试。',
   file_changed: '远端文件已变化，请刷新列表后重试。',
   file_offset: '无法从上次的位置继续，请重新下载。',
@@ -32,8 +33,36 @@ function sameEntry(file, previous) {
   return file && previous && file.name === previous.name && file.revision === previous.revision && file.bytes === previous.bytes;
 }
 
+const encoding = new TextEncoder();
+const unsupported = /[/\\\p{Cc}\p{Cf}\p{Cs}]/u;
+
+function validName(name) {
+  return name && name.trim() === name && !name.startsWith('.') && !unsupported.test(name) &&
+    encoding.encode(name).length <= 240;
+}
+
+export function copyName(name, folder) {
+  name = Array.from(name.trim()).filter(c => !unsupported.test(c)).join('').replace(/^\.+/, '').trim() || '副本';
+  const dot = folder ? -1 : name.lastIndexOf('.');
+  const extension = dot > 0 && encoding.encode(name.slice(dot)).length < 220;
+  const base = extension ? name.slice(0, dot) : name;
+  const suffix = extension ? name.slice(dot) : '';
+  const sequence = base.match(/ \((\d{1,6})\)$/);
+  const next = sequence ? Number(sequence[1]) + 1 : 2;
+  const ending = ' (' + next + ')' + suffix;
+  let remaining = 240 - encoding.encode(ending).length;
+  let stem = '';
+  for (const c of sequence ? base.slice(0, sequence.index) : base) {
+    remaining -= encoding.encode(c).length;
+    if (remaining < 0) break;
+    stem += c;
+  }
+  return (stem.trim() || '副本') + ending;
+}
+
 export class RemoteFiles {
-  constructor() {
+  constructor(focusDesktop) {
+    this.focusDesktop = focusDesktop;
     this.button = document.querySelector('#files-open');
     this.panel = document.querySelector('#files-panel');
     this.backgroundButton = document.querySelector('#files-background');
@@ -42,6 +71,8 @@ export class RemoteFiles {
     this.backgroundLabel = document.querySelector('#files-background-label');
     this.backgroundStatus = document.querySelector('#files-background-status');
     this.input = document.querySelector('#files-input');
+    this.chosen = document.querySelector('#files-chosen');
+    this.folderResult = document.querySelector('#files-folder-result');
     this.upload = document.querySelector('#files-upload');
     this.folderInput = document.querySelector('#files-folder-input');
     this.folderUpload = document.querySelector('#files-folder-upload');
@@ -59,6 +90,7 @@ export class RemoteFiles {
     this.list = document.querySelector('#files-outbox');
     this.results = document.querySelector('#files-results');
     this.status = document.querySelector('#files-status');
+    this.revealNotice = document.querySelector('#file-reveal-notice');
     this.transferProgress = document.querySelector('#files-transfer-progress');
     this.progressBar = document.querySelector('#files-progress');
     this.progressText = document.querySelector('#files-progress-text');
@@ -83,6 +115,7 @@ export class RemoteFiles {
     this.query = '';
     this.selected = new Map();
     this.resultRows = new Map();
+    this.conflicts = new Map();
     this.retry = false;
 
     const openPanel = () => {
@@ -193,6 +226,7 @@ export class RemoteFiles {
     this.retry = false;
     this.results.replaceChildren();
     this.resultRows.clear();
+    this.conflicts.clear();
     this.status.textContent = '';
     this.render();
   }
@@ -206,6 +240,8 @@ export class RemoteFiles {
       this.folderAttempt = null;
     }
     if (this.lease !== lease || sourceChanged || !capability) {
+      clearTimeout(this.revealTimer);
+      this.revealNotice.textContent = '';
       if (this.panel.open) this.panel.close();
       this.clear();
     }
@@ -246,12 +282,18 @@ export class RemoteFiles {
     this.selectionList.replaceChildren();
     this.results.replaceChildren();
     this.resultRows.clear();
+    this.folderResult.replaceChildren();
+    this.folderConflict = false;
     this.selected.clear();
     this.retry = this.uploadAttempt !== null;
     if (this.retry) {
-      for (const file of this.queue) this.uploadResult(file, '等待继续上传。');
+      for (const file of this.queue) {
+        const code = this.conflicts.get(file);
+        this.uploadResult(file, messages[code] ?? '等待继续上传。', code);
+      }
     } else {
       this.queue = [];
+      this.conflicts.clear();
     }
     this.render();
   }
@@ -274,7 +316,7 @@ export class RemoteFiles {
     this.input.disabled = !enabled || busy;
     const allowFolder = enabled && Boolean(this.capability.directory_entries);
     this.folderInput.disabled = !allowFolder || busy || !('webkitdirectory' in this.folderInput);
-    this.folderUpload.disabled = !allowFolder || busy || !this.folder || Boolean(this.folderError(this.folder));
+    this.folderUpload.disabled = !allowFolder || busy || !this.folder || this.folderConflict || Boolean(this.folderError(this.folder));
     const folderAction = this.folderAttempt ? '继续上传文件夹' : '上传文件夹';
     this.folderUpload.textContent = this.folder ? `${folderAction}「${this.folder.name}」` : folderAction;
     this.folderUpload.title = this.folder?.name ?? '';
@@ -282,9 +324,18 @@ export class RemoteFiles {
     const uploadError = this.capability && this.limitError(this.queue, 'size');
     const selected = Array.from(this.selected.values());
     const downloadError = this.capability && this.limitError(selected, 'bytes');
-    this.upload.disabled = !enabled || busy || !this.queue.length || Boolean(uploadError);
-    this.upload.textContent = this.retry ? `重试剩余 ${this.queue.length} 个文件` :
+    const remaining = this.queue.length - this.conflicts.size;
+    this.chosen.textContent = this.queue.length === 1 ? this.queue[0].name : this.queue.length ? `已选 ${this.queue.length} 个` : '';
+    this.chosen.title = this.chosen.textContent;
+    this.upload.disabled = !enabled || busy || !remaining || Boolean(uploadError);
+    this.upload.textContent = !remaining && this.conflicts.size ? '请先改名' : this.retry ? `重试剩余 ${remaining} 个文件` :
       this.queue.length > 1 ? `上传 ${this.queue.length} 个文件` : '上传';
+    for (const row of [this.results, this.folderResult]) {
+      for (const control of row.querySelectorAll('input, button')) {
+        control.disabled = !enabled || busy || Boolean(this.displayTransition) ||
+          Boolean(this.uploadAttempt && control.closest('.rename-upload'));
+      }
+    }
     this.refresh.disabled = !enabled || busy;
     this.searchInput.disabled = this.searchSubmit.disabled = this.searchClear.disabled = !enabled || busy;
     this.archive.disabled = !enabled || busy || selected.length < 2 || Boolean(downloadError);
@@ -386,8 +437,8 @@ export class RemoteFiles {
             (document.activeElement === document.body || document.activeElement === target ||
              document.activeElement === this.pauseButton)) {
           if (target.disabled) {
-            if (target === this.upload) target = this.input;
-            else if (target === this.folderUpload) target = this.folderInput;
+            if (target === this.upload) target = this.results.querySelector('input:enabled') || this.input;
+            else if (target === this.folderUpload) target = this.folderResult.querySelector('input:enabled') || this.folderInput;
             else if (target === this.resumeButton) target = this.refresh;
           }
           if (this.panel.contains(target) && !target.disabled) target.focus();
@@ -406,9 +457,9 @@ export class RemoteFiles {
   folderError({name, entries}) {
     const limits = this.capability;
     if (entries.length >= limits.directory_entries) return messages.archive_limits;
-    const encoding = new TextEncoder();
     let total = 0;
     for (const {path, file} of entries) {
+      if (path.some(part => !validName(part))) return '文件夹内有不支持的名称，请在本机改名后重新选择。';
       if (path.length + (file ? 0 : 1) > limits.directory_depth ||
           encoding.encode([name, ...path].join('/')).length > limits.directory_path_bytes) return messages.archive_limits;
       if (file) {
@@ -424,6 +475,8 @@ export class RemoteFiles {
     if (!this.panel.open || !this.lease || !this.capability?.directory_entries || this.request) return;
     this.folder = null;
     this.folderAttempt = null;
+    this.folderConflict = false;
+    this.folderResult.replaceChildren();
     const files = Array.from(this.folderInput.files);
     if (files.length) {
       const entries = [];
@@ -485,6 +538,8 @@ export class RemoteFiles {
       await visit(root, []);
       if (!current()) return;
       this.folder = {name: root.name, entries};
+      this.folderConflict = false;
+      this.folderResult.replaceChildren();
       this.folderInput.value = '';
       this.status.textContent = this.folderError(this.folder);
     });
@@ -515,13 +570,19 @@ export class RemoteFiles {
         const error = io.signal.aborted ? io.signal.reason : failure;
         if (io.current() && (error.code === 'file_upload_identity' || CONTINUE_UPLOAD.has(error.code))) {
           this.folderAttempt = null;
+          if (error.code === 'file_exists' || error.code === 'file_name') {
+            this.folderConflict = true;
+            this.renameAction(this.folderResult, folder, true);
+          }
         }
         throw error;
       }
       this.folder = null;
       this.folderAttempt = null;
       this.folderInput.value = '';
-      this.status.textContent = '文件夹已存入远端 Remote Inbox。';
+      this.status.textContent = '文件夹已存入远端收件箱。';
+      this.folderResult.textContent = folder.name;
+      this.revealAction(this.folderResult, folder.name);
     }, {bytes, transfer: true});
   }
 
@@ -580,7 +641,8 @@ export class RemoteFiles {
 
   async send() {
     if (!this.queue.length || !this.capability || this.limitError(this.queue, 'size')) return;
-    const files = this.queue.slice();
+    const files = this.queue.filter(file => !this.conflicts.has(file));
+    if (!files.length) return;
     // The gateway keeps one checkpoint. Resolve it before retrying an
     // earlier name conflict, which would otherwise replace its ticket.
     const pending = files.indexOf(this.uploadAttempt?.file);
@@ -602,14 +664,15 @@ export class RemoteFiles {
           if (!await this.uploadBlob(file.name, file, ticket, resuming, io)) return;
           this.uploadAttempt = null;
           this.queue = this.queue.filter(item => item !== file);
-          latest = '已存入远端 Remote Inbox。';
-          this.uploadResult(file, latest);
+          latest = '已存入远端收件箱。';
+          this.uploadResult(file, '已上传', 'saved');
           completed++;
         } catch (failure) {
           if (!current()) return;
           const error = signal.aborted ? signal.reason : failure;
           latest = this.errorText(error);
-          this.uploadResult(file, latest);
+          if (error.code === 'file_exists' || error.code === 'file_name') this.conflicts.set(file, error.code);
+          this.uploadResult(file, files.length === 1 && this.conflicts.has(file) ? '请修改上传名称' : latest, error.code);
           if (error.code === 'file_upload_identity' || CONTINUE_UPLOAD.has(error.code)) this.uploadAttempt = null;
           if (!CONTINUE_UPLOAD.has(error.code)) break;
         }
@@ -624,7 +687,68 @@ export class RemoteFiles {
     }, {bytes, transfer: true});
   }
 
-  uploadResult(file, result) {
+  renameAction(row, file, folder = false) {
+    const form = document.createElement('form');
+    form.className = 'rename-upload';
+    const field = document.createElement('input');
+    field.setAttribute('aria-label', '新名称 ' + file.name);
+    field.value = copyName(file.name, folder);
+    field.required = true;
+    const submit = document.createElement('button');
+    submit.textContent = '改名上传';
+    form.addEventListener('submit', event => {
+      event.preventDefault();
+      if (this.request || submit.disabled) return;
+      const name = field.value.trim();
+      if (name === file.name || !validName(name)) {
+        this.status.textContent = '请使用不同的新名称，不含路径，最多 240 字节。';
+        field.focus();
+        return;
+      }
+      if (folder) {
+        const error = this.folderError({...file, name});
+        if (error) {
+          this.status.textContent = error;
+          field.focus();
+          return;
+        }
+        this.folderConflict = false;
+        file.name = name;
+        row.replaceChildren();
+        void this.sendFolder();
+      } else {
+        const renamed = new File([file], name, { type: file.type, lastModified: file.lastModified });
+        this.conflicts.delete(file);
+        this.queue[this.queue.indexOf(file)] = renamed;
+        this.resultRows.delete(file);
+        this.resultRows.set(renamed, row);
+        row.textContent = name + ' · 等待上传';
+        void this.send();
+      }
+    });
+    form.append(field, submit);
+    row.append(form);
+  }
+
+  revealAction(row, name) {
+    if (!this.capability.reveal) return;
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.textContent = '在远端定位';
+    button.setAttribute('aria-label', '在远端定位 ' + name);
+    button.addEventListener('click', () => this.perform('正在打开收件箱…', async ({json, current}) => {
+      await json('/files/reveal', {name});
+      if (!current()) return;
+      this.panel.close();
+      this.focusDesktop();
+      this.revealNotice.textContent = '已切换到远端收件箱。';
+      clearTimeout(this.revealTimer);
+      this.revealTimer = setTimeout(() => { this.revealNotice.textContent = ''; }, 4200);
+    }));
+    row.append(button);
+  }
+
+  uploadResult(file, result, code) {
     let item = this.resultRows.get(file);
     if (!item) {
       item = document.createElement('li');
@@ -632,6 +756,8 @@ export class RemoteFiles {
       this.results.append(item);
     }
     item.textContent = `${file.name} · ${result}`;
+    if (code === 'saved') this.revealAction(item, file.name);
+    else if (this.conflicts.has(file)) this.renameAction(item, file);
   }
 
   renderSelectionSummary() {

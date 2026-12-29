@@ -1,4 +1,4 @@
-"""Window list and independent document checkpoints for the profiled Notes app."""
+"""Notes windows, with independent document checkpoints when a profile is active."""
 import re
 import sys
 import uuid
@@ -18,10 +18,12 @@ IDENTITY = re.compile('[0-9a-f]{32}')
 
 class WindowList:
     def __init__(self, state_home):
-        self.path = state_home/'notes-windows.json'
+        self.path = state_home/'notes-windows.json' if state_home else None
         self.error = ''
         self.windows = {1: ''}
         self.writable = True
+        if self.path is None:
+            return
         try:
             self.windows = self.load()
         except FileNotFoundError:
@@ -49,9 +51,14 @@ class WindowList:
         return windows
 
     def record_path(self, identity):
+        if self.path is None:
+            return None
         return self.path.with_name(f'notes-document.{identity}.json' if identity else 'notes-document.json')
 
     def save(self, windows):
+        if self.path is None:
+            self.windows = windows
+            return True
         if not self.writable:
             return False
         if self.windows != windows or self.error:
@@ -81,6 +88,8 @@ class NotesWindows(QObject):
         self.error = ''
         self.placement = None
         self.placement_error = ''
+        if state_home is None:
+            return
         try:
             self.placement = WindowPlacement()
         except (OSError, TypeError, AttributeError) as error:
@@ -126,7 +135,7 @@ class NotesWindows(QObject):
             return False
         self.opened[slot] = (engine, probe, notes)
         window = roots[0]
-        if not self.placement or not self.placement.tag(window, slot, identity):
+        if self.book.path and (not self.placement or not self.placement.tag(window, slot, identity)):
             self.placement_error = 'Notes window positions could not be restored.'
         notes.start()
         self.outputs.show_fitted_window(window)
@@ -163,7 +172,7 @@ class NotesWindows(QObject):
                     notes.checkpoint.start()
                 self.changed.emit()
                 return False
-            if identity:
+            if identity and notes.record:
                 try:
                     notes.record.unlink(missing_ok=True)
                 except OSError:

@@ -137,12 +137,24 @@ def main(argv=None):
     desktop.add_argument('--files', action='store_true', help='enable file uploads and downloads')
     desktop.add_argument('--audio', action='store_true', help='offer audio playback in the browser')
     desktop.add_argument('--dry-run', action='store_true', help='print the command without starting a session')
+    collaborate = sub.add_parser('collaborate', help='check or join one private local desktop', allow_abbrev=False)
+    collaborate.add_argument('session', type=Path, help='the selected run directory, never a URL or token')
+    collaborate.add_argument('--stdio', action='store_true',
+                             help='accept JSON lines in a private viewer (status, watch, request, withdraw, '
+                                  'allow, decline, connect, inspect, capture, click, scroll, key, type, '
+                                  'return, reclaim, stop, stop-sharing, disconnect, exit)')
     replay = sub.add_parser('report', help='read existing result.json files offline')
     replay.add_argument('paths', nargs='+', type=Path)
     bench = sub.add_parser('bench', help='launch an isolated measurement; source scripts/env.sh automatically')
     bench.add_argument('scenario', choices=PRESETS)
     bench.add_argument('--dry-run', action='store_true')
     args = parser.parse_args(argv)
+    if args.action == 'collaborate':
+        python = str(ROOT/'.local/venv/bin/python') if args.stdio else sys.executable
+        if not Path(python).is_file():
+            collaborate.error('prepare the workspace Python and Playwright runtime before using --stdio')
+        return os.execv(python, [python, '-B', str(ROOT/'scripts/collaborate.py'),
+                                 str(args.session.expanduser().absolute()), *(['--stdio'] if args.stdio else [])])
     if args.action == 'desktop':
         if args.session_profile is None:
             for option in ('restore_apps', 'restore_documents'):

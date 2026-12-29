@@ -522,10 +522,26 @@ static void check_probe_delivery(rfbScreenInfoPtr screen) {
     client->turboQualityLevel = 39;
     sraRgnMakeEmpty(client->modifiedRegion);
     memset(backing, 0, sizeof(backing));
-    rfbScheduleCopyRect(screen, 8, 8, 16, 16, 0, 8);
-    awaiting_copy = 1;
     char byte;
     const unsigned char probe[] = {3, 0, 0, 0, 0, 0, 0, 1, 0, 1};
+    // A 2x Notes repaint can arrive between ServerInit and DesktopSize.
+    // The new viewer has no full-sized pull to unblock the next capture.
+    client->clientFramebufferUpdateRequestHook = viewer_pull;
+    negotiating_layout = 1;
+    int waiting = -1;
+    viewer = sockets[0];
+    assert(send(sockets[1], probe, sizeof(probe), 0) == sizeof(probe));
+    rfbProcessClientMessage(client);
+    assert(negotiating_layout);
+    send_partial(channel[1], backing, 1200, 800);
+    assert(!frame(channel[0], screen, &waiting));
+    assert(!awaiting_pull && !awaiting_copy);
+    assert(recv(channel[1], &byte, 1, MSG_DONTWAIT) == 1 && byte == 'N');
+    viewer = -1;
+    sraRgnMakeEmpty(client->requestedRegion);
+    sraRgnMakeEmpty(client->modifiedRegion);
+    rfbScheduleCopyRect(screen, 8, 8, 16, 16, 0, 8);
+    awaiting_copy = 1;
     sraRegion *expected = sraRgnCreateRect(8, 8, 16, 16);
     sraRegion *corner = sraRgnCreateRect(0, 0, 1, 1);
     sraRgnOr(expected, corner);
@@ -550,6 +566,7 @@ static void check_probe_delivery(rfbScreenInfoPtr screen) {
     const unsigned char pull[] = {3, 1, 0, 0, 0, 0, PITCH >> 8, PITCH & 255, ROWS >> 8, ROWS & 255};
     assert(send(sockets[1], pull, sizeof(pull), 0) == sizeof(pull));
     rfbProcessClientMessage(client);
+    assert(!negotiating_layout);
     assert(rfbSendFramebufferUpdate(client, client->modifiedRegion));
     assert(recv(sockets[1], wire, sizeof(wire), MSG_DONTWAIT) == 52);
     assert(rfbStatGetEncodingCountSent(client, rfbEncodingCopyRect) == 2);

@@ -1,12 +1,13 @@
 :root { color-scheme: light; font: 14px system-ui, sans-serif; color: #263047; background: #eef1f7; }
 * { box-sizing: border-box; }
 body { margin: 0; height: 100vh; height: 100dvh; display: flex; flex-direction: column; }
-header { position: relative; display: grid; grid-template-columns: max-content 10rem minmax(0, 1fr); align-items: center;
+header { position: relative; display: grid; grid-template-columns: max-content 10rem minmax(0, 1fr) max-content; align-items: center;
   gap: 24px; min-height: 64px; padding: 8px 24px; background: #fafbfe; border-bottom: 1px solid #dce1ea; }
-header:has(.fullscreen-control:not([hidden])) { grid-template-columns: max-content 10rem minmax(0, 1fr) max-content; }
+header:has(.fullscreen-control:not([hidden])) { grid-template-columns: max-content 10rem minmax(0, 1fr) max-content max-content; }
 strong { display: flex; gap: 9px; align-items: center; font-size: 20px; }
 .mark { background: #5364e8; color: white; border-radius: 10px; width: 34px; height: 34px; text-align: center; line-height: 34px; }
-#status { color: #526079; overflow-wrap: anywhere; }
+.connection { min-width: 0; position: relative; }
+#status { display: block; color: #526079; overflow-wrap: anywhere; }
 /* The available desktop height must stay stable during output negotiation. */
 body:is([data-state="connected"], [data-state="resizing"]) #status {
   overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
@@ -20,18 +21,10 @@ button, select { font: inherit; background: white; border: 1px solid #cdd4e0; bo
 button:disabled, select:disabled { opacity: .4; cursor: default; }
 #microphone[aria-pressed="true"] { background: #5364e8; color: white; border-color: #5364e8; }
 #microphone-status { color: #526079; font-size: 12px; }
-/* Showing a microphone message can make the toolbar scroll. Preserve the
-   desktop size through permission, recording, lock and stop transitions. */
-.interactive-preview .actions:has(#microphone:not([hidden])) {
-  line-height: 1.5;
-  /* One button line, 16px of button padding and borders, 8px of padding and a 10px scrollbar. */
-  min-block-size: calc(1lh + 34px);
-  scrollbar-width: thin;
-}
-.interactive-preview header:has(#microphone:not([hidden])) { padding-block: 4px; }
 #video-mode { inline-size: 112px; white-space: nowrap; }
 button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible { outline: 2px solid #5364e8; outline-offset: 3px; }
 #secondary-orientation { white-space: nowrap; }
+.session-actions { display: flex; gap: 4px; align-items: center; white-space: nowrap; }
 .fullscreen-control { position: relative; }
 #preview-fullscreen { white-space: nowrap; }
 .viewer-notice { position: absolute; z-index: 1; inset-block-start: calc(100% + 8px); pointer-events: none;
@@ -47,7 +40,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
   border: 1px solid #e2c78f; border-radius: 7px; }
 #desktop { flex: 1; min-height: 0; overflow: auto; background: #191919; }
 #desktop.file-drop-ready::after {
-  content: "松开后确认上传到 Remote Inbox";
+  content: "松开后确认上传到远端收件箱";
   position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%);
   z-index: 3; pointer-events: none; padding: 14px 20px;
   border: 1px solid #b5cdfb; border-radius: 12px; color: #183669; background: #f3f7ff;
@@ -66,45 +59,53 @@ footer { display: grid; grid-template-columns: min(12em, 54%) minmax(0, 1fr); ga
 #preview-scale { pointer-events: none; font: 600 12px system-ui, sans-serif; font-variant-numeric: tabular-nums; }
 #preview-scale:empty { display: none; }
 #input-hint { overflow-wrap: anywhere; }
-/* Keep the direct preview controls on one row without taking height
-   from the desktop. Extra session controls can still scroll horizontally. */
+/* Reserve the regular toolbar's scrollbar space even when a control is
+   briefly hidden during negotiation. Its height feeds the next resize. */
+@media (height > 320px) {
+  body:not(.interactive-preview) .actions { min-height: 54px; scrollbar-width: thin; }
+}
+@media (width > 1080px) and (height > 320px) {
+  body:not(.interactive-preview) header { padding-block: 4px; }
+}
 @media (1080px < width < 1500px) and (height > 320px) {
-  header { gap: 10px; padding-inline: 12px; grid-template-columns: max-content 6rem minmax(0, 1fr); }
+  header { gap: 10px; padding-inline: 12px; grid-template-columns: max-content 6rem minmax(0, 1fr) max-content; }
   header:has(.fullscreen-control:not([hidden])) {
-    grid-template-columns: max-content 6rem minmax(0, 1fr) max-content;
+    grid-template-columns: max-content 6rem minmax(0, 1fr) max-content max-content;
   }
   .actions { gap: clamp(4px, 3vw - 29px, 12px); font-size: 13px; }
   .actions button, #preview-fullscreen { padding-inline: clamp(4px, 3vw - 29px, 12px); }
 }
 @media (max-width: 1080px) {
   /* Keep the toolbar row independent of the connection status width. */
-  header { grid-template-columns: max-content minmax(0, 1fr); gap: 8px; padding: 10px; }
-  header:has(.fullscreen-control:not([hidden])) { grid-template-columns: max-content minmax(0, 1fr) max-content; }
+  header { grid-template-columns: max-content minmax(0, 1fr) max-content; gap: 8px; padding: 10px; }
+  header:has(.fullscreen-control:not([hidden])) { grid-template-columns: max-content minmax(0, 1fr) max-content max-content; }
+  .session-actions { grid-column: 3; grid-row: 1; }
   .actions { grid-column: 1 / -1; justify-self: stretch; gap: 8px; }
-  .fullscreen-control { grid-column: 3; grid-row: 1; }
+  .fullscreen-control { grid-column: 4; grid-row: 1; }
   footer { padding: 7px 10px; }
 }
 @media (min-width: 280px) and (max-height: 320px) {
-  header { --status-width: min(8rem, 22vw); grid-template-columns: var(--status-width) minmax(0, 1fr);
+  header { --status-width: min(8rem, 22vw); grid-template-columns: var(--status-width) minmax(0, 1fr) max-content;
     gap: 8px; min-height: 0; padding: 4px 10px; }
-  header:has(.fullscreen-control:not([hidden])) { grid-template-columns: var(--status-width) minmax(0, 1fr) max-content; }
+  header:has(.fullscreen-control:not([hidden])) { grid-template-columns: var(--status-width) minmax(0, 1fr) max-content max-content; }
   header > strong { display: none; }
   .actions { grid-column: 2; grid-row: 1; justify-self: stretch; gap: 8px; scrollbar-width: thin; }
-  .fullscreen-control { grid-column: 3; grid-row: 1; }
+  .fullscreen-control { grid-column: 4; grid-row: 1; }
   #preview-fullscreen { padding-inline: 8px; }
   footer { padding: 3px 10px; }
 }
 @media (width < 280px) and (max-height: 320px) {
-  header { grid-template-columns: minmax(0, 1fr); gap: 4px; min-height: 0; padding: 4px; }
-  header:has(.fullscreen-control:not([hidden])) { grid-template-columns: minmax(0, 1fr) max-content; }
+  header { grid-template-columns: minmax(0, 1fr) max-content; gap: 4px; min-height: 0; padding: 4px; }
+  header:has(.fullscreen-control:not([hidden])) { grid-template-columns: minmax(0, 1fr) max-content max-content; }
   header > strong { display: none; }
-  #status { grid-column: 1 / -1; }
+  .connection { grid-column: 1 / -1; }
   .actions { grid-column: 1; grid-row: 2; scrollbar-width: thin; }
-  .fullscreen-control { grid-column: 2; grid-row: 2; }
+  .session-actions { grid-column: 2; grid-row: 2; }
+  .fullscreen-control { grid-column: 3; grid-row: 2; }
   #preview-fullscreen { padding-inline: 8px; }
-  body[data-state="connected"] #status, #input-hint {
+  body:not(.interactive-preview)[data-state="connected"] .connection, #input-hint {
     position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
-  body[data-state="resizing"] #status { position: absolute; z-index: 1; inset-block-start: calc(100% + 4px);
+  body:not(.interactive-preview)[data-state="resizing"] .connection { position: absolute; z-index: 1; inset-block-start: calc(100% + 4px);
     inset-inline: 4px auto; max-width: calc(100% - 8px); padding: 4px 8px;
     border-radius: 7px; background: #fafbfe; pointer-events: none; }
   footer { grid-template-columns: minmax(0, 1fr); padding: 3px 4px; }
@@ -146,15 +147,29 @@ dialog::backdrop { background: rgb(24 29 44 / 55%); }
 .files-upload-row, .files-section, .files-download-actions, #files-outbox li { display: flex; align-items: center; gap: 8px; }
 .files-dialog-actions { display: flex; align-items: center; gap: 6px; }
 #files-background-label { margin-inline-start: 6px; color: #526079; font-size: 12px; }
-.files-upload-row { margin-top: 6px; flex-wrap: wrap; }
+.files-upload-row { margin-top: 8px; flex-wrap: wrap; justify-content: space-between; }
 #files-panel .dialog-body { overflow-wrap: anywhere; }
-#files-input, #files-folder-input { max-width: 100%; }
+.file-picker { position: relative; color: #2647ad; cursor: pointer; padding: 7px 10px;
+  border-radius: 7px; background: #e6edff; white-space: nowrap; }
+.file-picker:has(:focus-visible) { outline: 2px solid #5364e8; outline-offset: 2px; }
+.file-picker:has(:disabled) { opacity: .5; cursor: default; }
+.file-picker input { position: absolute; width: 100%; height: 100%; inset: 0; margin: 0; opacity: 0; cursor: inherit; }
+#files-chosen { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#files-chosen:empty, #files-results:empty, #files-folder-result:empty { display: none; }
+#files-results li, #files-folder-result { padding: 6px 0; }
+#files-results li button, #files-folder-result button { margin-inline-start: 6px; color: #2647ad; padding: 5px 8px; }
+.rename-upload { margin-top: 5px; display: flex; align-items: center; }
+.rename-upload input, .files-search input { min-width: 0; flex: 1; font: inherit; padding: 6px 8px;
+  border: 1px solid #cdd4e0; border-radius: 7px; }
+#files-panel button { white-space: nowrap; }
 #files-folder-upload { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .files-folder-drop { margin: 8px 0; padding: 7px 9px; border: 1px dashed #aab6c8; border-radius: 6px;
   color: #526079; font-size: 13px; }
 .files-folder-drop[aria-disabled="true"] { opacity: .6; }
-.files-section { justify-content: space-between; margin-top: 18px; }
-.files-section h3 { margin: 0; font-size: 14px; }
+.files-section { justify-content: space-between; margin-top: 16px; flex-wrap: wrap;
+  border-top: 1px solid #dce1ea; padding-top: 12px; }
+#files-panel h3 { margin: 0; font-size: 14px; }
+.files-download-actions { flex-wrap: wrap; }
 .files-search { display: flex; gap: 4px; margin-top: 6px; }
 .files-search input { min-width: 0; flex: 1; }
 .files-search button { flex: none; }
@@ -168,7 +183,20 @@ dialog::backdrop { background: rgb(24 29 44 / 55%); }
 #files-outbox li { padding: 4px 0; justify-content: space-between; }
 #files-outbox button { text-align: left; min-width: 0; flex: 1; overflow-wrap: anywhere; }
 #files-outbox span { white-space: nowrap; }
-#files-results { max-height: 18vh; overflow: auto; margin: 8px 0; padding: 0; list-style: none; overflow-wrap: anywhere; }
+#files-results { max-height: max(100px, 20vh); overflow: auto; margin: 8px -4px; padding: 4px; list-style: none; overflow-wrap: anywhere; }
+#files-panel #files-outbox button { white-space: normal; }
+@media (max-width: 480px), (max-height: 380px) {
+  #files-panel { padding: 14px; }
+  #files-panel button, .file-picker { padding: 6px 8px; font-size: 13px; }
+  #files-panel .dialog-heading { margin-bottom: 10px; }
+  #files-panel #files-limit { margin: 6px 0; }
+  .files-section { margin-top: 10px; }
+}
+@media (max-height: 380px) {
+  #files-panel { padding-block: 8px; max-height: calc(100dvh - 8px); }
+  #files-panel .dialog-heading, #files-panel .files-feedback { margin-block: 2px; }
+  #files-panel .dialog-body { margin-block: 0; }
+}
 .files-feedback { flex: none; margin-top: 12px; overflow-wrap: anywhere; }
 .files-transfer-controls { display: flex; align-items: center; justify-content: flex-end; gap: 8px; }
 #files-transfer-progress:not([hidden]) { display: flex; flex: 1; min-width: 0; align-items: center; flex-wrap: wrap; gap: 4px 10px; }
@@ -232,12 +260,13 @@ body.interactive-preview #desktop canvas { cursor: var(--luma-cursor, default) !
   }
   :root:fullscreen body.interactive-preview > header { top: 0; }
   /* A persistent microphone indicator must not cover the desktop menu. */
-  :root:fullscreen body.interactive-preview:has(#microphone[aria-pressed="true"]) > header {
+  :root:fullscreen body.interactive-preview:has(#microphone[aria-pressed="true"], #shared-tools:not([hidden])) > header {
     position: relative;
   }
   :root:fullscreen body.interactive-preview > footer { bottom: 0; }
   :root:fullscreen body.interactive-preview[data-state="connected"]:not(.show-tools):not(:has(
-    header:focus-within, .viewer-notice:not(:empty), #microphone[aria-pressed="true"]
+    header:focus-within, header :popover-open, .viewer-notice:not(:empty),
+    #microphone[aria-pressed="true"], #shared-tools:not([hidden])
   )) > :is(header, footer) {
     opacity: 0;
     pointer-events: none;
@@ -250,14 +279,34 @@ body.interactive-preview #desktop canvas { cursor: var(--luma-cursor, default) !
 /* The regular viewer retains its two rows. Direct desktop uses one stable
    strip. Its connection status, expanded tools and focus never resize it. */
 header svg, .interactive-preview footer[hidden] { display: none; }
+/* Session actions stay next to the regular viewer's scrollable tools.
+   The short layout still leaves room to focus a full display option. */
+@media (max-width: 500px) and (height > 320px) {
+  body:not(.interactive-preview) header > strong { display: none; }
+  body:not(.interactive-preview) .connection { grid-column: 1 / 3; grid-row: 1; }
+}
+@media (max-width: 359px), (max-width: 500px) and (max-height: 320px) {
+  body:not(.interactive-preview) header #preview-fullscreen { padding: 7px; }
+  body:not(.interactive-preview) header #preview-fullscreen span {
+    position: absolute; clip-path: inset(50%); overflow: hidden; width: 1px; height: 1px;
+  }
+  body:not(.interactive-preview) header #preview-fullscreen svg {
+    display: block; width: 18px; height: 18px; stroke: currentColor; fill: none; stroke-width: 2;
+  }
+  body:not(.interactive-preview) .session-actions button { padding-inline: 5px; font-size: 12px; }
+}
+@media (max-height: 320px) {
+  body:not(.interactive-preview) #status { font-size: 12px; line-height: 1.2; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+}
 .tool-group:not([popover]) { display: contents; }
+.interactive-preview .tool-group:not([popover]) > * { flex: none; }
 body.interactive-preview > header:has(.actions) {
   --toolbar-ink: #354159;
   --toolbar-active: #2647ad;
   --toolbar-selected: #e6edff;
   min-height: 44px;
   flex: 0 0 44px;
-  grid-template-columns: max-content minmax(0, 1fr) minmax(0, max-content) max-content;
+  grid-template-columns: max-content minmax(68px, max-content) minmax(0, 1fr) max-content max-content;
   padding: 0 12px;
   gap: 10px;
   color: var(--toolbar-ink);
@@ -269,16 +318,18 @@ body.interactive-preview > header:has(.actions) {
   background: linear-gradient(145deg, #7886ff, #4857db 80%); box-shadow: inset 0 1px 1px #ffffff63; }
 .interactive-preview .mark span { display: none; }
 .interactive-preview .mark svg { display: block; width: 18px; }
-.interactive-preview #status { font-size: 12px; color: #53637c; line-height: 18px; grid-column: 2; }
+.interactive-preview .connection { grid-column: 2; }
+.interactive-preview #status { font-size: 12px; color: #53637c; line-height: 18px; }
 .interactive-preview #status::before { content: ""; display: inline-block; width: 7px; height: 7px; border-radius: 50%;
   margin-inline-end: 6px; background: #c78925; vertical-align: 1px; }
 .interactive-preview[data-state=connected] #status::before { background: #169560; }
 .interactive-preview:is([data-state=failed],[data-state=lost]) #status::before { background: #c53838; }
-body.interactive-preview .actions, body.interactive-preview .actions:has(#microphone:not([hidden])) {
+body.interactive-preview .actions {
   grid-column: 3; grid-row: 1; min-block-size: 0; block-size: 43px; gap: 4px;
+  justify-self: stretch; justify-content: safe end;
   padding: 0 4px; font-size: 13px; scrollbar-width: thin;
 }
-.interactive-preview .fullscreen-control { grid-column: 4; grid-row: 1; }
+.interactive-preview .fullscreen-control { grid-column: 5; grid-row: 1; }
 .interactive-preview header :is(button, .view-option):not([hidden]) {
   display: inline-flex; align-items: center; justify-content: center; gap: 6px;
   flex: none; position: relative; color: inherit; min-width: 30px; height: 30px;
@@ -323,34 +374,152 @@ body.interactive-preview .actions, body.interactive-preview .actions:has(#microp
   justify-content: start; width: 100%; height: 36px; margin-block: 2px;
 }
 .interactive-preview .tool-group[popover] .view-option:has(:checked)::after { content: '✓'; margin-left: auto; }
-@media (min-width: 761px) {
-  .interactive-preview #fixed-size-open { margin-inline-end: 8px; }
-  .interactive-preview #fixed-size-open::after { content: ''; width: 1px; height: 16px; background: #d8deea;
-    position: absolute; right: -7px; }
-  .interactive-preview .view-option span { position: absolute; clip-path: inset(50%); width: 1px; overflow: hidden; }
+.interactive-preview #display-tools:not([popover]) #fixed-size-open { margin-inline-end: 8px; }
+.interactive-preview #display-tools:not([popover]) #fixed-size-open::after {
+  content: ''; width: 1px; height: 16px; background: #d8deea; position: absolute; right: -7px;
+}
+.interactive-preview #display-tools:not([popover]) .view-option span {
+  position: absolute; clip-path: inset(50%); width: 1px; overflow: hidden;
 }
 @media (max-width: 1150px) {
-  .interactive-preview header :is(#preview-fullscreen,#disconnect) span,
-  .interactive-preview header:has(:is(#audio,#files-open,#microphone):not([hidden])) :is(#shortcut-open,#local-text-open) span {
+  .interactive-preview header #preview-fullscreen span,
+  .interactive-preview header:has(:is(#audio,#files-open,#microphone):not([hidden])) .actions > :is(#shortcut-open,#local-text-open) span {
     position: absolute; clip-path: inset(50%); width: 1px; overflow: hidden;
   }
 }
 @media (max-width: 860px) {
-  .interactive-preview header :is(#shortcut-open,#local-text-open) span {
+  .interactive-preview header .actions > :is(#shortcut-open,#local-text-open) span {
     position: absolute; clip-path: inset(50%); width: 1px; overflow: hidden;
   }
 }
 @media (max-width: 760px) {
   body.interactive-preview > header:has(.actions) { padding-inline: 6px; gap: 5px; }
-  .interactive-preview #display-options::after { content: ''; width: 5px; height: 5px; border: solid currentColor;
-    border-width: 0 1.5px 1.5px 0; transform: translateY(-1px) rotate(45deg); }
 }
-@media (max-width: 540px) {
+.interactive-preview #display-options::after { content: ''; width: 5px; height: 5px; border: solid currentColor;
+  border-width: 0 1.5px 1.5px 0; transform: translateY(-1px) rotate(45deg); }
+.interactive-preview #status { white-space: nowrap; position: static; }
+.interactive-preview .session-actions { grid-row: 1; grid-column: 4; }
+.interactive-preview header #disconnect:not([hidden]) { background: #eef0f6; }
+.interactive-preview header #more-options:not([hidden]) { background: #e9edf4; }
+.interactive-preview header #more-options::after { content: ""; width: 5px; height: 5px;
+  border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: translateY(-1px) rotate(45deg); }
+.interactive-preview header #more-tools span:not([hidden]) {
+  position: static; clip-path: none; width: auto; white-space: normal;
+}
+.interactive-preview .tool-group[popover] { overscroll-behavior: contain; overflow: auto; }
+.interactive-preview .tool-group[popover] :is(label:not(.view-option), #microphone-status):not([hidden]) {
+  display: flex; align-items: center; gap: 8px; padding: 8px; white-space: normal;
+}
+.interactive-preview header .actions > #display-options[hidden] ~ #toggle-fit { display: none; }
+.interactive-preview header #toggle-fit { white-space: nowrap; }
+#connection-panel, #pan-hint, #file-reveal-notice:not(:empty) {
+  position: fixed; z-index: 1; inset: 53% auto auto 50%; transform: translate(-50%, -50%);
+  padding: 16px 20px; width: max-content; max-width: min(440px, 94vw); max-height: calc(100dvh - 56px);
+  overflow: auto; border-radius: 14px; background: #f9fafc; color: #263047; line-height: 1.6;
+  text-align: center; box-shadow: 0 4px 26px #08132929; overflow-wrap: anywhere;
+}
+#connection-detail { margin: 0; }
+#connection-panel:not(:has(button:not([hidden]))), #pan-hint { pointer-events: none; }
+body:is([data-state=connecting], [data-state=resizing], [data-state=validating]) #connection-detail::before {
+  content: ""; display: inline-block; vertical-align: -2px; width: 12px; height: 12px;
+  border: 2px solid #c5d1fa; border-top-color: #3458c9; border-radius: 50%; margin-right: 8px;
+}
+@media (prefers-reduced-motion: no-preference) {
+  #connection-detail::before { animation: waiting .9s linear infinite; }
+  @keyframes waiting { to { transform: rotate(1turn); } }
+}
+#pan-hint, #file-reveal-notice:not(:empty) {
+  inset-block: auto 12px; transform: translateX(-50%); padding: 6px 10px; font-size: 12px; pointer-events: none;
+}
+/* Share the status cell. A floating button would intercept the first menu
+   click whenever a toolbar control kept focus across a reconnect. */
+body header .connection #return-desktop:not([hidden]) {
+  display: none; position: absolute; inset: 50% auto auto 0;
+  gap: 4px; padding: 0 3px; height: 19px; background: #e6edff; border: 0;
+  color: #2647ad; font: 500 12px/1 system-ui, sans-serif; white-space: nowrap;
+}
+/* Top-layer popovers do not always propagate :focus-within to the header. */
+body header:is(:focus-within, :has(:popover-open)) .connection #return-desktop:not([hidden]) {
+  display: inline-flex; align-items: center;
+}
+body[data-state=connected] header:is(:focus-within, :has(:popover-open)) #status { transform: translateY(-9px); }
+#return-desktop kbd, .local-text-actions kbd { color: #53637c; font: 12px system-ui, sans-serif; }
+#fixed-size-actual { margin: 0 0 14px; font-size: 13px; color: #526079; }
+#discard-text-confirm { color: #a52029; }
+@media (max-width: 760px) {
+  .interactive-preview header :is(button,.view-option):not([hidden]) { height: 34px; }
+}
+@media (max-width: 620px) {
   body.interactive-preview header strong { display: none; }
   .interactive-preview header :is(button, .view-option):not([hidden]) { padding-inline: 5px; }
-  .interactive-preview #display-options span { position: absolute; clip-path: inset(50%); width: 1px; }
+  .interactive-preview header #display-options span, .interactive-preview header #disconnect svg {
+    position: absolute; clip-path: inset(50%); width: 1px;
+  }
+  body.interactive-preview > header:has(.actions) {
+    grid-template-columns: 0 minmax(64px, max-content) minmax(0, 1fr) max-content max-content; gap: 3px;
+  }
+  .interactive-preview header #disconnect:not([hidden]) { padding-inline: 7px; }
 }
-body.interactive-preview:not([data-state=connected],[data-state=resizing]) #status {
-  position: absolute; inset: 48px auto auto 8px; width: max-content; max-width: calc(100vw - 16px); z-index: 2;
-  background: white; padding: 6px 10px; border-radius: 8px; box-shadow: 0 2px 10px #15224018;
+.local-text-actions:has(#local-text-reselect:not([hidden])) kbd { display: none; }
+@media (max-width: 359px) {
+  .local-text-actions kbd { display: none; }
+}
+/* Keep the microphone stop button visible alongside Stop sharing and Disconnect. */
+@media (max-width: 460px) {
+  body.interactive-preview:has(#shared-tools:not([hidden])) .actions > #microphone[aria-pressed=true] {
+    font-size: 0; gap: 0; padding-inline: 4px;
+  }
+  .interactive-preview:has(#shared-tools:not([hidden])) .actions > #microphone[aria-pressed=true]::before {
+    content: "关麦"; font-size: 13px;
+  }
+  .interactive-preview .actions:has(> #microphone[aria-pressed=true]) :is(#more-options,#display-options)::after {
+    display: none;
+  }
+}
+@media (max-width: 352px) {
+  body.interactive-preview .actions:has(> #microphone[aria-pressed=true]) { gap: 1px; padding-inline: 2px; }
+  body.interactive-preview > header:has(.actions) { gap: 2px; padding-inline: 4px; }
+  .interactive-preview header #disconnect:not([hidden]) { padding-inline: 4px; }
+}
+@media (max-width: 319px) {
+  .interactive-preview header #disconnect span { position: absolute; clip-path: inset(50%); width: 1px; overflow: hidden; }
+  .interactive-preview header #disconnect svg { position: static; clip-path: none; width: 17px; }
+  .interactive-preview header #preview-fullscreen:not([hidden]) { display: none; }
+  .interactive-preview header #more-options::after { display: none; }
+  .interactive-preview header #more-options:not([hidden]) { padding-inline: 2px; }
+}
+
+/* The shared preview has no canvas, input handlers or local transfer tools. */
+body[data-state=watching] :is(#desktop, .actions, #reconnect, #disconnect, footer) { display: none; }
+#shared-view:not([hidden]) {
+  display: grid; flex: 1; min-height: 0; grid-template-rows: minmax(0, 1fr); place-items: center;
+  margin: 0; background: #171a20; color: white;
+}
+#shared-frame { width: 100%; height: 100%; object-fit: contain; user-select: none; pointer-events: none; }
+body[data-state=watching] #connection-panel {
+  position: static; flex: none; order: 2; max-width: 100%; width: 100%; transform: none;
+  border-radius: 0; padding: 8px 10px; font-size: 13px; box-shadow: none;
+}
+#owner-panel {
+  position: fixed; z-index: 3; inset: 50px 10px auto auto; max-width: min(388px, 94vw);
+  max-height: calc(100dvh - 56px); overflow: auto; padding: 12px 16px;
+  font-size: 13px; line-height: 1.55; background: white; border: 1px solid #ccd5e4;
+  border-radius: 12px; box-shadow: 0 4px 22px #12224230;
+}
+#owner-message { margin: 0; }
+#shared-tools:not([hidden]) { display: flex; align-items: center; gap: 6px; }
+#shared-target { max-width: 15vw; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+header #shared-tools button:not([hidden]) { background: #ffeed4; color: #874109; }
+@media (max-width: 960px) {
+  #shared-target { display: none; }
+}
+@media (max-width: 420px) {
+  body:has(#shared-tools:not([hidden])) .fullscreen-control { display: none; }
+}
+#join-context { margin: 6px 0 0; color: #526079; font-size: 13px; }
+#join-context:empty { display: none; }
+.collaboration-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; justify-content: center; }
+.collaboration-actions:has(button:not([hidden])) { pointer-events: auto; }
+.collaboration-actions :is(#request-watch, #allow-request, #return-control, #reclaim-control) {
+  background: #3458c9; color: white; border-color: #3458c9;
 }

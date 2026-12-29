@@ -893,6 +893,7 @@ def launch_generation(parser, args, core_recovery=None):
     screenshot_portal = None
     cast_portal = None
     portal_worker = portal_launcher = None
+    reveal_worker = reveal_gateway = None
     permission_owner = None
     core_unresponsive = False
     operator_stop = False
@@ -1567,6 +1568,7 @@ def launch_generation(parser, args, core_recovery=None):
                             LUMA_IME_STATE_LOG=str(run / 'qt-ime.json'))
             demo_env.pop("LUMA_CONTROL_TOKEN", None)
             demo_env.pop('LUMA_MANAGED_NOTES', None)
+            demo_env.pop('LUMA_APPLICATION_INSTANCE', None)
             demo = launch([str(ROOT / ".local/venv/bin/python"), "shell/main.py", "--demo"], "demo", demo_env,
                           hold_application=True)
             application_model.track(demo, 'org.luma.Notes.desktop', 'default', 'Luma Notes', ['org.luma.Probe'])
@@ -1655,8 +1657,11 @@ def launch_generation(parser, args, core_recovery=None):
                      if args.restore_documents else None)
         if args.with_portal:
             portal_worker, portal_launcher = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+        if remote_files:
+            reveal_worker, reveal_gateway = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
         application_service = ApplicationService(application_model, runtime, run, app_env,
             bootstrap_capability=worker_capability, recovery=recovery,
+            file_reveals=(reveal_worker, tuple(files_command)) if remote_files else None,
             files_fonts=(tuple(files_command), verified_fonts) if verified_fonts is not None else None,
             document_recovery=documents, portal_socket=portal_worker,
             usage_state=env['XDG_STATE_HOME'] if args.with_usage_time else None,
@@ -1887,7 +1892,7 @@ def launch_generation(parser, args, core_recovery=None):
                               *(['--ime'] if args.with_ime else []),
                               *(['--audio'] if args.with_remote_audio else []),
                               *(['--microphone'] if args.with_remote_microphone else []),
-                              *(['--files'] if args.with_remote_files else []),
+                              *(['--files', '--reveal-fd', str(reveal_gateway.fileno())] if reveal_gateway else []),
                               *(['--video-address', args.remote_video_address, '--video-window', host_window,
                                  '--video-runtime', os.environ.get('LUMA_WEBRTC_RUNTIME', str(ROOT / '.local/webrtc'))]
                                 if args.remote_video_address else []),
@@ -1897,7 +1902,8 @@ def launch_generation(parser, args, core_recovery=None):
                               *(['--clipboard'] if args.with_remote_clipboard else [])],
                              f'remote-gateway-{remote_generation}',
                              dict(remote_environment, LUMA_REMOTE_RECONNECT_TOKEN=gateway_token)
-                             if gateway_token else remote_environment)
+                             if gateway_token else remote_environment,
+                             (reveal_gateway.fileno(),) if reveal_gateway else ())
             gateway_pids.add(gateway.pid)
             if frame_supervisor is not None:
                 lifetime = os.pidfd_open(gateway.pid)
@@ -2695,6 +2701,10 @@ def launch_generation(parser, args, core_recovery=None):
             portal_launcher.close()
         if portal_worker is not None and application_model_worker is None:
             portal_worker.close()
+        if reveal_gateway is not None:
+            reveal_gateway.close()
+        if reveal_worker is not None and application_model_worker is None:
+            reveal_worker.close()
         if permission_owner is not None:
             permission_owner.close()
         if supervisor is not None:

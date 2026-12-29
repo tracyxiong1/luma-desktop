@@ -1,0 +1,246 @@
+// A spectator never opens an RFB socket. Only a consenting, connected
+// owner can publish a short-lived preview of the remote canvas.
+const element = id => document.getElementById(id);
+function message(node, text) {
+  if (node.textContent !== text) node.textContent = text;
+}
+
+function targetLabel(foreground) {
+  if (!foreground?.id) return '桌面';
+  const app = foreground.desktop?.replace(/^org\.luma\./, '').replace(/\.desktop$/, '');
+  return (app || '窗口') + ' #' + foreground.id;
+}
+
+export class Collaboration {
+  viewer = Array.from(crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2, '0')).join('');
+  supported = false;
+  mode = null;
+  sharing = false;
+  delegated = false;
+  pending = null;
+  request = null;
+  notice = '';
+  serial = 0;
+
+  constructor(client, setState, handoff) {
+    this.client = client;
+    this.setState = setState;
+    this.handoff = handoff;
+    this.frame = element('shared-frame');
+    this.stage = element('shared-view');
+    this.owner = element('owner-panel');
+    this.join = element('join-actions');
+    for (const [id, action] of Object.entries({
+      'request-watch': 'watch', 'request-control': 'control', 'withdraw-request': 'withdraw',
+      'allow-request': 'allow', 'decline-request': 'decline', 'stop-sharing': 'stop',
+      'stop-watching': 'stop', 'reclaim-control': 'reclaim', 'return-control': 'return',
+    })) {
+      element(id).addEventListener('click', event => {
+        if (!event.isTrusted || !this.mode || event.currentTarget.hidden || this.deciding) return;
+        this.notice = '';
+        void this.exchange(action);
+      });
+    }
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) this.clearFrame();
+      else if (this.mode && !this.deciding) void this.exchange();
+    });
+  }
+
+  sync(state, lease) {
+    const mode = !this.supported ? null : ['connected', 'resizing'].includes(state) ? 'owner' :
+      ['busy', 'available', 'watching'].includes(state) ? 'peer' : null;
+    if (mode === this.mode && (mode !== 'owner' || this.lease === lease)) return;
+    this.serial++;
+    clearTimeout(this.timer);
+    this.abort?.abort();
+    this.mode = mode;
+    this.lease = mode === 'owner' ? lease : null;
+    this.deciding = this.sharing = false;
+    if ((mode === 'peer' && state !== 'available') || state === 'disconnected') this.delegated = false;
+    this.request = this.pending = this.stream = this.published = this.copy = null;
+    this.notice = '';
+    this.join.hidden = this.owner.hidden = this.stage.hidden = element('shared-tools').hidden = true;
+    element('status').removeAttribute('title');
+    this.clearFrame();
+    if (mode) this.timer = setTimeout(() => this.exchange(), 0);
+  }
+
+  clearFrame() {
+    clearTimeout(this.expiry);
+    this.received = null;
+    this.frame.hidden = true;
+    this.frame.removeAttribute('src');
+    element('shared-status').hidden = false;
+  }
+
+  preview() {
+    const client = this.client();
+    if (!this.sharing || !client?.inputConnected() || document.hidden || !client._canvas.width) return null;
+    const source = client._canvas;
+    const video = source.parentElement.querySelector('video');
+    const ratio = Math.min(1, 1280 / source.width, 900 / source.height);
+    const copy = this.copy ??= document.createElement('canvas');
+    const width = Math.round(source.width * ratio);
+    const height = Math.round(source.height * ratio);
+    if (copy.width !== width) copy.width = width;
+    if (copy.height !== height) copy.height = height;
+    const current = video?.style.opacity === '1' && video.readyState >= 2 ? video : source;
+    copy.getContext('2d', {alpha: false}).drawImage(current, 0, 0, width, height);
+    for (const quality of [.75, .42, .2]) {
+      const image = copy.toDataURL('image/jpeg', quality).split(',')[1];
+      if (image?.length <= 350000) {
+        const payload = image === this.published?.image ? {refresh: this.published.key} : {image};
+        return {...payload, stream: this.stream, configuration: Number(client.outputConfigurationId)};
+      }
+    }
+    return null;
+  }
+
+  async exchange(action = 'status') {
+    if (!this.mode) return;
+    const serial = ++this.serial;
+    clearTimeout(this.timer);
+    this.abort?.abort();
+    this.abort = new AbortController();
+    this.deciding = action !== 'status';
+    try {
+      const preview = !this.deciding && this.preview();
+      const start = performance.now();
+      const response = await fetch('/collaboration', {
+        method: 'POST', headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({viewer: this.viewer, lease: this.lease, request: this.request,
+          hidden: document.hidden, received: this.received, action: preview ? 'frame' : action, ...preview}),
+        signal: AbortSignal.any([this.abort.signal, AbortSignal.timeout(3500)]),
+      });
+      if (serial !== this.serial) return;
+      if (response.status === 403 && this.mode === 'peer') {
+        this.setState('unauthorized', '当前入口已失效，请使用会话目录中最新的连接链接。');
+        return;
+      }
+      if (!response.ok) throw new Error('session unavailable');
+      const result = await response.json();
+      if (serial !== this.serial) return;
+      if (this.mode === 'owner') {
+        if (preview) this.published = result.published ?
+          {key: result.published, image: preview.image ?? this.published?.image} : null;
+        this.renderOwner(result);
+      } else {
+        if (result.frame) result.age_ms += performance.now() - start;
+        this.renderPeer(result, action);
+      }
+    } catch {
+      if (serial !== this.serial) return;
+      this.clearFrame();
+      if (this.mode === 'peer') {
+        message(element('join-context'), '正在重试。若网关已重启，请用会话目录中的最新链接。');
+        this.join.hidden = false;
+      }
+    } finally {
+      if (serial === this.serial) {
+        this.deciding = false;
+        const delay = this.sharing || !this.stage.hidden ? 700 : this.mode === 'owner' ? 1400 : 900;
+        this.timer = setTimeout(() => this.exchange(), delay);
+      }
+    }
+  }
+
+  renderOwner(result) {
+    if (result.role === 'yielding') return this.handoff();
+    if ((result.role === 'paused' && !result.locked) || result.role === 'waiting') return;
+    const focused = document.activeElement;
+    const inPanel = this.owner.contains(focused) || element('shared-tools').contains(focused);
+    this.sharing = result.sharing === true;
+    this.delegated = result.delegated === true;
+    this.stream = result.stream;
+    this.request = result.request;
+    this.owner.hidden = !this.request;
+    this.owner.dataset.number = result.number ?? '';
+    this.owner.dataset.mode = result.mode ?? '';
+    element('shared-tools').hidden = !this.sharing;
+    element('allow-request').hidden = element('decline-request').hidden = !this.request;
+    element('return-control').hidden = !this.delegated;
+    element('stop-sharing').hidden = !this.sharing || this.delegated;
+    if (this.sharing) {
+      const text = (this.delegated ? '原窗口可观看并收回控制' : '正在共享桌面画面') + ' · ' + targetLabel(result.foreground);
+      element('shared-tools').title = element('status').title = text;
+      message(element('shared-target'), targetLabel(result.foreground));
+    } else {
+      element('status').removeAttribute('title');
+      this.published = this.copy = null;
+    }
+    if (this.request) {
+      const take = result.mode === 'control';
+      message(element('allow-request'), take ? '同意交接' : '允许观看');
+      message(element('owner-message'), '请核对请求编号 ' + result.number +
+        (take ? '。对方想接手桌面，交接后你可以观看和收回控制。' : '。对方想观看桌面，仅共享画面，不共享声音和输入。'));
+    }
+    if (inPanel && !focused.getClientRects().length && this.client()?.inputConnected()) this.client().focus();
+  }
+
+  renderPeer(result, action) {
+    const focused = document.activeElement;
+    const watching = result.role === 'watching';
+    const ready = result.role === 'available';
+    const paused = result.role === 'paused';
+    const blocked = result.role === 'blocked';
+    const state = watching ? 'watching' : ready ? 'available' : blocked ? 'blocked' : 'busy';
+    let detail = '另一个窗口正在操作';
+    if (ready) {
+      this.delegated = result.delegated === true;
+      detail = result.reserved ? '对方已交出控制权，可以接手。' : '桌面已空闲，可以接手。';
+      if (this.delegated) detail += '接手后原窗口可观看并收回控制。';
+    } else if (watching) detail = '仅观看 · 键鼠不会发送给对方' + (result.frame ? ' · ' + targetLabel(result.foreground) : '');
+    else if (blocked) detail = '远端输入暂不可用，请检查会话状态。';
+    else if (result.offering) detail = '正在等对方接手，最多保留 20 秒。';
+    else if (result.reserved) detail = '正在交接控制权…';
+    else if (paused) detail = result.locked ? '桌面已锁定，共享已停止。' : '正在等待桌面画面…';
+    if (document.body.dataset.state !== state) this.setState(state, detail);
+    else message(element('connection-detail'), detail);
+    this.stage.hidden = !watching;
+    this.join.hidden = ready || blocked;
+    if (!watching || !result.frame || result.age_ms >= 3000 || document.hidden ||
+        (!result.image && result.frame !== this.received)) this.clearFrame();
+    else {
+      if (result.image) this.frame.src = 'data:image/jpeg;base64,' + result.image;
+      this.received = result.frame;
+      this.frame.hidden = false;
+      element('shared-status').hidden = true;
+      clearTimeout(this.expiry);
+      this.expiry = setTimeout(() => this.clearFrame(), Math.max(0, 3000 - result.age_ms));
+    }
+    const pending = result.pending;
+    this.join.dataset.number = result.number ?? '';
+    // A new connection cannot complete while an offer is outstanding.
+    // Keep the one action which can change that state in the foreground.
+    if (state === 'busy') {
+      element('reconnect').hidden = Boolean(result.reserved || pending);
+      message(element('status'), result.reserved ? '交接中' : pending ? '等待同意' :
+        result.locked ? '已锁定' : '已占用');
+    }
+    if (this.pending && !pending && !ready && !result.reserved && action !== 'withdraw' &&
+        (!watching || this.pending === 'control')) this.notice = '请求未获同意或已过期。';
+    this.pending = pending;
+    const canAsk = !ready && !paused && !blocked && !pending && !result.reserved && !result.occupied && !result.reclaim;
+    element('request-watch').hidden = !canAsk || watching;
+    element('request-control').hidden = !canAsk;
+    element('withdraw-request').hidden = !pending;
+    element('stop-watching').hidden = !watching || Boolean(pending) || result.reclaim;
+    element('reclaim-control').hidden = !result.reclaim;
+    message(element('reclaim-control'), result.offering ? '取消交接' : '收回控制');
+    let context = canAsk ? '接手后会向对方共享画面，对方可收回控制。' : '';
+    if (pending) context = '请求编号 ' + result.number + ' · 正在等待对方同意';
+    else if (result.occupied) context = '对方正在与另一个窗口协作。';
+    message(element('join-context'), this.notice || context);
+    if ((this.join.contains(focused) || focused === element('reconnect')) && !focused.getClientRects().length) {
+      const next = this.join.querySelector('button:not([hidden])');
+      (this.join.hidden || !next ? element('reconnect') : next).focus({ preventScroll: true });
+    }
+  }
+
+  leave() {
+    if (this.mode !== 'peer') return;
+    void fetch('/collaboration', {method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({viewer: this.viewer, action: 'stop'}), keepalive: true}).catch(() => {});
+  }
+}

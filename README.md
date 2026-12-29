@@ -34,6 +34,7 @@ Press **Ctrl+C** in the launcher terminal to end the session. Closing the browse
 | Topic | Guide |
 | --- | --- |
 | Session profiles, input methods and troubleshooting | [User guide](docs/guide.md) |
+| View a running desktop, pass control and work with Codex | [Desktop collaboration](docs/collaboration.md) |
 | Compositor, shell and remote access | [Architecture](docs/architecture.md) |
 | Built-in apps | [Files](files/README.md) · [System Settings](settings/README.md) |
 | Measuring scroll stalls | [Scroll diagnostics](harness/README.md) |

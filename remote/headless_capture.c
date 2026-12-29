@@ -28,6 +28,7 @@
 enum { MAX_GRID_PIXELS = 768 * 1024, MAX_SCROLL_PIXELS = 2 * 1024 * 1024 };
 
 static int viewer = -1;
+static int negotiating_layout;
 static int awaiting_pull = 0;
 static int awaiting_copy = 0;
 static int cancel_pull = 0;
@@ -471,9 +472,11 @@ static void restore_sweep_edge(rfbClientPtr client) {
     sraRgnDestroy(edge);
 }
 
-static void trace_pull(rfbClientPtr client, rfbFramebufferUpdateRequestMsg *request) {
-    (void)client;
-    fprintf(stderr, "pull_ms %lld %d\n", (long long)monotonic_ms(), request->incremental);
+static void viewer_pull(rfbClientPtr client, rfbFramebufferUpdateRequestMsg *request) {
+    if (request->w == client->screen->width && request->h == client->screen->height)
+        negotiating_layout = 0;
+    if (trace_enabled)
+        fprintf(stderr, "pull_ms %lld %d\n", (long long)monotonic_ms(), request->incremental);
 }
 
 // A partial pull can split a copy into extra pieces and force a bounding
@@ -1252,6 +1255,7 @@ static void disconnected(rfbClientPtr client) {
     last_dense_length = 0;
     if (viewer >= 0) cancel_pull = 1;
     viewer = -1;
+    negotiating_layout = 0;
     awaiting_copy = 0;
     awaiting_pull = 0;
     pull_count = fast_intervals = 0;
@@ -2033,7 +2037,11 @@ static int frame(int channel, rfbScreenInfoPtr screen, int *waiting) {
     if (pixels == MAP_FAILED) return -1;
     // Merge large grid and pane updates while waiting for the viewer.
     // Fast streams can pipeline the same verified copies as slow ones.
-    const int paced_area = partial && width * height > 512 * 1024 && width * height <= MAX_SCROLL_PIXELS;
+    // A new viewer sends only one-pixel probes until it sees DesktopSize.
+    // Keep pulling the compositor through damage to the old layout, even
+    // if that damage looks like a scroll. Otherwise neither side can advance.
+    const int paced_area = !negotiating_layout && partial &&
+        width * height > 512 * 1024 && width * height <= MAX_SCROLL_PIXELS;
     awaiting_pull = paced_area;
     if (awaiting_pull && screen->clientHead) {
         struct timespec now;
@@ -2049,7 +2057,7 @@ static int frame(int channel, rfbScreenInfoPtr screen, int *waiting) {
     // the pending copy drains before reading back another frame.
     const int compact_pane = partial && compact_scroll_pane(width * height) &&
         screen->clientHead && (screen->clientHead->tightQualityLevel == 3 || screen->clientHead->tightQualityLevel == 7);
-    int defer = *waiting < 0 && !awaiting_pull &&
+    int defer = *waiting < 0 && !negotiating_layout && !awaiting_pull &&
         (paced_area || compact_pane || (partial && oversized_scroll(screen->clientHead, width * height))) &&
         screen->clientHead && region_pixels(screen->clientHead->requestedRegion) <= 1;
     if (*waiting < 0 && !awaiting_pull && !defer &&
@@ -2138,7 +2146,8 @@ static int frame(int channel, rfbScreenInfoPtr screen, int *waiting) {
         if (!client) return 0;
         client->viewOnly = TRUE;
         client->clientGoneHook = disconnected;
-        if (trace_enabled) client->clientFramebufferUpdateRequestHook = trace_pull;
+        negotiating_layout = 1;
+        client->clientFramebufferUpdateRequestHook = viewer_pull;
         viewer = peer;
         return request_next(channel, client, latest_export, AFTER_CONNECT);
     }

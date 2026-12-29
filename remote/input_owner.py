@@ -521,19 +521,30 @@ class InputOwner:
     def transfer_generation(self, lease, kind, timing=None):
         return self._transfer_state(lease, kind, timing=timing)['lock_generation']
 
-    def video_state(self, lease):
-        reply = self._transfer_state(lease, 'video')
+    def begin_file_reveal(self, lease, generation):
+        reply = self._transfer_state(lease, 'files', begin_reveal=True, lock_generation=generation)
+        if not reply.get('reveal_choice'):
+            raise OwnerError('file_reveal_failed', 409)
+        return reply['reveal_choice']
+
+    def file_reveal_focused(self, lease, choice, *, cancel=False):
+        reply = self._transfer_state(lease, 'files', reveal_choice=choice, cancel_reveal=cancel)
+        return reply.get('focused')
+
+    def video_state(self, lease, *, foreground=False):
+        reply = self._transfer_state(lease, 'video', **({'foreground': True} if foreground else {}))
         configuration = reply.get('configuration_id')
         if type(configuration) is not int or reply.get('settled') is not True:
             raise OwnerError('video_layout_pending', 409)
-        return reply['lock_generation'], configuration
+        state = reply['lock_generation'], configuration
+        return (*state, reply.get('foreground')) if foreground else state
 
-    def _transfer_state(self, lease, kind, *, timing=None):
+    def _transfer_state(self, lease, kind, *, timing=None, **options):
         with self._serial() as deadline:
             if timing is not None:
                 timing.append(time.monotonic_ns() // 1000)
             self._active(lease)
-            reply = self._rpc('remote_' + kind, deadline, _timing=timing, **lease.command_fields())
+            reply = self._rpc('remote_' + kind, deadline, _timing=timing, **lease.command_fields(), **options)
             self._active(lease)
             if reply.get('status') != 'accepted':
                 raise OwnerError(reply.get('reason', kind + '_unavailable'), 409)

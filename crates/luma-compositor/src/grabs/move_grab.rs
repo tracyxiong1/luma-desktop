@@ -63,6 +63,23 @@ impl MoveSurfaceGrab {
         }
     }
 
+    pub(crate) fn move_to_pointer(&mut self, data: &mut Luma, location: Point<f64, Logical>) {
+        let Some(window) = self.window.as_ref() else {
+            data.clear_tile_preview();
+            return;
+        };
+        if data.x11_title_clicks.holding(window) {
+            return;
+        }
+        data.move_window_from_title(
+            window,
+            self.title_move(),
+            location,
+            &mut self.alignment,
+            true,
+        );
+    }
+
     pub(crate) fn note_deferred_output_fit(&self, window: &Window, bounds: Size<i32, Logical>) {
         let original = self.initial_window_rect.size;
         if let Some(fitted) =
@@ -269,20 +286,7 @@ impl PointerGrab<Luma> for MoveSurfaceGrab {
         {
             self.window = None;
         }
-        let Some(window) = self.window.as_ref() else {
-            data.clear_tile_preview();
-            return;
-        };
-        if data.x11_title_clicks.holding(window) {
-            return;
-        }
-        data.move_window_from_title(
-            window,
-            self.title_move(),
-            event.location,
-            &mut self.alignment,
-            true,
-        );
+        self.move_to_pointer(data, event.location);
     }
 
     fn relative_motion(

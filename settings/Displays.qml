@@ -633,7 +633,8 @@ ApplicationWindow {
             ({name: item.modelData.name, rect: box(item), details: item.details,
               label: item.shortName, label_visible: item.contentItem.visible})) : []
         displays.recordUi({width: box(desktopWidth), height: box(desktopHeight),
-            display_controls: box(displayControls), displayed_width: desktopWidth.value, displayed_height: desktopHeight.value,
+            display_controls: box(displayControls), display_controls_visible: displayControls.visible,
+            display_actions_visible: applyButton.visible, displayed_width: desktopWidth.value, displayed_height: desktopHeight.value,
             display_image: box(displayImage), display_image_ready: displayImage.status === Image.Ready,
             scale: box(scaleChoice), apply: box(applyButton), reset: box(resetButton),
             scale_option: scaleChoice.popup.visible && scaleChoice.popup.contentItem.currentItem
@@ -2092,7 +2093,8 @@ ApplicationWindow {
                 }
                 PreferenceGroup {
                     id: displayControls
-                    visible: !window.displayState.multiple_outputs && !window.displayState.virtual_secondary_available
+                    visible: !window.displayState.remote && !window.displayState.multiple_outputs
+                        && !window.displayState.virtual_secondary_available
                     GridLayout {
                         columns: 2
                         Layout.fillWidth: true
@@ -2208,7 +2210,7 @@ ApplicationWindow {
                     wrapMode: Text.WordWrap
                     font.pixelSize: theme.tokens.font.small
                     color: theme.tokens.colors.muted
-                    visible: !window.displayState.multiple_outputs && !window.displayState.virtual_secondary_available
+                    visible: displayControls.visible
                     text: qsTr("Larger scale makes text and controls easier to read. Changes apply to this desktop session.")
                 }
                 Label {
@@ -2216,13 +2218,15 @@ ApplicationWindow {
                     Layout.fillWidth: true
                     Layout.leftMargin: theme.tokens.space.page; Layout.rightMargin: theme.tokens.space.page
                     wrapMode: Text.WordWrap
-                    text: window.displayState.message
+                    text: window.displayState.remote && !window.displayState.error && window.displayState.ready
+                        ? qsTr("Managed by your browser. Use the desktop size or Display button in the top toolbar to resize. Fit changes only the preview.")
+                        : window.displayState.message
                     color: window.displayState.error ? theme.tokens.colors.error : theme.tokens.colors.muted
                     Accessible.role: Accessible.AlertMessage
                 }
                 RowLayout {
-                    visible: window.displayState.busy || window.displayState.virtual_secondary_available
-                        || !window.displayState.multiple_outputs
+                    visible: !window.displayState.remote && (window.displayState.busy ||
+                        window.displayState.virtual_secondary_available || !window.displayState.multiple_outputs)
                     Layout.fillWidth: true
                     Layout.leftMargin: theme.tokens.space.page; Layout.rightMargin: theme.tokens.space.page
                     Item { Layout.fillWidth: true }

@@ -25,6 +25,8 @@ ApplicationWindow {
     readonly property int bodyInset: compact ? theme.tokens.space.md : theme.tokens.space.page
     property string discardAction: ""
     property bool approvedClose: false
+    property bool closeAfterSave: false
+    onActiveChanged: if (active && canEditDocument) noteDocument.checkDisk()
     property bool applyingEditorView: false
     property int editorViewGeneration: 0
     property int zoomSteps: 0
@@ -157,6 +159,8 @@ ApplicationWindow {
             noteDocument.newNote()
         } else if (action === "open") {
             openDialog.open()
+        } else if (action === "reload") {
+            noteDocument.reloadNote()
         } else if (action === "discard-pending") {
             noteDocument.discardPendingDraft()
         } else if (action === "close" && noteDocument.discardForClose()) {
@@ -165,11 +169,22 @@ ApplicationWindow {
         }
     }
 
-    function saveNote() {
-        if (noteDocument.hasFile)
-            noteDocument.save(editor.text)
+    function finishSave() {
+        const closeNow = closeAfterSave && !noteDocument.dirty
+        closeAfterSave = false
+        if (closeNow)
+            root.close()
         else
+            Qt.callLater(() => editor.forceActiveFocus())
+    }
+
+    function saveNote() {
+        if (noteDocument.hasFile && !(closeAfterSave && noteDocument.externalChange)) {
+            noteDocument.save(editor.text)
+            finishSave()
+        } else {
             saveDialog.open()
+        }
     }
 
     onClosing: event => {
@@ -207,31 +222,87 @@ ApplicationWindow {
         defaultSuffix: "txt"
         onAccepted: {
             noteDocument.save(editor.text, selectedFile)
-            Qt.callLater(() => editor.forceActiveFocus())
+            root.finishSave()
         }
+        onRejected: { root.closeAfterSave = false; editor.forceActiveFocus() }
     }
 
     Dialog {
         id: discardDialog
         readonly property real layoutWidth: Math.min(320, root.width - 2 * root.bodyInset)
+        readonly property bool saveInBody: root.discardAction === "close" && layoutWidth < 272
         parent: Overlay.overlay
         anchors.centerIn: parent
         width: layoutWidth
-        title: qsTr("Discard unsaved changes?")
+        title: root.discardAction === "close" ? qsTr("Save before closing?") : qsTr("Discard unsaved changes?")
         modal: true
         focus: true
-        standardButtons: Dialog.Discard | Dialog.Cancel
-        contentItem: Item {
-            implicitHeight: discardMessage.implicitHeight
+        standardButtons: Dialog.Discard | Dialog.Cancel |
+            (root.discardAction === "close" && !saveInBody ? Dialog.Save : 0)
+        contentItem: Column {
+            spacing: theme.tokens.space.xs
             Label {
-                id: discardMessage
+                visible: !discardDialog.saveInBody || root.height > 200
                 width: discardDialog.layoutWidth - discardDialog.leftPadding - discardDialog.rightPadding
                 text: qsTr("Changes since the last save will be lost.")
                 wrapMode: Text.WordWrap
             }
+            Button {
+                id: compactSaveBeforeClose
+                visible: discardDialog.saveInBody
+                width: discardDialog.layoutWidth - discardDialog.leftPadding - discardDialog.rightPadding
+                text: qsTr("Save")
+                onClicked: discardDialog.accept()
+            }
         }
         onDiscarded: root.runDocumentAction(root.discardAction)
+        onAccepted: { root.closeAfterSave = true; root.saveNote() }
         onRejected: Qt.callLater(() => editor.forceActiveFocus())
+    }
+
+    Dialog {
+        id: comparison
+        parent: Overlay.overlay
+        anchors.centerIn: parent
+        width: root.width - 12
+        height: root.height - 12
+        modal: true
+        focus: true
+        title: qsTr("Compare changes")
+        standardButtons: Dialog.Close
+        property var disk: ({})
+        onAboutToShow: disk = noteDocument.diskPreview()
+        onClosed: { disk = ({}); editor.forceActiveFocus() }
+        contentItem: GridLayout {
+            columns: root.compact ? 1 : 2
+            Repeater {
+                model: comparison.visible ? 2 : 0
+                ColumnLayout {
+                    required property int index
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    Layout.preferredWidth: 1
+                    Layout.preferredHeight: 1
+                    Label {
+                        id: versionLabel
+                        text: index === 0 ? qsTr("In Notes") : qsTr("On disk")
+                    }
+                    ScrollView {
+                        Layout.fillWidth: true
+                        Layout.fillHeight: true
+                        Layout.minimumWidth: 0
+                        Layout.minimumHeight: 0
+                        TextArea {
+                            readOnly: true
+                            Accessible.name: versionLabel.text
+                            textFormat: TextEdit.PlainText
+                            text: index === 0 ? editor.text : comparison.disk.text ?? qsTr("File unavailable")
+                            wrapMode: TextEdit.Wrap
+                        }
+                    }
+                }
+            }
+        }
     }
 
     Connections {
@@ -429,7 +500,7 @@ ApplicationWindow {
         documentModified: root.documentMode && noteDocument.dirty
         readonly property bool integrated: root.documentMode
         readonly property string noteTitle: !integrated ? "" : noteDocument.hasFile ? noteDocument.name : qsTr("Untitled")
-        readonly property bool meetsPaper: !root.findOpen && !messageRow.visible
+        readonly property bool meetsPaper: !root.findOpen && !messageRow.visible && !diskNotice.visible
             && (root.compact || (!root.draftPending && !reopenWindows.enabled))
         contentFill: meetsPaper ? theme.tokens.colors.surface : theme.tokens.colors.window
         contentTintAtTop: materialActive || targetWindow.visibility !== Window.Windowed ? 0 : 0.72
@@ -519,6 +590,9 @@ ApplicationWindow {
                 const cancel = discardDialog.standardButton(Dialog.Cancel)
                 if (cancel)
                     state.cancelDiscard = buttonGeometry(cancel)
+                const save = discardDialog.saveInBody ? compactSaveBeforeClose : discardDialog.standardButton(Dialog.Save)
+                if (save)
+                    state.saveBeforeClose = buttonGeometry(save)
             }
             if (draftPending && !compact)
                 state.recoverNote = buttonGeometry(recoverNote)
@@ -539,6 +613,11 @@ ApplicationWindow {
                 }
             }
             if (documentMode) {
+                if (diskNotice.visible) {
+                    state.reloadNote = buttonGeometry(reloadButton)
+                    state.compareNote = buttonGeometry(compareButton)
+                    state.comparing = comparison.visible
+                }
                 state.editorPixels = editor.font.pixelSize
                 state.noteEditor = buttonGeometry(noteScroll)
                 state.editorView = currentEditorView()
@@ -576,6 +655,24 @@ ApplicationWindow {
             visible: root.draftPending && !root.compact
             Button { id: recoverNote; action: recoverDraft }
             Button { action: discardDraft }
+        }
+        Flow {
+            id: diskNotice
+            Layout.fillWidth: true
+            Layout.leftMargin: root.bodyInset
+            Layout.rightMargin: root.bodyInset
+            visible: root.canEditDocument && noteDocument.externalChange
+            spacing: theme.tokens.space.xs
+            Label {
+                text: qsTr("File changed on disk")
+                color: theme.tokens.colors.errorStrong
+                height: reloadButton.height
+                verticalAlignment: Text.AlignVCenter
+                Accessible.role: Accessible.AlertMessage
+            }
+            Button { id: compareButton; text: qsTr("Compare"); onClicked: comparison.open() }
+            Button { id: reloadButton; text: qsTr("Reload"); onClicked: root.requestDocumentAction("reload") }
+            Button { action: saveNoteAs }
         }
         Label {
             id: messageRow
@@ -696,7 +793,8 @@ ApplicationWindow {
                 focus: true
                 readOnly: root.draftPending
                 Accessible.name: qsTr("Note text")
-                placeholderText: qsTr("Start writing…")
+                placeholderText: root.documentMode && noteDocument.temporary && !noteDocument.hasFile
+                    ? qsTr("Temporary note · Press Ctrl+S to save a file") : qsTr("Start writing…")
                 font: root.zoomSteps ? theme.scaledEditorFont(root.zoomSteps) : theme.editorFont
                 padding: root.immersive ? 24 : root.compact ? 6 : 20
                 topPadding: root.immersive ? chrome.height + 8 : padding

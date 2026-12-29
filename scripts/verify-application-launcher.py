@@ -34,7 +34,8 @@ def main():
     fixture_id = 'org.luma.LauncherProbe.desktop'
     try:
         process = subprocess.Popen([str(ROOT/'scripts/run-session.sh'), '--max-output-size', '3200x2400', '--output-dir', str(run)],
-            env=dict(os.environ, WAYLAND_DEBUG='client'), stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+            env=dict(os.environ, WAYLAND_DEBUG='client', LUMA_VERIFY_NOTE_DIGEST='1'),
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
         def ready():
             if process.poll() is not None:
                 raise RuntimeError(process.communicate())
@@ -128,7 +129,10 @@ def main():
             launched_pids.add(note['pid'])
             ev('mousemove', note['x']+100, note['y']+180, 'click', 1); ev('type', '--clearmodifiers', 'launched-notes')
             note_launch = launch('org.luma.Notes.desktop')
-            wait(lambda:(run/'applications'/note_launch['instance']/'input.txt').read_text()=='launched-notes', 'launched Notes actual input')
+            directory = run/'applications'/note_launch['instance']
+            wait(lambda: json.loads((directory/'ime.json').read_text())['note']['text_sha256']
+                 == hashlib.sha256(b'launched-notes').hexdigest(), 'launched Notes actual input')
+            assert not (directory/'input.txt').exists() and 'launched-notes' not in (directory/'ime.json').read_text()
             record('actual Dock button opens a native application directory; mixed-case search and Enter launch Notes into the private session with real editable input')
 
             missing = run/'missing-probe'

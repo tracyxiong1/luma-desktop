@@ -2,6 +2,7 @@
 """Exercise virtual dual output through an authenticated Chromium or Firefox viewer."""
 import argparse
 import base64
+from functools import partial
 import hashlib
 import importlib.util
 import json
@@ -52,6 +53,12 @@ class FirefoxViewport:
         return subprocess.check_output(['xdotool', *map(str, args)], env=self.browser.env,
                                        text=True, timeout=6).strip()
 
+    def mouse_move(self, x, y):
+        # Playwright Firefox drops synthetic moves outside the viewport.
+        # Continue the captured drag on the fixture's own X11 display.
+        sx, sy, dpr = self.page.evaluate('[mozInnerScreenX, mozInnerScreenY, devicePixelRatio]')
+        self.xdotool('mousemove', round((sx + x) * dpr), round((sy + y) * dpr))
+
     def viewport_size(self):
         return self.page.evaluate("""() => new Promise(resolve => {
           requestAnimationFrame(() => requestAnimationFrame(() => resolve({
@@ -68,7 +75,7 @@ class FirefoxViewport:
             # noVNC forwards shortcuts from its canvas to the guest. Give
             # the browser its zoom shortcut from the local toolbar instead.
             if has_canvas_focus:
-                self.page.locator('#fit').focus()
+                self.page.locator('#display-options:visible, #fit:visible').first.focus()
             # Dispatch one compound native operation. Waiting for browser
             # layout between its parts leaves an intermediate viewport live.
             attempt['at_ns'] = time.monotonic_ns()
@@ -189,6 +196,22 @@ class Viewer(helpers.Desktop):
         px, py = {0: (dx, dy), 90: (width - dy, dx),
                   180: (width - dx, height - dy), 270: (dy, height - dx)}[output['rotation']]
         return self.point(origin + px, py)
+
+    def click_probe(self, report, output, x, y, *, at=None, tolerance=2):
+        probe = helpers.read(report)
+        # Qt reports clicks relative to the content inside its frame.
+        left, top = probe['content_origin']
+        point = at or self.window_point(self.window(dual.APP), output, x + left, y + top)
+        before = probe.get('click_count', 0)
+        self.mouse_click(*point)
+
+        def received():
+            client = helpers.read(report)
+            if ((pos := client.get('click')) and client['click_count'] > before
+                    and abs(pos[0] - x) <= tolerance and abs(pos[1] - y) <= tolerance):
+                return pos
+
+        return wait(received, 'fresh browser click reaches the intended Qt logical coordinate')
 
     def window_after_drag(self, desktop_id):
         def released():
@@ -1288,21 +1311,7 @@ def exercise(desk, report, secondary_scale, record, *, hotplug, result, viewport
     record('browser drag moves the original window across the seam and updates Qt DPR',
            dpr=right['scale'], rect=dual.rect(shifted), initial_qt_screens=initial_qt['screens'])
 
-    def click_probe(output, x, y, *, at=None, tolerance=2):
-        probe = helpers.read(report)
-        # Qt reports clicks relative to the content inside its frame.
-        left, top = probe['content_origin']
-        point = at or desk.window_point(desk.window(dual.APP), output, x + left, y + top)
-        before = probe.get('click_count', 0)
-        desk.mouse_click(*point)
-        def received():
-            client = helpers.read(report)
-            if ((pos := client.get('click')) and client['click_count'] > before
-                    and abs(pos[0] - x) <= tolerance and abs(pos[1] - y) <= tolerance):
-                return pos
-
-        return wait(received, 'fresh browser click reaches the intended Qt logical coordinate')
-
+    click_probe = partial(desk.click_probe, report)
     position = click_probe(right, 75, 115)
     record('browser pointer hits the correct right logical coordinate', click=position)
 
@@ -1378,17 +1387,39 @@ def exercise(desk, report, secondary_scale, record, *, hotplug, result, viewport
 
     pixels = wait(compact_pixels, 'both outputs remain drawn in the compact viewer')
     rotation = page.locator('#secondary-rotation')
+    preview = page.locator('#preview-output')
+    fit = page.locator('#fit')
+
+    def reach(control):
+        # Use the public keyboard path in both the inline and popover toolbar.
+        desk.canvas.focus()
+        page.keyboard.press('Control+Alt+Shift+p')
+        assert fit.evaluate('node => document.activeElement === node')
+        for _ in range(12):
+            if control.evaluate('node => document.activeElement === node'):
+                break
+            page.keyboard.press('Tab')
+        assert control.evaluate("""node => {
+          const tools = node.closest('[popover], .actions').getBoundingClientRect();
+          const box = node.getBoundingClientRect();
+          const hit = document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2);
+          return document.activeElement === node && box.left >= tools.left &&
+            box.right <= tools.right && hit === node;
+        }"""), 'the keyboard-focused display control is visible and reachable'
 
     def focus_rotation():
-        page.locator('#secondary-display').focus()
+        reach(page.locator('#secondary-display'))
         page.keyboard.press('Tab')
-        assert rotation.evaluate("""control => {
-          const tools = control.closest('.actions').getBoundingClientRect();
-          const box = control.getBoundingClientRect();
-          const hit = document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2);
-          return document.activeElement === control && box.left >= tools.left &&
-            box.right <= tools.right && hit === control;
-        }"""), 'the keyboard-focused rotation control is visible in the compact toolbar'
+        assert rotation.evaluate("""node => {
+          const box = node.getBoundingClientRect();
+          return document.activeElement === node &&
+            document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2) === node;
+        }"""), 'Tab reaches the visible rotation control after the secondary display button'
+
+    def back_to_canvas():
+        page.keyboard.press('Escape')
+        assert desk.canvas.evaluate('node => node === document.activeElement')
+        assert not page.locator('#display-tools:popover-open').count()
 
     focus_rotation()
     page.keyboard.press('ArrowDown')
@@ -1403,8 +1434,8 @@ def exercise(desk, report, secondary_scale, record, *, hotplug, result, viewport
     # At this compact fit, whole CSS-pixel pointer coordinates can span
     # several guest logical pixels. Bound Firefox by one displayed pixel.
     compact_tolerance = math.ceil(1 / (factor * rotated_right['scale'])) if desk.native_browser_zoom else 2
+    back_to_canvas()
     click = click_probe(rotated_right, 96, 128, tolerance=compact_tolerance)
-    preview = page.locator('#preview-output')
     assert preview.is_enabled() and preview.input_value() == 'all'
     local_requests = []
 
@@ -1414,11 +1445,15 @@ def exercise(desk, report, secondary_scale, record, *, hotplug, result, viewport
 
     page.on('request', local_request)
     views = {}
+    reach(preview)
     preview.press('End')
+    back_to_canvas()
     assert preview.input_value() == 'secondary'
     for view_name, output in (('secondary', rotated_right), ('primary', rotated_left)):
         if view_name == 'primary':
+            reach(preview)
             preview.press('ArrowUp')
+            back_to_canvas()
             assert preview.input_value() == 'primary'
         visible = page.locator('.preview-frame').bounding_box()
         width, height = output['physical_width'], output['physical_height']
@@ -1455,15 +1490,23 @@ def exercise(desk, report, secondary_scale, record, *, hotplug, result, viewport
             assert all(abs(actual - expected) <= math.ceil(1 / factor)
                        for actual, expected in zip(wheel_point, expected_wheel)), (wheel_point, expected_wheel)
             views['wheel'] = wheel_point
-            page.mouse.down()
+            if desk.native_browser_zoom:
+                viewport.mouse_move(x, y)
+                viewport.xdotool('mousedown', 1)
+            else:
+                page.mouse.down()
             try:
                 seam = rotated_left['physical_width']
                 with sockets[-1].expect_event('framesent', lambda frame:
                         isinstance(frame, bytes) and len(frame) == 6 and frame[:2] == b'\x05\x01'
                         and int.from_bytes(frame[2:4], 'big') == seam, timeout=3000):
-                    desk.mouse_move(x, visible['y'] + visible['height'] + 10)
+                    move = viewport.mouse_move if desk.native_browser_zoom else desk.mouse_move
+                    move(x, visible['y'] + visible['height'] + 10)
             finally:
-                page.mouse.up()
+                if desk.native_browser_zoom:
+                    viewport.xdotool('mouseup', 1)
+                else:
+                    page.mouse.up()
             views['drag_min_x'] = seam
         else:
             desk.mouse_click(*desk.window_point(desk.window('org.luma.Probe'), rotated_left, 100, 180))
@@ -1474,12 +1517,15 @@ def exercise(desk, report, secondary_scale, record, *, hotplug, result, viewport
             page.keyboard.press('Backspace')
             wait(lambda: helpers.read(desk.run/'qt-ime.json').get('text') == '',
                  'clear primary preview fixture input')
-    fit = page.locator('#fit')
+    reach(fit)
     desk.browser_checked(fit, False)
+    back_to_canvas()
     scroll = page.locator('.preview-scroll')
     scroll_positions = {'primary': [16, 24], 'secondary': [28, 36], 'all': [40, 48]}
     for view_name, pan in scroll_positions.items():
+        reach(preview)
         preview.select_option(view_name)
+        back_to_canvas()
         assert scroll.evaluate("""view => {
           const frame = view.querySelector('.preview-frame').getBoundingClientRect();
           return view.scrollWidth <= Math.ceil(Math.max(frame.width, view.clientWidth)) &&
@@ -1487,11 +1533,17 @@ def exercise(desk, report, secondary_scale, record, *, hotplug, result, viewport
         }"""), 'native preview scroll is limited to the visible output'
         scroll.evaluate('(view, point) => view.scrollTo(...point)', pan)
     for view_name, pan in scroll_positions.items():
+        reach(preview)
         preview.select_option(view_name)
+        back_to_canvas()
         assert scroll.evaluate('view => [view.scrollLeft, view.scrollTop]') == pan, (view_name, pan)
     views['native_scroll'] = scroll_positions
+    reach(fit)
     desk.browser_checked(fit, True)
+    back_to_canvas()
+    reach(preview)
     preview.select_option('all')
+    back_to_canvas()
     assert desk.canvas.bounding_box() == compact_frame
     assert desk.state()['output_canvas']['configuration_id'] == rotated['configuration_id']
     assert len(leases) == 1 and not local_requests, local_requests
@@ -1504,6 +1556,7 @@ def exercise(desk, report, secondary_scale, record, *, hotplug, result, viewport
     compact, compact_left, compact_right = wait_mode(desk, 1280, 480, 1.5, secondary_scale or 1.5)
     assert compact['configuration_id'] > rotated['configuration_id']
     assert rotation.evaluate('control => document.activeElement === control')
+    back_to_canvas()
     record('compact dual preview keeps both outputs, keyboard rotation and original fullscreen pointer input',
            viewport=[compact_width, 240], frame=compact_frame, canvas=compact, rotated_canvas=rotated,
            outputs=[dual.rect(compact_left), dual.rect(compact_right)], pixels=pixels,
@@ -1741,7 +1794,8 @@ def main():
         sources = dual.workspace.sources(product)
         sources.update({name: hashlib.sha256((product/name).read_bytes()).hexdigest() for name in (
             'scripts/wallpaper.py', 'shell/WallpaperWindow.qml', 'remote/input_owner.py', 'remote/gateway.py',
-            'remote/index.html', 'remote/viewer.js', 'remote/connection-health.js', 'dependencies/smithay/source.json',
+            'remote/index.html', 'remote/viewer.js', 'remote/style.css', 'remote/toolbar.js',
+            'remote/connection-health.js', 'dependencies/smithay/source.json',
         )})
         sources.update({name: hashlib.sha256((ROOT/name).read_bytes()).hexdigest() for name in (
             'scripts/verify-remote-dual-output.py', 'scripts/verify-mixed-dpi.py', 'scripts/verify-dual-output.py',

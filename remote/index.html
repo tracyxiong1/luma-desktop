@@ -7,7 +7,10 @@
 <link rel="stylesheet" href="/style.css">
 <header>
   <strong><span class="mark"><span>L</span><svg aria-hidden="true" viewBox="0 0 24 24"><path fill="currentColor" d="M12 0C13.5 8.5 15.5 10.5 24 12 15.5 13.5 13.5 15.5 12 24 10.5 15.5 8.5 13.5 0 12 8.5 10.5 10.5 8.5 12 0Z"/></svg></span> Luma</strong>
-  <span id="status" role="status">正在连接…</span>
+  <div class="connection">
+    <span id="status" role="status">正在连接…</span>
+    <button id="return-desktop" type="button" aria-keyshortcuts="Escape" aria-label="返回远端桌面" hidden><kbd>Esc</kbd> 返回</button>
+  </div>
   <span id="link-status" class="viewer-notice" role="status"></span>
   <div class="actions" role="group" aria-label="远程桌面工具">
     <label hidden id="lite-control" class="view-option" title="高清按屏幕像素密度渲染并使用无损编码。取消勾选以节省带宽。两种模式均使用本地指针和断线重试。"><input id="preview-hd" type="checkbox">高清</label>
@@ -15,6 +18,7 @@
       <svg aria-hidden="true" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="13" rx="2"/><path d="M8 21h8m-4-4v4"/></svg>
       <span>显示</span>
     </button>
+    <button id="toggle-fit" type="button" hidden aria-pressed="true" title="切换适合窗口与原尺寸"></button>
     <div id="display-tools" class="tool-group" role="group" aria-label="显示选项">
       <label class="view-option" title="缩放预览 · 窗口空间不足时，等比缩小预览画面。"><input id="fit" type="checkbox" aria-keyshortcuts="Control+Alt+Shift+P" aria-description="窗口空间不足时，等比缩小预览画面。" disabled>
         <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 8V4h4m10 0h4v4M3 16v4h4m10 0h4v-4"/><rect x="7" y="8" width="10" height="8" rx="1"/></svg>
@@ -68,6 +72,15 @@
     <button id="files-open" aria-haspopup="dialog" disabled title="此会话未启用文件传输">文件<span id="files-background-label" hidden></span></button>
     <button id="video-mode" type="button" aria-pressed="false" hidden>实时画面</button>
     <span id="video-status" role="status" class="visually-hidden"></span>
+    <button type="button" id="more-options" hidden popovertarget="more-tools">更多</button>
+    <div id="more-tools" class="tool-group" role="group" aria-label="更多工具" popover></div>
+  </div>
+  <div class="session-actions" role="group" aria-label="会话操作">
+    <div id="shared-tools" hidden>
+      <span id="shared-target"></span>
+      <button id="stop-sharing" type="button" hidden>停止共享</button>
+      <button id="return-control" type="button" hidden>交还控制</button>
+    </div>
     <button id="reconnect">重新连接</button>
     <button id="disconnect" disabled title="断开连接，桌面应用继续运行">
       <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 2v9m-5-6a9 9 0 1 0 10 0"/></svg><span>断开</span>
@@ -80,11 +93,37 @@
     <span id="fullscreen-status" class="viewer-notice" role="status"></span>
   </div>
 </header>
+<section id="connection-panel" hidden aria-labelledby="connection-detail">
+  <p id="connection-detail"></p>
+  <div id="join-actions" hidden>
+    <p id="join-context" role="status"></p>
+    <div class="collaboration-actions">
+      <button id="request-watch" type="button" hidden>请求观看</button>
+      <button id="request-control" type="button" hidden>请求接手</button>
+      <button id="withdraw-request" type="button" hidden>取消请求</button>
+      <button id="reclaim-control" type="button" hidden>收回控制</button>
+      <button id="stop-watching" type="button" hidden>退出观看</button>
+    </div>
+  </div>
+</section>
+<aside id="owner-panel" hidden aria-label="桌面协作">
+  <p id="owner-message" role="status"></p>
+  <div class="collaboration-actions">
+    <button id="decline-request" type="button" hidden>拒绝</button>
+    <button id="allow-request" type="button" hidden>允许观看</button>
+  </div>
+</aside>
+<span id="pan-hint" hidden>原尺寸 · 点“移动视野”后用方向键平移，按 Esc 返回桌面</span>
 <span id="audio-status" role="status" class="visually-hidden"></span>
 <span id="local-text-result" role="status" class="visually-hidden"></span>
 <span id="files-background-status" role="status" class="visually-hidden"></span>
+<span id="file-reveal-notice" role="status"></span>
 <span id="response-notice" role="status"></span>
 <main id="desktop" aria-label="Luma 桌面"></main>
+<figure id="shared-view" hidden>
+  <img id="shared-frame" hidden alt="对方共享的桌面，仅观看">
+  <figcaption id="shared-status" role="status">正在等待共享画面…</figcaption>
+</figure>
 <span id="preview-pan-help" hidden>原比例下，用方向键移动视野。按 Enter 或 Esc 返回远端桌面。</span>
 <dialog id="fixed-size-panel" aria-labelledby="fixed-size-title">
   <form id="fixed-size-form">
@@ -93,6 +132,7 @@
       <button id="fixed-size-cancel" type="button">取消</button>
     </div>
     <div class="dialog-body">
+      <p id="fixed-size-actual"></p>
       <div class="fixed-size-fields">
         <label>宽度<input id="fixed-width" type="number" step="4" required autofocus aria-describedby="fixed-size-help"></label>
         <label>高度<input id="fixed-height" type="number" step="4" required aria-describedby="fixed-size-help"></label>
@@ -136,8 +176,16 @@
   </div>
   <div class="local-text-actions">
     <span id="local-text-count"></span>
+    <kbd>Ctrl / ⌘ + Enter</kbd>
     <button id="local-text-submit" type="button" aria-keyshortcuts="Control+Enter Meta+Enter" title="插入（Ctrl+Enter 或 ⌘+Enter）" disabled>插入</button>
     <button id="local-text-reselect" type="button" hidden>重选并保留草稿</button>
+  </div>
+</dialog>
+<dialog id="discard-text" aria-labelledby="discard-text-title">
+  <div class="dialog-heading"><h2 id="discard-text-title">放弃未发送的文字？</h2></div>
+  <div class="local-text-actions">
+    <button id="keep-text" type="button" autofocus>继续编辑</button>
+    <button id="discard-text-confirm" type="button">放弃文字</button>
   </div>
 </dialog>
 <dialog id="clipboard-panel" aria-labelledby="clipboard-title">
@@ -168,21 +216,22 @@
     </div>
   </div>
   <div class="dialog-body">
-    <label for="files-input">上传到远端 Remote Inbox</label>
+    <h3>本机 → 远端收件箱</h3>
     <div class="files-upload-row">
-      <input id="files-input" type="file" multiple>
+      <label class="file-picker">选择文件<input id="files-input" type="file" multiple></label>
+      <span id="files-chosen"></span>
       <button id="files-upload" type="button">上传</button>
     </div>
     <div class="files-upload-row">
-      <label for="files-folder-input">选择文件夹</label>
-      <input id="files-folder-input" type="file" webkitdirectory>
+      <label class="file-picker">选择文件夹<input id="files-folder-input" type="file" webkitdirectory></label>
       <button id="files-folder-upload" type="button">上传文件夹</button>
     </div>
+    <div id="files-folder-result"></div>
     <p id="files-folder-drop" class="files-folder-drop">拖入一个文件夹，可保留空目录。</p>
     <p id="files-limit"></p>
     <ul id="files-results" aria-label="上传结果"></ul>
     <div class="files-section">
-      <h3>从远端 Remote Outbox 下载</h3>
+      <h3>远端发件箱 → 本机</h3>
       <div class="files-download-actions">
         <button id="files-archive" type="button">下载 ZIP</button>
         <button id="files-refresh" type="button">刷新</button>

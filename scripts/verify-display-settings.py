@@ -248,8 +248,9 @@ def main():
             if args.remote_input:
                 assert settings()['model']['remote']and not settings()['model']['can_edit']and not settings()['ui']['apply']['enabled']
                 before=state()['outputs'][0]['configuration_id']
-                click('apply');assert state()['outputs'][0]['configuration_id']==before
-                record('remote settings show actual output and keep browser-owned configuration controls disabled')
+                assert not settings()['ui']['display_controls_visible'] and not settings()['ui']['display_actions_visible']
+                assert state()['outputs'][0]['configuration_id']==before
+                record('remote settings show actual output without offering browser-owned controls')
                 remote.configure_output(1120,720,1.25)
                 wait(lambda:settings()['model']['output']['width']==1120 and settings()['model']['output']['scale']==1.25,'remote actual display change reaches settings')
                 record('browser-authorized output changes update the open read-only settings window')

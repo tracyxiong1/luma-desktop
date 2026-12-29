@@ -986,8 +986,30 @@ impl Control {
                             } else {
                                 reply["status"] = json!("accepted");
                                 reply["lock_generation"] = json!(state.session_lock.generation);
-                                if command == "remote_video" {
+                                if command == "remote_files" {
+                                    if request["begin_reveal"] == true
+                                        && request["lock_generation"]
+                                            == state.session_lock.generation
+                                    {
+                                        reply["reveal_choice"] = json!(state.begin_inbox_reveal());
+                                    } else if let Some(choice) = request.get("reveal_choice") {
+                                        reply["focused"] = json!(state.inbox_reveal_focused(
+                                            choice,
+                                            request["cancel_reveal"] == true
+                                        ));
+                                    }
+                                } else {
                                     reply["configuration_id"] = json!(state.output_applied_serial);
+                                    // Label a shared preview without copying application-provided
+                                    // titles, document paths or the complete window model.
+                                    if request["foreground"] == true {
+                                        if let Some(window) = state.active_window.as_ref() {
+                                            reply["foreground"] = json!({
+                                                "id": state.window_ids.get(window),
+                                                "desktop": state.trusted_root_desktop(window),
+                                            });
+                                        }
+                                    }
                                     reply["settled"] = json!(
                                         state.pending_output.is_none()
                                             && state.output_applied_serial

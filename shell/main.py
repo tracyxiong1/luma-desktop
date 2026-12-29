@@ -3367,8 +3367,11 @@ def main(entry_ns=_STARTUP_ENTRY_NS, entry_cpu_ns=_STARTUP_ENTRY_CPU_NS):
     app.setDesktopFileName("org.luma.Probe" if args.demo else "org.luma.Shell")
     app.setApplicationName("Luma Notes" if args.demo else "Luma")
     note_mode = os.environ.get('LUMA_MANAGED_NOTES')
+    # The catalog always opens an editor. Only the explicit --with-demo
+    # input probe runs without an application instance or a document.
+    notes_app = args.demo and bool(os.environ.get('LUMA_APPLICATION_INSTANCE'))
     locale = QLocale.system()
-    if (not args.demo or note_mode in ('save', 'restore')) and (
+    if (not args.demo or notes_app) and (
             locale.language() == QLocale.Chinese and locale.script() == QLocale.SimplifiedHanScript):
         from panel_translations import PanelTranslator
         translator = PanelTranslator(app)
@@ -3386,9 +3389,10 @@ def main(entry_ns=_STARTUP_ENTRY_NS, entry_cpu_ns=_STARTUP_ENTRY_CPU_NS):
     if not args.demo:
         trace_startup('appearance')
     note_outputs = OutputObserver(app, fallback_size=(360, 240)) if args.demo else None
-    if args.demo and note_mode in ('save', 'restore'):
+    if notes_app:
         from notes_windows import NotesWindows
-        windows = NotesWindows(Path(os.environ['XDG_STATE_HOME']), appearance, note_outputs,
+        state_home = Path(os.environ['XDG_STATE_HOME']) if note_mode in ('save', 'restore') else None
+        windows = NotesWindows(state_home, appearance, note_outputs,
                                Path(__file__).with_name('Probe.qml'), Probe)
         try:
             return app.exec() if windows.start(note_mode == 'restore') else 1

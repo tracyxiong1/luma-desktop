@@ -102,7 +102,7 @@ def ordinary_places(initial, folders):
         for label in ('Inbox', 'Outbox'):
             path = str(Path(remote) / label)
             if os.path.isdir(path):
-                result.append(dict(label='Remote ' + label, path=path, mount=False))
+                result.append(dict(label='Remote ' + label, path=path, mount=False, exchange=label))
     if not any(item['path'] == initial for item in result):
         result.append(dict(label=Path(initial).name or '/', path=initial, mount=False))
     return [inspect_place(item) for item in result]

@@ -163,8 +163,8 @@ def main():
                 count = len(requests())
                 tx, ty, window = title()
                 send('mousedown', 1)
-                send('sleep', .06)
-                move(tx - 26, ty + 2)
+                # Qt requests the grab on press. Detachment must still wait
+                # for actual motion, including with a paused application.
                 new = wait(lambda: (lines if len(lines := requests()) > count else None),
                            'original Notes sends xdg_toplevel.move')
                 assert note()['tile'] == window['tile'] and not note()['layout_pending']

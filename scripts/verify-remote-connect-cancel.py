@@ -38,6 +38,18 @@ def browser_dock_key(page, *args):
     page.keyboard.press({'Down': 'ArrowDown', 'Right': 'ArrowRight', 'Return': 'Enter'}[key])
 
 
+def paused_retirement(desk, lease):
+    # A view-only exporter cannot delay the compositor's input fence. A
+    # legacy exporter owns input until it sends its terminal after resuming.
+    control = lease['delivery'] == 'control'
+    phase = 'fenced' if control else 'draining'
+    retired = wait(lambda: value if (value := desk.owner())['phase'] == phase else None,
+                   f'input reaches {phase} while capture remains stopped', 2)
+    assert not retired['allows_input'] and retired['lease_generation'] == lease['lease_generation']
+    assert retired['terminal_count'] == lease['expected_terminal' if control else 'previous_terminal']
+    return retired
+
+
 def exercise(desk, browser, proxy, link, result, *, paused_exporter=False):
     page = desk.page
     body = page.locator('body')
@@ -91,19 +103,35 @@ def exercise(desk, browser, proxy, link, result, *, paused_exporter=False):
     note = desk.run/'input.txt'
     wait(lambda: note.exists() and note.read_text() == 'before', 'first input in the original Notes')
     exporter = desk.session['remote_exporter']['pid']
-    old_lease = desk.leases[-1]
+    previous = desk.owner()
+    control = previous['delivery'] == 'control'
     try:
         os.kill(exporter, signal.SIGSTOP)
         reconnect.click()
-        expect(body).to_have_attribute('data-state', 'draining')
-        assert desk.owner()['phase'] == 'draining'
-        cancel_with_keyboard('old_connection_draining')
+        if control:
+            expect(body).to_have_attribute('data-state', 'connecting')
+            current = wait(lambda: value if (value := desk.owner())['phase'] == 'active'
+                           and value['lease_generation'] > previous['lease_generation'] else None,
+                           'input is retired independently of paused capture')
+            assert current['previous_terminal'] == previous['expected_terminal']
+            assert current['browser_lease'] != previous['browser_lease']
+            assert page.locator('#desktop').evaluate('element => element.inert')
+            cancel_with_keyboard('reconnecting_with_paused_capture')
+            paused_retirement(desk, current)
+        else:
+            current = previous
+            expect(body).to_have_attribute('data-state', 'draining')
+            paused_retirement(desk, current)
+            cancel_with_keyboard('old_connection_draining')
     finally:
         os.kill(exporter, signal.SIGCONT)
-    wait(lambda: desk.owner()['phase'] == 'fenced', 'the resumed exporter terminal is observed')
+    fenced = wait(lambda: value if (value := desk.owner())['phase'] == 'fenced' else None,
+                  'the cancelled connection is fenced after capture resumes')
+    assert fenced['terminal_count'] == current['expected_terminal']
     page.wait_for_timeout(350)
-    assert body.get_attribute('data-state') == 'disconnected' and desk.leases[-1] == old_lease
-    report('cancel_drain_stops_polling_and_never_claims_a_new_lease')
+    assert body.get_attribute('data-state') == 'disconnected' and desk.leases[-1] == current['browser_lease']
+    report('cancel_reconnect_fences_input_before_capture_resumes' if control else
+           'cancel_drain_stops_polling_and_never_claims_a_new_lease')
 
     observed = len(proxy.connections)
     if paused_exporter:
@@ -121,15 +149,10 @@ def exercise(desk, browser, proxy, link, result, *, paused_exporter=False):
         expect(body).to_have_attribute('data-state', 'connecting')
         cancel_with_keyboard('pending_websocket_handshake')
         if paused_exporter:
-            quarantined = wait(lambda: state if (state := desk.owner())['phase'] == 'draining' else None,
-                               'the Core quarantines input while the exporter remains paused', 2)
-            assert quarantined['allows_input'] is False
+            paused_retirement(desk, owner)
             # Exceed the previous exporter's first-byte timeout before resuming it.
             page.wait_for_timeout(3800)
-            current = desk.owner()
-            assert current['phase'] == 'draining' and current['allows_input'] is False, current
-            assert current['terminal_count'] == owner['previous_terminal']
-            assert current['lease_generation'] == owner['lease_generation']
+            current = paused_retirement(desk, owner)
             assert body.get_attribute('data-state') == 'disconnected'
             result['cancelled_while_paused'] = {key:current[key] for key in
                 ('phase', 'allows_input', 'terminal_count', 'expected_terminal', 'lease_generation')}
@@ -171,10 +194,7 @@ def exercise(desk, browser, proxy, link, result, *, paused_exporter=False):
                           'the browser waits for the paused exporter')
             expect(body).to_have_attribute('data-state', 'lost', timeout=12000)
             assert body.get_attribute('data-health-reason') == 'connect_timeout'
-            timed_out = wait(lambda: value if (value := desk.owner())['phase'] == 'draining' else None,
-                             'the timed-out attempt releases its input authority')
-            assert timed_out['terminal_count'] == active['previous_terminal']
-            assert timed_out['lease_generation'] == active['lease_generation'] and not timed_out['allows_input']
+            paused_retirement(desk, active)
         finally:
             os.kill(exporter, signal.SIGCONT)
         fenced = wait(lambda: value if (value := desk.owner())['phase'] == 'fenced' else None,
@@ -229,14 +249,11 @@ def crash_during_handshake(desk, browser, playwright, proxy, link, result):
         assert browser_process.returncode == -signal.SIGKILL
         wait(lambda: pending['closed'], 'the relay observes the real browser TCP close')
         try:
-            closed = wait(lambda: state if (state := desk.owner())['phase'] == 'draining' else None,
-                          'the Core fences input before the exporter resumes', 2)
+            paused_retirement(desk, lease)
         finally:
             latest = desk.owner()
             result['after_socket_close'] = {key:latest[key] for key in
                 ('phase', 'allows_input', 'terminal_count', 'expected_terminal', 'lease_generation')}
-        assert not closed['allows_input'] and closed['terminal_count'] == lease['previous_terminal']
-        assert closed['lease_generation'] == lease['lease_generation']
         assert sum(item['channel'] == '/disconnect' for item in proxy.connections) == control_calls
         result['checks'].append(dict(case='browser_crash_quarantines_pending_input_without_http_disconnect'))
     finally:
@@ -256,7 +273,7 @@ def crash_during_handshake(desk, browser, playwright, proxy, link, result):
     transport = wait(current_transport, 'the transport report is written for the cancelled handshake')
     assert transport['reason'] == 'peer_closed' and transport['retire_acknowledged']
     result['transport_reason'] = transport['reason']
-    result['checks'].append(dict(case='exporter_resume_retires_the_crashed_browser_lease', terminal=fenced['terminal_count']))
+    result['checks'].append(dict(case='crashed_browser_lease_stays_fenced_after_capture_resumes', terminal=fenced['terminal_count']))
 
     fresh = desk.run/'reconnect-browser'
     fresh.mkdir(mode=0o700)
@@ -968,7 +985,7 @@ def resize_while_disconnected(desk, browser, proxy, link, result):
             expect(reconnect).to_be_focused()
             visible = reconnect.evaluate('''button => {
                 const box = button.getBoundingClientRect();
-                const toolbar = button.closest('.actions').getBoundingClientRect();
+                const toolbar = button.closest('header').getBoundingClientRect();
                 return {
                     button: [box.left, box.right],
                     toolbar: [toolbar.left, toolbar.right],
@@ -1095,7 +1112,9 @@ def main():
     browser_choice.add_argument('--firefox', action='store_true')
     browser_choice.add_argument('--firefox-executable', type=Path,
                                 help='use the selected Playwright-compatible Firefox binary')
-    parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
+    source = parser.add_mutually_exclusive_group()
+    source.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
+    source.add_argument('--remote-exporter-build', type=Path, help='exercise the selected workspace exporter')
     cases = parser.add_mutually_exclusive_group()
     cases.add_argument('--paused-exporter', action='store_true',
                        help='hold the exporter through cancellation before releasing its RFB banner')
@@ -1149,6 +1168,8 @@ def main():
         profile = base/'profile' if args.window_menu_loss else None
         env = {'LUMA_VERIFY_NOTE_DIGEST': '1'} if args.window_menu_loss else None
         flags = ('--profile', manifest['profile'] if manifest else 'release')
+        if args.remote_exporter_build:
+            flags += ('--remote-exporter-build', str(args.remote_exporter_build))
         if args.xwayland_loss:
             flags += ('--with-x11',)
         if args.shell_loss:

@@ -208,6 +208,11 @@ def exercise(base, session, run, home, result, record, extended):
                     wide = page.evaluate('[innerWidth, innerHeight]')
                     resize_viewer(220, 125)
                     start = len(frames)
+                    if not opener.is_visible():
+                        more = page.locator('#more-options')
+                        more.focus()
+                        page.keyboard.press('Enter')
+                        expect(opener).to_be_visible()
                     opener.focus()
                     page.keyboard.press('Enter')
                     expect(panel.locator('[autofocus]')).to_be_focused()
