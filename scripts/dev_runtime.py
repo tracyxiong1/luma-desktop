@@ -1,10 +1,14 @@
 """Assemble an isolated preview from a trusted local toolchain and locked dependencies."""
+from contextlib import contextmanager
+import ctypes
 import hashlib
 import os
 from pathlib import Path
 import shutil
+import signal
 import subprocess
 import tempfile
+import time
 
 from dev_workspace import lock, private, remove_tree
 from font_profile import validate as verify_fonts
@@ -49,8 +53,64 @@ def build_environment():
     return env
 
 
-def run(root, *command, env=None, **kwargs):
-    subprocess.run(command, cwd=root, env=env or environment(), check=True, **kwargs)
+@contextmanager
+def defer_interrupts():
+    # Do not interrupt Popen before we own its PID, or a shutdown already in progress.
+    # Blocking the signals across exec would also mask them in the build workers.
+    pending = []
+    previous = {sig: signal.signal(sig, lambda signum, _: pending.append(signum))
+                for sig in (signal.SIGINT, signal.SIGTERM)}
+    try:
+        yield
+    finally:
+        for sig, handler in previous.items():
+            signal.signal(sig, handler)
+    if pending:
+        raise KeyboardInterrupt
+
+
+def finish_command(child, interrupted):
+    if interrupted:
+        # waitid kept the group leader reserved, even if the shell has exited.
+        os.killpg(child.pid, signal.SIGTERM)
+        time.sleep(1)
+        os.killpg(child.pid, signal.SIGKILL)
+    child.wait()
+    # Ninja creates separate process groups for compiler jobs. After their parents exit
+    # we adopt these workers. Reap only children of this session, including nested jobs.
+    while True:
+        children = map(int, Path('/proc/thread-self/children').read_text().split())
+        workers = [pid for pid in children if os.getsid(pid) == child.pid]
+        if not workers:
+            return
+        for pid in workers:
+            os.kill(pid, signal.SIGKILL)
+            os.waitpid(pid, 0)
+
+
+def run(root, *command, env=None, check=True, **kwargs):
+    # Linux PR_GET_CHILD_SUBREAPER / PR_SET_CHILD_SUBREAPER, scoped to this command.
+    libc = ctypes.CDLL(None)
+    previous = ctypes.c_int()
+    child = None
+    completed = False
+    if libc.prctl(37, ctypes.byref(previous), 0, 0, 0) or libc.prctl(36, 1, 0, 0, 0):
+        raise RuntimeError('Cannot supervise build workers.')
+    try:
+        with defer_interrupts():
+            child = subprocess.Popen(command, cwd=root, env=env or environment(), start_new_session=True, **kwargs)
+        os.waitid(os.P_PID, child.pid, os.WEXITED | os.WNOWAIT)
+        completed = True
+    finally:
+        with defer_interrupts():
+            try:
+                if child is not None:
+                    finish_command(child, not completed)
+            finally:
+                libc.prctl(36, previous.value, 0, 0, 0)
+    if check and child.returncode:
+        raise subprocess.CalledProcessError(child.returncode, command)
+    return child.returncode
 
 
 def runtime_key(root):
@@ -88,10 +148,10 @@ def select_qt(root, source):
     prefixes = [source/'qt-wayland', *sorted((source/'qt-wayland-builds').glob('build-*/runtime'), reverse=True)]
     for prefix in prefixes:
         if (prefix/'build.json').is_file():
-            result = subprocess.run([PYTHON, '-B', 'scripts/qt_runtime.py'], cwd=root,
-                                    env=dict(environment(), LUMA_QT_RUNTIME_PREFIX=str(prefix.resolve())),
-                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            if result.returncode == 0:
+            status = run(root, PYTHON, '-B', 'scripts/qt_runtime.py', check=False,
+                         env=dict(environment(), LUMA_QT_RUNTIME_PREFIX=str(prefix.resolve())),
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            if status == 0:
                 return prefix
     raise ValueError('No compatible Qt runtime. Run ./luma dev setup --bootstrap.')
 

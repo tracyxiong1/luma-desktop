@@ -1,14 +1,17 @@
 """Exercise the worktree boundary without needing a desktop or network on the runner."""
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout, suppress
 import hashlib
 from io import StringIO
 import json
 import os
 from pathlib import Path
+import select
 import shlex
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 import tomllib
 import unittest
 from unittest.mock import patch
@@ -321,6 +324,90 @@ signal.pause()
         with self.assertRaisesRegex(ValueError, 'differs from lock'), patch.object(dev_runtime, 'run') as run:
             dev_runtime.packages(self.root, self.root, 'native', self.base/'out')
         run.assert_not_called()
+
+    def test_interrupted_bootstrap_waits_for_workers_under_cache_lease(self):
+        (private(self.root/'dependencies')/'qt-wayland-sources.sha256').touch()
+        script = private(self.root/'scripts')/'bootstrap.sh'
+        script.write_text('#!/bin/sh\n/usr/bin/python3 worker.py &\nwait\n')
+        script.chmod(0o700)
+        (self.root/'worker.py').write_text("""
+import os, signal, time
+from pathlib import Path
+folder = Path(os.environ['TEST_MARKERS'])
+if folder.name == 'compiler':
+    os.setpgrp()  # Ninja runs each compiler in its own process group.
+def stop(*_):
+    (folder/'stopping').touch()
+    while not (folder/'release').exists():
+        time.sleep(.01)
+    raise SystemExit(0)
+signal.signal(signal.SIGTERM, stop if folder.name == 'graceful' else signal.SIG_IGN)
+(folder/'pid').write_text(str(os.getpid()))
+(folder/'ready').touch()
+signal.pause()
+""")
+        launch = """
+import sys
+from pathlib import Path
+sys.path.insert(0, sys.argv.pop(1))
+import dev, dev_runtime
+dev.ROOT = Path.cwd()
+dev_runtime.SDK_INPUTS = ('shell/Desktop.qml',)
+raise SystemExit(dev.main())
+"""
+        for mode in ('graceful', 'stubborn', 'compiler'):
+            with self.subTest(mode=mode):
+                folder = private(self.base/mode)
+                process = subprocess.Popen(
+                    [sys.executable, '-B', '-c', launch, ROOT/'scripts', 'setup', '--bootstrap'],
+                    cwd=self.root, stdout=subprocess.DEVNULL, env=dict(os.environ, TEST_MARKERS=str(folder)))
+                worker = None
+                try:
+                    deadline = time.monotonic() + 10
+                    while not (folder/'ready').exists() and time.monotonic() < deadline:
+                        self.assertIsNone(process.poll())
+                        time.sleep(.01)
+                    self.assertTrue((folder/'ready').exists())
+                    pid = int((folder/'pid').read_text())
+                    worker = os.pidfd_open(pid)
+                    exited = select.poll()
+                    exited.register(worker, select.POLLIN)
+                    process.terminate()
+                    if mode == 'graceful':
+                        while not (folder/'stopping').exists() and time.monotonic() < deadline:
+                            self.assertIsNone(process.poll())
+                            time.sleep(.01)
+                        self.assertTrue((folder/'stopping').exists())
+                        self.assertTrue(Path(f'/proc/{pid}/cwd').resolve(strict=True).is_dir())
+                        with self.assertRaisesRegex(RuntimeError, 'Busy: cache.lock'):
+                            self.execute('clean', '--shared')
+                        process.send_signal(signal.SIGINT)
+                        (folder/'release').touch()
+                    self.assertEqual(process.wait(timeout=10), 130)
+                    self.assertTrue(exited.poll(0), 'bootstrap worker outlived setup')
+                    self.assertFalse(list(self.work.work.glob('setup-*')))
+                    self.execute('clean', '--shared')
+                finally:
+                    if worker is not None:
+                        with suppress(ProcessLookupError):
+                            signal.pidfd_send_signal(worker, signal.SIGKILL)
+                        os.close(worker)
+                    if process.poll() is None:
+                        process.kill()
+                        process.wait()
+
+    def test_build_command_preserves_exit_status_and_unrelated_children(self):
+        other = subprocess.Popen(['sleep', '30'], start_new_session=True)
+        try:
+            dev_runtime.run(self.root, 'true')
+            self.assertEqual(dev_runtime.run(self.root, 'false', check=False), 1)
+            with self.assertRaises(subprocess.CalledProcessError) as failure:
+                dev_runtime.run(self.root, 'sh', '-c', 'exit 19')
+            self.assertEqual(failure.exception.returncode, 19)
+            self.assertIsNone(other.poll())
+        finally:
+            other.terminate()
+            other.wait(timeout=5)
 
     def test_bootstrap_keeps_only_verified_qt_sources_even_on_failure(self):
         source = private(self.base/'donor')
