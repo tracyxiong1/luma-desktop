@@ -3,10 +3,12 @@ from hashlib import sha256
 from io import BytesIO
 import os
 from pathlib import Path
+import stat
 import sys
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
+from zipfile import ZipFile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
 from remote_files import FileTransfer, UploadOffer, revision
@@ -45,6 +47,38 @@ class InboxReceiptTests(unittest.TestCase):
 
 
 class OutboxListingTests(unittest.TestCase):
+    def test_zip_members_have_explicit_types_and_private_file_modes(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)/'transfer'
+            transfer = FileTransfer(root)
+            transfer.prepare()
+            folder = root/'Outbox'/'docs'
+            folder.mkdir()
+            names = ['a file.txt', '报告.txt']
+            selection = []
+            for name in names:
+                file = root/'Outbox'/name
+                file.write_bytes(name.encode())
+                file.chmod(0o755)
+                selection.append(dict(name=name, revision=revision(file.stat())))
+                (folder/name).write_bytes(file.read_bytes())
+
+            def authorize(**kwargs):
+                pass
+
+            for prefix, bundle in [
+                ('', transfer.archive(selection, authorize)),
+                ('docs/', transfer.directory_archive('docs', revision(folder.stat()), authorize)),
+            ]:
+                with self.subTest(prefix=prefix), bundle as (stream, _), ZipFile(stream) as archive:
+                    if prefix:
+                        self.assertTrue(stat.S_ISDIR(archive.getinfo(prefix).external_attr >> 16))
+                    for name in names:
+                        info = archive.getinfo(prefix+name)
+                        self.assertEqual(info.create_system, 3)
+                        self.assertEqual(info.external_attr >> 16, stat.S_IFREG | 0o600)
+                        self.assertEqual(archive.read(info), name.encode())
+
     def test_visible_file_and_retained_selection_share_the_same_revision(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)
