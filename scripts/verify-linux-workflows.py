@@ -195,7 +195,7 @@ def main():
     parser.add_argument('cases', choices=CASES, nargs='+')
     parser.add_argument('--scale', type=int, choices=(1, 2), default=1)
     parser.add_argument('--wps-keyboard-only', action='store_true',
-                        help='also require WPS to initialize its embedded editor without a content click')
+                        help='navigate WPS documents with the keyboard from the start, without a content click')
     args = parser.parse_args()
     if len(set(args.cases)) != len(args.cases):
         parser.error('choose each workflow once')

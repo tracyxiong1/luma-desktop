@@ -14,7 +14,7 @@ with patch.object(sys, 'path', [str(SCRIPTS), *sys.path]):
     from application_environment import application_environment
     from desktop_catalog import read_entry
     from validation_apps import desktop, launch, SESSION
-    from validation_office import check_sheet, contains, wps_editor
+    from validation_office import check_sheet, contains, wps, wps_editor
     windows = runpy.run_path(str(SCRIPTS/'verify-linux-windows.py'))
     editor = runpy.run_path(str(SCRIPTS/'verify-editor-paste.py'))
     cost = runpy.run_path(str(SCRIPTS/'measure-linux-apps.py'))
@@ -95,6 +95,25 @@ class LinuxApplications(unittest.TestCase):
             wps_editor(desk, page, Path('table.xlsx'))
         page.pause.assert_not_called()
         desk.send.assert_not_called()
+
+    def test_wps_clicks_before_navigation_only_in_click_first_mode(self):
+        window = dict(id=4, role='application', active=True, visible=True, mapped=True, buffer=True,
+                      x=30, y=20, width=800, height=600)
+        with (tempfile.TemporaryDirectory() as directory, patch('validation_office.document'),
+              patch('validation_office.launch'), patch('validation_office.executable'),
+              patch('validation_office.wps_editor', return_value=window)):
+            for kind, first in [('docx', 'ctrl+End'), ('xlsx', 'ctrl+Home'), ('pptx', 'PageDown')]:
+                for keyboard_only in (False, True):
+                    with self.subTest(kind=kind, keyboard_only=keyboard_only):
+                        desk = Mock()
+                        desk.state.return_value = dict(outputs=[dict(scale=2)], windows=[window])
+                        with self.assertRaisesRegex(RuntimeError, 'reached composition'):
+                            wps(Path(directory), desk, Mock(), kind=kind, keyboard_only=keyboard_only,
+                                compose=Mock(side_effect=RuntimeError('reached composition')), colour=Mock())
+                        commands = [c.args for c in desk.send.call_args_list]
+                        clicks = [] if keyboard_only else [('mousemove', 860, 940, 'click', 1)]
+                        self.assertEqual([c for c in commands if 'click' in c], clicks)
+                        self.assertEqual(commands[:len(clicks)+1], clicks + [('key', first)])
 
     def test_office_readback_requires_the_correct_cell_formula_value_and_archive(self):
         with tempfile.TemporaryDirectory() as directory:

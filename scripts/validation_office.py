@@ -157,24 +157,21 @@ def wps(home, desk, page, *, kind, compose, colour, keyboard_only=False):
             desk.send('key', name)
             page.wait_for_timeout(120)
 
-    def select_body():
-        # WPS embeds another editor inside its X11 host. Select the content
-        # once, then navigate to the target with the keyboard.
-        if not keyboard_only:
-            scale = desk.state()['outputs'][0]['scale']
-            x = window['x'] + window['width']//2
-            y = window['y'] + window['height']*3//4
-            desk.send('mousemove', x*scale, y*scale, 'click', 1)
-            assert foreground(desk, lambda w: w['id'] == window['id'])
+    # Each format embeds an editor inside its X11 host. Apply the requested
+    # focus gesture before any format-specific keyboard navigation.
+    if not keyboard_only:
+        scale = desk.state()['outputs'][0]['scale']
+        x = window['x'] + window['width']//2
+        y = window['y'] + window['height']*3//4
+        desk.send('mousemove', x*scale, y*scale, 'click', 1)
+        assert foreground(desk, lambda w: w['id'] == window['id'])
 
     if kind == 'docx':
         keys('ctrl+End', 'Return')
     elif kind == 'xlsx':
-        select_body()
         keys('ctrl+Home', 'Down', 'Down', 'Down', 'Equal', 'a', '2', 'shift+Equal', 'a', '3', 'Return')
         keys('ctrl+Home', 'Down', 'Down', 'Down', 'Right')
     else:
-        select_body()
         keys('PageDown', 'Tab', 'F2', 'End', 'space')
     desk.send('type', '--clearmodifiers', 't42')
     page.wait_for_timeout(350)
