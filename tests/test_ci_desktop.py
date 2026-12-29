@@ -64,7 +64,9 @@ class DesktopSuiteTest(unittest.TestCase):
                  b' step=2 position=top dom=match hit=unknown wire=missing js_error=0 connected=1 core=1')
         self.assertIsNotNone(ci.NOTES_RESULT.fullmatch(wheel))
         self.assertIsNone(ci.NOTES_RESULT.search(wheel.replace(b'step=2', b'step=29')))
-        self.assertIsNotNone(ci.NOTES_RESULT.fullmatch(b'CI_NOTES covered step=6 dom=dialog health=none gateway=none'))
+        closed = b'CI_NOTES covered step=6 dom=replaced health=transport_closed gateway=peer_closed decoder=rect'
+        self.assertIsNotNone(ci.NOTES_RESULT.fullmatch(closed))
+        self.assertIsNone(ci.NOTES_RESULT.fullmatch(closed.replace(b'rect', b'private')))
         self.assertIsNone(ci.NOTES_RESULT.search(b'CI_NOTES covered step=6 dom=private'))
         for value in (flags + b' extra', flags.replace(b'end', b'private'), flags.replace(b'reverse', b'unknown')):
             self.assertIsNone(ci.NOTES_RESULT.search(value))

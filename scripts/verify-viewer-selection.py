@@ -48,6 +48,25 @@ def wheel_status(samples, step):
     return 'match' if tuple(samples) == WHEEL_DELTAS[:step] else 'changed'
 
 
+def decoder_error(message):
+    # Only publish a fixed protocol category. Never retain console arguments.
+    if not message.text.startswith('Failed while connected: '):
+        return None
+    for hint, category in (
+        ('Invalid WebP rectangle', 'webp_bounds'), ('Invalid lossless WebP', 'webp'),
+        ('Missing dense WebP', 'dense'), ('Dock cache', 'dock'), ('cursor shape', 'cursor'),
+        ('Unsupported encoding', 'encoding'), ('Unexpected server message', 'message'),
+        ('UnsupportedMessages', 'resize'), ('SupportedMessages', 'resize'),
+        ('Gradient filter', 'gradient'), ('Illegal tight filter', 'filter'),
+        ('Illegal tight compression', 'tight'), ('PNG received', 'png'),
+        ('inflate', 'inflate'), ('Inflate', 'inflate'), ('Incomplete zlib', 'zlib'),
+        ('Error decoding rect', 'rect'), ('fence response', 'fence'),
+    ):
+        if hint in message.text:
+            return category
+    return 'other'
+
+
 def transport_status(run, trace):
     """A reconnect creates a new canvas and clears the last health reason."""
     reason = trace.evaluate("s => s.reason")
@@ -174,9 +193,12 @@ def exercise(desk, home, sent, wheel):
     # the browser dispatch and the original application-level assertion.
     page_errors = []
     page.on('pageerror', lambda _: page_errors.append(True))
+    failures = []
+    page.on('console', lambda msg: failures.append(error) if (error := decoder_error(msg)) else None)
     trace = desk.remote.canvas.evaluate_handle("""canvas => {
-        const sample = {miss: null, hit: 'unknown', covered: false, deltas: [], reason: 'none'};
+        const sample = {miss: null, hit: 'unknown', covered: false, deltas: [], reason: 'none', cache: false};
         new MutationObserver(() => {
+            if (JSON.parse(document.body.dataset.healthDetails || '{}').closeCode === 4002) sample.cache = true;
             if (document.body.dataset.healthReason && sample.reason === 'none')
                 sample.reason = document.body.dataset.healthReason;
         }).observe(document.body, {attributeFilter: ['data-health-reason']});
@@ -230,7 +252,9 @@ def exercise(desk, home, sent, wheel):
             page.wait_for_function("s => s.target === 'canvas'", arg=trace, timeout=2000)
         except BrowserTimeout:
             target = trace.evaluate('s => s.target')
-            print(f'CI_NOTES covered step={step} dom={target} {transport_status(desk.run, trace)}', flush=True)
+            category = 'cache' if trace.evaluate('s => s.cache') else next(iter(failures), 'none')
+            print(f'CI_NOTES covered step={step} dom={target} {transport_status(desk.run, trace)} '
+                  f'decoder={category}', flush=True)
             raise AssertionError('viewer canvas is covered at the drag endpoint') from None
         page.mouse.wheel(0, dy)
         scroll += dy if abs(dy) < 50 else (48 if dy > 0 else -48)

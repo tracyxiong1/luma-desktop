@@ -23,6 +23,8 @@ NOTES_RESULT = re.compile(
     rb' health=(?:transport_closed|graphics_timeout|probe_timeout|send_timeout|none|other)'
     rb' gateway=(?:input_limit|output_limit|socket_error|peer_closed|target_closed|receipt_protocol|health_protocol|'
     rb'rfb_client_message|input_timeout|output_timeout|client_disconnect|frame_protocol|health_limit|none|other)'
+    rb' decoder=(?:webp_bounds|webp|dense|dock|cursor|encoding|message|resize|gradient|filter|tight|png|inflate|zlib|'
+    rb'rect|fence|cache|other|none)'
     rb'|(?:drag|wheel|home|reverse|repeat|rewind|toolbar|refocus) editor=[01] '
     rb'anchor=(?:start|end|other) cursor=(?:start|end|other) scroll_ok=[01]'
     rb'(?: step=[1-8] position=(?:top|before|after|match) '
