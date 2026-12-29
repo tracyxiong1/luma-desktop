@@ -20,9 +20,12 @@ class ScopeTest(unittest.TestCase):
                 self.assertEqual(select(event, MAIN, ['docs/new.md', code]), 'smoke')
 
     def test_workflow_changes(self):
-        for path in ('.github/workflows/ci.yml', 'scripts/ci_desktop.py', 'scripts/verify-viewer-selection.py'):
+        for path in ('.github/workflows/ci.yml', '.github/rulesets/main.json', 'scripts/check-ci.sh',
+                     'scripts/check-desktop-release.sh', 'scripts/verify-remote-release-bundle.py',
+                     'scripts/ci_desktop.py', 'scripts/verify-viewer-selection.py',
+                     'scripts/verify-desktop-handoff.py', 'scripts/verify-codex-collaboration.py'):
             self.assertEqual(select('push', MAIN, [path]), 'full')
-            self.assertEqual(select('pull_request', 'refs/pull/42/merge', [path]), 'smoke')
+            self.assertEqual(select('pull_request', 'refs/pull/42/merge', [path]), 'full')
 
     def test_full_coverage_without_a_normal_diff(self):
         docs = ['docs/guide.md']
@@ -67,3 +70,20 @@ class ScopeTest(unittest.TestCase):
             self.assertEqual(plan('pull_request', 'HEAD~2'), 'suite=smoke\n')
             self.assertEqual(plan('schedule', 'HEAD^'), 'suite=full\n')
             self.assertEqual(plan('workflow_dispatch', 'HEAD^'), 'suite=full\n')
+
+            # A fork contribution is tested as the proposed merge, not just
+            # its tip. An independent base update must not hide the changes.
+            git('checkout', '-qb', 'contribution')
+            (root / '.github').mkdir()
+            (root / '.github/CODEOWNERS').write_text('/scripts/ @owner\n')
+            git('add', '.')
+            git('commit', '-qm', 'Review changes to scripts')
+            (root / 'README.md').write_text('New introduction\n')
+            git('commit', '-qam', 'Documentation follow-up')
+            git('checkout', '-qb', 'updated-base', 'HEAD~2')
+            (root / 'docs/guide.md').write_text('New guide\n')
+            git('add', '.')
+            git('commit', '-qm', 'Advance base')
+            git('merge', '--no-ff', '-qm', 'Test merge', 'contribution')
+            self.assertEqual(plan('pull_request', 'HEAD^1'), 'suite=full\n')
+            self.assertEqual(plan('pull_request', 'HEAD^2'), 'suite=docs\n')

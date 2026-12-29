@@ -1,0 +1,12 @@
+# Changes to the checks, their permissions and release selection need the repository owner.
+/.github/                                  @tracyxiong1
+/scripts/check-ci.sh                       @tracyxiong1
+/scripts/check-desktop-release.sh          @tracyxiong1
+/scripts/check_changes.py                  @tracyxiong1
+/scripts/check_source.py                   @tracyxiong1
+/scripts/ci_desktop.py                     @tracyxiong1
+/scripts/releasectl.py                     @tracyxiong1
+/scripts/verify-codex-collaboration.py     @tracyxiong1
+/scripts/verify-desktop-handoff.py         @tracyxiong1
+/scripts/verify-release-bundle.py          @tracyxiong1
+/scripts/verify-remote-release-bundle.py   @tracyxiong1

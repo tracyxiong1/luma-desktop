@@ -55,14 +55,16 @@ jobs:
         run: |
           case "$SUITE" in
             docs) coverage="Source checks only (documentation)" ;;
-            smoke) coverage="Source, portable and four desktop smoke checks" ;;
-            full) coverage="Source, portable and all eight desktop checks" ;;
+            smoke) coverage="Source, portable and desktop smoke checks" ;;
+            full) coverage="Source, portable, desktop smoke and extended checks" ;;
             *) exit 1 ;;
           esac
           echo "### $GITHUB_EVENT_NAME · $coverage" >> "$GITHUB_STEP_SUMMARY"
 
   portable:
     needs: source
+    outputs:
+      checked: ${{ steps.check.outcome }}
     if: needs.source.outputs.suite != 'docs'
     concurrency:
       group: portable-${{ github.event_name }}-${{ github.ref }}-${{ needs.source.outputs.suite }}
@@ -94,6 +96,7 @@ jobs:
           python scripts/bootstrap-smithay.py
           python scripts/bootstrap-portal.py
       - name: Build compositor and run protocol and unit checks
+        id: check
         run: |
           source .local/venv/bin/activate
           # The hosted image can contain a partially installed version of this toolchain.
@@ -115,6 +118,8 @@ jobs:
 
   desktop:
     needs: source
+    outputs:
+      verified: ${{ steps.reports.outputs.verified }}
     if: needs.source.outputs.suite != 'docs'
     concurrency:
       group: desktop-${{ github.event_name }}-${{ github.ref }}-${{ needs.source.outputs.suite }}
@@ -176,14 +181,19 @@ jobs:
           echo "LUMA_TEST_CHROMIUM=$(command -v google-chrome)" >> "$GITHUB_ENV"
       - name: Build release compositor, native helpers and headless exporter
         run: bash .github/ci/build-release.sh
-      - name: Verify headless Devbox startup, reconnect, selection and application proxy
+      - name: Verify headless desktop, browser handoff and Codex collaboration
         run: .local/venv/bin/python scripts/ci_desktop.py --suite smoke --report-dir "$RUNNER_TEMP/luma-ci/smoke"
-      - name: Verify Chrome in Luma, Firefox viewer, scaling and core recovery
+      - name: Verify cross-browser handoff, Chrome in Luma, Firefox viewer, scaling and core recovery
         if: needs.source.outputs.suite == 'full'
         run: |
           export PLAYWRIGHT_BROWSERS_PATH="$RUNNER_TEMP/luma-browsers"
           .local/venv/bin/python -m playwright install firefox
           .local/venv/bin/python scripts/ci_desktop.py --suite extended --report-dir "$RUNNER_TEMP/luma-ci/extended"
+      - name: Check every expected scenario against the tested commit
+        id: reports
+        env:
+          SUITE: ${{ needs.source.outputs.suite }}
+        run: .local/venv/bin/python scripts/ci_desktop.py --verify "$SUITE" --report-dir "$RUNNER_TEMP/luma-ci"
       - name: Publish desktop results and synthetic Notes failure images
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -195,3 +205,32 @@ jobs:
             ${{ runner.temp }}/luma-ci/*/notes-*.png
             ${{ runner.temp }}/luma-ci/*/firefox-*.png
           retention-days: 7
+
+  # Keep this name stable. A skipped required job alone does not block a merge.
+  baseline:
+    needs: [source, portable, desktop]
+    if: ${{ always() }}
+    permissions: {}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - name: Require all checks for the selected suite
+        env:
+          SUITE: ${{ needs.source.outputs.suite }}
+          SOURCE: ${{ needs.source.result }}
+          PORTABLE: ${{ needs.portable.result }}
+          CHECKED: ${{ needs.portable.outputs.checked }}
+          DESKTOP: ${{ needs.desktop.result }}
+          VERIFIED: ${{ needs.desktop.outputs.verified }}
+        run: |
+          set -euo pipefail
+          case "$SUITE:$SOURCE:$PORTABLE:$CHECKED:$DESKTOP:$VERIFIED" in
+            docs:success:skipped::skipped:) ;;
+            smoke:success:success:success:success:smoke) ;;
+            full:success:success:success:success:full) ;;
+            *)
+              echo "::error::Missing, cancelled or failed checks. Inspect source, portable and desktop."
+              exit 1
+              ;;
+          esac
+          echo "### Baseline passed · $SUITE" >> "$GITHUB_STEP_SUMMARY"

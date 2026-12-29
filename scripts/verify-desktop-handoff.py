@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import runpy
+import statistics
 import tempfile
 import time
 
@@ -20,7 +21,7 @@ NOTES = runpy.run_path(str(ROOT/'scripts/verify-notes-recovery.py'))
 SESSION = NOTES['helpers']
 
 
-def exercise(browser, partner, run, live, control, report, base, cycles):
+def exercise(browser, partner, run, live, control, report, base, cycles, *, ime):
     errors = []
     pages = []
 
@@ -272,19 +273,22 @@ def exercise(browser, partner, run, live, control, report, base, cycles):
             assert layout == [0, True, True, 44], (width, layout)
             first.screenshot(path=base/f'width-{width}.png', scale='css')
             if width in (804, 390):
-                click(first, 'local-text-open')
-                field = first.locator('#local-text')
-                expect(field).to_be_focused()
-                expect(first.locator('#local-text-panel kbd')).to_be_visible()
-                field.fill('未发送')
-                first.keyboard.press('Escape')
-                expect(first.locator('#keep-text')).to_be_focused()
-                first.keyboard.press('Escape')
-                expect(field).to_have_value('未发送')
-                expect(field).to_be_focused()
-                first.keyboard.press('Escape')
-                click(first, 'discard-text-confirm')
-                expect(first.locator('#desktop canvas')).to_be_focused()
+                if ime:
+                    click(first, 'local-text-open')
+                    field = first.locator('#local-text')
+                    expect(field).to_be_focused()
+                    expect(first.locator('#local-text-panel kbd')).to_be_visible()
+                    field.fill('未发送')
+                    first.keyboard.press('Escape')
+                    expect(first.locator('#keep-text')).to_be_focused()
+                    first.keyboard.press('Escape')
+                    expect(field).to_have_value('未发送')
+                    expect(field).to_be_focused()
+                    first.keyboard.press('Escape')
+                    click(first, 'discard-text-confirm')
+                    expect(first.locator('#desktop canvas')).to_be_focused()
+                else:
+                    expect(first.locator('#local-text-open')).to_be_hidden()
                 # The first pass is clean after Reload. The second already
                 # has a local edit. Discarding a browser draft changes neither.
                 assert path.read_text() == saved
@@ -307,7 +311,9 @@ def exercise(browser, partner, run, live, control, report, base, cycles):
                 first.keyboard.type('x')
                 expected += 'x'
                 note(expected)
-        check('44px toolbar and visible session controls, Escape preserves unsent text and returns to the same editor')
+        check('44px toolbar, visible session controls and Escape returns to the same editor')
+        if ime:
+            check('Draft dismissal preserves unsent text until confirmed')
         before, = control.state()['state']['outputs']
         assert before['width'] > 390
         click(first, 'toggle-fit')
@@ -391,7 +397,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--firefox', action='store_true')
     parser.add_argument('--cross-browser', action='store_true', help='use the other engine for the second viewer')
-    parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
+    runtime = parser.add_mutually_exclusive_group()
+    runtime.add_argument('--hosted', action='store_true', help='use the Wayland CI runtime without X11, IME or audio')
+    runtime.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     parser.add_argument('--cycles', type=int, default=2)
     args = parser.parse_args()
     if args.cycles < 0:
@@ -403,11 +411,16 @@ def main():
     home, run = base/'home', base/'session'
     home.mkdir(mode=0o700)
     report = dict(checks=[], first_attempts=[])
-    options = ['--files', '--clipboard', '--audio']
+    if args.hosted:
+        launcher = None
+        options = ['--direct-desktop', '--profile', 'release', '--with-remote-files', '--with-remote-clipboard']
+    else:
+        launcher = [str(ROOT/'luma'), 'desktop']
+        options = ['--files', '--clipboard', '--audio']
     if args.installed_bundle:
         options.extend(['--installed-bundle', *args.installed_bundle])
     try:
-        with (SESSION.launch(run, home, None, demo=False, launcher=[str(ROOT/'luma'), 'desktop'],
+        with (SESSION.launch(run, home, None, demo=False, launcher=launcher,
                               extra_args=options,
                               extra_env={'LUMA_VERIFY_NOTE_DIGEST': '1'}) as (_, live),
               ControlClient(live['runtime']) as control, sync_playwright() as driver, ExitStack() as stack):
@@ -419,7 +432,11 @@ def main():
             partner = launch(not args.firefox) if args.cross_browser else browser
             report.update(browser=browser.browser_type.name, version=browser.version,
                           partner=partner.browser_type.name, partner_version=partner.version)
-            exercise(browser, partner, run, live, control, report, base, args.cycles)
+            exercise(browser, partner, run, live, control, report, base, args.cycles, ime=not args.hosted)
+        if args.hosted:
+            elapsed = [round(row['seconds'] * 1000) for row in report['first_attempts']]
+            assert len(elapsed) == 5 + 2 * args.cycles
+            print('CI_HANDOFF_MS', len(elapsed), statistics.median(elapsed), max(elapsed))
         report['passed'] = True
     finally:
         (base/'result.json').write_text(json.dumps(report, indent=2)+'\n')
