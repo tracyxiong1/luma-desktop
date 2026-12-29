@@ -585,6 +585,23 @@ try:
         record('buffered typing preserves key and pointer order without starving Pong', stats)
 
     batches = []
+    with connection(capture_input=batches.append, receipts=True) as (client, backend, _, stats, thread):
+        received = initialize_capture(client, backend)
+        request = struct.pack('!BBHHHH', 3, 1, 1, 2, 100, 80)
+        down, up = [struct.pack('!BBxxI', 4, d, ord('g')) for d in (1, 0)]
+        receipt = frame(f'luma-received:{received:016x}'.encode(), opcode=1)
+        client.sendall(frame(down) + frame(refresh) + receipt + frame(up) + frame(pointer) +
+                       frame(down) + frame(request) + frame(up) + frame(refresh))
+        assert read_exact(backend, len(refresh)*3) == refresh + request + refresh
+        assert [event for batch in batches for event in batch] == [
+            KeyEvent(103, True), KeyEvent(103, False), PointerEvent(0, 77, 101),
+            KeyEvent(103, True), KeyEvent(103, False)]
+        client.shutdown(socket.SHUT_RDWR)
+        finished(thread, stats, {'peer_closed'})
+        assert stats['browser_receipt_count'] == 1
+        record('interleaved display requests and receipts preserve typing and pointer order', stats)
+
+    batches = []
     with connection(capture_input=batches.append) as (client, backend, _, stats, thread):
         initialize_capture(client, backend)
         # Once the compositor catches up a read can contain many unmodified
