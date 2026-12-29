@@ -16,6 +16,7 @@ PACKAGE_LOCK = 'dependencies/ime-host-packages.tsv'
 BACKPORTS = Path('.local/fcitx-backports')
 BACKPORTS_PACKAGES = 'dependencies/ime-backports-packages.sha256'
 BACKPORTS_RECEIPT = 'dependencies/ime-backports-runtime.sha256'
+XIM_SOURCE = 'ime/xim.cpp'
 
 
 def default_runtime(product_root=ROOT):
@@ -90,21 +91,32 @@ def bundle_metadata(product_root, *, runtime='system'):
     if runtime == 'backports':
         result['backports_packages_sha256'] = digest(product_root / BACKPORTS_PACKAGES)
         result['backports_runtime_sha256'] = verify_backports(product_root / BACKPORTS, product_root)
+        if (product_root / XIM_SOURCE).is_file():
+            from fcitx_xim import MODULE, load
+            result['xim_sha256'] = digest(load(product_root) / MODULE)
     elif runtime != 'system' or os.path.lexists(product_root / BACKPORTS):
         raise ValueError(f'Invalid Debian Fcitx runtime selection: {runtime}')
     return result
 
 
-def observe_daemon(pid, root=Path('/')):
+def observe_daemon(pid, root=Path('/'), *, xim=False):
     process = Path('/proc') / str(pid)
     binary = root / 'usr/bin/fcitx5'
     assert (process / 'exe').resolve(strict=True) == binary
     expected = {root / LIB / 'fcitx5' / name for name in ('libclassicui.so', 'libwaylandim.so')}
+    if xim:
+        if root != Path('/') and (root.parent.parent / XIM_SOURCE).is_file():
+            from fcitx_xim import MODULE, load
+            expected.add(load(root.parent.parent) / MODULE)
+        else:
+            expected.add(root / LIB / 'fcitx5/libxim.so')
     if root != Path('/'):
         for name in ('libFcitx5Config.so.6', 'libFcitx5Core.so.7', 'libFcitx5Utils.so.2'):
             expected.add((root / LIB / name).resolve(strict=True))
     mappings = (process / 'maps').read_text().splitlines()
     module_names = {path.name for path in expected}
+    if xim:
+        module_names.update(('libxim.so', 'liblumaxim.so'))
     actual = {Path(line.split(maxsplit=5)[-1]) for line in mappings if '/' in line}
     actual = {path.resolve(strict=True) for path in actual if path.name in module_names}
     assert actual == expected, actual

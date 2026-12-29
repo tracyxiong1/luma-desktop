@@ -757,6 +757,9 @@ def launch_generation(parser, args, core_recovery=None):
                     if not ime_backports_root.is_dir():
                         raise ValueError('Run scripts/bootstrap-fcitx-backports.sh before --with-ime')
                     verify_backports(ime_backports_root)
+                    if args.with_x11_ime:
+                        from fcitx_xim import load
+                        load()
                 if args.with_x11_ime:
                     stock_gtk4 = gtk4_path()
             except (OSError, ValueError) as error:

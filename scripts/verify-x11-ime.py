@@ -21,6 +21,17 @@ ROOT = Path(__file__).resolve().parents[1]
 SESSION = runpy.run_path(str(ROOT/'scripts/verify-session-profile.py'))
 
 
+def check_key_order(run, session):
+    client = run / 'xim-order'
+    subprocess.run(['cc', '-std=c11', '-Wall', '-Wextra', '-Werror',
+                    '-I' + str(ROOT / '.local/xwayland-sysroot/usr/include'),
+                    ROOT / 'tests/clients/x11_xim_order.c', '-l:libX11.so.6', '-o', client],
+                   check=True, timeout=30)
+    env = dict(DISPLAY=session['xwayland_display'], XAUTHORITY=session['xwayland_authority'],
+               XMODIFIERS='@im=fcitx', LANG='C.UTF-8', HOME=str(run.parent / 'home'))
+    subprocess.run([client], env=env, check=True, timeout=10)
+
+
 def exercise(desk, seat, reconnect, record, *, shell_recovery, product, result):
     run, session, control = desk.run, desk.session, desk.control
     assert session['x11_ime'] and session['xwayland_display'] != session['display']
@@ -70,7 +81,7 @@ def exercise(desk, seat, reconnect, record, *, shell_recovery, product, result):
 
             pid = current_input_method()
             runtime = Path(session.get('ime_backports_root') or '/')
-            result.setdefault('system_fcitx', []).append(dict(pid=pid, files=observe_daemon(pid, runtime)))
+            result.setdefault('system_fcitx', []).append(dict(pid=pid, files=observe_daemon(pid, runtime, xim=True)))
 
     def popup():
         return next((w for w in desk.state()['windows'] if w['visible'] and w['buffer']
@@ -100,6 +111,9 @@ def exercise(desk, seat, reconnect, record, *, shell_recovery, product, result):
     original = {name: wait(lambda: window(name), f'{name} initial window')['id'] for name in ('x11', 'qt')}
     xim_owner(session['ime_pid'])
     record('Fcitx advertises XIM on the private XWayland display')
+    if session.get('ime_backports_root') and ((product or ROOT)/'ime/xim.cpp').is_file():
+        check_key_order(run, session)
+        record('Xlib filters a queued burst in order, with one outstanding XIM event')
     focus('x11')
     desk.send('key', 'ctrl+space')
     if shell_recovery:
@@ -250,9 +264,11 @@ def main():
                'scripts/verify-session-profile.py', 'scripts/validation_dock.py', 'scripts/validation_remote.py',
                'tests/clients/gtk_probe.py', 'dependencies/ime-host-packages.tsv')]]
     source_sha256 = {}
+    if (product/'ime/xim.cpp').is_file():
+        sources.append(ROOT/'tests/clients/x11_xim_order.c')
     for source in sources:
         relative = source.relative_to(ROOT)
-        live_source = source if source == Path(__file__) else product/relative
+        live_source = source if source == Path(__file__) or source.name == 'x11_xim_order.c' else product/relative
         source_sha256[str(relative)] = hashlib.sha256(live_source.read_bytes()).hexdigest()
     if args.shell_recovery:
         helper = 'scripts/validation_shell_supervision.py'
