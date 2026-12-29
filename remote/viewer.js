@@ -1285,7 +1285,17 @@ class ClearRFB extends RFB {
       this.sceneChanges = 0;
       this.extendLaunchPreview();
     }
-    super._handleMouse(event);
+    // Pointer capture already routes the drag and its release to the
+    // canvas. Stacking the emulated full-page capture on top steals wheel
+    // events, which are hit-tested independently of pointer capture.
+    if (event.type === 'mousedown' && this.capturedMouse != null &&
+        this._canvas.hasPointerCapture(this.capturedMouse)) {
+      stopEvent(event);
+      const pos = clientToElement(event.clientX, event.clientY, this._canvas);
+      this._handleMouseButton(pos.x, pos.y, true, 1 << event.button);
+    } else {
+      super._handleMouse(event);
+    }
     if (event.type === 'mousedown') this.requestInputFrame();
   }
   // Temporary scroll quality requires an exporter that repaints on release.
