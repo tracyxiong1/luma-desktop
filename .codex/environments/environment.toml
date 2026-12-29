@@ -1,0 +1,28 @@
+version = 1
+name = "Luma Desktop"
+
+[setup]
+script = "./luma dev setup --if-available"
+
+[cleanup]
+script = "./luma dev clean"
+
+[[actions]]
+name = "Run"
+icon = "run"
+command = "./luma dev start"
+
+[[actions]]
+name = "Status"
+icon = "run"
+command = "./luma dev status"
+
+[[actions]]
+name = "Test preview"
+icon = "run"
+command = "./luma dev test"
+
+[[actions]]
+name = "Stop preview"
+icon = "run"
+command = "./luma dev stop"

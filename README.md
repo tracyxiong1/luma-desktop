@@ -16,6 +16,10 @@ Luma is a Linux desktop you can run in an isolated session and access from a bro
 
 ## Quick start
 
+For parallel development, use [worktree previews](docs/development.md).
+Run `./luma dev setup --bootstrap` once, then `./luma dev start` in each trusted
+checkout. Stop each preview with `./luma dev stop`. The full setup follows.
+
 Run these commands from the repository root. Check the [build prerequisites](docs/guide.md#构建依赖) first. Setup downloads pinned dependencies and compiles Qt components. The preview runs alongside your existing desktop.
 
 ```sh

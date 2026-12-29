@@ -41,8 +41,10 @@ def input_mode(report):
     return None
 
 
-def runs(directory):
+def runs(directory, *, skip=()):
     for entry in directory.iterdir():
+        if entry in skip:
+            continue
         match = RUN_NAME.fullmatch(os.fsencode(entry.name))
         if not match or not stat.S_ISDIR(entry.lstat().st_mode):
             continue
@@ -198,6 +200,38 @@ def inspect_tree(path, cutoff, device):
     return root_info.st_blocks * 512 + total
 
 
+def inventory(directory):
+    """Measure coverage of the existing retention policy without selecting anything for removal."""
+    entries = {entry for entry in directory.iterdir() if stat.S_ISDIR(entry.lstat().st_mode)}
+    mounted = mounted_runs(directory, {os.fsencode(p.name) for p in entries})
+    skip = {p for p in entries if os.fsencode(p.name) in mounted}
+    known = {p for p, _, _ in runs(directory, skip=skip)}
+    groups = {}
+    for entry in entries - skip:
+        if entry in known:
+            group = "completed"
+        elif not RUN_NAME.fullmatch(os.fsencode(entry.name)):
+            group = "other_name"
+        elif not os.path.lexists(entry / "result.json"):
+            group = "missing_result"
+        else:
+            group = "other_result"
+        groups[os.fsencode(entry)] = group
+    # One traversal counts hard links only once. Do not follow symlinks or publish names.
+    result = subprocess.run(
+        ["du", "--null", "--summarize", "--one-file-system", "--block-size=1", "--files0-from=-"],
+        input=b"".join(name + b"\0" for name in sorted(groups)), capture_output=True,
+    )
+    sizes = Counter()
+    for row in result.stdout.split(b"\0"):
+        if row:
+            size, name = row.split(b"\t", 1)
+            sizes[groups[name]] += int(size)
+    return {"mode": "inventory", "partial": bool(result.returncode or skip), "mounted": len(skip),
+            "groups": {name: {"directories": count, "allocated_bytes": sizes[name]}
+                       for name, count in sorted(Counter(groups.values()).items())}}
+
+
 def prune(directory, hours, budget, limit, apply):
     cutoff = time.time() - hours * 3600
     entries = sorted(runs(directory), key=lambda item: (item[2], item[0].name), reverse=True)
@@ -272,7 +306,9 @@ def prune(directory, hours, budget, limit, apply):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--apply", action="store_true", help="remove only eligible runs")
+    action = parser.add_mutually_exclusive_group()
+    action.add_argument("--apply", action="store_true", help="remove only eligible runs")
+    action.add_argument("--inventory", action="store_true", help="report disk usage by recognition status only")
     parser.add_argument("--older-than-hours", type=int, default=72)
     parser.add_argument("--max-gib", type=int, default=16)
     parser.add_argument("--max-runs", type=int, default=500)
@@ -283,10 +319,14 @@ def main():
     local = ROOT / ".local"
     directory = local / "verification"
     if not directory.exists():
-        print(json.dumps({"runs": 0, "allocated_bytes": 0}))
+        print(json.dumps({"mode": "inventory", "groups": {}, "mounted": 0, "partial": False}
+                         if args.inventory else {"runs": 0, "allocated_bytes": 0}))
         return
     if local.is_symlink() or directory.is_symlink() or not directory.is_dir():
         raise SystemExit("Verification directory must be a real directory in this checkout")
+    if args.inventory:
+        print(json.dumps(inventory(directory)))
+        return
     if not shutil.rmtree.avoids_symlink_attacks:
         raise SystemExit("Safe directory removal is unavailable on this platform")
     with (local / ".verification-retention.lock").open("a") as lock:
