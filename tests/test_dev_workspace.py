@@ -295,9 +295,9 @@ signal.pause()
             editor = name.removeprefix('editor-')
             self.assertEqual(flags, ['--editor', editor])
             log = self.root.parent/f'{name}.log'
-            for result in ('text empty', 'text empty marked-empty'):
+            for result in ('text empty marked-empty', 'text empty marked-empty marked-text'):
                 script.write_text(f"import sys\nprint('CI_EDITOR', sys.argv[2], '{result}')\n")
-                if result == 'text empty':
+                if result == 'text empty marked-empty':
                     with self.assertRaises(RuntimeError):
                         dev.check(self.root, name, flags, ())
                     log.unlink()

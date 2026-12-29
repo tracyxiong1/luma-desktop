@@ -12,7 +12,9 @@ from validation_dock import activate_window
 
 EDITORS = ('mousepad', 'featherpad', 'code', 'gedit', 'gnome-text-editor', 'geany', 'kate', 'xfwrite')
 MIME = 'text/plain;charset=utf-8'
-STAGES = ('text', 'empty', 'marked-empty')
+# Finish with a distinct nonempty transfer. A guard which swallowed all
+# protected pastes, or reused the first payload, must fail the readback.
+STAGES = (('text', 'Luma 中文 Café'), ('empty', ''), ('marked-empty', ''), ('marked-text', 'Après 清风'))
 
 
 def transferred(state, generation, size):
@@ -140,16 +142,15 @@ def exercise(base, desk, page, editor, source):
         desk.send('key', 'Escape', 'key', 'ctrl+1')
 
     completed = []
-    for index, stage in enumerate(STAGES):
+    for index, (stage, payload) in enumerate(STAGES):
         activate(probe)
         serial = source.wait(lambda s: s if s['keyboard_focus'] else None, 'owner has focus')['input_serial']
         desk.send('key', 'Tab')
         source.wait(lambda s: s['input_serial'] != serial, 'new keyboard serial')
-        payload = 'Luma 中文 Café' if stage == 'text' else ''
         sample = base/stage
         sample.write_text(payload, encoding='utf-8')
         marker = ()
-        if stage == 'marked-empty':
+        if stage.startswith('marked-'):
             source.command('hold-send', MIME)
             marker = ('application/x-luma-sensitive', sample)
         previous = clipboard()

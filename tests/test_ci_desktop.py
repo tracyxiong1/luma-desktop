@@ -46,8 +46,9 @@ class DesktopSuiteTest(unittest.TestCase):
             (root / 'scripts').mkdir()
             args = dict(ci.scenarios('extended', root))['editor-mousepad']
             script = root / 'scripts' / args[0]
-            complete = 'CI_EDITOR mousepad text empty marked-empty'
-            for output in ('', complete.removesuffix(' marked-empty'), complete.replace('mousepad', 'code'),
+            complete = 'CI_EDITOR mousepad text empty marked-empty marked-text'
+            for output in ('', complete.removesuffix(' marked-text'), complete.replace(' marked-empty', ''),
+                           complete.replace('mousepad', 'code'),
                            complete + ' private-value', complete):
                 with self.subTest(output=output):
                     script.write_text(f'print({output!r})\n')
