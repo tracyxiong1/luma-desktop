@@ -43,6 +43,20 @@ class DesktopSuiteTest(unittest.TestCase):
             self.assertEqual(json.loads((report / 'report.json').read_text())['failures'], 1)
             self.assertEqual(ET.parse(report / 'junit.xml').find('testcase/failure').get('type'), 'failed')
 
+    def test_only_bounded_notes_diagnostics_are_published(self):
+        with tempfile.TemporaryDirectory() as directory, patch.object(ci, 'ROOT', Path(directory)):
+            root = Path(directory)
+            script = 'verify-viewer-selection.py'
+            (root / 'scripts').mkdir()
+            flags = 'focus canvas=0 editor=1 sent=000 copied=0 end=0'
+            (root / 'scripts' / script).write_text(
+                f"print('CI_NOTES {flags} private-value')\n"
+                "print('CI_NOTES unknown')\n"
+                f"print('CI_NOTES {flags}')\nraise AssertionError('private-value')\n")
+            row = ci.run_case('notes-2x', [script], root)
+            self.assertEqual(row['location'], f'{script}:4 {flags}')
+            self.assertEqual(row['status'], 'failed')
+
     def test_timeout_is_not_retried(self):
         with tempfile.TemporaryDirectory() as directory, patch.object(subprocess, 'run') as run:
             run.side_effect = subprocess.TimeoutExpired('probe', 240)

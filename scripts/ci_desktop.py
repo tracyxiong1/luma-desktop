@@ -12,6 +12,11 @@ import xml.etree.ElementTree as ET
 
 ROOT = Path(__file__).resolve().parents[1]
 VERIFY = ROOT / '.local/verification'
+# Match a complete diagnostic line. Do not forward exception messages or session data.
+NOTES_RESULT = re.compile(
+    rb'^CI_NOTES ((?:burst|focus|copy|end|paste)(?: canvas=[01] editor=[01] sent=[01]{3} copied=[01] end=[01])?)$',
+    re.MULTILINE,
+)
 
 
 def scenarios(suite, report):
@@ -49,10 +54,13 @@ def run_case(name, args, logs):
         except subprocess.TimeoutExpired:
             status = 'timeout'
         if status != 'passed':
-            # Restrict the summary to the known entry point and its last traceback line.
+            # Only the known entry point, traceback line and bounded flags are shareable.
             log.seek(max(0, log.tell() - 16384))
-            lines = re.findall(rb'File "[^"\n]*/' + re.escape(script.encode()) + rb'", line (\d{1,7})', log.read())
+            tail = log.read()
+            lines = re.findall(rb'File "[^"\n]*/' + re.escape(script.encode()) + rb'", line (\d{1,7})', tail)
             location = script + (':' + lines[-1].decode() if lines else '')
+            if script == 'verify-viewer-selection.py' and (match := NOTES_RESULT.search(tail)):
+                location += ' ' + match[1].decode()
     return dict(name=name, seconds=round(time.monotonic() - start, 3), status=status, location=location)
 
 

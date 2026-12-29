@@ -3527,9 +3527,47 @@ for (const button of shortcutPanel.querySelectorAll('[data-shortcut]')) {
     if (client === rfb && client.inputConnected()) client.focus();
   });
 }
+// A finished drag can leave the desktop selection active while the browser
+// drops canvas focus onto the page. Recover only that unclaimed focus. Never
+// redirect a key from a local control or carry a drag across a session change.
+function trackDragFocus() {
+  let drag = null;
+  const cancel = () => { drag = null; };
+  const current = () => connected && lease && rfb?.inputConnected() && !document.hidden && document.hasFocus();
+  window.addEventListener('pointerdown', event => {
+    cancel();
+    if (event.isTrusted && event.pointerType === 'mouse' && event.isPrimary &&
+        event.button === 0 && event.buttons === 1 && event.target === rfb?._canvas && current()) {
+      drag = { lease, id: event.pointerId, x: event.clientX, y: event.clientY };
+    }
+  }, true);
+  window.addEventListener('pointerup', event => {
+    if (!drag || !event.isTrusted || event.pointerId !== drag.id) return;
+    if (!current() || drag.lease !== lease || event.button !== 0 || event.buttons ||
+        (event.clientX === drag.x && event.clientY === drag.y) ||
+        document.activeElement !== rfb._canvas) return cancel();
+    drag.finished = true;
+  }, true);
+  for (const type of ['pointercancel', 'keydown', 'visibilitychange', 'pagehide']) {
+    window.addEventListener(type, cancel, true);
+  }
+  window.addEventListener('blur', event => {
+    if (event.target === window) return cancel();
+    if (!drag || event.target !== rfb?._canvas) return;
+    const completed = drag;
+    cancel();
+    if (!completed.finished || event.relatedTarget || !current()) return;
+    queueMicrotask(() => {
+      if (current() && lease === completed.lease && document.activeElement === document.body &&
+          !document.querySelector('dialog[open]')) rfb.focus();
+    });
+  }, true);
+}
+
 // noVNC registers a bubbling blur handler that also calls _allKeysUp(). Run
 // cancellation first and empty that key list before its handler can run.
 window.addEventListener('blur', event => release(event.target === window || event.target === rfb?._canvas), true);
+trackDragFocus();
 window.addEventListener('focus', focusReconnectOnReturn);
 document.addEventListener('visibilitychange', () => {
   const hidden = document.hidden;

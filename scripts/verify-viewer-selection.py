@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import runpy
 import tempfile
+from urllib.parse import urlsplit
 
 from playwright.sync_api import sync_playwright
 
@@ -36,7 +37,37 @@ def type_periods(remote):
     return '.....>a'
 
 
-def exercise(desk, home):
+SHORTCUT_KEYS = (ord('c'), 0xff57, ord('v'))  # C, End, V
+
+
+def observe_keys(socket, sent):
+    """Count only the synthetic shortcuts leaving the viewer, never store raw frames."""
+    if urlsplit(socket.url).path != '/websocket':
+        return
+
+    control = False
+
+    def frame(payload):
+        nonlocal control
+        if not isinstance(payload, bytes):
+            return
+        if len(payload) == 8 and payload[0] == 4:
+            down = bool(payload[1])
+            symbol = int.from_bytes(payload[4:], 'big')
+        elif len(payload) == 12 and payload[:2] == b'\xff\0':
+            down = bool(payload[3])
+            symbol = int.from_bytes(payload[4:8], 'big')
+        else:
+            return
+        if symbol in (0xffe3, 0xffe4):
+            control = down
+        elif control and down and symbol in SHORTCUT_KEYS:
+            sent.add(symbol)
+
+    socket.on('framesent', frame)
+
+
+def exercise(desk, home, sent):
     line = 'Alpha Bravo 项目 📝'
     end = len(line.encode('utf-16-le')) // 2
     body = '\n'.join([line] * 80)
@@ -87,16 +118,79 @@ def exercise(desk, home):
 
     desk.send('key', 'ctrl+Home')
     expect(0, 0, 0)
+    canvas = desk.remote.canvas
+
+    def generation():
+        return desk.control.request('metrics')['clipboard_generation']
+
+    def at_end(length):
+        current = view()
+        return current['anchor'] == current['cursor'] == length and current['scroll_y'] > 0
+
+    # First keep the real rapid sequence. Then isolate each boundary with
+    # a neutral browser blur between the drag and the next shortcut.
+    expected = body
+    for staged in (False, True):
+        before = generation()
+        length = len(expected.encode('utf-16-le')) // 2
+        drag(300, 12)
+        expect(end, 0, 0)
+        sent.clear()
+        stage = 'burst'
+        try:
+            if staged:
+                stage = 'focus'
+                assert canvas.evaluate('el => document.activeElement === el')
+                canvas.evaluate('el => el.blur()')
+                wait(lambda: canvas.evaluate('el => document.activeElement === el && document.hasFocus()'),
+                     'canvas recovers focus after a completed drag', 2)
+                stage = 'copy'
+                desk.send('key', 'ctrl+c')
+                wait(lambda: generation() > before, 'clipboard generation advanced', 3)
+                stage = 'end'
+                desk.send('key', 'ctrl+End')
+                wait(lambda: at_end(length), 'cursor at the end of the document', 3)
+                stage = 'paste'
+                desk.send('key', 'ctrl+v')
+            else:
+                desk.send('key', 'ctrl+c', 'key', 'ctrl+End', 'key', 'ctrl+v')
+            expected += line
+            NOTES['note_state'](desk.run, window, expected, dirty=True, name=path.name)
+            # Playwright dispatches socket notifications only while pumping its event loop.
+            def delivered():
+                if len(sent) != len(SHORTCUT_KEYS):
+                    page.wait_for_timeout(10)
+                return len(sent) == len(SHORTCUT_KEYS)
+
+            wait(delivered, 'all three Ctrl chords on the viewer socket', 2)
+        except Exception:
+            # Only publish fixed state flags, never text, URLs, or clipboard data.
+            try:
+                focused = canvas.evaluate('el => document.activeElement === el && document.hasFocus()')
+                flags = ''.join(str(int(k in sent)) for k in SHORTCUT_KEYS)
+                print(f"CI_NOTES {stage} canvas={int(focused)} editor={int(bool(state().get('focused')))} "
+                      f"sent={flags} copied={int(generation() > before)} end={int(at_end(length))}", flush=True)
+            except Exception:
+                print(f'CI_NOTES {stage}', flush=True)
+            raise
+        desk.send('key', 'ctrl+Home')
+        expect(0, 0, 0)
+
+    # A deliberate move to the local toolbar must never be undone.
     drag(300, 12)
     expect(end, 0, 0)
-    desk.send('key', 'ctrl+c', 'key', 'ctrl+End', 'key', 'ctrl+v')
-    NOTES['note_state'](desk.run, window, body + line, dirty=True, name=path.name)
+    toolbar = page.locator('#fit')
+    toolbar.focus()
+    assert toolbar.evaluate('el => document.activeElement === el')
+    toolbar.evaluate('el => el.blur()')
+    assert not canvas.evaluate('el => document.activeElement === el')
+    canvas.focus()
     desk.send('key', 'ctrl+Home')
     expect(0, 0, 0)
     move(40, 31)
     desk.send('click', 1, 'click', 1)
     wait(lambda: state()['selection'] == [0, 5], 'double-click selects only Alpha', 3)
-    print('Reverse drag, Unicode copy/paste and double-click select the intended text')
+    print('Rapid and staged Unicode paste, canvas focus recovery, toolbar focus and double-click passed')
 
     desk.send('key', 'ctrl+Home')
     expect(0, 0, 0)
@@ -121,7 +215,7 @@ def exercise(desk, home):
     print('Holding either edge scrolls the selection and release stops it')
     desk.send('key', 'ctrl+End')
     suffix = type_periods(desk.remote)
-    NOTES['note_state'](desk.run, window, body + line + suffix, dirty=True, name=path.name)
+    NOTES['note_state'](desk.run, window, expected + suffix, dirty=True, name=path.name)
     print('Notes receives each physical period once and preserves Shift+Period')
 
 
@@ -236,6 +330,9 @@ def main():
                             extra_env={'LUMA_VERIFY_NOTE_DIGEST': '1'}) as (_, live), \
                 ControlClient(live['runtime']) as control, sync_playwright() as driver, \
                 viewer(driver, directory, home, args) as (page, focus):
+            sent = set()
+            if not args.chrome:
+                page.on('websocket', lambda socket: observe_keys(socket, sent))
             try:
                 page.goto((run/'remote-url').read_text().strip())
             except Exception:
@@ -248,7 +345,7 @@ def main():
                 if args.chrome:
                     exercise_chrome(desk, args.chrome.resolve(strict=True))
                 else:
-                    exercise(desk, home)
+                    exercise(desk, home, sent)
             except Exception:
                 if args.failure_image:
                     try:
