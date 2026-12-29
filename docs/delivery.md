@@ -9,20 +9,17 @@
 
 ## 每次提 PR
 
-**所有改动都通过 PR 进入 `main`，包括仓库所有者自己的提交。** 每项改动从最新的 `main` 新建分支，在分支上提交并发起 PR。后续修复继续推到同一分支，等最新提交通过 `baseline` 并解决讨论后再合并。一个 PR 可以包含多次提交。
+所有改动都通过 PR 进入 `main`，包括仓库所有者的改动。[贡献指南](../CONTRIBUTING.md#pull-requests)介绍分支和提交流程。[代码审查与合并](review.md)列出审查人、合并人、阻塞条件、复验方法和合入后的检查。
 
-下表说明启用两条分支规则和外部工作流审批后的流程。维护者可在仓库的 [Rules](https://github.com/tracyxiong1/luma-desktop/rules) 页面核对生效中的规则。
+### 外部贡献与工作流审批
 
-| 提交者 | 运行检查 | 合并条件 |
-| --- | --- | --- |
-| 仓库所有者 | 从自己的分支发 PR | 通过基线并解决讨论。独自维护时，可在自己的 PR 上明确选择跳过人工审批 |
-| 有写权限的协作者 | 从自己的分支发 PR | 通过基线、解决讨论，另需一名有写权限的维护者批准 |
-| 外部贡献者 | 从 fork 发 PR，等待维护者允许运行工作流 | 与协作者相同。维护者负责合并，无需给贡献者写权限 |
+维护者先在 **Files changed** 中检查外部提交，特别留意工作流、依赖、构建脚本和测试入口。确认可以执行后，点击 **Approve and run**。这一步只允许运行检查。新增提交可能需要再次确认。详见 [GitHub 的 fork 工作流审批说明](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/approve-runs-from-forks)。
 
-1. 维护者先在 Files changed 里检查外部提交，特别留意工作流、依赖、构建脚本和测试入口。确认可以执行后，点击 **Approve and run**。这一步只允许运行检查。[GitHub 的 fork 工作流审批说明](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/approve-runs-from-forks)解释了等待状态。不要在个人 Devbox、带登录态的浏览器或自托管 runner 里直接运行未审核的代码。
-2. 查看最新合并提交的 `baseline` 和[场景报告](ci.md)。代码 PR 检查当前分支相对于目标分支的全部改动。PR 修改检查逻辑时，审核者还要确认验证范围未被意外缩小。根据 [CODEOWNERS](../.github/CODEOWNERS)，工作流和交付脚本的改动由所有者复核。
-3. 审核实际行为，重点检查数据丢失、旧连接继续输入、锁屏后残留画面、失焦、缩放错位和不可撤销操作。修复后重跑相关测试并解决讨论。有新改动时重新确认当前版本，过期的批准会失效。若 `main` 已前进，更新 PR 分支再验证。
-4. 通过后由维护者合并。需要时对**单个 PR** 启用 [auto-merge](https://docs.github.com/en/pull-requests/collaborating-with-pull-requests/incorporating-changes-from-a-pull-request/automatically-merging-a-pull-request)。它会等 GitHub 要求的检查和审批通过。外部 PR 不自动排入合并，等待人工审批的本人 PR 也不会自动代为选择豁免。
+不要在个人 Devbox、带登录态的浏览器或自托管 runner 中直接运行未审核的代码。外部贡献者无需提供凭据，也无需取得上游仓库的写权限。
+
+### 合并方式
+
+默认由维护者核对最新的 `baseline`、人工批准和讨论后合并。启用分支规则并确认检查生效后，可对**单个 PR** 选择 [auto-merge](https://docs.github.com/en/pull-requests/collaborating-with-pull-requests/incorporating-changes-from-a-pull-request/automatically-merging-a-pull-request)。GitHub 会等平台要求的检查和审批通过。外部 PR 由维护者审核后决定是否合并。所有者独自维护时，须自行核对并选择是否使用审批例外。
 
 ### Codex 辅助审查
 

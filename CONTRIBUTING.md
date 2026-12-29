@@ -13,25 +13,65 @@ process.
 
 ## Pull requests
 
-Everyone, including the repository owner, uses a pull request to change `main`.
-Push one change to a topic branch in the repository or your fork and open a PR
-against `main`. Push follow-up commits to the same branch. Wait for the latest
-**baseline** check and resolve review conversations before merging. The owner's
-exception for solo maintenance covers only the second person's approval.
+Everyone, including the owner, changes `main` through a pull request. Use one
+branch per change. If you cannot push to this repository, fork it and clone
+your fork. In the example, `origin` is the repository you can push to.
 
-Use the [PR template](.github/pull_request_template.md) to describe what you
-verified and what still needs a maintainer's environment. A small documentation
-change does not need a desktop setup.
+1. **Start from upstream `main`.** In a clean checkout of this repository,
+   run `git fetch origin main`. If you cloned a fork, use
+   `git fetch upstream main` instead. If `upstream` is missing, copy the
+   HTTPS or SSH clone URL from [Luma](https://github.com/tracyxiong1/luma-desktop)
+   and run `git remote add upstream <clone-url>` once.
 
-For a fork, a maintainer may need to approve the workflow run before checks
-start. That approval only allows CI to run. A maintainer reviews the code
-separately. New changes can require another approval. Keep the branch current
-with `main`.
+   Create a topic branch from the commit you just fetched. For example,
+   run `git switch -c fix/restore-viewer-focus FETCH_HEAD`.
 
-The hosted jobs run on GitHub infrastructure. You do not need a private
-runner, a Codex account or repository secrets. Do not send credentials or
-run repository setup commands to unblock a check. See the
-[delivery and review guide](docs/delivery.md) for the maintainer procedure.
+2. **Reproduce and test.** Make the smallest change that addresses the issue.
+   Add a regression test for a behavior change. Run the relevant
+   [local checks](#local-checks) and inspect the staged diff. For a guide,
+   check links and try the affected instructions. A docs-only contribution
+   does not require a desktop setup.
+
+3. **Submit the branch.** After staging the intended files, use a focused
+   commit message and push to your own branch.
+
+   ```sh
+   git diff --cached --check
+   git commit -m "fix(viewer): restore keyboard focus after closing the toolbar"
+   git push --set-upstream origin HEAD
+   ```
+
+   Open a PR against `tracyxiong1/luma-desktop:main`. Use the
+   [PR template](.github/pull_request_template.md) to describe the original
+   behavior, expected outcome, checks and any gaps. Mark a draft ready for
+   review when the change is testable.
+
+4. **Address review.** Push follow-up commits to the same branch. Reply to
+   each blocking comment with the fix and a test result, or explain why it
+   does not apply. Ask for another review. If `main` advances, use GitHub's
+   **Update branch** when available or merge the latest upstream `main` into
+   your branch. Check the new results.
+
+For a fork, a maintainer may need to select **Approve and run** before GitHub
+Actions starts. This only allows CI to run. Contributors do not need a private
+runner, a Codex account, local desktop credentials or repository secrets.
+
+## Review and merge
+
+- **Request changes** for a reproducible regression, a concrete risk to data
+  or session control, or missing evidence needed to assess the change. Give
+  the location, trigger, impact and a way to verify the fix. Use **Comment**
+  for questions and optional suggestions. **Approve** the latest revision
+  once blocking findings are addressed.
+- A maintainer with write access reviews another contributor's PR and handles
+  the merge. Changes covered by [CODEOWNERS](.github/CODEOWNERS) need the
+  named owner's review. When maintaining the project alone, the owner can
+  self-check their own PR and use the exception for independent approval.
+  Codex feedback and workflow approval never count as human code approval.
+- Before merging, confirm the branch is current, the latest **baseline** passed
+  and all review conversations are resolved. Check the run on `main` after
+  merging. Follow the [review guide](docs/review.md) for examples and
+  [delivery guide](docs/delivery.md) for repository settings.
 
 ## Licensing
 
