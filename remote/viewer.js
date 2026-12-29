@@ -70,6 +70,10 @@ function scrollWireQuality(quality, limits, bitsPerMs, threshold = 2200) {
 const STANDARD_SAMPLE = { bytes: 12 * 1024, ms: 32 };
 const HD_SAMPLE = { bytes: 32 * 1024, ms: 80 };
 const SLOW_FRAME_HOLD_MS = 3000;
+// A new gesture may renew this deadline. Video frames by themselves
+// cannot postpone the return to lossless updates indefinitely.
+const HD_REFINE_DEADLINE_MS = 2400;
+const HD_PRESSURE_HOLD_MS = 5000;
 const CONNECTION_END_MESSAGES = {
   graphics_timeout: '桌面画面停止响应，已暂停操作。请重新连接。',
   transport_closed: '桌面连接中断，已暂停操作。请重新连接。',
@@ -516,6 +520,46 @@ class ClearRFB extends RFB {
     }
   }
 
+  // A single lossless repaint can take several seconds on a busy HD
+  // desktop. Negotiate a smaller *successor* while it drains. Never skip
+  // bytes, stop forwarding input, or count image-cache hits as wire traffic.
+  observeHDTransfer(frame, now, complete) {
+    if (!hd.checked || !this.fullFrameReady || this.initialPullDeferred ||
+        this.waitingForOutputBoundary || this.continuousUpdatesSupported ||
+        document.hidden || this.health?.limits?.recovery_quality !== MEDIUM_SCROLL_QUALITY ||
+        this.health.limits.constrained_scroll_quality !== 1 || this.health.limits.fast_scroll_quality !== 0) return;
+    const elapsed = now - frame.time;
+    const bytes = (this.imageReuse?.wireBytes ?? this.health.receivedBytes) - frame.wire;
+    // Even on loopback, a large lossless update can take several display
+    // intervals to encode and decode. Remember the cost, not just the rate.
+    if (complete && !this.scrollPreviewQuality && !this.frameCopied &&
+        bytes >= 256 * 1024 && elapsed >= 48)
+      this.denseFrameUntil = now + SLOW_FRAME_HOLD_MS;
+    if (!frame.saturated && !this.frameCopied && bytes >= 96 * 1024 && elapsed >= 180 &&
+        bytes * 8 < elapsed * SLOW_FRAME_BITS_PER_MS && this.inputConnected()) {
+      frame.saturated = true;
+      if (!(now < this.hdPressure?.until)) this.hdPressure = {};
+      const pressure = this.hdPressure;
+      pressure.until = now + HD_PRESSURE_HOLD_MS;
+      // Don't interrupt the exporter's own lossless refinement.
+      if (!this.scrollPreviewQuality && !(frame.time < this.hdLosslessUntil) &&
+          this._FBU.encoding !== LUMA_WEBP && this._FBU.encoding !== LUMA_DENSE) {
+        pressure.restoreBy = now + HD_REFINE_DEADLINE_MS;
+        this.previewMotion(SLOW_SCROLL_QUALITY, 500);
+      }
+    }
+    if (complete && now < this.hdPressure?.until && bytes >= 24 * 1024 &&
+        this.scrollPreviewQuality === SLOW_SCROLL_QUALITY) {
+      const pressure = this.hdPressure;
+      // Renew only on fresh, slow transfers. Repeated wheel events must
+      // not pin the preview to a connection that has recovered.
+      if (elapsed >= 45 && bytes * 8 < elapsed * SLOW_FRAME_BITS_PER_MS)
+        pressure.until = now + HD_PRESSURE_HOLD_MS;
+      if (now - pressure.lastPaint < 650) pressure.movingUntil = now + 600;
+      pressure.lastPaint = now;
+    }
+  }
+
   _framebufferUpdate() {
     // Only the private measurement fixture subscribes. The health counter
     // and rQlen both count reconstructed RFB bytes, including cached images.
@@ -544,6 +588,7 @@ class ClearRFB extends RFB {
         const now = performance.now();
         const elapsed = now - this.frameStart.time;
         const bytes = this.health.receivedBytes - this.frameStart.bytes;
+        this.observeHDTransfer(this.frameStart, now, true);
         // Only measure active transfer within a fragmented update, excluding
         // idle time between frames. Let fresh samples or expiry clear the cap.
         this.observeDockTransfer(bytes, elapsed, now);
@@ -669,11 +714,13 @@ class ClearRFB extends RFB {
       }
     } else if (this._FBU.rects > 0) {
       if (interactive && this.health && !this.frameStart) {
-        this.frameStart = { time: performance.now(), bytes: this.health.receivedBytes };
+        this.frameStart = { time: performance.now(), bytes: this.health.receivedBytes,
+          wire: this.imageReuse?.wireBytes ?? this.health.receivedBytes };
       }
       // During sustained HD scrolling overlap one request round trip with
       // the tail of a large transfer. Suppress the normal pull on completion.
       const frame = this.frameStart;
+      if (frame && !frame.saturated && hd.checked) this.observeHDTransfer(frame, performance.now(), false);
       if (frame && !frame.pulled && hd.checked && !this.initialPullDeferred &&
           !this.continuousUpdatesSupported) {
         const bytes = this.health.receivedBytes - frame.bytes;
@@ -928,6 +975,7 @@ class ClearRFB extends RFB {
   _resize(width, height) {
     if (width !== this._fbWidth || height !== this._fbHeight) {
       this.framebufferResizedAt = performance.now();
+      this.denseFrameUntil = 0;
       this.invalidateFrameCoverage(width, height);
     }
     super._resize(width, height);
@@ -1033,6 +1081,11 @@ class ClearRFB extends RFB {
     this.requestKeyboardFrame();
   }
   requestInputFrame() {
+    // The final pull from this update (or its existing overlap) will
+    // request current pixels. Don't stack speculative pulls behind it.
+    if (hd.checked && this.frameStart && (this.frameStart.saturated ||
+        (performance.now() < this.hdPressure?.until &&
+          (this.frameStart.pulled || this.frameStart.time < this.wheelStartAt)))) return false;
     // Stock capture can block input while writing a large lossless update.
     // Let the normal completion pull take over instead of stacking requests
     // from every key and pointer timer behind an unfinished frame.
@@ -1223,6 +1276,9 @@ class ClearRFB extends RFB {
       }
     }
     if (event.type === 'mousedown') {
+      // Focus changes can expose a whole window in one update. Preserve
+      // its pixels instead of scheduling a second repaint behind clicks.
+      if (hd.checked) this.hdLosslessUntil = performance.now() + 900;
       if (event.button === 0 && this.sceneChanges >= 3 && performance.now() < this.sceneUntil) {
         this.restoreStandardText();
       }
@@ -1250,7 +1306,15 @@ class ClearRFB extends RFB {
     // Smaller HD views usually fit lossless copies. Only trade quality
     // for motion on slow links, retaining more detail for icon labels.
     const compact = this._fbWidth * this._fbHeight <= 2 * 1024 * 1024;
-    if (compact && this.hdScrollQuality !== SLOW_SCROLL_QUALITY) return;
+    if (this.hdPressure && now >= this.hdPressure.until) {
+      this.hdPressure = null;
+      if (this.fastWheel && this.losslessBitsPerMs >= 2200) {
+        this.fastWheel = false;
+        this._sendEncodings();
+      }
+    }
+    const pressured = now < this.hdPressure?.until && !(now < this.copyScrollUntil);
+    if (compact && !pressured && this.hdScrollQuality !== SLOW_SCROLL_QUALITY) return;
     const continuing = now - this.lastWheelAt < 120;
     if (!continuing) {
       this.copyScrollUntil = 0;
@@ -1259,7 +1323,7 @@ class ClearRFB extends RFB {
     this.scrollTravel = continuing ? this.scrollTravel + magnitude : magnitude;
     // On very narrow links a sustained series of large pixel deltas can
     // expose as much content as wheel notches. Never change input units.
-    const notch = discrete ? magnitude >= 50 : magnitude >= 60 && this.losslessBitsPerMs < 2200;
+    const notch = discrete ? magnitude >= 50 : magnitude >= 60 && (pressured || this.losslessBitsPerMs < 2200);
     const rapid = notch && this.lastNotch && now - this.lastWheelAt < 100;
     // A single late wheel event can still belong to the same gesture.
     // Only retain an existing fast preview, never start one on a slow step.
@@ -1281,6 +1345,23 @@ class ClearRFB extends RFB {
       this._sendEncodings();
     }
     this.lastWheelAt = now;
+    if (pressured && (notch || this.scrollTravel >= 180 || this.scrollPreviewQuality === SLOW_SCROLL_QUALITY)) {
+      this.hdPressure.restoreBy = now + HD_REFINE_DEADLINE_MS;
+      this.launchPreviewUntil = this.transitionUntil = 0;
+      if (rapid && !this.fastWheel) {
+        this.fastWheel = true;
+        if (this.scrollPreviewQuality === SLOW_SCROLL_QUALITY) this._sendEncodings();
+      }
+      this.previewMotion(SLOW_SCROLL_QUALITY, 500);
+      return;
+    }
+    // Avoid queuing another costly lossless frame before motion is
+    // established. Leave isolated fine adjustments and cheap copies alone.
+    if (!compact && !pressured && !this.scrollPreviewQuality && now < this.denseFrameUntil &&
+        !(now < this.copyScrollUntil) && (magnitude >= 50 || continuing)) {
+      this.previewMotion(MEDIUM_SCROLL_QUALITY, 240);
+      return;
+    }
     // Two three-line wheel events are only 114 units, but can expose 240
     // logical pixels. Avoid queuing detailed strips for another round trip
     // on a slow HD link. Keep the higher threshold for pixel gestures.
@@ -1392,6 +1473,19 @@ class ClearRFB extends RFB {
   }
   finishPreview() {
     const now = performance.now();
+    // A slow update can still be in flight when the wheel stops. Release
+    // the lowest quality now and wait briefly for the stream to drain.
+    const pressure = this.hdPressure;
+    const holdUntil = this.frameStart?.saturated ? now + 500 : pressure?.movingUntil;
+    if (hd.checked && this.scrollPreviewQuality === SLOW_SCROLL_QUALITY &&
+        now < holdUntil && now < pressure?.restoreBy && rfb === this) {
+      if (this.fastWheel) {
+        this.fastWheel = false;
+        this._sendEncodings();
+      }
+      this.scrollEnd = setTimeout(() => this.finishPreview(), Math.min(holdUntil, pressure.restoreBy) - now);
+      return;
+    }
     // A late Shell commit can miss the 90 ms entry preview. Avoid sending
     // the first icon losslessly over a narrow link. The replacement timer
     // is not an entry timer, so a missing update cannot extend it again.
@@ -1429,6 +1523,10 @@ class ClearRFB extends RFB {
     this.launchPreviewUntil = 0;
     this.transitionUntil = 0;
     if (!this.scrollPreviewQuality) return;
+    // A level-6 compact pane can be the very first slow transfer on a
+    // link. A response that started in this interval is still refinement
+    // even if it takes much longer to finish.
+    if (hd.checked) this.hdLosslessUntil = performance.now() + 900;
     const standardScroll = !hd.checked && this.scrollPreviewQuality === SLOW_SCROLL_QUALITY;
     clearTimeout(this.scrollEnd);
     this.scrollPreviewQuality = 0;
@@ -1999,7 +2097,8 @@ class ClearRFB extends RFB {
           ? scrollWireQuality(this.scrollPreviewQuality, this.health?.limits, this.losslessBitsPerMs)
           : scrollWireQuality(this.scrollPreviewQuality, this.health?.limits, this.standardScrollBitsPerMs,
                               NARROW_PULL_BITS_PER_MS);
-        const fast = level === 1 && this.fastWheel;
+        const fast = this.fastWheel && (level === 1 ||
+          (hd.checked && level === SLOW_SCROLL_QUALITY && performance.now() < this.hdPressure?.until));
         const sweep = level === MEDIUM_SCROLL_QUALITY && this.narrowSweep;
         available.push(encodings.pseudoEncodingQualityLevel0 + (fast ? 0 : sweep ? 4 : level));
       }
@@ -2054,6 +2153,10 @@ hd.addEventListener('change', () => {
     rfb.restoreTextTimer = null;
     clearTimeout(rfb.scrollEnd);
     rfb.scrollPreviewQuality = 0;
+    rfb.hdPressure = null;
+    rfb.hdLosslessUntil = 0;
+    rfb.denseFrameUntil = 0;
+    rfb.fastWheel = false;
     rfb.quickCopies = 0;
     rfb.standardScrollUntil = 0;
     rfb.standardScrollBitsPerMs = undefined;

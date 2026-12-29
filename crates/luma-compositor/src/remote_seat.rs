@@ -32,6 +32,7 @@ impl Luma {
     }
 
     pub(crate) fn quarantine_seat(&mut self, remember_remote_focus: bool) {
+        self.stop_scroll_preview();
         self.finish_remote_scroll();
         self.retire_wallpaper_click();
         self.reset_hot_corner_visit();

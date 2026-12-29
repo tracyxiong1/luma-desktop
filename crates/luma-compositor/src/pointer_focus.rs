@@ -244,10 +244,15 @@ impl PointerTarget<Luma> for PointerFocus {
             && data
                 .scrolling
                 .remote_scroll_started(std::time::Instant::now());
-        if finger || onset {
+        let preview =
+            remote && data.scrolling.profile.is_some() && seat == &data.seat && frame.axis.1 != 0.0;
+        if finger || onset || preview {
             let mut root = self.surface.clone();
             while let Some(parent) = get_parent(&root) {
                 root = parent;
+            }
+            if preview {
+                data.preview_browser_scroll(&root, onset, &mut frame);
             }
             if onset {
                 data.remote_pointer_redraw

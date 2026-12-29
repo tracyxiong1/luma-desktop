@@ -72,6 +72,9 @@ pub(super) fn append(state: &mut Luma, reply: &mut Value) {
     reply["remote_pointer_redraw_enabled"] = json!(state.remote_pointer_redraw.enabled);
     reply["remote_pointer_redraw_requests"] = json!(state.remote_pointer_redraw.requests);
     reply["render_backend"] = state.render_backend.clone();
+    if let Some(metrics) = state.scrolling.preview_metrics() {
+        reply["scroll_preview"] = metrics;
+    }
     reply["output_control"] = if state.output_control.is_remote() {
         "remote"
     } else {

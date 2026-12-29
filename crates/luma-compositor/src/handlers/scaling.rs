@@ -14,6 +14,9 @@ use crate::Luma;
 
 impl FractionalScaleHandler for Luma {
     fn new_fractional_scale(&mut self, surface: WlSurface) {
+        if self.scrolling.profile.is_some() {
+            crate::scrolling::preview::watch(&surface);
+        }
         self.send_scale(&surface);
     }
 }
@@ -113,6 +116,7 @@ impl Luma {
     }
 
     pub fn refresh_output_surfaces(&mut self) {
+        self.stop_scroll_preview();
         self.clear_tile_preview();
         let Some(output) = self.space.outputs().next().cloned() else {
             return;

@@ -169,6 +169,11 @@ pub fn init_output(
         && std::env::var_os("LUMA_REMOTE_POINTER_REDRAW")
             .as_deref()
             .is_none_or(|value| value == "1");
+    if exporter.is_some() && pointer_redraw_enabled && state.remote_input.uses_control_events() {
+        state
+            .scrolling
+            .enable_preview(backend.renderer().egl_context().display());
+    }
     let input_redraw_enabled = key_redraw_enabled || pointer_redraw_enabled;
     let mut canvas = render::Canvas::new(retain_host, presenter);
 
@@ -471,6 +476,8 @@ pub fn init_output(
                             } else {
                                 &presented
                             };
+                        let render_started =
+                            state.scrolling.profile.as_ref().map(|_| Instant::now());
                         let mut frame_render = draw_with_progress(
                             state,
                             exporter.as_deref().filter(|_| audio_progress),
@@ -523,6 +530,18 @@ pub fn init_output(
                                 trace.is_some(),
                             ) {
                                 Ok((timing, owner)) => {
+                                    if let (Some(start), Some(profile), Some(rect)) = (
+                                        render_started,
+                                        &mut state.scrolling.profile,
+                                        frame_render.output_damage,
+                                    ) {
+                                        if i64::from(rect.size.w) * i64::from(rect.size.h)
+                                            >= 256 * 1024
+                                        {
+                                            let now = Instant::now();
+                                            profile.rendered(now, now.duration_since(start));
+                                        }
+                                    }
                                     frame_render.headless_export = timing;
                                     full_frame_owner = owner;
                                 }
@@ -715,6 +734,18 @@ pub fn init_output(
         }
         if !input_redraw_enabled {
             return;
+        }
+        // A slow browser can commit well after the initial input response
+        // expires. Draw its new buffer now if a full frame interval has
+        // already elapsed. Keep the periodic tick for all other damage.
+        if state.scrolling.take_preview_damage()
+            && !state.session_locked()
+            && redraw
+                .next_frame
+                .get()
+                .is_none_or(|at| at <= Instant::now())
+        {
+            redraw.schedule(state, FRAME_INTERVAL);
         }
         let source = state.remote_input.input_source();
         let key = state.remote_key_redraw.take_ready(source);
