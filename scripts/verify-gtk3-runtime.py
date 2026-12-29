@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 import runpy
 import shlex
@@ -27,6 +28,17 @@ from pathlib import Path
 import sys
 
 application_id, compat, mode = sys.argv[1:]
+if mode == 'handoff':
+    # No client connection or window can exist before the helper exits.
+    import time
+    leader = os.getpid()
+    if os.fork():
+        os._exit(0)
+    deadline = time.monotonic() + 5
+    while Path(f'/proc/{leader}/stat').read_text().rsplit(') ', 1)[1][0] != 'Z':
+        if time.monotonic() > deadline:
+            raise TimeoutError('launcher did not exit')
+        time.sleep(.01)
 compat = Path(compat)
 if (compat / 'lib/python3/dist-packages/gi').is_dir():
     sys.path.insert(0, str(compat / 'lib/python3/dist-packages'))
@@ -37,9 +49,23 @@ import gi
 gi.require_version('Gtk', '3.0')
 from gi.repository import Gio, GLib, Gtk
 
-GLib.set_prgname(application_id if mode in ('exec', 'bus') else 'gtk3-'+mode)
-flags = Gio.ApplicationFlags.FLAGS_NONE if mode == 'exec' else Gio.ApplicationFlags.IS_SERVICE
+GLib.set_prgname(application_id if mode in ('exec', 'bus', 'welcome', 'handoff') else 'gtk3-'+mode)
+flags = Gio.ApplicationFlags.FLAGS_NONE if mode in ('exec', 'handoff') else Gio.ApplicationFlags.IS_SERVICE
 app = Gtk.Application(application_id=application_id, flags=flags)
+
+def field(window):
+    entry = Gtk.Entry()
+    title = window.get_title()
+    entry.connect('changed', lambda e: window.set_title(title + ' ' + e.get_text()))
+    return entry
+
+def show_welcome(clock, window):
+    clock.disconnect(window.after_paint)
+    dialog = Gtk.Dialog(title='Welcome', transient_for=window, modal=True)
+    dialog.get_content_area().add(field(dialog))
+    dialog.connect('response', lambda d, response: d.destroy())
+    dialog.show_all()
+    dialog.present()
 
 def present(application):
     if mode == 'early':
@@ -55,8 +81,16 @@ def present(application):
     if window is None:
         window = Gtk.ApplicationWindow(application=application, title=application_id)
         window.set_default_size(360, 180)
-        window.add(Gtk.Label(label='GTK3 runtime'))
+        child = field(window) if mode in ('welcome', 'handoff') else Gtk.Label(label='GTK3 runtime')
+        if mode == 'handoff':
+            child.connect('activate', lambda *_: window.destroy())
+        window.add(child)
         window.show_all()
+        if mode == 'welcome':
+            # xdg_toplevel.set_parent before the parent's first buffer
+            # is equivalent to a null parent. Submit the frame first.
+            clock = window.get_frame_clock()
+            window.after_paint = clock.connect_after('after-paint', show_welcome, window)
     window.present()
 
 app.connect('activate', present)
@@ -80,6 +114,65 @@ if sys.argv[3] == 'early':
         'a{sv}', '2', 'activation-token', 's', token, 'desktop-startup-id', 's', token]))
 activate(command, name, activation_token=token, x11_startup_id=token)
 """
+
+
+def welcome(desk, app):
+    """Observe keyboard input on the original pair without clicking either window."""
+    def visible():
+        return [w for w in desk.state()['windows'] if w['mapped'] and w['visible'] and w['buffer']]
+
+    def pair():
+        windows = visible()
+        parent = next((w for w in windows if w['app_id'] == app and w['title'] == app), None)
+        child = next((w for w in windows if w['title'] == 'Welcome' and w['active']), None)
+        if (parent and child and child['parent'] == parent['id'] and child['pid'] == parent['pid']
+                and child['modal_hint'] and parent['blocked_by'] == child['id']
+                and child['application'] == parent['application'] and not parent['active']):
+            return parent, child
+
+    desk.request_app(app + '.desktop')
+    parent, child = wait(pair, 'the cold GTK service focuses its modal welcome window')
+    desk.send('key', 'w')
+    wait(lambda: any(w['id'] == child['id'] and w['title'] == 'Welcome w' for w in visible()),
+         'the welcome field receives a real key')
+    desk.send('key', 'Escape')
+    wait(lambda: all(w['id'] != child['id'] for w in desk.state()['windows'])
+         and any(w['id'] == parent['id'] and w['active'] for w in visible()),
+         'closing the dialog restores focus to its original parent')
+    desk.send('key', 'p')
+    wait(lambda: any(w['id'] == parent['id'] and w['title'] == app + ' p' for w in visible()),
+         'the parent field receives the next key')
+    return parent
+
+
+def handoff(desk, probe, compat, observe, record):
+    app = 'org.example.Gtk3Handoff'
+    desktop_id = app + '.desktop'
+    install_fixture_entry(desk.run/'data', desktop_id, app,
+                          ['/usr/bin/python3', probe, app, compat, 'handoff'], visible=True)
+    desk.request_app(desktop_id)
+
+    def launch():
+        state = SESSION['read'](desk.run/'application-service-state.json')
+        return next((row for row in state.get('launches', []) if row['desktop_id'] == desktop_id), None)
+
+    def bound():
+        window, instance = desk.window(app), launch()
+        if (window and window['active'] and window['buffer'] and instance and instance['state'] == 'running'
+                and window['launch_instance_generation'] == instance['instance_generation']
+                and window['id'] in instance['window_ids'] and instance['exit_code'] is None):
+            return window, instance['pid']
+
+    window, leader = wait(bound, 'a real GTK window inherits the original launch after helper exit')
+    assert window['pid'] != leader == os.getsid(window['pid']) == os.getpgid(window['pid'])
+    libraries = observe(window['pid'])
+    desk.send('key', 'h')
+    wait(lambda: (w := desk.window(app)) and w['id'] == window['id'] and w['title'] == app + ' h',
+         'the successor receives the first key without a click')
+    desk.send('key', 'Return')
+    wait(lambda: not desk.window(app) and launch()['state'] == 'exited'
+         and not Path('/proc', str(leader)).exists(), 'closing the GUI retires and reaps the launcher')
+    record('a GUI outlives its successful launcher, accepts input and closes cleanly', libraries=libraries)
 
 
 def verify(desk, runtime, record, product_root=ROOT):
@@ -109,8 +202,9 @@ def verify(desk, runtime, record, product_root=ROOT):
                                if window['pid'] == session['gtk_pid'] and window['mapped']
                                and window['buffer']), None), 'GTK3 sample committed a buffer')
     record('the session GTK3 sample maps the selected pair of libraries', libraries=observe(sample['pid']))
+    handoff(desk, probe, compat, observe, record)
     bus = ('/usr/bin/busctl', session['dbus_address'])
-    for mode in ('exec', 'bus', 'legacy', 'forward', 'early'):
+    for mode in ('exec', 'bus', 'legacy', 'forward', 'early', 'welcome'):
         app = f'org.luma.Gtk3Runtime.{mode}'
         command = ['/usr/bin/python3', str(probe), app, str(compat), mode]
         desktop_id = app + '.desktop'
@@ -130,8 +224,11 @@ def verify(desk, runtime, record, product_root=ROOT):
             assert bus_call(bus, time.monotonic() + 3, DAEMON, 'NameHasOwner', 's', app) == ['b', 'false']
         else:
             install_fixture_entry(data, desktop_id, app, command, visible=True)
-        surface_id = app if mode in ('exec', 'bus') else 'gtk3-'+mode
-        if mode == 'early':
+        surface_id = app if mode in ('exec', 'bus', 'welcome') else 'gtk3-'+mode
+        if mode == 'welcome':
+            window = welcome(desk, app)
+            record('a cold GTK 3 service accepts keys in its welcome dialog then in its parent')
+        elif mode == 'early':
             desk.request_app(desktop_id)
 
             def exited():

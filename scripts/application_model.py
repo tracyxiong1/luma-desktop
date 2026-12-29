@@ -20,7 +20,15 @@ class Launch:
     x11_app_ids: tuple[str, ...] = ()
     x11_instance_generation: str | None = None
 
-    def matches(self, window):
+    def matches(self, window, successor=None):
+        if successor:
+            # A launcher handing off its GUI does not change the saved launch
+            # record. Only group a surface already bound by Core to this exact
+            # generation and the live, held Wayland or XRes client.
+            pid, generation = successor
+            owner = window.get('x11_owner') if window['backend'] == 'x11' else window
+            return (generation is not None and window.get('launch_instance_generation') == generation
+                    and (owner or {}).get('pid') == pid and window['app_id'] in self.app_ids)
         if (window['backend'] == 'x11' and window.get('x11_document_root')
                 and self.x11_instance_generation is not None
                 and window.get('launch_instance_generation') == self.x11_instance_generation):
@@ -152,7 +160,7 @@ class SessionApplications:
         temporary.write_text(json.dumps([asdict(r) for r in self.records], indent=2) + '\n')
         temporary.replace(destination)
 
-    def update(self, control, *, metadata_request=None, portal_presentations=()):
+    def update(self, control, *, metadata_request=None, portal_presentations=(), successors=None):
         # Snapshot reads and worker mutations use separate connections. Core
         # checks the original registered peer/PID/generation, not its bearer ID.
         send=metadata_request or control.request
@@ -172,7 +180,7 @@ class SessionApplications:
         for window in state['windows']:
             if window['role'] != 'application' or (not window['mapped'] and not window['app_id']):
                 continue
-            matches = {r for r in live if r.matches(window)}
+            matches = {r for r in live if r.matches(window, successors and successors.get(r.instance))}
             source = 'session_launch'
             if not matches and window['backend'] == 'wayland':
                 matches = {r for r in portal if r.matches(window)}
