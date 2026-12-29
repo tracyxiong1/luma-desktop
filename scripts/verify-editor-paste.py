@@ -25,7 +25,8 @@ def transferred(state, generation, size):
 def saved(path, value):
     # Some editors append one final newline on save. Never strip other content.
     try:
-        return path.read_bytes() in (value.encode(), (value + '\n').encode())
+        data = path.read_bytes()
+        return data == value.encode() or (not value.endswith('\n') and data == (value + '\n').encode())
     except FileNotFoundError:
         return False
 
@@ -119,12 +120,23 @@ def exercise(base, desk, page, editor, source):
             source.wait(lambda s: not s['source']['offered'], 'empty offer retired after capture', 4)
         assert clipboard() == accepted, stage
         activate(window)
-        # Keep this edit dirty. Saving an unchanged on-disk seed could pass
-        # even if the editor had stopped handling all subsequent shortcuts.
-        seed = f'selection{index}'
-        # Include the final newline up front. Inserting it on save can reset
-        # the selection in editors such as Geany even without a paste.
-        desk.send('key', 'ctrl+a', 'type', '--clearmodifiers', seed, 'key', 'Return', 'key', 'ctrl+a')
+        # A nonempty paste must be the only edit since the last save. Code
+        # can finish saving a dirty seed before its async paste is applied.
+        expected = payload
+        if not payload:
+            # Empty pastes must preserve an unsaved selection. Include the
+            # newline so editors such as Geany won't add it and move the caret.
+            seed = f'selection{index}'
+            expected = seed + '\n'
+            desk.send('key', 'ctrl+a', 'type', '--clearmodifiers', seed, 'key', 'Return')
+            if editor == 'code':
+                wait(lambda: code_modified(True), 'Code received the unsaved seed')
+        if editor == 'code':
+            before = desk.control.request('metrics')['primary_generation']
+        desk.send('key', 'ctrl+a')
+        if editor == 'code':
+            wait(lambda: desk.control.request('metrics')['primary_generation'] > before,
+                 'Code published the selection')
         desk.send('key', 'ctrl+v')
         if marker:
             source.wait(lambda s: any(row['source_generation'] == generation and row['active']
@@ -134,7 +146,7 @@ def exercise(base, desk, page, editor, source):
         source.wait(lambda s: transferred(s, generation, len(payload.encode())), 'complete transfer', 4)
         # The source closes its pipe before the receiving event loop handles EOF.
         page.wait_for_timeout(250)
-        save(payload or seed + '\n', 'paste')
+        save(expected, 'paste')
         if not payload:
             # A single key must still replace the full original selection.
             desk.send('key', 'x')

@@ -103,6 +103,7 @@ class LinuxApplications(unittest.TestCase):
                 with self.subTest(suffix=suffix):
                     path.write_text('你好' + suffix)
                     self.assertEqual(editor['saved'](path, '你好'), suffix in ('', '\n'))
+                    self.assertEqual(editor['saved'](path, '你好\n'), suffix == '\n')
 
     def test_disposable_wps_never_confirms_a_prompt(self):
         window = dict(id=4, role='application', active=True, visible=True, mapped=True, buffer=True,
