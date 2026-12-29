@@ -89,3 +89,32 @@ def launch(desk, command):
 def foreground(desk, match=lambda w: True):
     return next((w for w in desk.state()['windows'] if w['role'] == 'application'
                  and w['mapped'] and w['visible'] and w['buffer'] and w['active'] and match(w)), None)
+
+
+def startup_result(run, desktop_id):
+    """Classify a failed launch without disclosing arguments, titles, paths or raw logs."""
+    try:
+        state = json.loads((run/'application-service-state.json').read_text())
+        launches = [item for item in state['launches'] if item['desktop_id'] == desktop_id]
+        if len(launches) != 1:
+            return 'unconfirmed'
+        item, = launches
+        if item.get('window_ids'):
+            return 'other-window'
+        logs = [path for path in (run/'applications').glob('*/output.log')
+                if path.parent.name == item.get('instance') and not path.parent.is_symlink()
+                and path.is_file() and not path.is_symlink()]
+        if len(logs) == 1:
+            with logs[0].open('rb') as stream:
+                output = stream.read(16384)
+            for pattern, reason in ((b'SUID sandbox helper binary', 'sandbox-helper'),
+                                    (b'No usable sandbox', 'sandbox-unavailable'),
+                                    (b'Failed to move to new namespace', 'namespace'),
+                                    (b'error while loading shared libraries', 'library'),
+                                    (b'Failed to connect to Wayland display', 'display'),
+                                    (b'ENAMETOOLONG', 'path-length')):
+                if pattern in output:
+                    return reason
+        return 'exited' if item.get('exit_code') is not None else 'no-window'
+    except (OSError, KeyError, TypeError, ValueError):
+        return 'unconfirmed'

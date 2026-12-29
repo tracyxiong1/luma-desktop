@@ -15,7 +15,7 @@ import time
 
 from application_model import install_fixture_entry
 from validation import wait
-from validation_apps import ROOT, SESSION, code_command, desktop, executable
+from validation_apps import ROOT, SESSION, code_command, desktop, executable, startup_result
 from validation_dock import activate_window, activate_window_menu
 
 MANIFEST = ROOT / 'tests/fixtures/linux-windows.csv'
@@ -120,7 +120,11 @@ def exercise(desk, page, item, result):
     checks['launcher'] = True
     stage('first_buffer')
     started = time.monotonic()
-    wait(ready, 'visible application with a buffer', 60)
+    try:
+        wait(ready, 'visible application with a buffer', 60)
+    except AssertionError:
+        result['startup'] = startup_result(desk.run, name + '.desktop')
+        raise
     result['first_buffer_s'] = round(time.monotonic() - started, 2)
     # Some applications map splash windows before creating their first editor.
     page.wait_for_timeout(2500)

@@ -14,7 +14,7 @@ SCRIPTS = Path(__file__).resolve().parents[1]/'scripts'
 with patch.object(sys, 'path', [str(SCRIPTS), *sys.path]):
     from application_environment import application_environment
     from desktop_catalog import read_entry
-    from validation_apps import code_command, desktop, launch, SESSION
+    from validation_apps import code_command, desktop, launch, SESSION, startup_result
     from validation_office import check_sheet, contains, wps, wps_editor
     windows = runpy.run_path(str(SCRIPTS/'verify-linux-windows.py'))
     editor = runpy.run_path(str(SCRIPTS/'verify-editor-paste.py'))
@@ -43,6 +43,23 @@ class LinuxApplications(unittest.TestCase):
         checks = Counter(key for row in entries.values() for key in row['checks'])
         self.assertEqual(checks, dict(launcher=114, initial_focus=114, active=114, dock=114, in_view=114,
                                       minimize=99, resume=99, fill=81, restore=81, close=103, handoff=1))
+
+    def test_window_startup_failure_stays_failed_with_a_bounded_reason(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            item = windows['entries']()['gnome-system-monitor']
+            launch = dict(desktop_id=item['id'] + '.desktop', instance='test',
+                          window_ids=[], exit_code=1, detail='private-value')
+            (root/'application-service-state.json').write_text(json.dumps(dict(launches=[launch])))
+            exercise = windows['exercise']
+            result = dict(id=item['id'], checks={})
+            with patch.dict(exercise.__globals__, wait=Mock(side_effect=AssertionError('private-value'))):
+                with self.assertRaises(AssertionError):
+                    exercise(Mock(run=root), Mock(), item, result)
+            self.assertEqual(result['stage'], 'first_buffer')
+            self.assertEqual(result['startup'], 'exited')
+            self.assertEqual(windows['status'](result), 'failed')
+            self.assertNotIn('private-value', json.dumps(result))
 
     def test_manifest_rejects_duplicate_incomplete_and_invalid_entries(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -112,9 +129,12 @@ class LinuxApplications(unittest.TestCase):
     def test_editor_launch_diagnostic_is_bounded_and_tied_to_the_expected_instance(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
-            status = editor['startup_result']
-            self.assertEqual(status(root), 'unconfirmed')
             launch = dict(desktop_id='org.example.AppTest.desktop', instance='fixture', window_ids=[], exit_code=1)
+
+            def status(run):
+                return startup_result(run, launch['desktop_id'])
+
+            self.assertEqual(status(root), 'unconfirmed')
             state = root/'application-service-state.json'
             state.write_text(json.dumps(dict(launches=[launch])))
             log = root/'applications/fixture/output.log'
@@ -123,6 +143,9 @@ class LinuxApplications(unittest.TestCase):
             self.assertEqual(status(root), 'exited')
             log.write_bytes(b'SUID sandbox helper binary at private-path')
             self.assertEqual(status(root), 'sandbox-helper')
+            self.assertEqual(startup_result(root, 'unrelated.desktop'), 'unconfirmed')
+            state.write_text(json.dumps(dict(launches=[launch, launch])))
+            self.assertEqual(status(root), 'unconfirmed')
             state.write_text(json.dumps(dict(launches=[dict(launch, window_ids=[1])])))
             self.assertEqual(status(root), 'other-window')
 
