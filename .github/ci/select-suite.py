@@ -44,14 +44,14 @@ DESKTOP_CHECKS = {
 APPLICATION_MODULES = {
     'applications', 'content_input', 'dock_keyboard', 'focus', 'gtk_shell', 'handlers',
     'ime_gate', 'input', 'keyboard_layout', 'launch_intents', 'modal', 'pointer_focus',
-    'protected_paste', 'remote_input', 'remote_seat_events', 'remote_text_input', 'render', 'shell_input',
-    'switcher', 'switcher_input', 'window_owners', 'x11_layout', 'x11_startup_notifications',
+    'protected_paste', 'remote_input', 'remote_seat', 'remote_seat_events', 'remote_text_input', 'render',
+    'scrolling', 'shell_input', 'switcher', 'switcher_input', 'window_owners', 'x11_layout', 'x11_startup_notifications',
     'xdg_activation', 'xwayland',
 }
 APPLICATION_PATHS = {
     'crates/luma-compositor/src/render/backdrop_blur.frag',
     'remote/input_owner.py', 'remote/input_state.py', 'remote/rfb_capture.py', 'remote/transport.py',
-    'remote/text-input.js', 'remote/viewer.js',
+    'remote/text-input.js', 'remote/viewer.js', 'remote/wheel-input.js',
     'scripts/gtk3_runtime.py', 'scripts/keyboard_profile.py', 'scripts/launch-ime.py',
     'scripts/launcher_pinyin.py', 'scripts/native_window_owners.py', 'scripts/restore-x11-ime.py',
     'scripts/run-session.py', 'scripts/run-session.sh', 'scripts/stock_ime_runtime.py',

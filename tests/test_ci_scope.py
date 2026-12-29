@@ -60,6 +60,15 @@ class ScopeTest(unittest.TestCase):
                     self.assertEqual(select(event, ref, [path]), 'full')
             self.assertEqual(select(event, ref, [core + 'frame_trace.rs', 'docs/ci.md']), 'smoke')
 
+    def test_chrome_wheel_changes_alone_run_the_2x_browser_on_pr_and_main(self):
+        core = 'crates/luma-compositor/src/'
+        paths = ('remote/wheel-input.js', core + 'pointer_focus.rs', core + 'remote_seat.rs',
+                 core + 'scrolling.rs', core + 'scrolling/preview.rs', core + 'scrolling/preview/policy.rs')
+        for event, ref in (('push', MAIN), ('pull_request', 'refs/pull/42/merge')):
+            for path in paths:
+                with self.subTest(event=event, path=path):
+                    self.assertEqual(select(event, ref, [path]), 'full')
+
     def test_full_coverage_without_a_normal_diff(self):
         docs = ['docs/guide.md']
         for event in ('workflow_dispatch', 'schedule'):
