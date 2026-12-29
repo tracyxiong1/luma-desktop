@@ -53,10 +53,11 @@ def observe_input(socket, sent, wheel):
         if not isinstance(payload, bytes):
             return
         if len(payload) == 9 and payload[0] == 254:
-            wheel.append(int.from_bytes(payload[7:], 'big', signed=True) / 16)
+            dy = int.from_bytes(payload[7:], 'big', signed=True) / 16
+            wheel.append(None if any(payload[5:7]) else dy)
             return
-        if len(payload) == 6 and payload[0] == 5 and payload[1] in (8, 16):
-            wheel.append(120 if payload[1] == 16 else -120)
+        if len(payload) == 6 and payload[0] == 5 and payload[1] & 0x78:
+            wheel.append({8: -120, 16: 120}.get(payload[1]))
             return
         if len(payload) == 8 and payload[0] == 4:
             down = bool(payload[1])
@@ -95,7 +96,7 @@ def exercise(desk, home, sent, wheel):
     desk.send('key', 'ctrl+Home')
     editor = wait(lambda: state().get('chrome', {}).get('noteEditor'), 'note editor geometry')
 
-    def expect(stage, anchor, cursor, scroll):
+    def expect(stage, anchor, cursor, scroll, *, step=None):
         expected = dict(anchor=anchor, cursor=cursor, scroll_y=scroll)
         try:
             wait(lambda: view() == expected, 'selection and scroll', 3)
@@ -107,7 +108,10 @@ def exercise(desk, home, sent, wheel):
             extra = ''
             if stage == 'wheel':
                 # Playwright delivers socket observations only while pumping events.
-                connected = page.evaluate("document.body.dataset.state === 'connected'")
+                try:
+                    connected = page.evaluate("document.body.dataset.state === 'connected'")
+                except Exception:
+                    connected = False
                 try:
                     desk.control.request('metrics')
                     live = True
@@ -144,7 +148,17 @@ def exercise(desk, home, sent, wheel):
     for step, dy in enumerate(WHEEL_DELTAS, 1):
         page.mouse.wheel(0, dy)
         scroll += dy if abs(dy) < 50 else (48 if dy > 0 else -48)
-        expect('wheel', 0, end, scroll)
+        expect('wheel', 0, end, scroll, step=step)
+
+    # The application can report the correct offset before Playwright
+    # dispatches the last framesent callback. Never resend a gesture.
+    def wheel_observed():
+        if len(wheel) < len(WHEEL_DELTAS):
+            page.wait_for_timeout(10)
+        return len(wheel) >= len(WHEEL_DELTAS)
+
+    wait(wheel_observed, 'all eight wheel events on the viewer socket', 2)
+    assert tuple(wheel) == WHEEL_DELTAS, 'viewer changed the wheel sequence'
     print('Pixel deltas, reversals and discrete steps preserve the selected line')
 
     desk.send('key', 'ctrl+Home')
