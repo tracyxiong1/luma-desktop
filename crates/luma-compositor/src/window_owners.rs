@@ -11,7 +11,7 @@ use std::{
 
 const MAX_OWNERS: usize = 1024;
 const MAX_CHALLENGES: usize = 128;
-const CHALLENGE_TTL: Duration = Duration::from_secs(2);
+pub(crate) const CHALLENGE_TTL: Duration = Duration::from_secs(2);
 
 mod native;
 mod pending;
@@ -92,6 +92,10 @@ impl Default for WindowOwners {
     }
 }
 impl WindowOwners {
+    pub(crate) fn x11_binding_id(&self, window: &Window) -> Option<u64> {
+        self.bindings.get(window).map(|binding| binding.id)
+    }
+
     fn prune(&mut self) {
         self.bindings.retain(|w, _| w.alive());
         self.native_bindings.retain(|w, _| w.alive());

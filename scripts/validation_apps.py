@@ -19,7 +19,7 @@ SESSION = runpy.run_path(str(ROOT/'scripts/verify-session-profile.py'))
 
 
 @contextmanager
-def desktop(base, *, scale=1, x11=False, ime=False, cpus=None, extra_env=None):
+def desktop(base, *, scale=1, x11=False, ime=False, cpus=None, extra_env=None, launcher=None):
     if not __debug__:
         raise RuntimeError('Application checks require assertions')
     home, run = base/'home', base/'session'
@@ -39,7 +39,7 @@ def desktop(base, *, scale=1, x11=False, ime=False, cpus=None, extra_env=None):
             if cpus is not None:
                 os.sched_setaffinity(0, cpus)
             process, live = stack.enter_context(SESSION['launch'](
-                run, home, None, demo=False, extra_args=flags, extra_env=extra_env))
+                run, home, None, demo=False, extra_args=flags, extra_env=extra_env, launcher=launcher))
         finally:
             if cpus is not None:
                 os.sched_setaffinity(0, previous)

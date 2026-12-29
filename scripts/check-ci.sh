@@ -71,6 +71,7 @@ if [[ ${1:-} == --devbox ]]; then
     python scripts/verify-x11-ime.py --remote-input
     python scripts/verify-xwayland-restart.py --remote-input --case ime
     python scripts/verify-x11-startup.py --remote-input
+    python scripts/verify-x11-replacement.py
     python scripts/verify-launch-token.py --remote-input
     python scripts/verify-gtk3-runtime.py
     python scripts/ci_desktop.py --suite smoke

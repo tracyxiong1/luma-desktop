@@ -34,11 +34,14 @@ python -B scripts/verify-linux-windows.py --all
 ```sh
 python -B scripts/verify-editor-paste.py --editor mousepad
 python -B scripts/verify-editor-paste.py --editor code --scale 2 --with-ime
+python -B scripts/verify-x11-replacement.py
 python -B scripts/verify-linux-workflows.py xfe featherpad kate libreoffice --scale 2
 python -B scripts/verify-linux-workflows.py smplayer kdenlive blender
 ```
 
 粘贴检查也支持 `featherpad`、`gedit`、`gnome-text-editor`、`geany`、`kate` 和 `xfwrite`。默认 1× 且不启用输入法。工作流检查启用 XWayland 和 Fcitx 5，每个场景使用新会话。
+
+`verify-x11-replacement.py` 用真实 X11 窗口模拟关闭首启提示后打开编辑器。测试让应用服务推迟确认新窗口，核对同一进程的编辑器能收到按键。用户中途切换到 Dock、确认超时，或新窗口出现过晚时，编辑器均不能获取焦点。
 
 | 应用 | 核对内容 |
 | --- | --- |

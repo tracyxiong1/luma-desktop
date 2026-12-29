@@ -59,7 +59,7 @@
 LUMA_CI_BASE=origin/main scripts/check-ci.sh --devbox
 ```
 
-Devbox 还会检查 XWayland 软件 GLX 渲染和 GTK 窗口的驱动加载、XIM 按键顺序、输入法与 XWayland 分别重启时的中文输入、X11 启动画面和放映焦点、GTK 应用归属，以及开启输入法后的 Chrome 粘贴和跨标签页查找复制。更新已有开发环境时，用 `scripts/bootstrap-xwayland.sh` 和 `scripts/bootstrap-compat.sh` 准备这些组件。
+Devbox 还会检查 XWayland 软件 GLX 渲染和 GTK 窗口的驱动加载、XIM 按键顺序、输入法与 XWayland 分别重启时的中文输入、X11 启动画面与放映焦点、GTK 应用归属，以及开启输入法后的 Chrome 粘贴和跨标签页查找复制。X11 首启替换窗口检查覆盖延迟确认、用户改选、确认过期和窗口迟到。更新已有开发环境时，用 `scripts/bootstrap-xwayland.sh` 和 `scripts/bootstrap-compat.sh` 准备这些组件。
 
 应用兼容性清单需要单独运行。专有软件的实际文档编辑和保存需在有授权的隔离环境复测。
 
