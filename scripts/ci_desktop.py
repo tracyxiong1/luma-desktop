@@ -37,7 +37,7 @@ def application_checks():
 
 def application_completed(name, log):
     editor = name.removeprefix('editor-')
-    expected = (b'CI_SHELL_FRAME 2 delayed visible dock stable' if name == 'shell-frame'
+    expected = (b'CI_SHELL_FRAME 2 delayed visible dock stable grid' if name == 'shell-frame'
                 else f'CI_EDITOR {editor} text empty marked-empty'.encode())
     with log.open('rb') as stream:
         stream.seek(max(0, os.fstat(stream.fileno()).st_size - 1024))

@@ -56,6 +56,32 @@ def exercise(desk, page):
     assert visible(red)
     assert repaints() == pending, 'Frame callback caused a redundant full wallpaper repaint'
 
+    # Sample both caps and the repeated middle clear of labels and icons.
+    # All three must pick up an underlying change while the grid stays open.
+    def tinted_grid(channel, shorter_than=None):
+        metrics = desk.control.request('metrics')
+        rect = metrics['shell_popup_geometry']
+        if not rect or not metrics['popup_grid'] or (shorter_than and rect['height'] >= shorter_than):
+            return None
+        height = rect['height']
+        with Image.open(BytesIO(page.locator('#desktop canvas').first.screenshot())) as image:
+            assert image.size == extent
+            x = (rect['x'] + 9) * 2
+            for row in (16, height//2, height - 16):
+                color = image.getpixel((x, (rect['y'] + row) * 2))
+                if min(color[:3]) < 175 or color[channel] - color[2 - channel] < 12:
+                    return None
+        return height
+
+    desk.open_launcher()
+    height = wait(lambda: tinted_grid(0), 'launcher over the red wallpaper')
+    wallpaper(blue)
+    wait(lambda: tinted_grid(2) == height, 'live blue tint across the entire launcher')
+    desk.send('key', 'ctrl+a', 'type', '--clearmodifiers', '--', 'org.luma.Notes.desktop')
+    wait(lambda: tinted_grid(2, shorter_than=height), 'filtered launcher keeps the refreshed background')
+    desk.send('key', 'Escape')
+    wait(lambda: not desk.control.request('metrics')['shell_popup_geometry'], 'launcher dismissed')
+
 
 def main():
     parent = ROOT/'.local/verification'
@@ -63,7 +89,7 @@ def main():
     with tempfile.TemporaryDirectory(dir=parent, prefix='shell-frame-') as folder:
         with desktop(Path(folder), scale=2, extra_env={'WAYLAND_DEBUG': 'client'}) as (desk, page):
             exercise(desk, page)
-    print('CI_SHELL_FRAME 2 delayed visible dock stable')
+    print('CI_SHELL_FRAME 2 delayed visible dock stable grid')
 
 
 if __name__ == '__main__':

@@ -46,10 +46,12 @@ class ScopeTest(unittest.TestCase):
                    'handlers/xdg_shell.rs', 'handlers/text_input/children.rs', 'ime_gate.rs', 'ime_gate/echo.rs',
                    'launch_intents.rs', 'launch_intents/service_activation.rs', 'protected_paste/bindings.rs',
                    'state/input_popup_wire/virtual_modifiers.rs', 'remote_text_input.rs', 'window_owners/native.rs',
-                   'xwayland.rs', 'switcher_input.rs', 'xdg_activation.rs', 'remote_seat_events.rs')
+                   'xwayland.rs', 'switcher_input.rs', 'xdg_activation.rs', 'remote_seat_events.rs',
+                   'render.rs', 'render/backdrop.rs', 'render/backdrop_blur.frag')
         paths = ('scripts/application_environment.py', 'scripts/application_service.py', 'scripts/application_dbus.py',
                  'scripts/fcitx_xim.py', 'scripts/launch-ime.py', 'scripts/run-session.py', 'ime/xim.cpp',
-                 'shell/launch_actions.py', 'remote/viewer.js', 'remote/text-input.js', 'remote/transport.py',
+                 'shell/launch_actions.py', 'shell/main.py', 'shell/Shell.qml',
+                 'remote/viewer.js', 'remote/text-input.js', 'remote/transport.py',
                  'scripts/verify-transport.py', 'remote/rfb_capture.py',
                  'dependencies/smithay/new-clipboard.patch', *(core + name for name in modules))
         for event, ref in (('push', MAIN), ('pull_request', 'refs/pull/42/merge')):
