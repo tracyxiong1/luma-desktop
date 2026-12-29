@@ -13,19 +13,27 @@ permissions:
   contents: read
 
 concurrency:
-  group: desktop-checks-${{ github.event_name }}-${{ github.ref }}
+  # Cancel stale PRs immediately. Classify pushes before coalescing expensive jobs.
+  group: desktop-checks-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: true
 
+env:
+  CARGO_INCREMENTAL: '0'
+  CARGO_PROFILE_DEV_DEBUG: '0'
+
 jobs:
-  portable:
+  source:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 5
+    outputs:
+      suite: ${{ steps.plan.outputs.suite }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
           fetch-depth: 0
-      - name: Check the entire change before preparing dependencies
+      - name: Check the entire change and select suites
+        id: plan
         env:
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
           FORCED: ${{ github.event_name == 'push' && github.event.forced }}
@@ -33,12 +41,48 @@ jobs:
           # A force push can replace the entire history. Its previous tip may
           # be unreachable. Check all changes since the license was introduced.
           if [[ -z "$BASE" || "$BASE" == 0000000000000000000000000000000000000000 || "$FORCED" == true ]]; then
+            export FORCED=true
             BASE=$(git log --first-parent --reverse --diff-filter=A --format=%H HEAD -- LICENSE | sed -n '1p')
             test -n "$BASE"
           fi
           git diff --check "$BASE" HEAD
           python3 -B scripts/check_changes.py "$BASE"
           python3 -B scripts/check_source.py
+          python3 -B .github/ci/select-suite.py "$BASE"
+      - name: Summarize coverage
+        env:
+          SUITE: ${{ steps.plan.outputs.suite }}
+        run: |
+          case "$SUITE" in
+            docs) coverage="Source checks only (documentation)" ;;
+            smoke) coverage="Source, portable and four desktop smoke checks" ;;
+            full) coverage="Source, portable and all eight desktop checks" ;;
+            *) exit 1 ;;
+          esac
+          echo "### $GITHUB_EVENT_NAME · $coverage" >> "$GITHUB_STEP_SUMMARY"
+
+  portable:
+    needs: source
+    if: needs.source.outputs.suite != 'docs'
+    concurrency:
+      group: portable-${{ github.event_name }}-${{ github.ref }}-${{ needs.source.outputs.suite }}
+      cancel-in-progress: true
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Cache Cargo downloads and debug dependencies
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            target/debug
+            !target/debug/**/luma*
+            !target/debug/**/libluma*
+          key: cargo-ubuntu24-${{ runner.arch }}-debug-v1-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', 'Cargo.toml', 'crates/*/Cargo.toml', 'dependencies/smithay*/**', 'dependencies/winit/**', 'scripts/bootstrap-smithay.py') }}
       - name: Prepare build tools and pinned dependencies
         run: |
           sudo apt-get update
@@ -70,6 +114,11 @@ jobs:
           scripts/check-ci.sh --hosted
 
   desktop:
+    needs: source
+    if: needs.source.outputs.suite != 'docs'
+    concurrency:
+      group: desktop-${{ github.event_name }}-${{ github.ref }}-${{ needs.source.outputs.suite }}
+      cancel-in-progress: true
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
@@ -79,6 +128,16 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
+      - name: Cache Cargo downloads and release dependencies
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: |
+            .local/cargo/registry/index
+            .local/cargo/registry/cache
+            target/release
+            !target/release/**/luma*
+            !target/release/**/libluma*
+          key: cargo-ubuntu24-${{ runner.arch }}-release-v1-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', 'Cargo.toml', 'crates/*/Cargo.toml', 'dependencies/smithay*/**', 'dependencies/winit/**', 'scripts/bootstrap-smithay.py') }}
       - name: Restore sealed Qt runtime
         uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         id: qt
@@ -115,7 +174,7 @@ jobs:
       - name: Verify headless Devbox startup, reconnect, selection and application proxy
         run: .local/venv/bin/python scripts/ci_desktop.py --suite smoke --report-dir "$RUNNER_TEMP/luma-ci/smoke"
       - name: Verify Chrome in Luma, Firefox viewer, scaling and core recovery
-        if: github.event_name != 'pull_request'
+        if: needs.source.outputs.suite == 'full'
         run: |
           export PLAYWRIGHT_BROWSERS_PATH="$RUNNER_TEMP/luma-browsers"
           .local/venv/bin/python -m playwright install firefox
