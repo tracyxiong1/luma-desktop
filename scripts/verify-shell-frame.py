@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""A delayed Shell frame must not re-expose a stationary desktop background."""
+"""Check delayed Shell frames, launcher rendering and grid activation through the viewer."""
 from io import BytesIO
 from pathlib import Path
 import tempfile
@@ -7,8 +7,59 @@ import time
 
 from PIL import Image
 
+from application_model import install_fixture_entry
 from validation import paused_process, wait
-from validation_apps import ROOT, desktop
+from validation_apps import ROOT, SESSION, desktop
+
+CATALOG_SIZE = 96
+
+
+def grid_return(desk):
+    # Populate the reuse pool with distant rows before opening the actions
+    # list. The index alone cannot tell us which app a recycled tile targets.
+    desk.open_launcher()
+    desk.send('key', 'ctrl+a', 'key', 'BackSpace')
+
+    def catalog():
+        state = SESSION['read'](desk.run/'shell-state.json')
+        return state if not state['catalog_query'] and len(state['filtered_catalog']) >= CATALOG_SIZE else None
+
+    initial = wait(catalog, 'unfiltered application catalog')
+    rows = initial['filtered_catalog']
+    first = 'org.luma.Files.desktop'
+    assert rows[0]['desktop_id'] == first
+    opening = initial['switcher_ui']['catalog_actions']['opening']
+
+    def actions():
+        return SESSION['read'](desk.run/'shell-state.json')['switcher_ui']['catalog_actions']
+
+    def selected(target):
+        def current():
+            a = actions()
+            return (a['opening'] == opening and not a['desktop_id'] and a['grid_columns']
+                    and a['result_focused'] and a['result_in_view'] and a['result_desktop_id'] == target
+                    and a['result_popup_geometry'])
+        return wait(current, 'focused tile matches the selected desktop entry')
+
+    desk.send('key', 'Down')
+    selected(first)
+    desk.send('key', 'End')
+    selected(rows[-1]['desktop_id'])
+    desk.send('key', 'Home')
+    box = selected(first)
+    desk.send('key', 'Right')
+    selected(rows[1]['desktop_id'])
+    popup = desk.control.request('metrics')['shell_popup_geometry']
+    scale = desk.state()['outputs'][0]['scale']
+    x = round((popup['x'] + box['x'] + box['width']/2)*scale)
+    y = round((popup['y'] + box['y'] + box['height']/2)*scale)
+    desk.send('mousemove', x, y, 'click', 3)
+    wait(lambda: actions()['desktop_id'] == first, 'actions for Files')
+    desk.send('key', 'Left')
+    selected(first)
+    assert not desk.window('org.luma.Files')
+    desk.send('key', 'Return')
+    wait(lambda: (w := desk.window('org.luma.Files')) and w['active'], 'restored tile launches Files')
 
 
 def exercise(desk, page):
@@ -87,9 +138,15 @@ def main():
     parent = ROOT/'.local/verification'
     parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=parent, prefix='shell-frame-') as folder:
-        with desktop(Path(folder), scale=2, extra_env={'WAYLAND_DEBUG': 'client'}) as (desk, page):
+        base = Path(folder)
+        catalog = base/'catalog'
+        for i in range(CATALOG_SIZE):
+            install_fixture_entry(catalog, f'grid-{i}.desktop', f'Grid {i:02}', ['/usr/bin/true'], visible=True)
+        with desktop(base, scale=2, extra_env={'WAYLAND_DEBUG': 'client',
+                                               'XDG_DATA_DIRS': str(catalog)}) as (desk, page):
             exercise(desk, page)
-    print('CI_SHELL_FRAME 2 delayed visible dock stable grid')
+            grid_return(desk)
+    print('CI_SHELL_FRAME 2 delayed visible dock stable grid actions')
 
 
 if __name__ == '__main__':

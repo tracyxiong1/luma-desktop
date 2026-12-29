@@ -61,11 +61,11 @@ class DesktopSuiteTest(unittest.TestCase):
             root = Path(directory)
             (root / 'scripts').mkdir()
             args = dict(ci.scenarios('extended', root))['shell-frame']
-            for output in ('', 'CI_SHELL_FRAME 2 delayed visible dock stable',
-                           'CI_SHELL_FRAME 2 delayed visible dock stable grid'):
+            for output in ('', 'CI_SHELL_FRAME 2 delayed visible dock stable grid',
+                           'CI_SHELL_FRAME 2 delayed visible dock stable grid actions'):
                 (root / 'scripts' / args[0]).write_text(f'print({output!r})\n')
                 row = ci.run_case('shell-frame', args, root)
-                self.assertEqual(row['status'], 'passed' if output.endswith(' grid') else 'failed')
+                self.assertEqual(row['status'], 'passed' if output.endswith(' grid actions') else 'failed')
 
     def test_editor_failure_discloses_only_known_startup_categories(self):
         with tempfile.TemporaryDirectory() as directory, patch.object(ci, 'ROOT', Path(directory)):
