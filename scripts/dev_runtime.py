@@ -69,6 +69,27 @@ def defer_interrupts():
         raise KeyboardInterrupt
 
 
+def session_workers(session):
+    # The per-thread procfs children file is optional. Usually there is no child
+    # left and waitid lets us avoid walking /proc altogether.
+    flags = os.WEXITED | os.WNOHANG | os.WNOWAIT
+    try:
+        os.waitid(os.P_ALL, 0, flags)
+    except ChildProcessError:
+        return
+    for entry in Path('/proc').iterdir():
+        if not entry.name.isdecimal():
+            continue
+        pid = int(entry.name)
+        try:
+            # Only an unreaped child of this single-threaded launcher can match.
+            os.waitid(os.P_PID, pid, flags)
+        except ChildProcessError:
+            continue
+        if os.getsid(pid) == session:
+            yield pid
+
+
 def finish_command(child, interrupted):
     if interrupted:
         # waitid kept the group leader reserved, even if the shell has exited.
@@ -78,11 +99,7 @@ def finish_command(child, interrupted):
     child.wait()
     # Ninja creates separate process groups for compiler jobs. After their parents exit
     # we adopt these workers. Reap only children of this session, including nested jobs.
-    while True:
-        children = map(int, Path('/proc/thread-self/children').read_text().split())
-        workers = [pid for pid in children if os.getsid(pid) == child.pid]
-        if not workers:
-            return
+    while workers := list(session_workers(child.pid)):
         for pid in workers:
             os.kill(pid, signal.SIGKILL)
             os.waitpid(pid, 0)

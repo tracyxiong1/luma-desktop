@@ -409,6 +409,14 @@ raise SystemExit(dev.main())
             other.terminate()
             other.wait(timeout=5)
 
+    def test_build_does_not_require_optional_procfs_children_files(self):
+        with patch.object(Path, 'read_text', side_effect=FileNotFoundError):
+            self.assertEqual(dev_runtime.run(self.root, 'true'), 0)
+            with subprocess.Popen(['sh', '-c', 'exit 7']) as other:
+                os.waitid(os.P_PID, other.pid, os.WEXITED | os.WNOWAIT)
+                self.assertEqual(dev_runtime.run(self.root, 'true'), 0)
+                self.assertEqual(other.wait(), 7)
+
     def test_bootstrap_keeps_only_verified_qt_sources_even_on_failure(self):
         source = private(self.base/'donor')
         donor = private(source/'downloads')/'qt.tar'
