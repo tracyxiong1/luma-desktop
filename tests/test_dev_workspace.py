@@ -284,7 +284,10 @@ signal.pause()
     def test_all_covers_hosted_scenarios_and_checks_success_markers(self):
         cases = list(dev.cases('all', self.base))
         self.assertEqual([name for name, _ in cases], ['desktop-startup', 'headless-remote',
-                         'viewer-selection', 'launch-proxy', 'desktop-handoff', 'codex-collaboration'])
+                         'viewer-selection', 'launch-proxy', 'launch-token', 'chromium-paste-menu',
+                         'desktop-handoff', 'codex-collaboration'])
+        self.assertEqual(cases[4][1], ['--remote-input', '--headless', '--profile', 'release'])
+        self.assertIn('--shortcut-smoke', cases[5][1])
         self.assertIn('--scale', cases[2][1])
         self.assertEqual(cases[2][1][cases[2][1].index('--scale')+1], '2')
         with patch.object(dev, 'scenarios', return_value=[]), self.assertRaises(RuntimeError):

@@ -21,6 +21,15 @@ DESKTOP_CHECKS = {
     'scripts/verify-remote-input-integration.py',
     'scripts/verify-remote-release-bundle.py',
     'scripts/verify-viewer-selection.py',
+    'scripts/selection_fixture.py',
+    'scripts/validation_protocols.py',
+    'scripts/validation_remote.py',
+    'scripts/verify-chrome-text-roundtrip.py',
+    'scripts/verify-chromium-paste-menu.py',
+    'scripts/verify-gtk3-runtime.py',
+    'scripts/verify-launch-token.py',
+    'tests/clients/dbus_launcher_probe.py',
+    'tests/clients/launch_token_probe.c',
 }
 
 

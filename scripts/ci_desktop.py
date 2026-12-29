@@ -45,11 +45,18 @@ def scenarios(suite, report):
             ('gateway-reconnect', remote),
             selection('notes-2x', 2),
             ('launch-proxy', ['verify-launch-proxy.py']),
+            ('launch-focus', ['verify-launch-token.py', '--remote-input', '--headless', '--profile', 'release']),
+            ('chrome-paste', ['verify-chromium-paste-menu.py', '--direct-desktop', '--headless-viewer',
+                              '--desktop-browser', 'google-chrome.desktop', '/opt/google/chrome/chrome',
+                              '--shortcut-smoke']),
         ]
     return [
         selection('notes-1x', 1),
         selection('chrome-2x', 2, 'chromium', '--chrome', '/opt/google/chrome/chrome'),
+        selection('chrome-find-2x', 2, 'chromium', '--chrome', '/opt/google/chrome/chrome', '--find-copy'),
+        ('chrome-notes', ['verify-chrome-text-roundtrip.py', '--headless', '--remote-input']),
         selection('firefox-1x', 1, 'firefox'),
+        ('gtk-activation', ['verify-gtk3-runtime.py', '--headless', '--profile', 'release', '--gtk3', 'system']),
         ('core-recovery', [*remote, '--recover-core']),
     ]
 
