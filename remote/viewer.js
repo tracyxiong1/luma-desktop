@@ -773,6 +773,17 @@ class ClearRFB extends RFB {
     return complete;
   }
   _handleRect() {
+    if (this._canvas?.dataset?.lumaRectProbe === '1') {
+      const {x, y, width, height, encoding, rects} = this._FBU;
+      const kind = encoding === encodings.encodingTight ? 'tight'
+        : encoding === encodings.encodingCopyRect ? 'copy'
+        : encoding === LUMA_WEBP || encoding === LUMA_DENSE ? 'webp'
+        : encoding === LUMA_CURSOR ? 'cursor' : encoding === LUMA_STRIP ? 'dock' : 'other';
+      const bounds = !!(width && height && x + width <= this._fbWidth && y + height <= this._fbHeight);
+      this._canvas.dispatchEvent(new CustomEvent('luma-rect-probe', {
+        detail: {kind, bounds, last: rects === 1, marker: rects > 32768},
+      }));
+    }
     if (this.deliveryFrame && this._FBU.encoding >= 0) {
       const {x, y, width, height} = this._FBU;
       const {rectangles} = this.deliveryFrame;
