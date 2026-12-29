@@ -10,20 +10,32 @@ import sys
 import tempfile
 import time
 
+from ci_desktop import scenarios
 from dev_runtime import build, environment, provision
 from dev_session import collaborate, describe, discard_preview, start, stop
 from dev_workspace import Workspace, lock, private, remove_tree, write_json
 
 
 ROOT = Path(__file__).resolve().parents[1]
+# These hosted scenarios report successful completion to stdout instead of a result file.
+COMPLETION = {
+    'desktop-startup': b'Release compositor, Shell Dock and Notes rendered and shut down cleanly.',
+    'viewer-selection': b'Notes receives each physical period once and preserves Shift+Period',
+    'launch-proxy': b'Launcher client used proxy and NO_PROXY. Wayland Chrome rendered the proxy response.',
+}
 
 
-def cases(suite, profile):
-    if suite in ('smoke', 'all'):
-        yield 'headless-remote', ['--profile', profile]
-    if suite in ('collaboration', 'all'):
-        yield 'desktop-handoff', ['--hosted', '--cycles', '1']
-        yield 'codex-collaboration', ['--hosted']
+def cases(suite, job):
+    if suite == 'smoke':
+        yield 'headless-remote', ['--profile', 'debug']
+        return
+    # Use the hosted desktop scenario list, including the current browser and scale options.
+    for plan in (('smoke', 'collaboration') if suite == 'all' else ('collaboration',)):
+        commands = scenarios(plan, job)
+        if not commands:
+            raise RuntimeError(f'No scenarios defined for {plan}.')
+        for _, (script, *flags) in commands:
+            yield script.removeprefix('verify-').removesuffix('.py'), flags
 
 
 def check(root, name, flags, leases):
@@ -47,6 +59,10 @@ def check(root, name, flags, leases):
                 child.terminate()
                 child.wait(timeout=30)
             raise
+    if name in COMPLETION:
+        if code or COMPLETION[name] not in log.read_bytes().splitlines():
+            raise RuntimeError(f'{name} did not finish successfully. Private log: {log}')
+        return
     results = list(parent.glob(name+'-*/result.json'))
     value = None
     if not code and len(results) == 1 and results[0].resolve() == results[0]:
@@ -72,7 +88,7 @@ def verify(workspace, options, leases):
     print(f'Report: {report}', flush=True)
     try:
         root = prepare(workspace, job, profile, options, record)
-        for name, flags in cases(options.suite, profile):
+        for name, flags in cases(options.suite, job):
             check(root, name, flags, leases)
             record['checks'].append(name)
     except BaseException as error:

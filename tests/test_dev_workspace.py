@@ -236,8 +236,30 @@ signal.pause()
         report, = (self.work.work/'reports').glob('*.json')
         record = json.loads(report.read_text())
         self.assertEqual(record['status'], 'interrupted')
-        self.assertEqual(record['checks'], ['headless-remote'])
+        self.assertEqual(record['checks'], ['desktop-startup'])
         self.assertTrue((self.work.work/'tests'/report.stem).exists())
+
+    def test_all_covers_hosted_scenarios_and_checks_success_markers(self):
+        cases = list(dev.cases('all', self.base))
+        self.assertEqual([name for name, _ in cases], ['desktop-startup', 'headless-remote',
+                         'viewer-selection', 'launch-proxy', 'desktop-handoff', 'codex-collaboration'])
+        self.assertIn('--scale', cases[2][1])
+        self.assertEqual(cases[2][1][cases[2][1].index('--scale')+1], '2')
+        with patch.object(dev, 'scenarios', return_value=[]), self.assertRaises(RuntimeError):
+            list(dev.cases('all', self.base))
+        for name, marker in dev.COMPLETION.items():
+            root = self.base/name/'source'
+            (root/'.local/venv/bin').mkdir(parents=True)
+            (root/'.local/venv/bin/python').symlink_to(sys.executable)
+            (root/'scripts').mkdir()
+            script = root/f'scripts/verify-{name}.py'
+            for code in ('pass', f'print({marker.decode()!r}); raise SystemExit(1)'):
+                script.write_text(code)
+                with self.assertRaises(RuntimeError):
+                    dev.check(root, name, [], ())
+                (root.parent/f'{name}.log').unlink()
+            script.write_text(f'print({marker.decode()!r})')
+            dev.check(root, name, [], ())
 
     def test_lock_change_invalidates_runtime_and_donor_failure_never_publishes(self):
         with patch.object(dev_runtime, 'SDK_INPUTS', ('shell/Desktop.qml',)):

@@ -50,7 +50,7 @@ cd ../luma-focus
 | --- | --- |
 | `./luma dev test` | 调试版远程桌面、浏览器输入、锁屏与恢复 |
 | `./luma dev test --suite collaboration` | 发布版双浏览器交接和 Codex 授权、撤销 |
-| `./luma dev test --suite all` | 使用发布版运行上述三项验证 |
+| `./luma dev test --suite all` | 使用发布版运行 CI 的 `smoke` 和 `collaboration` 桌面场景。覆盖启动、重连、Notes 2× 选择与滚动、代理、交接和 Codex 协作。代理场景需要已安装 Google Chrome 及其桌面入口 |
 
 测试使用独立会话，可与手动预览同时运行。同一工作区一次只运行一组测试。成功后保留摘要并删除临时目录，加 `--keep` 可保留诊断。失败或正常中断会保留现场。强制结束进程可能留下标记为运行中的报告。摘要记录源码摘要值、提交、构建和各项完成情况。日志和截图只供本机排查。
 
