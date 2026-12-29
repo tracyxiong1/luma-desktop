@@ -219,6 +219,11 @@ committed. Upstream projects: https://github.com/LibVNC/x11vnc ,
 https://github.com/LibVNC/libvncserver , https://github.com/novnc/noVNC and
 https://github.com/novnc/websockify .
 
+Hosted desktop tests extract Debian Bookworm's [libjpeg62-turbo](https://packages.debian.org/bookworm/libjpeg62-turbo)
+1:2.1.5-2 next to LibVNCServer. The [CI lock](dependencies/ci-desktop-packages.sha256)
+pins the unmodified archive. Its IJG, BSD and zlib notices remain in
+`usr/share/doc/libjpeg62-turbo/copyright` within the extracted package.
+
 `remote/viewer.js` subclasses the pinned noVNC RFB class to negotiate lossless
 encodings and clear pending mouse/key state on focus loss. It uses private
 noVNC 1.3 members, so a version upgrade requires actual browser regression

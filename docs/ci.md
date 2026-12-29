@@ -38,6 +38,8 @@
 
 ## 5. 使用与排障
 
+托管桌面使用发行包依赖的 Debian `libjpeg62-turbo`。它和 Ubuntu 的 `libjpeg62` 都提供 `libjpeg.so.62`，混用时可能在 Notes 2× 滚动或粘贴时断开连接。构建脚本会检查抓屏进程使用的库路径。排查此类故障时，先核对 `Build release compositor, native helpers and headless exporter` 步骤中的 `libjpeg.so.62` 是否来自 `.local/remote/`。
+
 [Desktop checks](../.github/workflows/ci.yml) 每天 UTC 19:17（北京时间次日 03:17）计划运行一次。可在 Actions 中手动选择分支跑完整流程。排查漏跑时按 `schedule` 事件查找完整运行记录，不能用普通推送成功代替定时触发验证。
 
 同一 PR 的新提交会取消旧运行。主干的耗时任务按事件、引用和测试范围分别去重，纯文档推送不会取消正在执行的代码检查，夜间回归也不会被日常推送中断。Debug 和 Release 分开缓存 Cargo 下载与编译依赖，缓存键包含工具链、依赖锁和本地依赖来源。应用代码仍交给 Cargo 构建。快测与扩展回归共用同一个 Release 构建，只有完整回归才会下载 Firefox。
