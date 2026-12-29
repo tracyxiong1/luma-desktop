@@ -41,16 +41,30 @@ def xfe(home, desk, page):
 def chinese(desk, page):
     bus = dict(os.environ, DBUS_SESSION_BUS_ADDRESS=desk.session['dbus_address'],
                XDG_RUNTIME_DIR=desk.session['runtime'], WAYLAND_DISPLAY=desk.session['wayland_display'])
+    editor = foreground(desk)
+    assert editor is not None
 
     def mode():
         return subprocess.check_output(['fcitx5-remote'], env=bus, timeout=3).strip()
+
+    def xim_candidate():
+        windows = desk.state()['windows']
+        assert any(w['id'] == editor['id'] and w['active'] for w in windows), 'editor lost XIM focus'
+        return any(w['visible'] and w['buffer'] and w['title'] == 'Fcitx5 Input Window'
+                   and (w.get('x11_owner') or {}).get('pid') == desk.session['ime_pid'] for w in windows)
 
     wait(lambda: mode() == b'1', 'Fcitx accepts Latin input')
     desk.send('key', 'ctrl+space')
     wait(lambda: mode() == b'2', 'Fcitx accepts pinyin')
     for letter in 'nihao':
         page.keyboard.press(letter, delay=90)
+    # XIM handles selection asynchronously. The native Qt input plugin can
+    # show its own candidates without creating an XWayland popup.
+    if editor['backend'] == 'x11':
+        wait(xim_candidate, 'Fcitx XIM candidates for the focused editor')
     page.keyboard.press('Space', delay=90)
+    if editor['backend'] == 'x11':
+        wait(lambda: not xim_candidate(), 'XIM candidate dismissed after selection')
     desk.send('key', 'ctrl+space')
     wait(lambda: mode() == b'1', 'return to Latin input')
     page.keyboard.press('x', delay=90)
