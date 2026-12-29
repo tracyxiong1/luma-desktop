@@ -2318,6 +2318,23 @@ static void check_fragmented_text(rfbClientPtr client) {
     assert(client->turboQualityLevel == 79);
     clear_refinement();
     sraRgnMakeEmpty(client->modifiedRegion);
+    // A paste at the end extends the last line. Do not fill the entire
+    // right side or drop any rows as the left column crosses band edges.
+    sraRegion *column = sraRgnCreateRect(100, 0, 260, 600);
+    sraRegion *last = sraRgnCreateRect(100, 568, 1100, 600);
+    sraRgnOr(lines, column);
+    sraRgnOr(lines, last);
+    sraRgnOr(client->modifiedRegion, lines);
+    assert(compact_tight_damage(client));
+    sraRegion *missing = sraRgnCreateRgn(lines);
+    sraRgnSubtract(missing, client->modifiedRegion);
+    assert(sraRgnEmpty(missing));
+    assert(sraRgnCountRects(client->modifiedRegion) <= 19);
+    assert(region_pixels(client->modifiedRegion) <= 2 * region_pixels(lines));
+    sraRgnDestroy(missing);
+    sraRgnDestroy(column);
+    sraRgnDestroy(last);
+    sraRgnMakeEmpty(client->modifiedRegion);
     sraRgnDestroy(lines);
     sraRgnDestroy(box);
     sraRgnDestroy(edge);

@@ -280,8 +280,7 @@ def exercise(desk, home, sent, wheel):
     wait(lambda: state()['selection'] == [0, 5], 'double-click selects only Alpha', 3)
     print('Rapid and staged Unicode paste, canvas focus recovery, toolbar focus and double-click passed')
 
-    desk.send('key', 'ctrl+Home')
-    expect('home', 0, 0, 0)
+    rewind('home')
     page.wait_for_timeout(550)  # Start a new gesture after the double-click.
     move(12, 31)
     desk.send('mousedown', 1)

@@ -504,17 +504,58 @@ static int single_pixel_or_full_pull(rfbClientPtr client) {
     return pixels == 1 || pixels == (size_t)client->screen->width * client->screen->height;
 }
 
+// A longer line at the end of a document can double the bounding box
+// of an otherwise narrow pane. Bound each horizontal band separately.
+static sraRegion *text_bands(sraRegion *damage) {
+    enum { rows = 32, bands = 2400 / rows }; // Same height cap as the capture.
+    sraRect bounds[bands] = {{0}};
+    sraRectangleIterator *it = sraRgnGetIterator(damage);
+    sraRect r;
+    while (sraRgnIteratorNext(it, &r)) {
+        if (r.y1 < 0 || r.y2 > rows * bands) {
+            sraRgnReleaseIterator(it);
+            return sraRgnCreateRgn(damage);
+        }
+        for (int y = r.y1; y < r.y2;) {
+            int i = y / rows;
+            sraRect *band = &bounds[i];
+            if (!band->y2) *band = (sraRect){r.x1, y, r.x2, y};
+            if (r.x1 < band->x1) band->x1 = r.x1;
+            if (r.x2 > band->x2) band->x2 = r.x2;
+            if (y < band->y1) band->y1 = y;
+            y = r.y2 < (i + 1)*rows ? r.y2 : (i + 1)*rows;
+            if (y > band->y2) band->y2 = y;
+        }
+    }
+    sraRgnReleaseIterator(it);
+    sraRegion *result = sraRgnCreate();
+    for (int i = 0; i < bands; ++i) {
+        sraRect b = bounds[i];
+        if (!b.y2) continue;
+        sraRegion *box = sraRgnCreateRect(b.x1, b.y1, b.x2, b.y2);
+        sraRgnOr(result, box);
+        sraRgnDestroy(box);
+    }
+    return result;
+}
+
 // Tight splits large rectangles itself and does not use maxRectsPerUpdate.
 // Sub-tile damage from scrolling text can otherwise produce hundreds of
-// independent compressed rectangles in one small pane. Never expand across
-// a queued copy, a large gap or most of the desktop.
+// independent compressed rectangles in one small pane.
 static int compact_tight_damage(rfbClientPtr client) {
     sraRegion *damage = client->modifiedRegion;
-    if (client->preferredEncoding != rfbEncodingTight || !sraRgnEmpty(client->copyRegion) ||
-        sraRgnCountRects(damage) < 256) return 0;
+    if (client->preferredEncoding != rfbEncodingTight || !sraRgnEmpty(client->copyRegion)) return 0;
+    size_t count = sraRgnCountRects(damage);
+    if (count < 40) return 0;
+    size_t area = region_pixels(damage);
+    if (area > 320 * 1024) return 0;
+    size_t budget = area < 160 * 1024 ? 2 * area : 320 * 1024;
     sraRegion *box = sraRgnBBox(damage);
-    size_t pixels = region_pixels(box);
-    int compact = pixels <= 256 * 1024 && pixels <= 2 * region_pixels(damage);
+    if (region_pixels(box) > budget) {
+        sraRgnDestroy(box);
+        box = text_bands(damage);
+    }
+    int compact = region_pixels(box) <= budget && 2 * sraRgnCountRects(box) <= count;
     if (compact) {
         // A union alone can retain the old scanline boundaries.
         sraRgnMakeEmpty(damage);
