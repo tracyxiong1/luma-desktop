@@ -178,6 +178,13 @@ struct Instance {
     status: String,
     exit_code: Option<i32>,
 }
+
+impl Instance {
+    fn accepts_direct_focus(&self) -> bool {
+        !self.retired && !matches!(self.status.as_str(), "exec_failed" | "exited")
+    }
+}
+
 struct Launch {
     workspace: u64,
     target: LaunchTarget,
@@ -455,19 +462,19 @@ impl LaunchIntents {
                 && instance.desktop == desktop
                 && instance.bus_application.is_none()
                 && instance.process.is_some()
-                && !instance.retired
-                && !matches!(instance.status.as_str(), "exec_failed" | "exited")
+                && instance.accepts_direct_focus()
         })
     }
 
-    fn revoke_instance_foreground(&mut self, id: u64, exited_cleanly: bool) {
+    fn finish_instance_foreground(&mut self, id: u64) {
+        let instance = &self.instances[&id];
         for launch in self.launches.values_mut().filter(|launch| {
             launch.instance == id && matches!(launch.foreground, "pending" | "claimed")
         }) {
-            // Short-lived Exec commands can pass the token to their registered
-            // application. Its original deadline still applies.
-            if !exited_cleanly
-                || (launch.exec_action_owner.is_none() && launch.service_request.is_none())
+            // Clean exit can arrive before the service's Wayland request.
+            // Retain only the original token, never first-map focus.
+            if instance.exit_code != Some(0)
+                || (launch.exec_action_owner.is_none() && !launch.can_finish_service(instance))
             {
                 launch.foreground = "revoked";
             }
@@ -480,6 +487,13 @@ impl LaunchIntents {
             && l.started.elapsed() < HOST_TTL
     }
     fn consume_foreground(&mut self, instance: u64, origin: Option<InputOrigin>) -> bool {
+        if !self
+            .instances
+            .get(&instance)
+            .is_some_and(Instance::accepts_direct_focus)
+        {
+            return false;
+        }
         let choice = self.choice;
         let mut granted = false;
         for l in self.launches.values_mut().filter(|l| {
@@ -1045,6 +1059,14 @@ impl Luma {
         instance: u64,
         origin: Option<InputOrigin>,
     ) -> Option<crate::shell_actions::ActivationAuthority> {
+        if !self
+            .launch_intents
+            .instances
+            .get(&instance)?
+            .accepts_direct_focus()
+        {
+            return None;
+        }
         self.launch_intents
             .launches
             .iter()
@@ -1127,10 +1149,9 @@ impl Luma {
                     .instances
                     .get(&l.instance)
                     .is_some_and(|i| {
-                        !i.retired
+                        i.accepts_direct_focus()
                             || i.exit_code == Some(0)
-                                && (self.exec_action_owner_is_live(l)
-                                    || l.service_request.is_some())
+                                && (self.exec_action_owner_is_live(l) || l.can_finish_service(i))
                     })
         })
     }
@@ -1260,7 +1281,10 @@ impl Luma {
         };
         let forwarded = self.matches_exec_action_owner(launch, &window);
         if let Some(bound) = self.launch_window_instance(&window) {
-            if bound != instance && !forwarded {
+            if !forwarded
+                && (bound != instance
+                    || !self.launch_intents.instances[&instance].accepts_direct_focus())
+            {
                 return false;
             }
         } else if self.reserve_service_activation(id, &window) {
@@ -2064,8 +2088,7 @@ impl Luma {
                 i.exit_code = exit_code;
                 i.status = status;
                 if matches!(i.status.as_str(), "exec_failed" | "exited") {
-                    self.launch_intents
-                        .revoke_instance_foreground(id, exit_code == Some(0));
+                    self.launch_intents.finish_instance_foreground(id);
                 }
                 Ok(json!({"retired_generation":id.to_string()}))
             }
@@ -2371,6 +2394,59 @@ pub(crate) mod tests {
         l.instances.get_mut(&1).unwrap().retired = true;
         assert_eq!(l.instance_for_pid(123, 11), None);
     }
+    #[test]
+    fn clean_helper_exit_retains_only_an_issued_service_token() {
+        for (exit, desktop, issued, keep) in [
+            (Some(0), "org.luma.Fixture.desktop", true, true),
+            (Some(0), "org.luma.Fixture.desktop", false, false),
+            (Some(0), "helper.desktop", true, false),
+            (Some(1), "org.luma.Fixture.desktop", true, false),
+            (None, "org.luma.Fixture.desktop", true, false),
+        ] {
+            let (mut l, mut target) = ledger();
+            target.desktop = desktop.into();
+            l.instances.get_mut(&1).unwrap().desktop = desktop.into();
+            l.plans.get_mut(&target.plan).unwrap().target = target.clone();
+            let started = Instant::now();
+            let id = l.accept(target, "c".repeat(32), origin(1), started, 0, 1);
+            let launch = l.launches.get_mut(&id).unwrap();
+            launch.execution = "spawn_once";
+            launch.claim = Some(id);
+            launch.activation_window_floor = issued.then_some(3);
+            let instance = l.instances.get_mut(&1).unwrap();
+            instance.status = "exited".into();
+            instance.exit_code = exit;
+            l.finish_instance_foreground(1);
+            assert!(!l.consume_foreground(1, Some(origin(1))));
+            l.retire_instance(
+                1,
+                &json!({"worker_generation":"1","instance_generation":"1","pid":123,"start_ticks":"456"}),
+            )
+            .unwrap();
+            assert!(!l.consume_foreground(1, Some(origin(1))));
+            let launch = &l.launches[&id];
+            assert_eq!(launch.started, started);
+            assert_eq!(
+                LaunchIntents::token_foreground(launch, Some(origin(1)), l.choice),
+                keep
+            );
+            assert!(!LaunchIntents::token_foreground(
+                launch,
+                Some(origin(2)),
+                l.choice
+            ));
+            assert!(l.snapshot().get("service_activation").is_none());
+            l.launches.get_mut(&id).unwrap().started = Instant::now() - HOST_TTL;
+            assert!(!LaunchIntents::token_foreground(
+                &l.launches[&id],
+                Some(origin(1)),
+                l.choice
+            ));
+            l.note_choice();
+            assert_eq!(l.launches[&id].foreground, "revoked");
+        }
+    }
+
     #[test]
     fn only_clean_exit_preserves_a_pending_exec_action_for_its_registered_owner() {
         for (exit_code, expected) in [

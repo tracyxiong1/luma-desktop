@@ -1,6 +1,8 @@
 //! A short-lived Exec client may forward its launch token to its GTK service.
 //! This verifies an explicit activation, never a process or lifetime binding.
-use super::{bus_application, decimal, fields, BusApplication, Luma, Value, Window};
+use super::{
+    bus_application, decimal, fields, BusApplication, Instance, Launch, Luma, Value, Window,
+};
 use serde_json::json;
 
 pub(super) struct ServiceRequest {
@@ -14,32 +16,44 @@ impl ServiceRequest {
     }
 }
 
+impl Launch {
+    // The token is issued before the worker knows the process. Only a
+    // registered Exec helper can forward it to a matching GTK application.
+    fn service_candidate(&self, instance: &Instance) -> Option<(&str, u64)> {
+        let name = self.target.desktop.strip_suffix(".desktop")?;
+        let floor = self.activation_window_floor?;
+        (self.execution == "spawn_once"
+            && self.exec_action_owner.is_none()
+            && self.activation_window.is_none()
+            && !self.bus_invocation_pending
+            && instance.bus_application.is_none()
+            && instance.process.is_some()
+            && BusApplication::valid_id(name))
+        .then_some((name, floor))
+    }
+
+    pub(super) fn can_finish_service(&self, instance: &Instance) -> bool {
+        self.service_request.is_some()
+            || (self.foreground == "pending" && self.service_candidate(instance).is_some())
+    }
+}
+
 impl Luma {
     pub(super) fn reserve_service_activation(&mut self, id: u64, window: &Window) -> bool {
         let launch = &self.launch_intents.launches[&id];
         let instance = &self.launch_intents.instances[&launch.instance];
         let wid = self.window_ids[window];
-        if launch.execution != "spawn_once"
-            || launch.exec_action_owner.is_some()
-            || launch.activation_window.is_some()
-            || launch
-                .activation_window_floor
-                .is_none_or(|floor| wid < floor)
-            || launch.bus_invocation_pending
-            || instance.bus_application.is_some()
-            || instance.process.is_none()
-            || instance.retired
-            || self.window_store.parent(window).is_some()
-        {
-            return false;
-        }
-        let Some(application) = Self::gtk_application(window)
-            .filter(|app| launch.target.desktop.strip_suffix(".desktop") == Some(app.id.as_str()))
-        else {
+        let Some((name, floor)) = launch.service_candidate(instance) else {
             return false;
         };
-        // Consume the token before the CLI exits. Neither the app ID nor
-        // the service name can confer focus without the worker's bus proof.
+        if wid < floor || self.window_store.parent(window).is_some() {
+            return false;
+        }
+        let Some(application) = Self::gtk_application(window).filter(|app| app.id == name) else {
+            return false;
+        };
+        // The helper may already have exited. Neither the app ID nor the
+        // service name can confer focus without the worker's bus proof.
         let launch = self.launch_intents.launches.get_mut(&id).unwrap();
         launch.activation_window = Some(window.clone());
         launch.service_request = Some(Box::new(ServiceRequest {

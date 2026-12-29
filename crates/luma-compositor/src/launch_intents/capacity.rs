@@ -70,10 +70,9 @@ impl LaunchIntents {
             return Err("launch_process_mismatch");
         }
         let already = i.retired;
-        let exited_cleanly = i.exit_code == Some(0);
         i.retired = true;
         i.status = "exited".into();
-        self.revoke_instance_foreground(id, exited_cleanly);
+        self.finish_instance_foreground(id);
         self.gc_instances();
         Ok(json!({"retired_generation":id.to_string(),"already_retired":already}))
     }

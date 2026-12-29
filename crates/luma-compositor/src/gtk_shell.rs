@@ -59,18 +59,20 @@ pub(crate) struct BusApplication {
 }
 
 impl BusApplication {
-    pub fn new(id: String, owner: String) -> Option<Self> {
-        (id.len() <= 248
+    pub(crate) fn valid_id(id: &str) -> bool {
+        id.len() <= 248
             && id.contains('.')
-            && unique_bus(&owner)
             && id.split('.').all(|part| {
                 !part.is_empty()
                     && !part.as_bytes()[0].is_ascii_digit()
                     && part
                         .bytes()
                         .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
-            }))
-        .then_some(Self { id, owner })
+            })
+    }
+
+    pub fn new(id: String, owner: String) -> Option<Self> {
+        (Self::valid_id(&id) && unique_bus(&owner)).then_some(Self { id, owner })
     }
 }
 
