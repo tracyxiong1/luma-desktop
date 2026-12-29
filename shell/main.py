@@ -1478,6 +1478,10 @@ class Desktop(QObject):
         if radius != self._popup_material or grid != self._popup_grid:
             self._popup_material, self._popup_grid = radius, grid
             self.command("set_popup_material", radius=radius, grid=grid)
+            if grid:
+                # Submit the grid mask before Qt presents the first popup
+                # buffer on its separate Wayland connection. Never wait for a reply.
+                self.socket.flush()
         enabled = self._appearance.applicationBlur and not self._appearance.highContrast
         if enabled != self._application_blur:
             self._application_blur = enabled

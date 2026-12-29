@@ -83,6 +83,7 @@ fn highest_fitting(native: f64, interval_ms: f64, budget_ms: f64) -> f64 {
 #[derive(Default)]
 pub(super) struct Cadence {
     last: Option<Instant>,
+    last_pixel: Option<Instant>,
     intervals: u8,
     mean_ms: f64,
     fast: u8,
@@ -97,6 +98,7 @@ struct Hint {
 
 pub(super) struct Decision {
     pub scale: f64,
+    step: f64,
     software: bool,
     // A fast reversal may see just the previous low-resolution buffers.
     // Reusing the decision alone must not start a new five-second lease.
@@ -131,6 +133,10 @@ impl Cadence {
         self.intervals = self.intervals.saturating_add(1);
     }
 
+    pub fn pixel_input(&mut self, now: Instant) {
+        self.last_pixel = Some(now);
+    }
+
     pub fn choose(&self, now: Instant, native: f64, profile: &Profile) -> Option<Decision> {
         if !matches!(native, 2.0 | 1.5 | 1.25) {
             return None;
@@ -140,6 +146,20 @@ impl Cadence {
             .as_ref()
             .filter(|h| h.native == native && now.duration_since(h.since) < REUSE);
         let software = profile.renderer == Renderer::Software;
+        // Chromium snaps the scroll offset to buffer pixels. At 1.5x an
+        // odd CSS offset lands between pixels and can remain half a CSS
+        // pixel off on return to 2x. Preserve the integer grid for pixel
+        // gestures, including a switch to notches within the feedback window.
+        let pixel = self
+            .last_pixel
+            .is_some_and(|t| now.duration_since(t) < REUSE);
+        let step = if native == 2.0 && pixel { 1.0 } else { 0.25 };
+        let decision = |scale: f64, since| Decision {
+            scale: (scale / step).floor() * step,
+            step,
+            software,
+            since,
+        };
         let need = if software { 2 } else { MIN_SAMPLES };
         if self.intervals >= need && self.last.is_some_and(|at| now.duration_since(at) <= RECENT) {
             // If Luma itself dominates the gap, reducing the client's buffer
@@ -159,17 +179,10 @@ impl Cadence {
             if let Some(h) = hint.filter(|h| (h.scale - scale).abs() <= 0.25) {
                 scale = h.scale;
             }
-            return (scale < native).then_some(Decision {
-                scale,
-                software,
-                since: now,
-            });
+            return (scale < native).then(|| decision(scale, now));
         }
-        hint.filter(|h| h.scale < native).map(|h| Decision {
-            scale: h.scale,
-            software,
-            since: h.since,
-        })
+        hint.filter(|h| h.scale < native)
+            .map(|h| decision(h.scale, h.since))
     }
 
     pub fn finished(&mut self, native: f64, decision: Decision, motion: &Motion) {
@@ -177,12 +190,13 @@ impl Cadence {
         // of expensive rendering through a quick reversal before enough new
         // native buffers arrive. Don't treat preview frames as native samples.
         *self = Self {
+            last_pixel: self.last_pixel,
             hint: Some(Hint {
                 native,
                 since: motion
                     .pressure_at(decision.scale, native)
                     .unwrap_or(decision.since),
-                scale: motion.next(decision.scale, native, decision.software),
+                scale: motion.next(decision.scale, native, decision.software, decision.step),
             }),
             ..Self::default()
         };
@@ -231,11 +245,11 @@ impl Motion {
             .filter(|_| ms >= 50.0 && ms * native * native >= 120.0 * scale * scale)
     }
 
-    fn next(&self, scale: f64, native: f64, software: bool) -> f64 {
+    fn next(&self, scale: f64, native: f64, software: bool, step: f64) -> f64 {
         let Some(ms) = self.mean_ms() else {
             return scale;
         };
-        let higher = (scale + 0.25).min(native);
+        let higher = (scale + step).min(native);
         // Separate thresholds prevent 1x/1.25x oscillation at the boundary.
         // On software rendering, a full second of slow motion is stronger
         // evidence than a few frames of passive animation. Only step back
@@ -247,7 +261,7 @@ impl Motion {
             (110.0, 85.0)
         };
         if ms > slow {
-            (scale - 0.25).max(1.0)
+            (scale - step).max(1.0)
         } else if ms * higher * higher < fast * scale * scale {
             higher
         } else {
@@ -296,6 +310,54 @@ mod tests {
                 assert_eq!(scale(native), None);
             }
         }
+    }
+
+    #[test]
+    fn pixel_motion_keeps_whole_css_offsets_across_preview_and_recovery() {
+        for gap in [100, 140, 200, 300] {
+            let (mut c, now) = paced(gap, 3);
+            let p = software();
+            let original = c.choose(now, 2.0, &p).unwrap().scale;
+            c.pixel_input(now);
+            let decision = c.choose(now, 2.0, &p).unwrap();
+            assert!(decision.scale <= original);
+            for offset in [6.0, 20.0, 15.0, 135.0] {
+                assert_eq!((offset * decision.scale).fract(), 0.0);
+            }
+            c.finished(2.0, decision, &Motion::default());
+            let later = now + Duration::from_millis(350);
+            assert_eq!(c.choose(later, 2.0, &p).unwrap().scale, 1.0);
+            assert!(c.choose(now + REUSE, 2.0, &p).is_none());
+        }
+    }
+
+    #[test]
+    fn fast_pixel_motion_can_go_back_to_native_density_in_one_step() {
+        let (mut c, now) = paced(140, 3);
+        c.pixel_input(now);
+        let decision = c.choose(now, 2.0, &software()).unwrap();
+        let mut motion = Motion::default();
+        for i in 0..=4 {
+            let t = now + Duration::from_millis(16 * i);
+            motion.commit(t, t);
+        }
+        c.finished(2.0, decision, &motion);
+        let later = now + Duration::from_millis(400);
+        assert!(c.choose(later, 2.0, &software()).is_none());
+    }
+
+    #[test]
+    fn pixel_alignment_is_local_to_recent_motion_on_an_integer_output() {
+        let (mut c, now) = paced(100, 3);
+        c.pixel_input(now);
+        let p = software();
+        assert_eq!(c.choose(now, 1.5, &p).unwrap().scale, 1.25);
+        assert!(c.choose(now, 1.0, &p).is_none());
+        for i in 0..=3 {
+            c.commit(now + REUSE + Duration::from_millis(100 * i));
+        }
+        let later = now + REUSE + Duration::from_millis(300);
+        assert_eq!(c.choose(later, 2.0, &p).unwrap().scale, 1.75);
     }
 
     #[test]
@@ -359,7 +421,7 @@ mod tests {
                 t += Duration::from_millis(ms);
                 m.commit(t, t);
             }
-            assert_eq!(m.next(1.5, 2.0, true), 1.5);
+            assert_eq!(m.next(1.5, 2.0, true, 0.25), 1.5);
             t += Duration::from_millis(ms);
             m.commit(t, t);
             m.commit(t + Duration::from_millis(250), t);
@@ -378,13 +440,13 @@ mod tests {
             ..Motion::default()
         };
         // Short gestures and device-backed compositors keep the original thresholds.
-        assert_eq!(motion(90, 11).next(1.25, 2.0, true), 1.25);
-        assert_eq!(motion(90, 12).next(1.25, 2.0, false), 1.25);
-        assert_eq!(motion(90, 12).next(1.25, 2.0, true), 1.0);
-        assert_eq!(motion(80, 15).next(1.25, 2.0, true), 1.25);
+        assert_eq!(motion(90, 11).next(1.25, 2.0, true, 0.25), 1.25);
+        assert_eq!(motion(90, 12).next(1.25, 2.0, false, 0.25), 1.25);
+        assert_eq!(motion(90, 12).next(1.25, 2.0, true, 0.25), 1.0);
+        assert_eq!(motion(80, 15).next(1.25, 2.0, true, 0.25), 1.25);
         // Don't bounce up to 1.25x until the cost there is likely below 65 ms.
-        assert_eq!(motion(50, 24).next(1.0, 2.0, true), 1.0);
-        assert_eq!(motion(40, 30).next(1.0, 2.0, true), 1.25);
+        assert_eq!(motion(50, 24).next(1.0, 2.0, true, 0.25), 1.0);
+        assert_eq!(motion(40, 30).next(1.0, 2.0, true, 0.25), 1.25);
     }
 
     #[test]

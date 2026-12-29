@@ -23,7 +23,11 @@ class DesktopSuiteTest(unittest.TestCase):
         self.assertIn('--headless-viewer', smoke['chrome-paste'])
         self.assertNotIn('--exposed-control', smoke['chrome-paste'])
         self.assertEqual(set(extra), {'chrome-2x', 'chrome-find-2x', 'notes-1x', 'firefox-1x',
-                                      'chrome-notes', 'gtk-activation', 'core-recovery'})
+                                      'chrome-notes', 'gtk-activation', 'core-recovery',
+                                      'editor-mousepad', 'editor-featherpad', 'editor-code', 'shell-frame'})
+        self.assertEqual(extra['shell-frame'], ['verify-shell-frame.py'])
+        for editor in ('mousepad', 'featherpad', 'code'):
+            self.assertEqual(extra['editor-' + editor], ['verify-editor-paste.py', '--editor', editor])
         self.assertEqual(extra['chrome-notes'], ['verify-chrome-text-roundtrip.py', '--headless', '--remote-input'])
         self.assertIn('--find-copy', extra['chrome-find-2x'])
         self.assertEqual(extra['chrome-find-2x'][extra['chrome-find-2x'].index('--scale') + 1], '2')
@@ -35,6 +39,63 @@ class DesktopSuiteTest(unittest.TestCase):
             self.assertEqual('--failure-image' in args, name.startswith(('notes-', 'firefox-')))
             if '--failure-image' in args:
                 self.assertEqual(args[-1], str(report / (name + '.png')))
+
+    def test_editor_requires_its_own_complete_result(self):
+        with tempfile.TemporaryDirectory() as directory, patch.object(ci, 'ROOT', Path(directory)):
+            root = Path(directory)
+            (root / 'scripts').mkdir()
+            args = dict(ci.scenarios('extended', root))['editor-mousepad']
+            script = root / 'scripts' / args[0]
+            complete = 'CI_EDITOR mousepad text empty marked-empty marked-text'
+            for output in ('', complete.removesuffix(' marked-text'), complete.replace(' marked-empty', ''),
+                           complete.replace('mousepad', 'code'),
+                           complete + ' private-value', complete):
+                with self.subTest(output=output):
+                    script.write_text(f'print({output!r})\n')
+                    row = ci.run_case('editor-mousepad', args, root)
+                    self.assertEqual(row['status'], 'passed' if output == complete else 'failed')
+                    self.assertNotIn('private-value', json.dumps(row))
+
+    def test_shell_frame_requires_the_post_callback_check(self):
+        with tempfile.TemporaryDirectory() as directory, patch.object(ci, 'ROOT', Path(directory)):
+            root = Path(directory)
+            (root / 'scripts').mkdir()
+            args = dict(ci.scenarios('extended', root))['shell-frame']
+            for output in ('', 'CI_SHELL_FRAME 2 delayed visible dock stable grid',
+                           'CI_SHELL_FRAME 2 delayed visible dock stable grid actions'):
+                (root / 'scripts' / args[0]).write_text(f'print({output!r})\n')
+                row = ci.run_case('shell-frame', args, root)
+                self.assertEqual(row['status'], 'passed' if output.endswith(' grid actions') else 'failed')
+
+    def test_editor_failure_discloses_only_known_startup_categories(self):
+        with tempfile.TemporaryDirectory() as directory, patch.object(ci, 'ROOT', Path(directory)):
+            root = Path(directory)
+            (root / 'scripts').mkdir()
+            args = dict(ci.scenarios('extended', root))['editor-code']
+            (root / 'scripts' / args[0]).write_text(
+                "print('CI_EDITOR_START library private-value')\nprint('CI_EDITOR_START private-value')\n"
+                "print('CI_EDITOR_START other-window')\nraise AssertionError('private-value')\n")
+            row = ci.run_case('editor-code', args, root)
+            self.assertEqual(row['status'], 'failed')
+            self.assertEqual(row['location'], 'verify-editor-paste.py:4 other-window')
+            self.assertNotIn('private-value', json.dumps(row))
+
+    def test_editor_save_diagnostics_never_include_file_contents(self):
+        with tempfile.TemporaryDirectory() as directory, patch.object(ci, 'ROOT', Path(directory)):
+            root = Path(directory)
+            (root / 'scripts').mkdir()
+            args = dict(ci.scenarios('extended', root))['editor-code']
+            (root / 'scripts' / args[0]).write_text(
+                "print('CI_EDITOR_SAVE text paste modified private-value')\n"
+                "print('CI_EDITOR_SAVE empty replace readback unchanged')\nraise AssertionError('private-value')\n")
+            row = ci.run_case('editor-code', args, root)
+            self.assertEqual(row['location'], 'verify-editor-paste.py:3 empty replace readback unchanged')
+            self.assertEqual(row['status'], 'failed')
+            self.assertNotIn('private-value', json.dumps(row))
+            for suffix in (b'blank', b'line-ending', b'residual', b'partial', b'extra', b'matched'):
+                line = b'CI_EDITOR_SAVE empty paste readback ' + suffix
+                self.assertTrue(ci.EDITOR_SAVE.fullmatch(line))
+                self.assertFalse(ci.EDITOR_SAVE.search(line + b' private-value'))
 
     def test_failed_child_is_blocking_and_diagnostics_are_bounded(self):
         with tempfile.TemporaryDirectory() as directory, patch.object(ci, 'ROOT', Path(directory)):
@@ -67,6 +128,21 @@ class DesktopSuiteTest(unittest.TestCase):
                 f"print('CI_NOTES {flags}')\nraise AssertionError('private-value')\n")
             row = ci.run_case('notes-2x', [script], root)
             self.assertEqual(row['location'], f'{script}:4 {flags}')
+            self.assertEqual(row['status'], 'failed')
+
+    def test_chrome_wheel_diagnostic_rejects_extra_data_and_unknown_values(self):
+        flags = 'wheel step=3 scroll=fractional selection=match'
+        with tempfile.TemporaryDirectory() as directory, patch.object(ci, 'ROOT', Path(directory)):
+            root = Path(directory)
+            script = 'verify-viewer-selection.py'
+            (root / 'scripts').mkdir()
+            (root / 'scripts' / script).write_text(
+                f"print('CI_CHROME {flags} private-value')\n"
+                f"print('CI_CHROME {flags.replace('step=3', 'step=8')}')\n"
+                f"print('CI_CHROME {flags.replace('match', 'private')}')\n"
+                f"print('CI_CHROME {flags}')\nraise AssertionError('private-value')\n")
+            row = ci.run_case('chrome-2x', [script], root)
+            self.assertEqual(row['location'], f'{script}:5 {flags}')
             self.assertEqual(row['status'], 'failed')
 
     def test_selection_diagnostic_allows_only_known_stages_and_positions(self):

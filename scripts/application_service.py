@@ -125,6 +125,8 @@ class LaunchSlot:
     process: object = None
     identity: ProcessIdentity | None = None
     children: dict = field(default_factory=dict)
+    successor: ProcessIdentity | None = None
+    bind_deadline: float = 0
     instance_generation: str | None = None
     spawned: bool = False
     adopted: bool = False
@@ -150,13 +152,37 @@ class LaunchSlot:
     portal_deadline_ns: int = 0
     reveal_choice: str | None = None
 
+    def following(self):
+        return (self.successor is not None and time.monotonic() < self.bind_deadline
+                and self.process.owns_session_member(self.successor.pid) and self.successor.live())
+
+    def exit_code(self):
+        return None if self.following() else self.process.poll()
+
+    def successor_window(self, window):
+        if (not self.successor or not window['mapped'] or str(window['id']) not in self.bound_windows
+                or window.get('launch_instance_generation') != self.instance_generation):
+            return False
+        owner = window.get('x11_owner') if window['backend'] == 'x11' else window
+        return (owner or {}).get('pid') == self.successor.pid
+
+    def close_identities(self):
+        if self.identity:
+            self.identity.close()
+        if self.successor and self.children.get(self.successor.pid) is not self.successor:
+            self.successor.close()
+        for identity in self.children.values():
+            identity.close()
+        self.children.clear()
+        self.successor = None
+
     def public(self):
         return dict(desktop_id=self.desktop_id, instance=self.instance, name=self.name,
                     state=self.state, detail=self.detail, execution_state=self.execution_state,
                     pid=self.identity.pid if self.identity else None,
                     start_ticks=self.identity.start_ticks if self.identity else None,
                     instance_generation=self.instance_generation,
-                    exit_code=self.process.poll() if isinstance(self.process, OwnedApplicationProcess) else None,
+                    exit_code=self.exit_code() if isinstance(self.process, OwnedApplicationProcess) else None,
                     application_ids=self.application_ids, window_ids=self.window_ids)
 
 
@@ -657,7 +683,7 @@ class ApplicationService(NativeWindowOwners):
         available = [slot for slot in self.slots.values() if slot.desktop_id == desktop_id
                      and not slot.retired and slot.execution_state != 'exec_failed'
                      and (not slot.desktop_action or slot.dbus_name)
-                     and (slot.process is None or slot.process.poll() is None)]
+                     and (slot.process is None or slot.exit_code() is None)]
         # Selection is among held process instances. Display membership cannot
         # introduce a new process or grant a window authority.
         available.sort(key=lambda slot: (bool(slot.bound_windows), slot.started), reverse=True)
@@ -1512,10 +1538,7 @@ class ApplicationService(NativeWindowOwners):
             slot.process.closed = True
         else:
             slot.process.reap_authorized = True
-        for identity in slot.children.values():
-            identity.close()
-        slot.children.clear()
-        slot.identity.close()
+        slot.close_identities()
         return True
 
     def drop_hot_plan(self, plan):
@@ -1629,7 +1652,7 @@ class ApplicationService(NativeWindowOwners):
                 slot.detail = 'Invalid application exec status'
             slot.state, slot.execution_state = 'failed', 'exec_failed'
             self.report_status(slot, 'exec_failed')
-        elif slot.process.poll() is None:
+        elif slot.exit_code() is None:
             slot.execution_state = 'executed'
             self.report_status(slot, 'executed')
         else:
@@ -1647,6 +1670,42 @@ class ApplicationService(NativeWindowOwners):
                 continue
             identity.close()
             del slot.children[pid]
+
+    def follow_window_process(self, slot):
+        """Pin a single GUI successor before retiring a short-lived launcher.
+
+        This never changes the registered leader, grants focus or admits
+        new descendants. An unbound candidate must prove a window promptly.
+        """
+        process = slot.process
+        if (not isinstance(process, OwnedApplicationProcess) or process.poll() != 0
+                or process.closed or process.reap_authorized or process.stop_deadline is not None
+                or slot.retired or slot.successor or not slot.spawned or slot.adopted
+                or slot.dbus_name or slot.desktop_action or slot.portal_sequence
+                or slot.state in ('failed', 'exited') or not slot.instance_generation
+                or not slot.identity or process.pid != slot.identity.pid
+                or process_start(process.pid) != slot.identity.start_ticks):
+            return
+        try:
+            if slot.had_mapped_window:
+                # A normal GUI exit must not promote leftover background work.
+                bound = {(w.get('x11_owner') or w).get('pid') for w in self.core_state['windows']
+                         if w['mapped'] and str(w['id']) in slot.bound_windows}
+                if len(bound) != 1 or (pid := bound.pop()) not in slot.children:
+                    return
+            else:
+                pid = process.sole_session_member()
+            if not pid or not process.owns_session_member(pid):
+                return
+            successor = slot.children.get(pid) or self.identity(pid)
+            if not process.owns_session_member(pid) or not successor.live():
+                if pid not in slot.children:
+                    successor.close()
+                return
+            slot.successor = successor
+            slot.bind_deadline = float('inf') if slot.had_mapped_window else time.monotonic()+OWNER_PROOF_BUDGET
+        except (OSError, EntryError):
+            return
 
     def descendant_identity(self, slot, pid):
         existing = slot.children.get(pid)
@@ -1734,6 +1793,17 @@ class ApplicationService(NativeWindowOwners):
             identity = self.descendant_identity(slot, pid)
             if identity and (ticks is None or identity.start_ticks == ticks):
                 return slot, identity
+        for slot in self.slots.values():
+            if slot.retired or slot.dbus_name or not slot.successor or slot.successor.pid != pid:
+                continue
+            identity = slot.successor
+            if (ticks is not None and identity.start_ticks != ticks) or not slot.following():
+                continue
+            if pid not in slot.children:
+                self.worker_request('worker_register_process', instance_generation=slot.instance_generation,
+                    pid=pid, start_ticks=identity.start_ticks, process_handle_generation=identity.generation)
+                slot.children[pid] = identity
+            return slot, identity
         return None
 
     def match_x11_process(self, pid, start, deadline):
@@ -2108,6 +2178,8 @@ class ApplicationService(NativeWindowOwners):
                 self.worker_request('worker_bind_window', instance_generation=slot.instance_generation,
                     pid=identity.pid, start_ticks=identity.start_ticks, **fields)
                 slot.bound_windows.add(wid)
+                if identity is slot.successor and window['mapped']:
+                    slot.bind_deadline = float('inf')
                 slot.had_mapped_window |= bool(window['mapped'])
                 self.binding_failures.pop(wid, None)
             except (OSError, ValueError, RuntimeError) as error:
@@ -2125,14 +2197,29 @@ class ApplicationService(NativeWindowOwners):
                 continue
             self.read_exec_status(slot)
             code = process.poll()
+            if code == 0 and isinstance(process, OwnedApplicationProcess):
+                self.follow_window_process(slot)
+                if slot.following():
+                    code = None
+                    if slot.execution_state == 'exited':
+                        slot.execution_state = 'executed'
+                        self.report_status(slot, 'executed')
             slot.application_ids = [app['id'] for app in self.core_state['applications']
                 if app['desktop_id'] == slot.desktop_id and app['instance'] == slot.instance]
-            # A native setup dialog can be bound to this launch before it has
-            # an app ID. Include it in the lifecycle status without assigning
-            # it to a desktop-entry application group.
+            # An undeclared setup window or a successor's X11 class may
+            # differ from the desktop ID. Count a verified binding for
+            # lifecycle purposes without changing its presentation group.
+            # A surface can bind before its first buffer. A never-mapped
+            # surface must not keep the process group alive indefinitely.
+            successor_ids = ()
+            if slot.successor and code is None:
+                successor_ids = {w['id'] for w in self.core_state['windows'] if slot.successor_window(w)}
+                if successor_ids:
+                    slot.bind_deadline = float('inf')
             slot.window_ids = [window['id'] for window in self.core_state['windows']
                 if window['role'] == 'application' and window['mapped']
                 and (window['application'] in slot.application_ids
+                     or window['id'] in successor_ids
                      or (slot.instance_generation and window['backend'] == 'wayland'
                          and window['app_id'] == '' and not window['app_id_truncated']
                          and window.get('launch_instance_generation') == slot.instance_generation))]
@@ -2157,6 +2244,8 @@ class ApplicationService(NativeWindowOwners):
                         slot.state, slot.detail = 'failed', f'Application exited with code {code}'
                     slot.execution_state = 'exited'
                 self.report_status(slot, 'exited', exit_code=code)
+                if isinstance(process, OwnedApplicationProcess):
+                    process.stop()
                 self.retire(slot)
             elif slot.window_ids:
                 slot.state, slot.detail = 'running', 'Running'
@@ -2178,7 +2267,8 @@ class ApplicationService(NativeWindowOwners):
             child.maintain()
         self.children = [child for child in self.children if not child.closed]
         exited = {(slot.identity.pid, slot.identity.start_ticks) for slot in self.slots.values()
-                  if slot.identity and slot.process and slot.process.poll() is not None}
+                  if slot.identity and slot.process and slot.state in ('failed', 'exited')
+                  and slot.process.poll() is not None}
         self.model.records = [record for record in self.model.records
             if (record.pid, record.start_ticks) not in exited and process_start(record.pid) == record.start_ticks]
         try:
@@ -2354,7 +2444,10 @@ class ApplicationService(NativeWindowOwners):
                     try:
                         if control is None:
                             control = SnapshotPoller(self.runtime)
+                        successors = {s.instance: (s.successor.pid, s.instance_generation) for s in self.slots.values()
+                                      if s.following()}
                         self.core_state = self.model.update(control, metadata_request=self.worker_request,
+                            successors=successors,
                             portal_presentations=self.portal_presentations.values())
                         if self.worker_control is not None:
                             self.adopt_owned()
@@ -2444,11 +2537,7 @@ class ApplicationService(NativeWindowOwners):
         for slot in self.slots.values():
             if slot.process is not None:
                 slot.process.reap_authorized = True
-            if slot.identity is not None:
-                slot.identity.close()
-            for identity in slot.children.values():
-                identity.close()
-            slot.children.clear()
+            slot.close_identities()
         for child in self.children:
             child.finish()
         self.children.clear()

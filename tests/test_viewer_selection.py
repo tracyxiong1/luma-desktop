@@ -8,10 +8,21 @@ from unittest.mock import patch
 
 SCRIPTS = Path(__file__).resolve().parents[1] / 'scripts'
 with patch.object(sys, 'path', [str(SCRIPTS), *sys.path]):
-    sample = runpy.run_path(str(SCRIPTS / 'verify-viewer-selection.py'))['chrome_selection_sample']
+    fixture = runpy.run_path(str(SCRIPTS / 'verify-viewer-selection.py'))
+    sample = fixture['chrome_selection_sample']
 
 
 class ChromeSelectionTest(unittest.TestCase):
+    def test_wheel_failure_distinguishes_position_and_selection(self):
+        for offset, selected, result in [
+            (75.5, [0, 17, 17], 'fractional selection=match'),
+            (80.0, [0, 17, 17], 'stale selection=match'),
+            (75.0, [0, 0, 0], 'match selection=lost'),
+            (74.0, [17, 0, 17], 'other selection=changed'),
+        ]:
+            flags = fixture['chrome_wheel_result'](3, [0, 80], [0, 75], [0.0, offset, *selected])
+            self.assertEqual(flags, 'CI_CHROME wheel step=3 scroll=' + result)
+
     def test_subpixel_position_is_not_a_completed_wheel_step(self):
         title = 'Luma Chromium|260|56|0|15.199999809265137|0|17|17||end'
         target = [0, 15, 0, 17, 17]

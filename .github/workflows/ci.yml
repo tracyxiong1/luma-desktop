@@ -186,7 +186,26 @@ jobs:
         run: .local/venv/bin/python scripts/ci_desktop.py --suite smoke --report-dir "$RUNNER_TEMP/luma-ci/smoke"
       - name: Verify desktop handoff and supervised Codex collaboration
         run: .local/venv/bin/python scripts/ci_desktop.py --suite collaboration --report-dir "$RUNNER_TEMP/luma-ci/collaboration"
-      - name: Verify cross-browser handoff, Chrome in Luma, Firefox viewer, scaling and core recovery
+      - name: Prepare GTK, Qt and Electron editors for full regression
+        if: needs.source.outputs.suite == 'full'
+        run: |
+          set -euo pipefail
+          version=1.151.1-1797643246
+          sha=a640c30d7111d6d0bddf9e8aa3ebec9a9a541a43d2299453eb75ad77123f7d93
+          editor=$(mktemp -d "$RUNNER_TEMP/luma-code.XXXXXXXX")
+          curl -fsSL --proto '=https' --retry 3 --max-time 300 \
+            "https://packages.microsoft.com/repos/code/pool/main/c/code/code_${version}_amd64.deb" -o "$editor/code.deb"
+          echo "$sha  $editor/code.deb" | sha256sum --check --strict
+          # Electron needs the packaged sandbox helper on runners that restrict
+          # unprivileged user namespaces. An unprivileged extract loses its owner.
+          printf '%s\n' 'code code/add-microsoft-repo boolean false' \
+            'code code/add-copilot-command boolean false' | sudo debconf-set-selections
+          sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends --no-remove \
+            mousepad featherpad qtwayland5 "$editor/code.deb"
+          test "$(dpkg-query -W -f='${Version}' code)" = "$version"
+          test -x /usr/share/code/code
+          test "$(stat -c '%u:%a' /usr/share/code/chrome-sandbox)" = 0:4755
+      - name: Verify cross-browser handoff, browser and editor input, scaling and core recovery
         if: needs.source.outputs.suite == 'full'
         run: |
           export PLAYWRIGHT_BROWSERS_PATH="$RUNNER_TEMP/luma-browsers"

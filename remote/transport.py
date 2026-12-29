@@ -167,27 +167,44 @@ class BoundedWebSocket(CompatibleWebSocket):
         return frame
 
     def _batch_seat_frames(self):
-        # The seat validates and dispatches one ordered batch per RPC. Only
-        # join complete adjacent messages from this read, never wait for more.
+        # Only combine complete messages from this read, never wait for more.
+        # RFB update requests and viewer receipts can split an already buffered
+        # key pair. A separate RPC may delay key-up past the repeat deadline.
+        # Keep the RFB bytes in wire order. CaptureProtocol extracts the seat
+        # events and forwards each display request to the view-only exporter.
         # A key, control frame, fragment, drag or position change ends a wheel
         # burst. Preserve each press/release, including direction changes.
         frames = []
-        keys = wheel = 0
+        keys = wheel = updates = 0
+        key_frame = None
         point = None
         for frame in self._recv_queue:
             payload = frame['payload']
             count = 0
+            pressed = False
             button = None
+            if keys and frame['opcode'] == 1:
+                # Validated and removed by _recv_frames before RFB dispatch.
+                frames.append(frame)
+                continue
             if frame['fin'] and frame['opcode'] == 2:
                 if len(payload) in (8, 16) and payload[0] == 4 and (len(payload) == 8 or payload[8] == 4):
                     count = len(payload) // 8
+                    pressed = payload[1 if count == 1 else 9] != 0
                 elif len(payload) == 12 and payload[:2] == b'\xff\x00':
                     count = 1
+                    pressed = payload[2:4] != b'\0\0'
+                elif keys and len(payload) == 10 and payload[0] == 3:
+                    key_frame['payload'] += payload
+                    updates += 1
+                    continue
                 elif len(payload) == 6 and payload[0] == 5:
                     button = payload[1]
             press = button in (8, 16, 32, 64)
-            if count and keys and keys + count <= 32:
-                frames[-1]['payload'] += payload
+            # Leave room for a release instead of ending a full batch with
+            # a fresh press. A real hold still dispatches without waiting.
+            if count and keys and keys + count + int(pressed) <= 32:
+                key_frame['payload'] += payload
                 keys += count
                 self.joined_key_messages += 1
             elif (0 < wheel < 32 and (button == 0 if wheel % 2 else press)
@@ -198,16 +215,19 @@ class BoundedWebSocket(CompatibleWebSocket):
             else:
                 frames.append(frame)
                 keys = count
+                key_frame = frame if keys else None
                 wheel = 1 if press else 0
                 point = payload[2:] if press else None
         self._recv_queue = frames
+        return updates
 
     def _recv_frames(self):
         result = super()._recv_frames()
+        updates = 0
         if self.batch_seat and len(self._recv_queue) > 1:
-            self._batch_seat_frames()
-        # One upstream recv is 4096 bytes. Bound its decoded object queue too.
-        if len(self._recv_queue) > 64:
+            updates = self._batch_seat_frames()
+        # Even coalesced display requests count against the original cap.
+        if len(self._recv_queue) + updates > 64:
             raise Expired('frame_queue_limit')
         frames = []
         for frame in self._recv_queue:

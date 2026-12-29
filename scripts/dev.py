@@ -10,7 +10,7 @@ import sys
 import tempfile
 import time
 
-from ci_desktop import scenarios
+from ci_desktop import application_checks, application_completed, scenarios
 from dev_runtime import build, environment, provision
 from dev_session import collaborate, describe, discard_preview, start, stop
 from dev_workspace import Workspace, lock, private, remove_tree, write_json
@@ -29,6 +29,14 @@ def cases(suite, job):
     if suite == 'smoke':
         yield 'headless-remote', ['--profile', 'debug']
         return
+    if suite == 'applications':
+        checks = application_checks()
+        if not checks:
+            raise RuntimeError('No application scenarios defined.')
+        for case, (script, *flags) in checks:
+            name = script.removeprefix('verify-').removesuffix('.py')
+            yield case if name == 'editor-paste' else name, flags
+        return
     # Use the hosted desktop scenario list, including the current browser and scale options.
     for plan in (('smoke', 'collaboration') if suite == 'all' else ('collaboration',)):
         commands = scenarios(plan, job)
@@ -44,11 +52,14 @@ def check(root, name, flags, leases):
     parent.mkdir(exist_ok=True)
     if any(parent.glob(name+'-*')):
         raise RuntimeError(f'{name} already has verification artifacts in this job.')
-    script = root/f'scripts/verify-{name}.py'
+    editor = name.startswith('editor-')
+    script = root/'scripts'/('verify-editor-paste.py' if editor else f'verify-{name}.py')
     log = root.parent/f'{name}.log'
     env = environment()
     if 'LUMA_TEST_CHROMIUM' in os.environ:
         env['LUMA_TEST_CHROMIUM'] = os.environ['LUMA_TEST_CHROMIUM']
+    if name == 'editor-code' and 'LUMA_TEST_CODE' in os.environ:
+        env['LUMA_TEST_CODE'] = os.environ['LUMA_TEST_CODE']
     with log.open('xb') as stream:
         child = subprocess.Popen([root/'.local/venv/bin/python', '-B', script, *flags], cwd=root, env=env,
                                  stdout=stream, stderr=subprocess.STDOUT, pass_fds=leases, start_new_session=True)
@@ -59,6 +70,10 @@ def check(root, name, flags, leases):
                 child.terminate()
                 child.wait(timeout=30)
             raise
+    if editor or name == 'shell-frame':
+        if code or not application_completed(name, log):
+            raise RuntimeError(f'{name} failed or produced no complete application result. Private log: {log}')
+        return
     if name in COMPLETION:
         if code or COMPLETION[name] not in log.read_bytes().splitlines():
             raise RuntimeError(f'{name} did not finish successfully. Private log: {log}')
@@ -128,7 +143,7 @@ def parser():
     client.add_argument('--stdio', action='store_true', help='use the private JSON-lines viewer')
     sub.add_parser('stop', help='stop only this worktree’s preview')
     tests = sub.add_parser('test', help='run real headless desktop checks', allow_abbrev=False)
-    tests.add_argument('--suite', choices=('smoke', 'collaboration', 'all'), default='smoke')
+    tests.add_argument('--suite', choices=('smoke', 'collaboration', 'all', 'applications'), default='smoke')
     tests.add_argument('--keep', action='store_true', help='keep private scratch even on success')
     for command in (preview, tests):
         command.add_argument('--sccache', action='store_true', help='use an installed sccache wrapper')

@@ -3617,7 +3617,10 @@ ApplicationWindow {
                                 resultScrollSettled.restart()
                                 if (gridScroll.active) gridHoverDelay.restart()
                             }
-                            reuseItems: true
+                            // The actions list replaces the catalog while the
+                            // grid has no model. Drop its pooled delegates at
+                            // that boundary so old launch targets cannot return.
+                            reuseItems: visible
                             Layout.row: 3
                             Layout.columnSpan: 2
                             Layout.fillWidth: true

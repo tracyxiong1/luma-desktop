@@ -16,7 +16,7 @@ class ScopeTest(unittest.TestCase):
         for event in ('push', 'pull_request'):
             self.assertEqual(select(event, MAIN, ['README.md', 'docs/decisions/test.md']), 'docs')
             for code in ('docs/images/desktop.png', 'docs/tool.py', 'scripts/old.py', 'other.md',
-                         'shell/new\nfile.py', 'tests/fixtures/control-v1.json', 'remote/viewer.js'):
+                         'shell/new\nfile.py', 'tests/fixtures/control-v1.json', 'remote/video.js'):
                 self.assertEqual(select(event, MAIN, ['docs/new.md', code]), 'smoke')
 
     def test_workflow_changes(self):
@@ -31,12 +31,43 @@ class ScopeTest(unittest.TestCase):
         paths = ('scripts/verify-chromium-paste-menu.py', 'scripts/verify-chrome-text-roundtrip.py',
                  'scripts/verify-launch-token.py', 'scripts/verify-gtk3-runtime.py',
                  'tests/clients/launch_token_probe.c', 'tests/clients/dbus_launcher_probe.py',
-                 'scripts/selection_fixture.py', 'scripts/validation_protocols.py', 'scripts/validation_remote.py')
+                 'scripts/selection_fixture.py', 'scripts/validation_protocols.py', 'scripts/validation_remote.py',
+                 'scripts/validation_dock.py', 'scripts/verify-session-profile.py', 'scripts/validation_apps.py',
+                 'scripts/verify-editor-paste.py', 'scripts/verify-shell-frame.py', 'tests/clients/selection_protocol.c')
         for event, ref in (('push', MAIN), ('pull_request', 'refs/pull/42/merge')):
             expected = select(event, ref, ['scripts/ci_desktop.py'])
             for path in paths:
                 with self.subTest(event=event, path=path):
                     self.assertEqual(select(event, ref, ['docs/guide.md', path]), expected)
+
+    def test_application_code_alone_selects_full_on_pr_and_main(self):
+        core = 'crates/luma-compositor/src/'
+        modules = ('clipboard_copy.rs', 'clipboard_snapshot.rs', 'focus.rs', 'modal.rs', 'gtk_shell.rs',
+                   'handlers/xdg_shell.rs', 'handlers/text_input/children.rs', 'ime_gate.rs', 'ime_gate/echo.rs',
+                   'launch_intents.rs', 'launch_intents/service_activation.rs', 'protected_paste/bindings.rs',
+                   'state/input_popup_wire/virtual_modifiers.rs', 'remote_text_input.rs', 'window_owners/native.rs',
+                   'xwayland.rs', 'switcher_input.rs', 'xdg_activation.rs', 'remote_seat_events.rs',
+                   'render.rs', 'render/backdrop.rs', 'render/backdrop_blur.frag')
+        paths = ('scripts/application_environment.py', 'scripts/application_service.py', 'scripts/application_dbus.py',
+                 'scripts/fcitx_xim.py', 'scripts/launch-ime.py', 'scripts/run-session.py', 'ime/xim.cpp',
+                 'shell/launch_actions.py', 'shell/main.py', 'shell/Shell.qml',
+                 'remote/viewer.js', 'remote/text-input.js', 'remote/transport.py',
+                 'scripts/verify-transport.py', 'remote/rfb_capture.py',
+                 'dependencies/smithay/new-clipboard.patch', *(core + name for name in modules))
+        for event, ref in (('push', MAIN), ('pull_request', 'refs/pull/42/merge')):
+            for path in paths:
+                with self.subTest(event=event, path=path):
+                    self.assertEqual(select(event, ref, [path]), 'full')
+            self.assertEqual(select(event, ref, [core + 'frame_trace.rs', 'docs/ci.md']), 'smoke')
+
+    def test_chrome_wheel_changes_alone_run_the_2x_browser_on_pr_and_main(self):
+        core = 'crates/luma-compositor/src/'
+        paths = ('remote/wheel-input.js', core + 'pointer_focus.rs', core + 'remote_seat.rs',
+                 core + 'scrolling.rs', core + 'scrolling/preview.rs', core + 'scrolling/preview/policy.rs')
+        for event, ref in (('push', MAIN), ('pull_request', 'refs/pull/42/merge')):
+            for path in paths:
+                with self.subTest(event=event, path=path):
+                    self.assertEqual(select(event, ref, [path]), 'full')
 
     def test_full_coverage_without_a_normal_diff(self):
         docs = ['docs/guide.md']

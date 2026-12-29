@@ -390,6 +390,20 @@ def chrome_selection_sample(title):
     return [float(x), float(y), float(sx), float(sy), int(anchor), int(focus), int(length)]
 
 
+def chrome_wheel_result(step, previous, target, observed):
+    position = observed[:2]
+    if position == target:
+        scroll = 'match'
+    elif position == previous:
+        scroll = 'stale'
+    elif any(not value.is_integer() for value in position):
+        scroll = 'fractional'
+    else:
+        scroll = 'other'
+    selection = 'match' if observed[2:] == [0, 17, 17] else 'lost' if observed[-1] == 0 else 'changed'
+    return f'CI_CHROME wheel step={step} scroll={scroll} selection={selection}'
+
+
 def exercise_chrome(desk, binary):
     # Read only the synthetic page's title through the compositor. Input must
     # traverse the normal viewer, including the system browser's window frame.
@@ -438,13 +452,18 @@ def exercise_chrome(desk, binary):
     finally:
         desk.send('mouseup', 1)
     wait(lambda: sample()[2:] == [0, 0, 0, 17, 17], 'Chrome selects the line', 3)
-    sx = sy = 0
-    for dx, dy in ((0, 6), (0, 14), (0, -5), (12, 0), (-12, 0), (0, 120), (0, -120)):
+    position = [0, 0]
+    steps = ((0, 6), (0, 14), (0, -5), (12, 0), (-12, 0), (0, 120), (0, -120))
+    for step, (dx, dy) in enumerate(steps, 1):
+        target = [position[0] + dx, position[1] + dy]
         page.mouse.wheel(dx, dy)
-        sx += dx
-        sy += dy
-        wait(lambda: sample()[2:] == [sx, sy, 0, 17, 17],
-             f'Chrome retains the exact selection at scroll position ({sx}, {sy})', 3)
+        try:
+            wait(lambda: sample()[2:] == [*target, 0, 17, 17],
+                 f'Chrome retains the exact selection at scroll position {target}', 3)
+        except AssertionError:
+            print(chrome_wheel_result(step, position, target, sample()[2:]), flush=True)
+            raise
+        position = target
     print('Chrome preserves the selection during vertical and horizontal scrolling')
     page.keyboard.press('Tab')
     suffix = type_periods(desk.remote)

@@ -91,6 +91,37 @@ struct FilteredBackdrop {
     ready: Option<TextureRenderBuffer<GlesTexture>>,
 }
 
+type Pixels = Rectangle<i32, Physical>;
+
+// backdrop_blur.frag integrates the preview grid vertically. Only the rounded
+// mask depends on the destination row. Keep the two caps at native resolution
+// and repeat one interior row without changing the 25 taps or their weights.
+#[derive(Clone, Copy)]
+struct GridBands {
+    top: Pixels,
+    middle: Pixels,
+    bottom: Pixels,
+}
+
+impl GridBands {
+    fn draws(self) -> [(Pixels, Pixels); 3] {
+        let mut row = self.middle;
+        row.size.h = 1;
+        [
+            (self.top, self.top),
+            (row, self.middle),
+            (self.bottom, self.bottom),
+        ]
+    }
+
+    fn damage(self) -> [Pixels; 2] {
+        let mut top = self.top;
+        // Bilinear sampling of the stretched row reads both neighbours.
+        top.size.h += 2;
+        [top, self.bottom]
+    }
+}
+
 // The output tracker only advances its commit history when it draws. A
 // scrolling client can exhaust that history without touching this crop.
 // Remember the last observed commits separately for each ordered strip.
@@ -431,6 +462,7 @@ impl Backdrop {
         // Record geometry even when source damage already invalidated the cache.
         let shape_changed = target.shape.replace(filter) != Some(filter);
         let changed = damage.is_some() || shape_changed;
+        let grid = filter.grid_bands(strip);
         if let Some(cache) = target.filtered.as_mut() {
             // A short-lived change behind a stationary bar should invalidate
             // the output once. Switching to direct drawing and back assigns
@@ -441,10 +473,12 @@ impl Backdrop {
             let patch = damage
                 .filter(|_| filter.application && !shape_changed && cache.ready.is_some())
                 .and_then(|rect| filter.patch(rect, strip));
-            if changed && !refresh_bar && patch.is_none() {
+            // Even a single frame benefits from filtering the grid only once
+            // per column outside its corners.
+            if changed && grid.is_none() && !refresh_bar && patch.is_none() {
                 cache.ready = None;
-            } else if refresh_bar || patch.is_some() || cache.ready.is_none() {
-                match cache.refresh(renderer, &target.source, program, filter, patch) {
+            } else if changed || cache.ready.is_none() {
+                match cache.refresh(renderer, &target.source, program, filter, patch, grid) {
                     Ok(()) => self.passes.refreshed += 1,
                     Err(error) => {
                         tracing::debug!(%error, "Backdrop cache refresh failed, drawing directly");
@@ -465,16 +499,23 @@ impl Backdrop {
             .as_ref()
             .and_then(|cache| cache.ready.as_ref())
         {
-            return Ok(clips
+            let normal = [(strip, strip)];
+            let bands = grid.map(GridBands::draws);
+            let draws = bands
+                .as_ref()
+                .map_or(normal.as_slice(), |parts| parts.as_slice());
+            return Ok(draws
                 .iter()
-                .filter_map(|clip| {
-                    let clip = clip.intersection(sample)?;
+                .flat_map(|&(src, dst)| clips.iter().map(move |clip| (src, dst, clip)))
+                .filter_map(|(src, dst, clip)| {
+                    let location = sample.loc + dst.loc;
+                    let clip = clip.intersection(Rectangle::new(location, dst.size))?;
                     let layer = TextureRenderElement::from_texture_render_buffer(
-                        sample.loc.to_f64(),
+                        location.to_f64(),
                         texture,
                         None,
-                        None,
-                        None,
+                        Some(src.to_logical(1).to_f64()),
+                        Some(dst.size.to_logical(1)),
                         Kind::Unspecified,
                     );
                     CropRenderElement::from_element(DesktopElement::Output(layer), 1.0, clip)
@@ -494,6 +535,29 @@ impl Backdrop {
 }
 
 impl FilterShape {
+    fn grid_bands(self, strip: Pixels) -> Option<GridBands> {
+        if !self.grid || self.bounds.intersection(strip) != Some(self.bounds) {
+            return None;
+        }
+        // Keep the antialiased edge and the first flat row in each cap.
+        let cap = self.corner_radius.ceil() as i32 + 2;
+        let height = self.bounds.size.h;
+        if height <= 2 * cap + 2 {
+            return None;
+        }
+        let band = |offset, rows| {
+            Rectangle::new(
+                (self.bounds.loc.x, self.bounds.loc.y + offset).into(),
+                (self.bounds.size.w, rows).into(),
+            )
+        };
+        Some(GridBands {
+            top: band(0, cap),
+            middle: band(cap, height - 2 * cap),
+            bottom: band(height - cap, cap),
+        })
+    }
+
     fn patch(
         self,
         damage: Rectangle<i32, Physical>,
@@ -569,6 +633,7 @@ impl FilteredBackdrop {
         program: &GlesTexProgram,
         filter: FilterShape,
         patch: Option<Rectangle<i32, Physical>>,
+        grid: Option<GridBands>,
     ) -> Result<(), GlesError> {
         let layer = filter.element(renderer, source, program, filter.bounds.loc);
         let mut target = renderer.bind(&mut self.texture)?;
@@ -576,20 +641,28 @@ impl FilteredBackdrop {
         let area = patch
             .or_else(|| Rectangle::from_size(source.size).intersection(filter.bounds))
             .expect("material has a visible intersection with the sample");
-        frame.clear([0.0; 4].into(), &[area])?;
-        let damage = Rectangle::new(area.loc - filter.bounds.loc, area.size);
+        let mut regions = grid.map(GridBands::damage);
+        let mut single = [area];
+        let damage = regions
+            .as_mut()
+            .map_or(single.as_mut_slice(), |parts| parts.as_mut_slice());
+        frame.clear([0.0; 4].into(), damage)?;
+        for region in damage.iter_mut() {
+            region.loc -= filter.bounds.loc;
+        }
         RenderElement::<SceneRenderer>::draw(
             &layer,
             &mut frame,
             layer.src(),
             filter.bounds,
-            &[damage],
+            damage,
             &[],
         )?;
         let _ = frame.finish()?;
         drop(target);
         // The retained output can keep the rest of the glass when only
-        // part of this texture changed. The cache is unrotated at scale 1.
+        // part of this texture changed. A grid row covers the full middle
+        // band, so report the complete visible area for that refresh.
         let buffer = self.ready.get_or_insert_with(|| {
             TextureRenderBuffer::from_texture(
                 renderer,
@@ -612,6 +685,67 @@ impl FilteredBackdrop {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn preview_grid() -> FilterShape {
+        FilterShape {
+            bounds: Rectangle::new((24, 24).into(), (960, 968).into()),
+            radius: 24.0,
+            corner_radius: 48.0,
+            grid: true,
+            menu_bar: false,
+            application: false,
+            dock_scale: 0.0,
+        }
+    }
+
+    #[test]
+    fn grid_preserves_both_corners_and_fills_each_row_once() {
+        let mut grid = preview_grid();
+        let strip = Rectangle::from_size((1008, 1016).into());
+        for (height, radius) in [(968, 48.0), (367, 35.5), (184, 24.0)] {
+            grid.bounds.size.h = height;
+            grid.corner_radius = radius;
+            let bands = grid.grid_bands(strip).unwrap();
+            let [(top, first), (row, middle), (bottom, last)] = bands.draws();
+            assert_eq!(top, first);
+            assert_eq!(bottom, last);
+            assert!(top.size.h as f32 > radius && bottom.size.h as f32 > radius);
+            assert_eq!(row.size.h, 1);
+            assert_eq!(row.loc, middle.loc);
+            let mut y = grid.bounds.loc.y;
+            for part in [first, middle, last] {
+                assert_eq!(part.loc, (grid.bounds.loc.x, y).into());
+                assert_eq!(part.size.w, grid.bounds.size.w);
+                y += part.size.h;
+            }
+            assert_eq!(y, grid.bounds.loc.y + height);
+            let [upper, lower] = bands.damage();
+            assert_eq!(lower, last);
+            assert_eq!(upper.loc, first.loc);
+            assert!(upper.size.h + lower.size.h < height);
+            for offset in -1..=1 {
+                let sample = Rectangle::new((row.loc.x, row.loc.y + offset).into(), row.size);
+                assert_eq!(upper.intersection(sample), Some(sample));
+            }
+        }
+    }
+
+    #[test]
+    fn grid_never_repeats_rows_of_other_materials_or_clipped_corners() {
+        let grid = preview_grid();
+        let strip = Rectangle::from_size((1008, 1016).into());
+        let popup = FilterShape {
+            grid: false,
+            ..grid
+        };
+        assert!(popup.grid_bands(strip).is_none());
+        assert!(grid
+            .grid_bands(Rectangle::from_size((1008, 991).into()))
+            .is_none());
+        let mut small = grid;
+        small.bounds.size.h = 102;
+        assert!(small.grid_bands(strip).is_none());
+    }
 
     #[test]
     fn title_bar_patch_covers_filter_taps_and_clips_to_visible_glass() {

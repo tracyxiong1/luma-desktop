@@ -36,7 +36,10 @@ fn text_paste_binding(id: &str, shift: bool) -> bool {
                 id,
                 // Notes uses StandardKey.Paste in Probe.qml.
                 "org.luma.Probe"
+                    // The official Code package uses its desktop entry ID.
+                    // Code outside the installation tree falls back to "code".
                     | "code"
+                    | "com.microsoft.VSCode"
                     | "gedit"
                     | "org.gnome.gedit"
                     | "mousepad"
@@ -74,7 +77,14 @@ mod tests {
         ] {
             assert!(text_paste_binding(id, true) && text_paste_binding(id, false));
         }
-        for id in ["org.luma.Probe", "code", "mousepad", "gedit", "geany"] {
+        for id in [
+            "org.luma.Probe",
+            "code",
+            "com.microsoft.VSCode",
+            "mousepad",
+            "gedit",
+            "geany",
+        ] {
             assert!(text_paste_binding(id, false) && !text_paste_binding(id, true));
         }
         for id in [
@@ -83,6 +93,7 @@ mod tests {
             "org.luma.Terminal",
             "",
             "xyz-code",
+            "com.microsoft.VSCode.UrlHandler",
         ] {
             assert!(!text_paste_binding(id, false) && !text_paste_binding(id, true));
         }

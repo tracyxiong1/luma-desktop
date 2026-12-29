@@ -3,6 +3,29 @@
 use super::{x11_startup::accepts_startup_focus, InputOrigin, Luma, Window, HOST_TTL};
 use std::time::{Duration, Instant};
 
+#[derive(Clone, Copy)]
+struct WindowClick {
+    floor: u64,
+    pid: i32,
+    pending_x11: Option<u64>,
+}
+
+impl WindowClick {
+    fn matches(self, window: u64, binding: Option<u64>) -> bool {
+        window >= self.floor && (self.pending_x11.is_none() || self.pending_x11 == binding)
+    }
+
+    fn lifetime(self) -> Duration {
+        // A new target must qualify during the original click. Only the
+        // already verified XRes binding can finish worker registration later.
+        if self.pending_x11.is_some() {
+            crate::window_owners::CHALLENGE_TTL
+        } else {
+            Duration::from_secs(1)
+        }
+    }
+}
+
 pub(super) struct StartupFocus {
     instance: u64,
     first: u64,
@@ -10,7 +33,7 @@ pub(super) struct StartupFocus {
     x11_owner: Option<(u64, i32, u64)>,
     foreground: Option<u64>,
     selected: bool,
-    click: Option<(u64, i32)>,
+    click: Option<WindowClick>,
     workspace: u64,
     origin: InputOrigin,
     order: u64,
@@ -95,7 +118,11 @@ impl Luma {
             x11_owner,
             foreground: Some(first),
             selected: false,
-            click: Some((next_window, pid)),
+            click: Some(WindowClick {
+                floor: next_window,
+                pid,
+                pending_x11: None,
+            }),
             workspace: self.workspaces.active,
             origin,
             order: self.shell_input.last_order(),
@@ -131,12 +158,7 @@ impl Luma {
         };
         if startup.order != self.shell_input.last_order()
             || startup.workspace != self.workspaces.active
-            || startup.started.elapsed()
-                >= if startup.click.is_some() {
-                    Duration::from_secs(1)
-                } else {
-                    HOST_TTL
-                }
+            || startup.started.elapsed() >= startup.click.map_or(HOST_TTL, WindowClick::lifetime)
             || Some(startup.origin) != self.capture_shell_input_origin()
         {
             self.launch_intents.startup_focus = None;
@@ -148,7 +170,6 @@ impl Luma {
                 .window_ids
                 .get(window)
                 .is_none_or(|id| *id <= startup.first)
-            || self.launch_window_instance(window) != Some(startup.instance)
             || self
                 .launch_intents
                 .instances
@@ -163,8 +184,10 @@ impl Luma {
         }
         // All X11 clients share the same Wayland connection, so require the
         // process proven by XRes and the original worker-held launch instance.
-        if let Some((floor, pid)) = startup.click {
-            if self.window_ids[window] < floor {
+        let instance = self.launch_window_instance(window);
+        if let Some(mut click) = startup.click {
+            let binding = self.window_owners.x11_binding_id(window);
+            if !click.matches(self.window_ids[window], binding) {
                 return false;
             }
             if startup.x11_owner.is_some() {
@@ -173,9 +196,24 @@ impl Luma {
                 {
                     return false;
                 }
-            } else if window.toplevel().is_none() || self.window_pid(window) != Some(pid) {
+                // XRes admission and worker_bind_window use separate requests.
+                // Pin the verified role without granting focus or renewing the
+                // click. Recheck the full decision when the worker binds it.
+                if instance.is_none()
+                    && self.workspace_owner_instance(window) == Some(startup.instance)
+                {
+                    click.pending_x11 = binding;
+                    self.launch_intents.startup_focus.as_mut().unwrap().click = Some(click);
+                    return false;
+                }
+            } else if window.toplevel().is_none() || self.window_pid(window) != Some(click.pid) {
                 return false;
             }
+        }
+        if instance != Some(startup.instance) {
+            return false;
+        }
+        if startup.click.is_some() {
             self.note_focus_choice_without_receipt();
             return true;
         }
@@ -224,5 +262,28 @@ impl Luma {
         } else {
             self.resume_gesture_focus(window);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_reserved_x11_binding_can_finish_after_the_click_deadline() {
+        let mut click = WindowClick {
+            floor: 5,
+            pid: 42,
+            pending_x11: None,
+        };
+        assert!(!click.matches(4, Some(7)));
+        assert!(click.matches(5, None));
+        assert_eq!(click.lifetime(), Duration::from_secs(1));
+        click.pending_x11 = Some(7);
+        assert!(click.matches(5, Some(7)));
+        assert!(!click.matches(5, None));
+        assert!(!click.matches(5, Some(8)));
+        assert!(!click.matches(6, Some(8)));
+        assert_eq!(click.lifetime(), Duration::from_secs(2));
     }
 }

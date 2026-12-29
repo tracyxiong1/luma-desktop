@@ -32,6 +32,37 @@ class OwnedApplicationProcess:
                 self.returncode = status.si_status if status.si_code == os.CLD_EXITED else -status.si_status
         return self.returncode
 
+    def owns_session_member(self, pid):
+        """Only a clean, still-unreaped session leader can anchor a handoff."""
+        if (pid == self.pid or self.closed or self.reap_authorized
+                or self.stop_deadline is not None or self.poll() != 0):
+            return False
+        try:
+            return (os.getsid(self.pid) == self.pid == os.getsid(pid) == os.getpgid(pid)
+                    and os.waitid(os.P_PID, self.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT) is not None)
+        except OSError:
+            return False
+
+    def sole_session_member(self):
+        # Called once on *early* successful exit, never in a frame or while
+        # polling a running app. Do not read other processes' command lines.
+        candidate = None
+        with os.scandir('/proc') as processes:
+            for count, entry in enumerate(processes):
+                if count >= 16384:
+                    return None
+                if not entry.name.isdecimal():
+                    continue
+                pid = int(entry.name)
+                try:
+                    if pid != self.pid and os.getpgid(pid) == self.pid:
+                        if candidate is not None:
+                            return None
+                        candidate = pid
+                except ProcessLookupError:
+                    continue
+        return candidate
+
     def stop(self, grace=.25):
         if self.closed or self.stop_deadline is not None:
             return
@@ -44,7 +75,9 @@ class OwnedApplicationProcess:
     def maintain(self):
         if self.closed:
             return
-        if self.poll() is not None:
+        # A leader can exit between the worker's decision and this pass.
+        # Only the worker may decide whether its window process took over.
+        if self.reap_authorized and self.poll() is not None:
             self.stop()
         if self.stop_deadline is not None and time.monotonic() >= self.stop_deadline:
             self.finish()
