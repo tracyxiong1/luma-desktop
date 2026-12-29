@@ -8,7 +8,7 @@ use smithay::{
     },
     reexports::wayland_server::{protocol::wl_surface::WlSurface, Resource},
     utils::{IsAlive, Logical, Point, Serial},
-    wayland::seat::WaylandFocus,
+    wayland::{compositor::with_states, seat::WaylandFocus, shell::xdg::XdgToplevelSurfaceData},
     xwayland::X11Surface,
 };
 use std::borrow::Cow;
@@ -40,6 +40,19 @@ impl ShellPopupFocus {
 }
 
 impl KeyboardFocus {
+    /// The app ID is a client hint for key and gesture conventions, never an ownership proof.
+    pub(crate) fn wayland_app_matches(&self, matches: impl FnOnce(&str) -> bool) -> bool {
+        let Self::Wayland(surface) = self else {
+            return false;
+        };
+        with_states(surface, |states| {
+            states
+                .data_map
+                .get::<XdgToplevelSurfaceData>()
+                .is_some_and(|data| data.lock().unwrap().app_id.as_deref().is_some_and(matches))
+        })
+    }
+
     pub fn for_window(window: &Window) -> Option<Self> {
         if let Some(x11) = window.x11_surface() {
             Some(Self::X11(x11.wl_surface()?, Box::new(x11.clone())))
@@ -190,6 +203,9 @@ impl KeyboardTarget<Luma> for KeyboardFocus {
     fn virtual_key_sent(&self, data: &mut Luma, key: Keycode, state: KeyState, serial: Serial) {
         if let (Self::Wayland(surface), Some(copy)) = (self, data.clipboard_copy.as_mut()) {
             copy.delivered(surface, key, state, serial);
+            if let Some(wait) = data.switcher.pending_copy.as_mut() {
+                wait.acknowledge(copy, serial);
+            }
         }
     }
 

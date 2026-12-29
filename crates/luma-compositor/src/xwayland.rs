@@ -690,6 +690,9 @@ impl XwmHandler for Luma {
         }
         let result = match target {
             SelectionTarget::Clipboard => {
+                let Some(fd) = self.deliver_x11_protected_paste(&mime_type, fd) else {
+                    return;
+                };
                 let Some(fd) =
                     self.deliver_clipboard_snapshot(self.clipboard_generation, &mime_type, fd)
                 else {

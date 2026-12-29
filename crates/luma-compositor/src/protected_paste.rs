@@ -12,7 +12,7 @@ use smithay::{
         backend::{ClientId, ObjectId},
         Resource,
     },
-    utils::SERIAL_COUNTER,
+    utils::{Serial, SERIAL_COUNTER},
     wayland::selection::{
         current_core_clipboard_source, data_device::request_data_device_client_selection,
         SelectionSource,
@@ -28,6 +28,9 @@ use crate::{
     remote_input::InputSource,
     Luma,
 };
+
+mod bindings;
+pub(crate) use bindings::{chromium_clipboard_window, paste_binding};
 
 const PASTE_TIMEOUT: Duration = Duration::from_secs(1);
 // Chromium can read the same text more than once during one paste. Keep a
@@ -62,6 +65,8 @@ pub(crate) struct ProtectedPaste {
     input_source: InputSource,
     focus: KeyboardFocus,
     focus_epoch: u64,
+    ime_epoch: u64,
+    ime_grab: Option<Serial>,
     recipient: ClientId,
     key: Keycode,
     modifiers: ModifiersState,
@@ -108,23 +113,28 @@ impl PasteFormat {
 impl Luma {
     // A switcher's next Ctrl+V can beat the source's set_selection or
     // publication of a text snapshot. Never paste the previous selection.
-    pub(crate) fn defer_cross_window_paste(
+    pub(crate) fn defer_pending_paste(
         &mut self,
         keyboard: &KeyboardHandle<Self>,
         modifiers: ModifiersState,
         event: KeyEvent,
+        known_binding: bool,
     ) -> bool {
-        if modifiers.shift || self.session_locked() || keyboard.is_grabbed() {
+        if self.session_locked() {
             return false;
         }
-        let (Some(input_source), Some(focus @ KeyboardFocus::Wayland(_))) =
-            (event.source, keyboard.current_focus())
-        else {
+        let (Some(input_source), Some(focus)) = (event.source, keyboard.current_focus()) else {
             return false;
         };
-        let Some(recipient) = focus.surface().client() else {
+        // Preserve the generic cross-window Ctrl+V path. Only a verified
+        // paste binding can bypass an IME grab or defer Ctrl+Shift+V.
+        if !known_binding
+            && (modifiers.shift
+                || keyboard.is_grabbed()
+                || !matches!(focus, KeyboardFocus::Wayland(_)))
+        {
             return false;
-        };
+        }
         let (source, wait) = if let Some(surface) = self.pending_copy_surface() {
             (surface.id(), PasteWait::CopyPublication)
         } else if let Some((snapshot, true)) = self.paste_snapshot() {
@@ -132,9 +142,21 @@ impl Luma {
         } else {
             return false;
         };
-        if source.same_client_as(&focus.surface().id()) {
+        // With an actual snapshot, even a same-client paste must wait
+        // until its new offer has been advertised. A pending Ctrl+C alone
+        // isn't proof that the client will change its own selection.
+        if source.same_client_as(&focus.surface().id())
+            && (!known_binding || matches!(wait, PasteWait::CopyPublication))
+        {
             return false;
         }
+        let ime_grab = self.paste_ime_grab(&focus);
+        if keyboard.is_grabbed() && ime_grab.is_none() {
+            return false;
+        }
+        let Some(recipient) = focus.surface().client() else {
+            return false;
+        };
         self.protected_paste = Some(ProtectedPaste {
             wait,
             generation: self.clipboard_generation,
@@ -142,6 +164,8 @@ impl Luma {
             input_source,
             focus,
             focus_epoch: self.ime_gate.focus_epoch(),
+            ime_epoch: self.ime_gate.ime_epoch,
+            ime_grab,
             recipient: recipient.id(),
             key: event.code,
             modifiers,
@@ -180,14 +204,16 @@ impl Luma {
         modifiers: ModifiersState,
         event: KeyEvent,
     ) -> bool {
-        if self.session_locked() || keyboard.is_grabbed() {
+        if self.session_locked() {
             return false;
         }
-        let (Some(input_source), Some(focus @ KeyboardFocus::Wayland(_))) =
-            (event.source, keyboard.current_focus())
-        else {
+        let (Some(input_source), Some(focus)) = (event.source, keyboard.current_focus()) else {
             return false;
         };
+        let ime_grab = self.paste_ime_grab(&focus);
+        if keyboard.is_grabbed() && ime_grab.is_none() {
+            return false;
+        }
         let (Some(recipient), Some(source)) = (
             focus.surface().client(),
             current_core_clipboard_source(&self.seat),
@@ -219,6 +245,8 @@ impl Luma {
             input_source,
             focus,
             focus_epoch: self.ime_gate.focus_epoch(),
+            ime_epoch: self.ime_gate.ime_epoch,
+            ime_grab,
             recipient: recipient.id(),
             key: event.code,
             modifiers,
@@ -240,9 +268,14 @@ impl Luma {
             && self.clipboard_generation == paste.generation
             && self.remote_input.input_source() == Some(paste.input_source)
             && self.ime_gate.focus_epoch() == paste.focus_epoch
+            && self.ime_gate.ime_epoch == paste.ime_epoch
             && paste.focus.surface().is_alive()
             && self.seat.get_keyboard().is_some_and(|keyboard| {
-                !keyboard.is_grabbed() && keyboard.current_focus().as_ref() == Some(&paste.focus)
+                keyboard.current_focus().as_ref() == Some(&paste.focus)
+                    && match paste.ime_grab {
+                        Some(serial) => self.paste_ime_grab(&paste.focus) == Some(serial),
+                        None => !keyboard.is_grabbed(),
+                    }
             })
     }
 
@@ -251,6 +284,17 @@ impl Luma {
             return;
         };
         let now = Instant::now();
+        // After Super+Tab the first paste can arrive before the new
+        // surface enables text input. Only its first, ordinary field can
+        // finish activating while we wait for publication. Never transfer
+        // a sensitive read or a gesture already bound to another grab.
+        if paste.ime_grab.is_none()
+            && !matches!(paste.wait, PasteWait::Sensitive)
+            && self.ime_gate.first_grab_since_focus()
+            && self.remote_text_input.ordinary_field().is_some()
+        {
+            paste.ime_grab = self.paste_ime_grab(&paste.focus);
+        }
         if !self.protected_paste_is_current(&paste) {
             return;
         }
@@ -346,6 +390,7 @@ impl Luma {
         let seat = self.seat.clone();
         let current_modifiers = keyboard.modifier_state();
         let modifiers = paste.modifiers;
+        let ime_grab = paste.ime_grab.is_some();
         let key = paste.key;
         let time = paste
             .time
@@ -356,13 +401,24 @@ impl Luma {
         }
         // Replay the original chord on the same Wayland focus. The physical key and modifier
         // state is left alone, including when those keys were released during acquisition.
-        if current_modifiers != modifiers {
+        if ime_grab || current_modifiers != modifiers {
             focus.modifiers(&seat, self, modifiers, SERIAL_COUNTER.next_serial());
         }
         for state in [KeyState::Pressed, KeyState::Released] {
-            keyboard.input_forward(self, key, state, SERIAL_COUNTER.next_serial(), time, false);
+            let serial = SERIAL_COUNTER.next_serial();
+            if ime_grab {
+                // The key has already been released. Sending it back through
+                // the IME now would interpret it with today's modifiers (often
+                // a bare 'v'). Deliver this matched pair to the original
+                // field with its captured modifiers, keeping the grab intact.
+                keyboard.input_intercept(self, key, state, |data, _, sym| {
+                    focus.key(&seat, data, sym, state, serial, time);
+                });
+            } else {
+                keyboard.input_forward(self, key, state, serial, time, false);
+            }
         }
-        if current_modifiers != modifiers {
+        if ime_grab || current_modifiers != modifiers {
             focus.modifiers(&seat, self, current_modifiers, SERIAL_COUNTER.next_serial());
         }
     }
@@ -371,12 +427,13 @@ impl Luma {
         &mut self,
         source: &SelectionSource,
         recipient: &ClientId,
-        offer: &ObjectId,
+        offer: Option<&ObjectId>,
         mime: &str,
         fd: OwnedFd,
     ) -> Option<OwnedFd> {
         let current = self.protected_paste.as_ref().is_some_and(|paste| {
             &paste.recipient == recipient
+                && offer.is_some() == matches!(paste.focus, KeyboardFocus::Wayland(_))
                 && paste.source == source.id()
                 && paste
                     .replayed
@@ -423,8 +480,30 @@ impl Luma {
 
         // Use the established relay without retrying a representation this
         // gesture already found unusable, including after a redirected read.
-        let fd = self.relay_clipboard_read(source, recipient, offer, &selected, fd, false)?;
+        let fd = match offer {
+            Some(offer) => {
+                self.relay_clipboard_read(source, recipient, offer, &selected, fd, false)?
+            }
+            None => fd,
+        };
         let _ = request_data_device_client_selection(&self.seat, selected, fd);
         None
+    }
+
+    pub(crate) fn deliver_x11_protected_paste(
+        &mut self,
+        mime: &str,
+        fd: OwnedFd,
+    ) -> Option<OwnedFd> {
+        let Some(paste) = self
+            .protected_paste
+            .as_ref()
+            .filter(|p| matches!(p.focus, KeyboardFocus::X11(..)))
+        else {
+            return Some(fd);
+        };
+        let recipient = paste.recipient.clone();
+        let source = current_core_clipboard_source(&self.seat)?;
+        self.deliver_protected_paste(&source, &recipient, None, mime, fd)
     }
 }

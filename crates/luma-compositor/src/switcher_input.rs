@@ -286,6 +286,9 @@ impl Luma {
     }
 
     pub fn receive_key(&mut self, event: KeyEvent) {
+        if self.queue_after_copy(event) {
+            return;
+        }
         let alt_tiling_was_active = self.alt_tiling_active();
         // A keysym-based RFB keyboard can restore Shift after translating V.
         // Shift itself leaves the caret and selection in place.
@@ -467,7 +470,9 @@ impl Luma {
                 && self.switcher.keyboard
             {
                 self.note_input_focus_choice(event.gesture);
-                self.confirm_switcher();
+                if !self.defer_switch_for_copy() {
+                    self.confirm_switcher();
+                }
             }
             if !prefix_down {
                 self.system_keys.gesture = false;

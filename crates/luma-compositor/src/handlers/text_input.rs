@@ -230,13 +230,18 @@ impl Dispatch<ZwpVirtualKeyboardV1, VirtualKeyboardUserData<Luma>> for Luma {
         display: &DisplayHandle,
         init: &mut DataInit<'_, Self>,
     ) {
-        let is_key = matches!(&request, zwp_virtual_keyboard_v1::Request::Key { .. });
-        if is_key || matches!(&request, zwp_virtual_keyboard_v1::Request::Modifiers { .. }) {
+        let key = match &request {
+            zwp_virtual_keyboard_v1::Request::Key { time, key, state } => {
+                Some((*time, *key, *state))
+            }
+            _ => None,
+        };
+        if key.is_some() || matches!(&request, zwp_virtual_keyboard_v1::Request::Modifiers { .. }) {
             let current_ime = client
                 .get_data::<crate::state::ClientState>()
                 .and_then(|data| data.pid)
                 == Some(state.input_method_pid.load(Ordering::Relaxed));
-            let allowed = state.allow_ime_virtual_input(current_ime, is_key);
+            let allowed = state.allow_ime_virtual_input(current_ime, key);
             // Still process modifier masks internally, including releases.
             // Dropping the entire request would preserve stale virtual mods
             // that could be sent with a later keymap after the new grab.
@@ -286,7 +291,7 @@ impl Dispatch<ZwpTextInputV3, TextInputUserData> for Luma {
                 .get::<TextInputHandle>()
                 .and_then(TextInputHandle::focus)
                 .is_some_and(|surface| surface.is_alive() && surface.id().same_client_as(&id));
-        let observe = focused && state.remote_input.enabled();
+        let observe = focused;
         if observe {
             state
                 .remote_text_input
@@ -505,7 +510,7 @@ impl Dispatch<ZwpInputMethodV2, InputMethodUserData<Luma>> for Luma {
         <InputMethodManagerState as Dispatch<ZwpInputMethodV2, InputMethodUserData<Self>, Self>>::request(
             state, client, resource, request, data, display, init);
         if grabbed {
-            state.ime_gate.grab_generation += 1;
+            state.ime_gate.new_keyboard_grab();
             if !state.remote_input.allows_input() {
                 state.refresh_keyboard_grab();
             }

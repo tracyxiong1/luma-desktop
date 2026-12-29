@@ -135,6 +135,172 @@ fn tracked(parent: &WlSurface) -> Option<(WlSurface, [u32; 4])> {
     ))
 }
 
+fn offer_text(editor: &mut Peer, mimes: &[&str]) {
+    editor.request(8, 1, &[9, 4]); // get_data_device
+    editor.request(8, 0, &[10]); // create_data_source
+    for mime in mimes {
+        let mut bytes = mime.as_bytes().to_vec();
+        bytes.resize((bytes.len() + 1).next_multiple_of(4), 0);
+        let mut args = vec![(mime.len() + 1) as u32];
+        args.extend(
+            bytes
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .copied()
+                .map(u32::from_ne_bytes),
+        );
+        editor.request(10, 0, &args);
+    }
+    editor.request(9, 1, &[10, SERIAL_COUNTER.next_serial().into()]); // set_selection
+}
+
+#[test]
+fn pending_copy_accepts_only_the_first_ordinary_ime_activation() {
+    use crate::ime_gate::KeyEvent;
+    use smithay::{backend::input::KeyState, input::keyboard::ModifiersState};
+
+    for boundary in [
+        "ordinary",
+        "sensitive",
+        "focus",
+        "composition",
+        "replacement",
+    ] {
+        let mut event_loop = EventLoop::try_new().unwrap();
+        let mut state =
+            Luma::new(&mut event_loop, Display::new().unwrap(), Default::default()).unwrap();
+        state
+            .input_method_pid
+            .store(std::process::id() as i32, Ordering::Relaxed);
+        let (mut owner, origin) =
+            Peer::connect_with(&mut state, false, &[(8, "wl_data_device_manager")]);
+        let (mut editor, target) = Peer::connect(&mut state, false);
+        let (mut ime, _) = Peer::connect(&mut state, true);
+        let keyboard = state.seat.get_keyboard().unwrap();
+        keyboard.set_focus(
+            &mut state,
+            Some(KeyboardFocus::Wayland(origin)),
+            SERIAL_COUNTER.next_serial(),
+        );
+        offer_text(&mut owner, &["text/plain"]);
+        owner.events(&mut state);
+        keyboard.set_focus(
+            &mut state,
+            Some(KeyboardFocus::Wayland(target)),
+            SERIAL_COUNTER.next_serial(),
+        );
+        let event = KeyEvent {
+            code: 55u32.into(),
+            state: KeyState::Pressed,
+            time: 1,
+            source: state.remote_input.input_source(),
+            origin: None,
+            gesture: None,
+        };
+        assert!(state.defer_pending_paste(
+            &keyboard,
+            ModifiersState {
+                ctrl: true,
+                ..Default::default()
+            },
+            event,
+            false
+        ));
+        editor.request(TEXT, 1, &[]);
+        if boundary == "sensitive" {
+            editor.request(TEXT, 5, &[0, 8]); // password
+        }
+        editor.request(TEXT, 7, &[]);
+        editor.events(&mut state);
+        ime.request(IM, 5, &[8]); // grab_keyboard
+        ime.events(&mut state);
+        assert!(state.ime_owns_focused_keyboard());
+        match boundary {
+            "focus" => state.ime_gate.focus_changed(),
+            "composition" => {
+                state.remote_text_input.native_edit(Some(true));
+                state.remote_text_input.native_done();
+            }
+            "replacement" => {
+                state.refresh_protected_paste();
+                assert!(state.protected_paste.is_some());
+                ime.request(8, 0, &[]); // release
+                ime.request(IM, 5, &[9]);
+                ime.events(&mut state);
+            }
+            _ => {}
+        }
+        state.refresh_protected_paste();
+        assert_eq!(
+            state.protected_paste.is_some(),
+            boundary == "ordinary",
+            "{boundary}"
+        );
+    }
+}
+
+#[test]
+fn sensitive_paste_uses_only_the_current_noncomposing_input_method_grab() {
+    use crate::ime_gate::KeyEvent;
+    use smithay::{backend::input::KeyState, input::keyboard::ModifiersState};
+
+    let mut event_loop = EventLoop::try_new().unwrap();
+    let mut state =
+        Luma::new(&mut event_loop, Display::new().unwrap(), Default::default()).unwrap();
+    state
+        .input_method_pid
+        .store(std::process::id() as i32, Ordering::Relaxed);
+    let (mut editor, parent) =
+        Peer::connect_with(&mut state, false, &[(8, "wl_data_device_manager")]);
+    let (mut ime, _) = Peer::connect(&mut state, true);
+    let keyboard = state.seat.get_keyboard().unwrap();
+    keyboard.set_focus(
+        &mut state,
+        Some(KeyboardFocus::Wayland(parent)),
+        SERIAL_COUNTER.next_serial(),
+    );
+    editor.request(TEXT, 1, &[]);
+    editor.request(TEXT, 7, &[]);
+    offer_text(&mut editor, &["text/plain", "application/x-luma-sensitive"]);
+    editor.events(&mut state);
+    ime.request(IM, 5, &[8]); // grab_keyboard
+    ime.events(&mut state);
+    assert!(state.ime_owns_focused_keyboard());
+    let start = |state: &mut Luma| {
+        state.begin_protected_paste(
+            &keyboard,
+            ModifiersState {
+                ctrl: true,
+                ..Default::default()
+            },
+            KeyEvent {
+                code: 55u32.into(),
+                state: KeyState::Pressed,
+                time: 1,
+                source: state.remote_input.input_source(),
+                origin: None,
+                gesture: None,
+            },
+        )
+    };
+    assert!(start(&mut state));
+    state.refresh_protected_paste();
+    assert!(state.protected_paste.is_some());
+    state.remote_text_input.native_edit(Some(true));
+    state.remote_text_input.native_done();
+    state.refresh_protected_paste();
+    assert!(state.protected_paste.is_none());
+    assert!(!start(&mut state));
+    state.remote_text_input.native_edit(Some(false));
+    state.remote_text_input.native_done();
+    assert!(start(&mut state));
+    ime.request(8, 0, &[]); // release
+    ime.events(&mut state);
+    state.refresh_protected_paste();
+    assert!(state.protected_paste.is_none());
+}
+
 #[test]
 fn late_popup_tracks_only_committed_active_caret() {
     exercise(false);

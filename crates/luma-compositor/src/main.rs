@@ -176,6 +176,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         data.cleanup_popup_grab();
         data.refresh_keyboard_grab();
         data.refresh_ime_gate();
+        data.refresh_copy_switch();
         data.refresh_clipboard_history();
         data.refresh_clipboard_snapshot();
         data.refresh_protected_paste();

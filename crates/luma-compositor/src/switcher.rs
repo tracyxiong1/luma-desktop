@@ -54,6 +54,8 @@ pub struct Switcher {
     #[serde(skip)]
     pub(super) shortcut_prefix: Option<KeyEvent>,
     #[serde(skip)]
+    pub(crate) pending_copy: Option<Box<crate::clipboard_copy::CopySwitch>>,
+    #[serde(skip)]
     preview_output: Option<smithay::output::Output>,
 }
 
@@ -119,6 +121,7 @@ impl Luma {
             self.switcher.entries.clear();
             self.switcher.preview_output = None;
             self.switcher.shortcut_prefix = None;
+            self.switcher.pending_copy = None;
             self.needs_redraw = true;
         }
     }
@@ -241,6 +244,7 @@ impl Luma {
             entries,
             truncated,
             shortcut_prefix: None,
+            pending_copy: None,
             preview_output: self
                 .seat
                 .get_keyboard()

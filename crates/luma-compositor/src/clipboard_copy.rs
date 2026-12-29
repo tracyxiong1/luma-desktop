@@ -5,14 +5,42 @@ use std::time::{Duration, Instant};
 use smithay::{
     backend::input::{KeyState, Keycode},
     input::keyboard::{KeyboardHandle, KeysymHandle, ModifiersState},
-    reexports::wayland_server::{backend::ObjectId, protocol::wl_surface::WlSurface, Resource},
+    reexports::{
+        calloop::timer::{TimeoutAction, Timer},
+        wayland_server::{backend::ObjectId, protocol::wl_surface::WlSurface, Resource},
+    },
     utils::Serial,
     wayland::selection::SelectionSource,
 };
 
-use crate::{focus::KeyboardFocus, remote_input::InputSource, Luma};
+use crate::{
+    focus::KeyboardFocus,
+    ime_gate::{KeyEvent, MAX_KEYS, WAIT_LIMIT},
+    remote_input::InputSource,
+    Luma,
+};
 
 const COPY_TIMEOUT: Duration = Duration::from_secs(2);
+
+// The IME may still be returning Ctrl+C/X when Super+Tab is released.
+// Keep the original focus until delivery. Once the press is acknowledged,
+// the usual delayed-publication path can handle even a stopped source.
+pub(crate) struct CopySwitch {
+    deadline: Instant,
+    source: InputSource,
+    focus_epoch: u64,
+    grab: Serial,
+    revision: u64,
+    target: u64,
+    delivered: bool,
+    keys: Vec<KeyEvent>,
+}
+
+impl CopySwitch {
+    pub(crate) fn acknowledge(&mut self, copy: &ClipboardCopy, serial: Serial) {
+        self.delivered |= copy.press == Some(serial);
+    }
+}
 
 pub(crate) struct ClipboardCopy {
     surface: WlSurface,
@@ -61,6 +89,96 @@ impl ClipboardCopy {
 }
 
 impl Luma {
+    pub(crate) fn defer_switch_for_copy(&mut self) -> bool {
+        let Some(copy) = self.clipboard_copy.as_ref() else {
+            return false;
+        };
+        let deadline = copy.started + WAIT_LIMIT;
+        if copy.press.is_some()
+            || deadline <= Instant::now()
+            || self.remote_input.input_source() != Some(copy.source)
+            || !self.system_keys.physical_idle()
+            || self.remote_text_input.ordinary_field().is_none()
+        {
+            return false;
+        }
+        let focus = KeyboardFocus::Wayland(copy.surface.clone());
+        let (Some(grab), Some(target)) =
+            (self.paste_ime_grab(&focus), self.switcher.selected_entry())
+        else {
+            return false;
+        };
+        if self
+            .loop_handle
+            .insert_source(Timer::from_deadline(deadline), |_, _, _| {
+                TimeoutAction::Drop
+            })
+            .is_err()
+        {
+            return false;
+        }
+        self.switcher.pending_copy = Some(Box::new(CopySwitch {
+            deadline,
+            source: copy.source,
+            focus_epoch: self.ime_gate.focus_epoch(),
+            grab,
+            revision: self.switcher.selection_revision,
+            target: target.window,
+            delivered: false,
+            keys: Vec::new(),
+        }));
+        true
+    }
+
+    pub(crate) fn queue_after_copy(&mut self, event: KeyEvent) -> bool {
+        let Some(wait) = self.switcher.pending_copy.as_mut() else {
+            return false;
+        };
+        if self.system_keys.is_cancel_marker(event.code) || wait.keys.len() == MAX_KEYS {
+            self.cancel_switcher_input();
+            return !self.system_keys.is_cancel_marker(event.code);
+        }
+        wait.keys.push(event);
+        true
+    }
+
+    pub(crate) fn refresh_copy_switch(&mut self) {
+        let Some(wait) = self.switcher.pending_copy.as_ref() else {
+            return;
+        };
+        if self.ime_gate.focus_epoch() != wait.focus_epoch
+            || self.remote_input.input_source() != Some(wait.source)
+            || self.switcher.selection_revision != wait.revision
+            || !self.switcher_pointer_ready()
+            || self.session_locked()
+        {
+            self.cancel_switcher_input();
+            return;
+        }
+        if !wait.delivered
+            && Instant::now() < wait.deadline
+            && self.clipboard_copy.as_ref().is_some_and(|copy| {
+                self.paste_ime_grab(&KeyboardFocus::Wayland(copy.surface.clone()))
+                    == Some(wait.grab)
+            })
+        {
+            return;
+        }
+        let wait = self.switcher.pending_copy.take().unwrap();
+        if self.confirm_switcher()
+            && wait.delivered
+            && self
+                .active_window
+                .as_ref()
+                .and_then(|w| self.window_ids.get(w))
+                == Some(&wait.target)
+        {
+            for event in wait.keys {
+                self.receive_key(event);
+            }
+        }
+    }
+
     pub(crate) fn remember_clipboard_copy(
         &mut self,
         keyboard: &KeyboardHandle<Self>,

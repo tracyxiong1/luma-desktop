@@ -6,6 +6,7 @@ must retain its Ctrl+Space/text queue, while confirmation must discard that queu
 before another editable client gains focus. Both paths use real XTest keys.
 """
 import argparse
+from contextlib import ExitStack
 import hashlib
 import json
 import os
@@ -15,10 +16,10 @@ import subprocess
 import time
 import traceback
 
-from application_model import process_start
 from capture import capture
 from control_client import ControlClient
-from validation import wait
+from validation import display_retired, path_identity, pin_paths, verifier_session_env, wait, x11_display_paths
+from validation_dock import activate_window_menu
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -39,19 +40,12 @@ def hashes():
              ROOT/'scripts/run-session.sh', ROOT/'scripts/run-session.py', ROOT/'scripts/env.sh',
              ROOT/'scripts/application_model.py', ROOT/'scripts/application_service.py',
              ROOT/'scripts/application_process.py', ROOT/'scripts/desktop_catalog.py',
-             ROOT/'scripts/control_client.py', ROOT/'scripts/validation.py', ROOT/'scripts/capture.py',
+             ROOT/'scripts/control_client.py', ROOT/'scripts/validation.py', ROOT/'scripts/validation_dock.py',
+             ROOT/'scripts/capture.py',
              ROOT/'scripts/qt_runtime.py', ROOT/'shell/main.py', ROOT/'shell/Probe.qml', ROOT/'shell/Shell.qml',
              ROOT/'dependencies/smithay/source.json', *sorted((ROOT/'dependencies/smithay').glob('*.patch')),
              *sorted((ROOT/'crates/luma-compositor/src').rglob('*.rs'))]
     return {str(path.relative_to(ROOT)): digest(path) for path in paths}
-
-
-def path_identity(path):
-    try:
-        stat = path.stat()
-        return [stat.st_dev, stat.st_ino, stat.st_uid]
-    except FileNotFoundError:
-        return None
 
 
 def main():
@@ -67,7 +61,11 @@ def main():
                   source_sha256=hashes(), gpu_validation=False, checks=[],
                   limitations=['US layout, owned Qt clients and pinned Fcitx; no GPU latency claim',
                                'This fault pauses the native client, not Fcitx itself'])
-    references = {str(pid): process_start(pid) for pid in (4011, 4870)}
+    resources = ExitStack()
+    paths = x11_display_paths(':1')
+    references = resources.enter_context(pin_paths(p for p in paths if path_identity(p) is not None))
+    for path in paths:
+        references.setdefault(path, None)
     process = other = session = control = None
     supervisor_fd = note_fd = None
     paused = False
@@ -82,7 +80,8 @@ def main():
 
     try:
         process = subprocess.Popen([str(ROOT/'scripts/run-session.sh'), '--with-demo', '--with-ime',
-                                    '--output-dir', str(run)], cwd=ROOT, stdout=subprocess.PIPE,
+                                    '--output-dir', str(run)], cwd=ROOT, env=verifier_session_env(),
+                                   stdout=subprocess.PIPE,
                                    stderr=subprocess.STDOUT, start_new_session=True)
         def ready():
             if process.poll() is not None:
@@ -90,19 +89,16 @@ def main():
             return (run/'session.json').exists()
         wait(ready, 'private IME switcher session', 40)
         session = read_json(run/'session.json')
-        assert session['display'] != ':1' and session['demo_pid'] not in (4011, 4870)
+        assert session['display'] != ':1' and session['session_pid'] == process.pid
         result.update(compositor_build=session['compositor_build'], qt_build=session['qt_build'],
-                      ime_versions=session['ime_versions'], reference_process_start=references,
+                      ime_versions=session['ime_versions'],
                       running_compositor_sha256=digest(Path('/proc', str(session['compositor_pid']), 'exe')))
         assert result['running_compositor_sha256'] == session['compositor_build']['sha256']
         if args.expected_compositor_sha256:
             assert result['running_compositor_sha256'] == args.expected_compositor_sha256
         supervisor_fd = os.pidfd_open(session['session_pid'])
         note_fd = os.pidfd_open(session['demo_pid'])
-        number = session['display'].split(':', 1)[1].split('.', 1)[0]
-        for path in (Path('/tmp/.X11-unix', 'X'+number), Path('/tmp', '.X'+number+'-lock')):
-            if (identity := path_identity(path)) is not None:
-                display_paths[path] = identity
+        display_paths = resources.enter_context(pin_paths(x11_display_paths(session['display'])))
         (run/'verification-script.py').write_bytes(Path(__file__).read_bytes())
         control = ControlClient(session['runtime'])
 
@@ -123,8 +119,10 @@ def main():
 
         def activate(pid):
             value = wait(lambda: window(pid), 'owned editable window')
-            assert control.request('activate', window=value['id'])['status'] == 'accepted'
-            wait(lambda: window(pid)['active'], 'core focus changed')
+            if not value['active']:
+                activate_window_menu(control, run, value['id'], ev)
+            target = wait(lambda: w if (w := window(pid)) and w['active'] else None, 'core focus changed')
+            ev('mousemove', target['x']+100, target['y']+180, 'click', 1)
 
         def ev(*values):
             with (run/'input.jsonl').open('a') as log:
@@ -163,8 +161,12 @@ def main():
             ev('mousemove', 1200, 20, 'click', 1)
             wait(lambda: not note()['focused'] and not state()['input_method_keyboard_grabbed'],
                  'native editor deactivated')
+            target = window(session['demo_pid'])
             pause_note()
-            activate(session['demo_pid'])
+            # The editor is still the top window after the desktop click.
+            # The compositor can focus it even while that client is stopped.
+            ev('mousemove', target['x']+100, target['y']+180, 'click', 1)
+            wait(lambda: window(session['demo_pid'])['active'], 'stopped editor has keyboard focus')
             ev('key', '--delay', 0, 'ctrl+space')
             ev('type', '--delay', 0, '--', text)
             value = wait(lambda: (g := gate())['pending_keys'] >= 3+len(text)*2 and g,
@@ -186,8 +188,9 @@ def main():
             assert entry['window'] == window(other.pid)['id'], current
             return dict(seconds=time.monotonic()-started, switcher=current, gate=after)
 
-        wait(lambda: window(session['demo_pid']) and note().get('focused'), 'initial Notes editor')
         ev('windowfocus', '--sync', session['host_window'])
+        activate(session['demo_pid'])
+        wait(lambda: note().get('focused'), 'initial Notes editor')
         wait(lambda: state()['input_method_keyboard_grabbed'], 'initial input method grab')
         environment = dict(item.split('=', 1) for item in Path('/proc', str(session['demo_pid']), 'environ')
                            .read_text().split('\0') if '=' in item)
@@ -196,8 +199,9 @@ def main():
             other = subprocess.Popen([str(ROOT/'.local/venv/bin/python'), 'shell/main.py', '--demo'],
                                      cwd=ROOT, env=environment, stdout=log, stderr=log, start_new_session=True)
         result['other_pid'] = other.pid
-        wait(lambda: window(other.pid) and note(True).get('focused'), 'second independent editable client')
-        activate(other.pid); activate(session['demo_pid'])
+        activate(other.pid)
+        wait(lambda: note(True).get('focused'), 'second independent editable client')
+        activate(session['demo_pid'])
         wait(lambda: note()['focused'] and state()['input_method_keyboard_grabbed'], 'original editor ready')
         clean()
 
@@ -307,7 +311,7 @@ def main():
             def cleaned():
                 return (not Path(session['runtime']).exists()
                         and all(not Path('/proc', str(pid)).exists() for pid in pids)
-                        and all(path_identity(path) != identity for path, identity in display_paths.items()))
+                        and display_retired(display_paths)[0])
             deadline = time.monotonic()+2
             while not cleaned() and time.monotonic() < deadline:
                 time.sleep(.02)
@@ -318,9 +322,10 @@ def main():
         else:
             result['cleanup'] = process is None or process.poll() is not None
         result['sources_unchanged'] = hashes() == result['source_sha256']
-        result['reference_processes_unchanged'] = {str(pid): process_start(pid) for pid in (4011, 4870)} == references
+        result['reference_display_unchanged'] = all(path_identity(p) == identity for p, identity in references.items())
+        resources.close()
         result['passed'] = (result.get('passed', False) and result['cleanup'] and result['sources_unchanged']
-                            and result['reference_processes_unchanged'])
+                            and result['reference_display_unchanged'])
         run.mkdir(parents=True, exist_ok=True)
         (run/'result.json').write_text(json.dumps(result, indent=2, ensure_ascii=False)+'\n')
     print(json.dumps(dict(run=str(run), passed=result['passed'], checks=len(result['checks']),
