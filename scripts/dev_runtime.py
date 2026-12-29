@@ -33,7 +33,20 @@ def environment():
     path = os.environ.get('PATH', os.defpath).split(os.pathsep)
     if old := os.environ.get('LUMA_ENV_ROOT'):
         path = [item for item in path if not Path(item).is_relative_to(Path(old)/'.local')]
-    return dict(env, PATH=os.pathsep.join(path), PYTHONDONTWRITEBYTECODE='1', CARGO_BUILD_JOBS='8')
+    return dict(env, PATH=os.pathsep.join(path), PYTHONDONTWRITEBYTECODE='1')
+
+
+def build_environment():
+    # Leave room for a live, software-rendered preview on smaller CPU sets.
+    available = max(1, len(os.sched_getaffinity(0)) - 1)
+    env = environment()
+    for name, maximum in (('CARGO_BUILD_JOBS', 8), ('LUMA_QT_BUILD_JOBS', 6)):
+        value = os.environ.get(name, '')
+        limit = min(available, maximum)
+        if value.isascii() and value.isdecimal() and 0 < int(value) < limit:
+            limit = int(value)
+        env[name] = str(limit)
+    return env
 
 
 def run(root, *command, env=None, **kwargs):
@@ -157,7 +170,7 @@ def bootstrap_runtime(root, source, runtimes):
     try:
         for command in (['scripts/bootstrap.sh', '--dev-preview'], ['scripts/bootstrap-remote.sh'],
                         [PYTHON, 'scripts/bootstrap-fonts.py']):
-            run(checkout, *command)
+            run(checkout, *command, env=build_environment())
     finally:
         for archive, cached in sources.items():
             if archive.is_file() and not archive.is_symlink() and matches(archive, cached.name):
@@ -201,7 +214,7 @@ def provision(workspace, root, *, donor=None, bootstrap=False, optional=False):
 def build(workspace, root, profile, *, sccache=False):
     # The release builder mirrors actual source (including dirty edits), serializes Cargo
     # and copies the executable while locked. Never point it at the release producer.
-    env = dict(environment(), CARGO_PROFILE_DEV_DEBUG='0', RUSTUP_AUTO_INSTALL='0',
+    env = dict(build_environment(), CARGO_PROFILE_DEV_DEBUG='0', RUSTUP_AUTO_INSTALL='0',
                CARGO_TARGET_DIR=str(root/'target'))
     if sccache:
         wrapper = shutil.which('sccache')

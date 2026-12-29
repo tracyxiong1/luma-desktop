@@ -310,7 +310,8 @@ signal.pause()
             root = private(self.base/name/'source')
             (private(root/'dependencies')/'qt-wayland-sources.sha256').write_text(f'{sha}  qt.tar\n')
 
-            def fail(checkout, *args):
+            def fail(checkout, *args, env):
+                self.assertIn('LUMA_QT_BUILD_JOBS', env)
                 download = checkout/'.local/downloads/qt.tar'
                 if data is None:
                     self.assertEqual(download.read_bytes(), b'original')
@@ -333,6 +334,19 @@ signal.pause()
         donor.write_bytes(b'original')
         attempt('restore', None)
         self.assertEqual(cached.read_bytes(), b'original')
+
+    def test_build_jobs_respect_cpu_affinity_and_smaller_local_limits(self):
+        with patch.dict(os.environ, CARGO_BUILD_JOBS='8', LUMA_QT_BUILD_JOBS='6'):
+            for cpus, expected in [(1, (1, 1)), (2, (1, 1)), (4, (3, 3)), (32, (8, 6))]:
+                with patch.object(os, 'sched_getaffinity', return_value=set(range(cpus))):
+                    env = dev_runtime.build_environment()
+                    self.assertEqual((int(env['CARGO_BUILD_JOBS']), int(env['LUMA_QT_BUILD_JOBS'])), expected)
+        with (patch.dict(os.environ, CARGO_BUILD_JOBS='1', LUMA_QT_BUILD_JOBS='2'),
+              patch.object(os, 'sched_getaffinity', return_value=set(range(8)))):
+            env = dev_runtime.build_environment()
+            self.assertEqual((env['CARGO_BUILD_JOBS'], env['LUMA_QT_BUILD_JOBS']), ('1', '2'))
+            self.assertNotIn('CARGO_BUILD_JOBS', dev_runtime.environment())
+            self.assertNotIn('LUMA_QT_BUILD_JOBS', dev_runtime.environment())
 
     def test_environment_does_not_follow_another_checkout(self):
         with patch.dict(os.environ, LUMA_ENV_ROOT='/other', LUMA_ROOT='/other',

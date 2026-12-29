@@ -26,6 +26,8 @@ cd ../luma-focus
 
 预览环境包含 Portal D-Bus 绑定。涉及完整 Portal、硬件或发行构建的改动，请使用[完整构建流程](guide.md#构建和运行)。
 
+开发构建按当前进程可用的逻辑 CPU 数减一设置并行度，至少使用一个作业。Cargo 最多用 8 个，Qt 最多用 6 个。并行运行多个桌面时，可用 `CARGO_BUILD_JOBS=2 ./luma dev start` 或 `LUMA_QT_BUILD_JOBS=2 ./luma dev setup --bootstrap` 进一步降低编译负载。
+
 ## 3. 启动与协作
 
 ```sh
@@ -37,6 +39,8 @@ cd ../luma-focus
 在同一台主机上，用浏览器打开 `status` 指出的 `remote-url` 文件中的链接。远程访问按[浏览器连接](guide.md#浏览器连接)转发端口。链接包含凭据，请勿粘贴到聊天、日志和 PR。剪贴板与文件传输默认关闭，需要时用 `./luma dev start --clipboard --files` 启动。
 
 `collaborate` 查看当前工作区的协作状态。`./luma dev collaborate --stdio` 使用[协作客户端](collaboration.md)的逐行 JSON 接口。已有控制者时，观看和接手都需要对方同意。重启会生成新的会话目录，请重新连接。
+
+在双核环境中，2× 软件渲染时可能出现启动器输入延迟或字符重复。可以先取消查看器工具栏的**高清**，再确认输入内容。验证高清交互时请恢复高清，关闭闲置预览并等并行构建结束。
 
 启动时复制当前工作区的普通文件，包括已修改和未被 Git 忽略的新源码。保存改动后执行 `./luma dev stop` 和 `./luma dev start` 刷新预览。仅改 QML 时，Cargo 会检查并复用已有产物。调试版预览默认省去 Rust 调试信息，需要符号时使用常规构建。已有本机 sccache 的开发者可以给 `start` 或 `test` 加上 `--sccache`。
 
