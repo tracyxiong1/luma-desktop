@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Exercise real editors through a browser, including save and selection after empty paste."""
 import argparse
+import json
 from pathlib import Path
 import tempfile
 
@@ -28,6 +29,35 @@ def saved(path, value):
         return path.read_bytes() in (value.encode(), (value + '\n').encode())
     except FileNotFoundError:
         return False
+
+
+def startup_result(run):
+    # An isolated desktop launches just the editor through the app service.
+    # Keep raw output, paths, arguments and titles inside that desktop.
+    try:
+        state = json.loads((run/'application-service-state.json').read_text())
+        launches = [item for item in state['launches'] if item['desktop_id'] == 'org.example.AppTest.desktop']
+        if len(launches) != 1:
+            return 'unconfirmed'
+        item, = launches
+        if item.get('window_ids'):
+            return 'other-window'
+        logs = [path for path in (run/'applications').glob('*/output.log')
+                if path.parent.name == item.get('instance') and path.is_file() and not path.is_symlink()]
+        if len(logs) == 1:
+            with logs[0].open('rb') as stream:
+                output = stream.read(16384)
+            for pattern, reason in ((b'SUID sandbox helper binary', 'sandbox-helper'),
+                                    (b'No usable sandbox', 'sandbox-unavailable'),
+                                    (b'Failed to move to new namespace', 'namespace'),
+                                    (b'error while loading shared libraries', 'library'),
+                                    (b'Failed to connect to Wayland display', 'display'),
+                                    (b'ENAMETOOLONG', 'path-length')):
+                if pattern in output:
+                    return reason
+        return 'exited' if item.get('exit_code') is not None else 'no-window'
+    except (OSError, KeyError, TypeError, ValueError):
+        return 'unconfirmed'
 
 
 def exercise(base, desk, page, editor, source):
@@ -61,8 +91,12 @@ def exercise(base, desk, page, editor, source):
 
     probe = wait(lambda: visible(lambda w: w['title'].startswith('Luma Selection Probe')), 'clipboard owner')
     launch(desk, command)
-    window = wait(lambda: visible(lambda w: w['active'] and w['role'] == 'application' and
-                                  doc.name in w['title'].lower()), 'editor opens the requested file', 40)
+    try:
+        window = wait(lambda: visible(lambda w: w['active'] and w['role'] == 'application' and
+                                      doc.name in w['title'].lower()), 'editor opens the requested file', 40)
+    except AssertionError:
+        print('CI_EDITOR_START', startup_result(desk.run), flush=True)
+        raise
     assert window['backend'] == ('x11' if editor == 'xfwrite' else 'wayland')
     pid = window['x11_owner']['pid'] if window['backend'] == 'x11' else window['pid']
     assert Path('/proc', str(pid), 'exe').resolve() == Path(command[0]).resolve()

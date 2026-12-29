@@ -1,4 +1,5 @@
 from collections import Counter
+import json
 import os
 from pathlib import Path
 import runpy
@@ -95,6 +96,23 @@ class LinuxApplications(unittest.TestCase):
             wps_editor(desk, page, Path('table.xlsx'))
         page.pause.assert_not_called()
         desk.send.assert_not_called()
+
+    def test_editor_launch_diagnostic_is_bounded_and_tied_to_the_expected_instance(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            status = editor['startup_result']
+            self.assertEqual(status(root), 'unconfirmed')
+            launch = dict(desktop_id='org.example.AppTest.desktop', instance='fixture', window_ids=[], exit_code=1)
+            state = root/'application-service-state.json'
+            state.write_text(json.dumps(dict(launches=[launch])))
+            log = root/'applications/fixture/output.log'
+            log.parent.mkdir(parents=True)
+            log.write_bytes(b'private-path ' + b'-' * 16384 + b'SUID sandbox helper binary')
+            self.assertEqual(status(root), 'exited')
+            log.write_bytes(b'SUID sandbox helper binary at private-path')
+            self.assertEqual(status(root), 'sandbox-helper')
+            state.write_text(json.dumps(dict(launches=[dict(launch, window_ids=[1])])))
+            self.assertEqual(status(root), 'other-window')
 
     def test_wps_clicks_before_navigation_only_in_click_first_mode(self):
         window = dict(id=4, role='application', active=True, visible=True, mapped=True, buffer=True,

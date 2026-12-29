@@ -65,6 +65,19 @@ class DesktopSuiteTest(unittest.TestCase):
                 row = ci.run_case('shell-frame', args, root)
                 self.assertEqual(row['status'], 'passed' if output.endswith(' stable') else 'failed')
 
+    def test_editor_failure_discloses_only_known_startup_categories(self):
+        with tempfile.TemporaryDirectory() as directory, patch.object(ci, 'ROOT', Path(directory)):
+            root = Path(directory)
+            (root / 'scripts').mkdir()
+            args = dict(ci.scenarios('extended', root))['editor-code']
+            (root / 'scripts' / args[0]).write_text(
+                "print('CI_EDITOR_START library private-value')\nprint('CI_EDITOR_START private-value')\n"
+                "print('CI_EDITOR_START other-window')\nraise AssertionError('private-value')\n")
+            row = ci.run_case('editor-code', args, root)
+            self.assertEqual(row['status'], 'failed')
+            self.assertEqual(row['location'], 'verify-editor-paste.py:4 other-window')
+            self.assertNotIn('private-value', json.dumps(row))
+
     def test_failed_child_is_blocking_and_diagnostics_are_bounded(self):
         with tempfile.TemporaryDirectory() as directory, patch.object(ci, 'ROOT', Path(directory)):
             root = Path(directory)
