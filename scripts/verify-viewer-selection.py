@@ -38,10 +38,18 @@ def type_periods(remote):
 
 
 SHORTCUT_KEYS = (ord('c'), 0xff57, ord('v'))  # C, End, V
+HOME_KEY = 0xff50
+WHEEL_DELTAS = (4, 8, 16, 12, -6, -34, 120, -120)
 
 
-def observe_keys(socket, sent):
-    """Count only the synthetic shortcuts leaving the viewer, never store raw frames."""
+def wheel_status(samples, step):
+    if len(samples) != step:
+        return 'missing' if len(samples) < step else 'extra'
+    return 'match' if tuple(samples) == WHEEL_DELTAS[:step] else 'changed'
+
+
+def observe_input(socket, sent, wheel):
+    """Check synthetic shortcuts and wheel steps, never store raw frames."""
     if urlsplit(socket.url).path != '/websocket':
         return
 
@@ -50,6 +58,13 @@ def observe_keys(socket, sent):
     def frame(payload):
         nonlocal control
         if not isinstance(payload, bytes):
+            return
+        if len(payload) == 9 and payload[0] == 254:
+            dy = int.from_bytes(payload[7:], 'big', signed=True) / 16
+            wheel.append(None if any(payload[5:7]) else dy)
+            return
+        if len(payload) == 6 and payload[0] == 5 and payload[1] & 0x78:
+            wheel.append({8: -120, 16: 120}.get(payload[1]))
             return
         if len(payload) == 8 and payload[0] == 4:
             down = bool(payload[1])
@@ -61,13 +76,13 @@ def observe_keys(socket, sent):
             return
         if symbol in (0xffe3, 0xffe4):
             control = down
-        elif control and down and symbol in SHORTCUT_KEYS:
+        elif control and down and (symbol in SHORTCUT_KEYS or symbol == HOME_KEY):
             sent.add(symbol)
 
     socket.on('framesent', frame)
 
 
-def exercise(desk, home, sent):
+def exercise(desk, home, sent, wheel):
     line = 'Alpha Bravo 项目 📝'
     end = len(line.encode('utf-16-le')) // 2
     body = '\n'.join([line] * 80)
@@ -75,6 +90,14 @@ def exercise(desk, home, sent):
     path.write_text(body)
     window = desk.open_app('Luma Notes', NOTES['APP'], desktop_id=NOTES['DESKTOP'])
     page = desk.remote.page
+    rejected_encoding = False
+
+    def observe_error(message):
+        nonlocal rejected_encoding
+        if message.type == 'error' and message.text.startswith('Failed while connected: Unsupported encoding'):
+            rejected_encoding = True
+
+    page.on('console', observe_error)
 
     def state():
         return NOTES['diagnostic'](desk.run, window)[1]
@@ -88,7 +111,7 @@ def exercise(desk, home, sent):
     desk.send('key', 'ctrl+Home')
     editor = wait(lambda: state().get('chrome', {}).get('noteEditor'), 'note editor geometry')
 
-    def expect(stage, anchor, cursor, scroll):
+    def expect(stage, anchor, cursor, scroll, *, step=None):
         expected = dict(anchor=anchor, cursor=cursor, scroll_y=scroll)
         try:
             wait(lambda: view() == expected, 'selection and scroll', 3)
@@ -97,10 +120,27 @@ def exercise(desk, home, sent):
             current = state()
             actual = current['chrome']['editorView']
             positions = {0: 'start', end: 'end'}
+            extra = ''
+            if stage == 'wheel':
+                # A reconnect can leave the page "connected" with a new canvas.
+                try:
+                    events = trace.json_value()
+                    dom = wheel_status(events['deltas'], step)
+                    if events['detached']:
+                        dom = 'replaced'
+                    elif events['miss']:
+                        dom = 'offtarget'
+                except Exception:
+                    dom = 'unavailable'
+                extra = f' step={step} dom={dom} wire={wheel_status(wheel, step)}'
+            elif stage in ('home', 'rewind', 'refocus'):
+                events = trace.json_value()
+                extra = (f" same={int(not events['detached'])} focus={int(events['focused'])}"
+                         f" sent={int(HOME_KEY in sent)} encoding={int(rejected_encoding)}")
             print(f"CI_NOTES {stage} editor={int(bool(current.get('focused')))} "
                   f"anchor={positions.get(actual['anchor'], 'other')} "
                   f"cursor={positions.get(actual['cursor'], 'other')} "
-                  f"scroll_ok={int(actual['scroll_y'] == scroll)}", flush=True)
+                  f"scroll_ok={int(actual['scroll_y'] == scroll)}{extra}", flush=True)
             raise AssertionError((expected, actual)) from None
 
     def move(x, y):
@@ -115,17 +155,59 @@ def exercise(desk, home, sent):
         finally:
             desk.send('mouseup', 1)
 
+    # Capture before the viewer handles the event. No round trips between
+    # the browser dispatch and the original application-level assertion.
+    trace = desk.remote.canvas.evaluate_handle("""canvas => {
+        const sample = {miss: false, covered: false, deltas: []};
+        Object.defineProperty(sample, 'detached', {enumerable: true, get: () => !canvas.isConnected});
+        Object.defineProperty(sample, 'focused', {enumerable: true, get: () => document.activeElement === canvas});
+        canvas.addEventListener('pointermove', e => {
+            if (e.buttons === 1 && canvas.hasPointerCapture(e.pointerId) &&
+                document.elementFromPoint(e.clientX, e.clientY)?.id === 'noVNC_mouse_capture_elem')
+                sample.covered = true;
+        }, {passive: true});
+        window.addEventListener('wheel', e => {
+            if (!e.isTrusted || e.target !== canvas) sample.miss = true;
+            sample.deltas.push(e.deltaMode || e.deltaX || e.ctrlKey ? null : e.deltaY);
+        }, {capture: true, passive: true});
+        return sample;
+    }""")
     drag(12, 300)
     expect('drag', 0, end, 0)
     scroll = 0
-    for dy in (4, 8, 16, 12, -6, -34, 120, -120):
+    for step, dy in enumerate(WHEEL_DELTAS, 1):
         page.mouse.wheel(0, dy)
         scroll += dy if abs(dy) < 50 else (48 if dy > 0 else -48)
-        expect('wheel', 0, end, scroll)
+        expect('wheel', 0, end, scroll, step=step)
+
+    # The application can report the correct offset before Playwright
+    # dispatches the last framesent callback. Never resend a gesture.
+    def wheel_observed():
+        if len(wheel) < len(WHEEL_DELTAS):
+            page.wait_for_timeout(10)
+        return len(wheel) >= len(WHEEL_DELTAS)
+
+    wait(wheel_observed, 'all eight wheel events on the viewer socket', 2)
+    events = trace.json_value()
+    assert not events['detached'], 'viewer reconnected during selection'
+    assert not events['covered'], 'emulated mouse capture intercepted native drag'
+    assert not events['miss'] and tuple(events['deltas']) == WHEEL_DELTAS, 'unexpected browser wheel input'
+    assert tuple(wheel) == WHEEL_DELTAS, 'viewer changed the wheel sequence'
     print('Pixel deltas, reversals and discrete steps preserve the selected line')
 
-    desk.send('key', 'ctrl+Home')
-    expect('home', 0, 0, 0)
+    def home_observed():
+        if HOME_KEY not in sent:
+            page.wait_for_timeout(10)
+        return HOME_KEY in sent
+
+    def rewind(stage):
+        sent.discard(HOME_KEY)
+        desk.send('key', 'ctrl+Home')
+        expect(stage, 0, 0, 0)
+        wait(home_observed, 'Ctrl+Home on the viewer socket', 2)
+        assert not trace.json_value()['detached'], 'viewer reconnected during keyboard navigation'
+
+    rewind('home')
     canvas = desk.remote.canvas
 
     def generation():
@@ -181,8 +263,7 @@ def exercise(desk, home, sent):
             except Exception:
                 print(f'CI_NOTES {stage}', flush=True)
             raise
-        desk.send('key', 'ctrl+Home')
-        expect('rewind', 0, 0, 0)
+        rewind('rewind')
 
     # A deliberate move to the local toolbar must never be undone.
     drag(300, 12)
@@ -193,15 +274,13 @@ def exercise(desk, home, sent):
     toolbar.evaluate('el => el.blur()')
     assert not canvas.evaluate('el => document.activeElement === el')
     canvas.focus()
-    desk.send('key', 'ctrl+Home')
-    expect('refocus', 0, 0, 0)
+    rewind('refocus')
     move(40, 31)
     desk.send('click', 1, 'click', 1)
     wait(lambda: state()['selection'] == [0, 5], 'double-click selects only Alpha', 3)
     print('Rapid and staged Unicode paste, canvas focus recovery, toolbar focus and double-click passed')
 
-    desk.send('key', 'ctrl+Home')
-    expect('home', 0, 0, 0)
+    rewind('home')
     page.wait_for_timeout(550)  # Start a new gesture after the double-click.
     move(12, 31)
     desk.send('mousedown', 1)
@@ -339,8 +418,9 @@ def main():
                 ControlClient(live['runtime']) as control, sync_playwright() as driver, \
                 viewer(driver, directory, home, args) as (page, focus):
             sent = set()
+            wheel = []
             if not args.chrome:
-                page.on('websocket', lambda socket: observe_keys(socket, sent))
+                page.on('websocket', lambda socket: observe_input(socket, sent, wheel))
             try:
                 page.goto((run/'remote-url').read_text().strip())
             except Exception:
@@ -353,7 +433,7 @@ def main():
                 if args.chrome:
                     exercise_chrome(desk, args.chrome.resolve(strict=True))
                 else:
-                    exercise(desk, home, sent)
+                    exercise(desk, home, sent, wheel)
             except Exception:
                 if args.failure_image:
                     try:

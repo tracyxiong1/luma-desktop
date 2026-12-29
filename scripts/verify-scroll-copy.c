@@ -2285,6 +2285,64 @@ static void check_flat_strips(rfbClientPtr client) {
     client->preferredEncoding = encoding;
 }
 
+static void check_fragmented_text(rfbClientPtr client) {
+    int encoding = client->preferredEncoding, level = client->tightQualityLevel;
+    int quality = client->turboQualityLevel;
+    sraRegion *lines = sraRgnCreate();
+    for (int i = 0; i < 300; ++i) {
+        sraRegion *line = sraRgnCreateRect(100 + (i & 1), 2*i, 436, 2*i + 1);
+        sraRgnOr(lines, line);
+        sraRgnDestroy(line);
+    }
+    sraRegion *box = sraRgnBBox(lines);
+    sraRegion *edge = sraRgnCreateRect(1800, 0, 1808, 600);
+    sraRgnOr(client->modifiedRegion, lines);
+    client->preferredEncoding = rfbEncodingRaw;
+    assert(!compact_tight_damage(client));
+    client->preferredEncoding = rfbEncodingTight;
+    sraRgnOr(client->copyRegion, edge);
+    assert(!compact_tight_damage(client));
+    sraRgnMakeEmpty(client->copyRegion);
+    sraRgnOr(client->modifiedRegion, edge);
+    assert(!compact_tight_damage(client));
+    sraRgnSubtract(client->modifiedRegion, edge);
+    check_region(client->modifiedRegion, lines);
+    client->tightQualityLevel = 6;
+    client->turboQualityLevel = 79;
+    track_scroll_damage(client);
+    assert(client->turboQualityLevel == -1);
+    assert(sraRgnCountRects(client->modifiedRegion) == 1);
+    check_region(client->modifiedRegion, box);
+    check_region(refine, box);
+    finish_delivery(client, TRUE);
+    assert(client->turboQualityLevel == 79);
+    clear_refinement();
+    sraRgnMakeEmpty(client->modifiedRegion);
+    // A paste at the end extends the last line. Do not fill the entire
+    // right side or drop any rows as the left column crosses band edges.
+    sraRegion *column = sraRgnCreateRect(100, 0, 260, 600);
+    sraRegion *last = sraRgnCreateRect(100, 568, 1100, 600);
+    sraRgnOr(lines, column);
+    sraRgnOr(lines, last);
+    sraRgnOr(client->modifiedRegion, lines);
+    assert(compact_tight_damage(client));
+    sraRegion *missing = sraRgnCreateRgn(lines);
+    sraRgnSubtract(missing, client->modifiedRegion);
+    assert(sraRgnEmpty(missing));
+    assert(sraRgnCountRects(client->modifiedRegion) <= 19);
+    assert(region_pixels(client->modifiedRegion) <= 2 * region_pixels(lines));
+    sraRgnDestroy(missing);
+    sraRgnDestroy(column);
+    sraRgnDestroy(last);
+    sraRgnMakeEmpty(client->modifiedRegion);
+    sraRgnDestroy(lines);
+    sraRgnDestroy(box);
+    sraRgnDestroy(edge);
+    client->turboQualityLevel = quality;
+    client->tightQualityLevel = level;
+    client->preferredEncoding = encoding;
+}
+
 static void check_damage(rfbScreenInfoPtr screen) {
     int sockets[2];
     assert(socketpair(AF_UNIX, SOCK_STREAM, 0, sockets) == 0);
@@ -2292,6 +2350,7 @@ static void check_damage(rfbScreenInfoPtr screen) {
     assert(client);
     sraRgnMakeEmpty(client->modifiedRegion);
     check_flat_strips(client);
+    check_fragmented_text(client);
     check_panel_and_scroll(client);
     check_partial_lossless_pull(client);
     check_distant_refinement(client, 50);
