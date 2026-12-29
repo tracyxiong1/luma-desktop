@@ -13,15 +13,20 @@ process.
 
 ## Pull requests
 
-Open a pull request against `main` from a topic branch or your fork. Use the
-[PR template](.github/pull_request_template.md) to describe what you verified
-and what still needs a maintainer's environment. A small documentation change
-does not need a desktop setup. Keep changes to the same PR on its source branch.
+Everyone, including the repository owner, uses a pull request to change `main`.
+Push one change to a topic branch in the repository or your fork and open a PR
+against `main`. Push follow-up commits to the same branch. Wait for the latest
+**baseline** check and resolve review conversations before merging. The owner's
+exception for solo maintenance covers only the second person's approval.
+
+Use the [PR template](.github/pull_request_template.md) to describe what you
+verified and what still needs a maintainer's environment. A small documentation
+change does not need a desktop setup.
 
 For a fork, a maintainer may need to approve the workflow run before checks
 start. That approval only allows CI to run. A maintainer reviews the code
 separately. New changes can require another approval. Keep the branch current
-with `main` and resolve review threads. Check the latest **baseline** result.
+with `main`.
 
 The hosted jobs run on GitHub infrastructure. You do not need a private
 runner, a Codex account or repository secrets. Do not send credentials or
