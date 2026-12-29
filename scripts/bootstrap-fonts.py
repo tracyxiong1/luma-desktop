@@ -6,14 +6,29 @@ import io
 import json
 import os
 from pathlib import Path
-import shutil
 import subprocess
 import tarfile
 import tempfile
+import time
+import urllib.error
 import urllib.request
 import zipfile
 
 from font_profile import ROOT, CURRENT, file_info, source_lock, validate
+
+
+def download(archive):
+    for attempt in range(3):
+        try:
+            with urllib.request.urlopen(archive['url'], timeout=60) as response:
+                # Keep the size limit and verify the bytes before populating the cache.
+                return response.read(archive['bytes'] + 1)
+        except urllib.error.HTTPError as error:
+            error.close()
+            if error.code not in (429, 500, 502, 503, 504) or attempt == 2:
+                raise
+            print(f"Retrying {archive['id']} after HTTP {error.code}", flush=True)
+            time.sleep(2 ** (attempt + 1))
 
 
 def bootstrap(cache):
@@ -35,9 +50,8 @@ def bootstrap(cache):
                     if not downloaded.exists():
                         fd, transfer = tempfile.mkstemp(prefix='.download-', dir=cache)
                         try:
-                            with os.fdopen(fd, 'wb') as output, urllib.request.urlopen(archive['url'], timeout=60) as response:
-                                # Bound untrusted transfers by the locked asset size.
-                                shutil.copyfileobj(io.BytesIO(response.read(archive['bytes'] + 1)), output)
+                            with os.fdopen(fd, 'wb') as output:
+                                output.write(download(archive))
                             if file_info(transfer) != expected:
                                 raise ValueError('Downloaded font archive differs from lock: ' + archive['id'])
                             os.replace(transfer, downloaded)
