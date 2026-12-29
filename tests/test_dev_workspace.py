@@ -253,7 +253,30 @@ signal.pause()
         record = json.loads(report.read_text())
         self.assertEqual(record['status'], 'interrupted')
         self.assertEqual(record['checks'], ['desktop-startup'])
+        self.assertEqual(record['current_check'], 'headless-remote')
         self.assertTrue((self.work.work/'tests'/report.stem).exists())
+
+    def test_live_report_identifies_the_build_and_only_finished_checks(self):
+        observations = []
+
+        def check(root, name, flags, leases):
+            path = self.work.work/'reports'/(root.parent.name+'.json')
+            item = json.loads(path.read_text())
+            self.assertEqual(item['status'], 'running')
+            self.assertEqual(item['current_check'], name)
+            self.assertEqual(item['checks'], observations)
+            self.assertEqual(item['compositor_sha256'], 'built')
+            self.assertTrue(item['head'] and item['source_sha256'])
+            observations.append(name)
+
+        with (patch.object(dev, 'provision'), patch.object(dev, 'build', return_value='built'),
+              patch.object(dev, 'check', side_effect=check)):
+            self.execute('test', '--suite', 'collaboration')
+        path, = (self.work.work/'reports').glob('*.json')
+        item = json.loads(path.read_text())
+        self.assertEqual(item['status'], 'passed')
+        self.assertEqual(item['checks'], ['desktop-handoff', 'codex-collaboration'])
+        self.assertNotIn('current_check', item)
 
     def test_all_covers_hosted_scenarios_and_checks_success_markers(self):
         cases = list(dev.cases('all', self.base))

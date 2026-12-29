@@ -89,8 +89,12 @@ def verify(workspace, options, leases):
     try:
         root = prepare(workspace, job, profile, options, record)
         for name, flags in cases(options.suite, job):
+            # A long-running or interrupted suite must identify the exact build and last step.
+            record['current_check'] = name
+            write_json(report, record)
             check(root, name, flags, leases)
             record['checks'].append(name)
+            del record['current_check']
     except BaseException as error:
         record['status'] = 'interrupted' if isinstance(error, KeyboardInterrupt) else 'failed'
         raise
