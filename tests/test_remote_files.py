@@ -11,7 +11,117 @@ from unittest.mock import patch
 from zipfile import ZipFile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
-from remote_files import FileTransfer, UploadOffer, revision
+from remote_files import (
+    BLOCK_BYTES, CAPABILITY, FileError, FileTransfer, UploadOffer, blocks, check_upload_offer,
+    directory_upload_manifest, revision,
+)
+
+
+class LargeFileTests(unittest.TestCase):
+    def setUp(self):
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.store = FileTransfer(Path(directory.name)/'transfer')
+        self.store.prepare()
+        self.inbox = self.store.path/'Inbox'
+        self.outbox = self.store.path/'Outbox'
+        self.staging = self.store.path/'.staging'
+
+    def test_single_file_limits_and_inbox_quota(self):
+        size = 128 * 1024 * 1024
+        self.assertEqual(CAPABILITY['max_bytes'], size)
+        self.assertEqual(CAPABILITY['inbox_bytes'], 2 * size)
+        offer = check_upload_offer('a'*32, 'large', size)
+        with self.assertRaisesRegex(FileError, 'file_size'):
+            check_upload_offer(offer.ticket, offer.name, size + 1)
+        for name, length in [('large', size), ('oversized', size + 1)]:
+            with (self.outbox/name).open('wb') as stream:
+                stream.truncate(length)
+        row, = self.store.list_outbox()['files']
+        self.assertEqual(row['name'], 'large')
+        with self.store.download(row['name'], row['revision']) as (_, length):
+            self.assertEqual(length, size)
+        with (self.inbox/'existing').open('wb') as stream:
+            stream.truncate(size)
+            with self.store.directories('Inbox') as (inbox,):
+                self.store.check_inbox(inbox, offer.name, size)
+                stream.truncate(size + 1)
+                with self.assertRaisesRegex(FileError, 'inbox_full'):
+                    self.store.check_inbox(inbox, offer.name, size)
+
+    def test_directory_and_zip_limits_stay_independent_of_single_file_limit(self):
+        size = 32 * 1024 * 1024
+        self.assertEqual(CAPABILITY['member_bytes'], size)
+        self.assertEqual(CAPABILITY['batch_bytes'], 4 * size)
+        entries = [dict(path=[str(i)], size=size) for i in range(4)]
+        self.assertEqual(directory_upload_manifest(dict(name='folder', entries=entries))[-1], 4 * size)
+        for invalid in [[dict(path=['big'], size=size + 1)], entries + [dict(path=['extra'], size=1)]]:
+            with self.assertRaisesRegex(FileError, 'archive_limits'):
+                directory_upload_manifest(dict(name='folder', entries=invalid))
+        folder = self.outbox/'folder'
+        folder.mkdir()
+        (self.outbox/'empty').touch()
+        for directory in (self.outbox, folder):
+            with (directory/'big').open('wb') as stream:
+                stream.truncate(size + 1)
+        selection = self.store.list_outbox()['files']
+        self.assertEqual(len(selection), 2)
+        for bundle in [self.store.archive(selection, lambda **kw: None),
+                       self.store.directory_archive('folder', revision(folder.stat()), lambda **kw: None)]:
+            with self.assertRaisesRegex(FileError, 'archive_limits'), bundle:
+                self.fail('oversized ZIP member accepted')
+
+    def test_resume_beyond_32_mib_uses_bounded_reads_and_keeps_exact_bytes(self):
+        offset = 32 * 1024 * 1024 + 17
+        offer = check_upload_offer('a'*32, 'large', offset + BLOCK_BYTES + 1)
+        expected = sha256()
+        position = 0
+
+        def read(length):
+            nonlocal position
+            self.assertLessEqual(length, BLOCK_BYTES)
+            block = bytes([position // BLOCK_BYTES % 251]) * length
+            position += length
+            expected.update(block)
+            return block
+
+        def resume(start, length):
+            return self.store.resume_upload(offer, start, length, 1, read, lambda **kw: None,
+                                            lease=1, stop=lambda: None)
+
+        self.assertEqual(resume(0, offset), dict(offset=offset, complete=False))
+        self.assertFalse((self.inbox/offer.name).exists())
+        with self.assertRaisesRegex(FileError, 'file_upload_offset'):
+            resume(offset - 1, 1)
+        self.assertEqual(resume(offset, offer.size - offset), dict(offset=offer.size, complete=True))
+        self.assertFalse(list(self.staging.iterdir()))
+        target = (self.inbox/offer.name).rename(self.outbox/offer.name)
+        version = revision(target.stat())
+        actual = sha256()
+        with self.store.download(offer.name, version) as (source, size):
+            for block in blocks(source, size, lambda: None):
+                self.assertLessEqual(len(block), BLOCK_BYTES)
+                actual.update(block)
+            self.assertEqual(actual.digest(), expected.digest())
+            with target.open('r+b') as writer:
+                writer.seek(offset)
+                writer.write(b'x')
+            with self.assertRaisesRegex(FileError, 'file_changed'):
+                self.store.check_download(source, version)
+        with self.assertRaisesRegex(FileError, 'file_changed'), self.store.download(offer.name, version):
+            self.fail('changed version reopened')
+
+    def test_lock_generation_discards_interrupted_large_upload(self):
+        offer = check_upload_offer('a'*32, 'large', 128 * 1024 * 1024)
+        with self.assertRaisesRegex(FileError, 'file_incomplete'):
+            self.store.resume_upload(offer, 0, offer.size, 1, BytesIO(b'prefix').read,
+                                     lambda **kw: None, lease=1, stop=lambda: None)
+        self.store.expire_pending_upload(1)
+        self.assertEqual(self.store.upload_progress(offer), dict(offset=6, complete=False))
+        self.store.expire_pending_upload(2)
+        self.assertEqual(self.store.upload_progress(offer), dict(offset=0, complete=False))
+        self.assertFalse(list(self.staging.iterdir()))
+        self.assertFalse(list(self.inbox.iterdir()))
 
 
 class InboxReceiptTests(unittest.TestCase):
