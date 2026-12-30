@@ -1830,11 +1830,12 @@ ApplicationWindow {
             active: false
             sourceComponent: WorkspaceMenu {
                 bridge: desktop
-                dockMenu: true
+                dockMenuSize: Qt.size(shellWindow.dockWorkspaceMenuWidth,
+                                      Math.min(shellWindow.dockWorkspaceMenuHeight, Math.ceil(desktopHeight)))
                 parent: utilityButton
                 explicitPosition: true
-                width: shellWindow.dockWorkspaceMenuWidth
-                height: Math.min(shellWindow.dockWorkspaceMenuHeight, Math.ceil(desktopHeight))
+                width: dockMenuSize.width
+                height: dockMenuSize.height
                 parentPosition: utilityButton.menuPosition
                 onDiagnosticsChanged: Qt.callLater(shellWindow.recordSwitcherUi)
             }
@@ -2628,24 +2629,11 @@ ApplicationWindow {
                             desktop.repositionPopup(applicationDirectory, width, height)
                     }
                     onParentPositionChanged: if (opened && !barMenu) Qt.callLater(fitLauncher)
-                    function fitMenuFrame() {
-                        const target = workspacePage ? workspaceHeight : catalogHeight
-                        if (!barMenu || !opened || nativeMenuWindow?.height !== target) return
-                        const frame = contentItem.parent
-                        if (frame && frame === background.parent) {
-                            if (frame.height !== target) frame.height = target
-                            const targetWidth = workspacePage ? workspaceWidth : catalogWidth
-                            if (nativeMenuWindow.width === targetWidth && frame.width !== targetWidth)
-                                frame.width = targetWidth
-                        }
-                        if (workspacePage) Qt.callLater(revealFocus)
-                    }
                     // Several layout signals fire during a page change. Send only
                     // the final bounds after the new content has been laid out.
                     function fitWorkspacePage() {
                         if (!workspacePage || !opened) return
-                        desktop.repositionPopup(applicationDirectory, workspaceWidth, workspaceHeight)
-                        fitMenuFrame()
+                        fitMenuFrame(workspaceWidth, workspaceHeight)
                     }
                     onWorkspaceWidthChanged: Qt.callLater(fitWorkspacePage)
                     onWorkspaceHeightChanged: Qt.callLater(fitWorkspacePage)
@@ -2657,8 +2645,7 @@ ApplicationWindow {
                     // arrive after the user has already switched back.
                     function fitCatalogPage() {
                         if (!systemMenu || !opened) return
-                        desktop.repositionPopup(applicationDirectory, catalogWidth, catalogHeight)
-                        fitMenuFrame()
+                        fitMenuFrame(catalogWidth, catalogHeight)
                     }
                     Connections {
                         target: applicationDirectory.barMenu ? applicationDirectory.nativeMenuWindow : null
@@ -4969,7 +4956,7 @@ ApplicationWindow {
                     Accessible.name: qsTranslate("Dock", "Desktops")
                     Accessible.description: activeName ? qsTranslate("Dock", "%1 is active").arg(activeName) : ""
                     menuPosition: shellWindow.popupAlongDockButton(workspaceButton,
-                        shellWindow.dockWorkspaceMenuWidth, menu?.height ?? shellWindow.dockWorkspaceMenuHeight)
+                        shellWindow.dockWorkspaceMenuWidth, menu?.dockMenuSize.height ?? shellWindow.dockWorkspaceMenuHeight)
                     TextMetrics {
                         id: workspaceButtonMetrics
                         font: workspaceButton.font

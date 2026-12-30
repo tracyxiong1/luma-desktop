@@ -42,6 +42,8 @@ def probe():
             id: panel
             width: 640; height: 650; visible: true
             property int menuWidth: 360
+            property bool nativeDock: false
+            readonly property var menuWindow: popup.nativeMenuWindow
             property string layoutStatus: "saved"
             property string nameStatus: "saved"
             property string clicked: ""
@@ -70,8 +72,9 @@ def probe():
             }
             WorkspaceMenu {
                 id: popup
-                popupType: Popup.Item
-                width: panel.menuWidth; height: 600
+                popupType: panel.nativeDock ? Popup.Window : Popup.Item
+                dockMenuSize: panel.nativeDock ? Qt.size(panel.menuWidth, Math.ceil(desktopHeight)) : Qt.size(0, 0)
+                width: panel.menuWidth; height: panel.nativeDock ? dockMenuSize.height : 600
                 bridge: QtObject {
                     property var workspaceEntries: rows
                     property var menuInfo: ({window: "8"})
@@ -84,7 +87,13 @@ def probe():
                     signal pointerMenuArmFinished()
                     signal workspaceActionFinished()
                     function registerPopup() {}
-                    function repositionPopup() {}
+                    function identifyDockWorkspaceMenu() {}
+                    function repositionPopup(menu, width, height) {
+                        if (panel.nativeDock) {
+                            menu.nativeMenuWindow.width = width
+                            menu.nativeMenuWindow.height = height
+                        }
+                    }
                     function captureInput() { return "press" }
                     function beginWorkspaceAction(op, dest) { return op + "/" + dest }
                     function cancelWorkspaceAction() {}
@@ -143,6 +152,23 @@ def probe():
     assert not panel.property('editing') and panel.property('selection') == '项目'
     QTest.keyClick(panel, Qt.Key_W)
     assert panel.property('selection') == 'Window Overview' and not panel.property('clicked')
+    panel.hideMenu()
+    panel.setProperty('nativeDock', True)
+    panel.showMenu()
+    QTest.qWait(50)
+    window = panel.property('menuWindow')
+    assert window and window != panel and window.width() == 196
+    wrapped = window.height()
+    panel.setProperty('menuWidth', 360)
+    QTest.qWait(50)
+    wide = window.size()
+    assert wide.width() == 360 and wide.height() < wrapped
+    # A late native resize can report the old wrapped height at the new width.
+    window.resize(360, wrapped)
+    assert window.height() == wrapped
+    QTest.qWait(50)
+    assert window.size() == wide and panel.property('selection') == 'New Desktop'
+    panel.hideMenu()
     panel.close()
     assert not warnings, warnings
 

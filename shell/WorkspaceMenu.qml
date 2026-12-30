@@ -9,7 +9,8 @@ Popup {
     property bool explicitPosition: false
     property point parentPosition: Qt.point(0, 0)
     property bool workspacePage: true
-    property bool dockMenu: false
+    property size dockMenuSize: Qt.size(0, 0)
+    readonly property bool dockMenu: dockMenuSize.width > 0
     readonly property bool trackNativePointer: dockMenu
     readonly property bool trackNativeEnter: dockMenu || (navigationEnabled && !workspacePage)
     Connections {
@@ -201,8 +202,31 @@ Popup {
     }
     width: Math.min(360, Math.max(1, bridge.outputWidth - 2 * theme.tokens.space.xl))
     height: Math.min(480, bridge.outputHeight - 128)
-    function reposition() { if (opened) bridge.repositionPopup(menu) }
+    function fitMenuFrame(targetWidth, targetHeight) {
+        bridge.repositionPopup(menu, targetWidth, targetHeight)
+        if (nativeMenuWindow?.height !== targetHeight) return
+        const frame = contentItem.parent
+        if (frame && frame === background.parent) {
+            if (frame.height !== targetHeight) frame.height = targetHeight
+            if (nativeMenuWindow.width === targetWidth && frame.width !== targetWidth)
+                frame.width = targetWidth
+        }
+        if (workspacePage) Qt.callLater(revealFocus)
+    }
+    function reposition() {
+        if (!opened) return
+        if (dockMenu) fitMenuFrame(dockMenuSize.width, dockMenuSize.height)
+        else bridge.repositionPopup(menu)
+    }
     onParentPositionChanged: if (opened) Qt.callLater(reposition)
+    onDockMenuSizeChanged: if (opened) Qt.callLater(reposition)
+    Connections {
+        // A late configure can restore the height of wrapped hints after the
+        // output grows. Reconcile against the layout, not the native size.
+        target: menu.dockMenu && menu.opened ? menu.nativeMenuWindow : null
+        function onWidthChanged() { Qt.callLater(menu.reposition) }
+        function onHeightChanged() { Qt.callLater(menu.reposition) }
+    }
     readonly property rect layoutGeometry: Qt.rect(parentPosition.x, parentPosition.y, width, height)
     onLayoutGeometryChanged: if (visible) cancelFocusedConfirmation()
     padding: theme.tokens.space.xl
