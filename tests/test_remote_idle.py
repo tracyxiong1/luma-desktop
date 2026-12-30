@@ -90,25 +90,6 @@ class GatewayIdleTests(unittest.TestCase):
         self.handler.current_login = Mock(return_value='first')
         self.handler.json_response = lambda code, data, **_: (code, data)
 
-    def test_continue_requires_current_controller_and_live_deadline(self):
-        self.now = 7
-        check = self.handler.idle_status
-        self.assertEqual(check(dict(lease=LEASE)), (200, dict(remaining_ms=3000, warning=3)))
-        self.assertEqual(check({'lease': LEASE, 'continue': 1})[0], 400)
-        self.assertEqual(check({'lease': '2'*36, 'viewer': HOST, 'continue': True})[0], 409)
-        self.assertEqual(check({'lease': LEASE, 'viewer': GUEST, 'continue': True})[0], 409)
-        self.assertEqual(check({'lease': LEASE, 'continue': True})[0], 409)
-        self.assertEqual(self.server.idle.remaining(), 3000)
-        resume = {'lease': LEASE, 'viewer': HOST, 'continue': True}
-        self.handler.current_login.return_value = 'other'
-        self.assertEqual(check(resume)[0], 409)
-        self.handler.current_login.return_value = 'first'
-        self.assertEqual(check(resume)[1]['remaining_ms'], 10000)
-        self.now = 17
-        self.assertEqual(check(resume), (409, dict(error='idle_timeout')))
-        self.server.connection = None
-        self.assertEqual(check(resume), (409, dict(error='idle_timeout')))
-
     def test_upload_cannot_publish_after_deadline(self):
         with TemporaryDirectory() as directory:
             server = self.server

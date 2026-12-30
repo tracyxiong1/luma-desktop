@@ -46,6 +46,7 @@ class RemoteLogoutTest(unittest.TestCase):
         server.state_lock, server.connection_lock = Lock(), Lock()
         server.connected, server.stopping = Event(), Event()
         server.room = gateway.Collaboration()
+        server.idle = None
         server.attention = Mock()
         server.follow_window = server.ime = server.interactive_preview = False
         server.clipboard = server.clipboard_image = False
@@ -99,6 +100,32 @@ class RemoteLogoutTest(unittest.TestCase):
         connection = self.server.connection
         self.addCleanup(connection.stop.set)
         return connection, viewer
+
+    def test_idle_continuation_requires_live_controller_and_login(self):
+        from gateway import IdlePolicy
+
+        cookie, other = self.login(), self.login()
+        self.assertNotIn('idle', self.request('/session', cookie)[0])
+        now = 0
+        self.server.idle = IdlePolicy(10, 3, lambda: now)
+        connection, viewer = self.connect(cookie)
+        lease = connection.browser_lease
+        resume = {'lease': lease, 'viewer': viewer, 'continue': True}
+        now = 7
+        self.request('/idle', '', resume, status=403)
+        self.request('/idle', other, resume, status=409)
+        self.request('/idle', cookie, {**resume, 'continue': 1}, status=400)
+        self.request('/idle', cookie, {**resume, 'viewer': secrets.token_hex(16)}, status=409)
+        self.request('/idle', cookie, {**resume, 'lease': str(uuid.uuid4())}, status=409)
+        self.assertEqual(self.request('/idle', cookie, dict(lease=lease))[0], dict(remaining_ms=3000, warning=3))
+        self.assertEqual(self.request('/idle', cookie, resume)[0]['remaining_ms'], 10000)
+        now = 17
+        self.assertEqual(self.request('/idle', cookie, resume, status=409)[0], dict(error='idle_timeout'))
+        connection.stop.set()
+        self.assertTrue(connection.done.wait(2))
+        self.assertEqual(self.request('/idle', cookie, resume, status=409)[0], dict(error='idle_timeout'))
+        self.request('/logout', cookie, {})
+        self.request('/idle', cookie, resume, status=403)
 
     def test_link_login_survives_disconnect_and_restart_until_logout(self):
         from gateway import BrowserLogins

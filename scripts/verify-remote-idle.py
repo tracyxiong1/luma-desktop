@@ -24,6 +24,47 @@ def open_viewer(page, run):
         raise RuntimeError('Unable to load the private viewer') from None
 
 
+def check_landscape(desk):
+    page = desk.page
+    page.set_viewport_size(dict(width=390, height=320))
+    page.locator('#reconnect').click()
+    desk.ready()
+
+    def open_tool(selector):
+        if page.locator('#more-tools ' + selector).count():
+            page.locator('#more-options').click()
+        page.locator(selector).click(timeout=3000)
+        expect(page.locator('dialog[open] #idle-continue')).to_be_visible(timeout=7000)
+
+    def reachable(button):
+        button.scroll_into_view_if_needed(timeout=1500)
+        assert button.evaluate("""el => {
+            const r = el.getBoundingClientRect();
+            return el.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
+        }"""), 'modal control obscured by idle warning'
+
+    open_tool('#shortcut-open')
+    last = page.locator('#shortcut-panel [data-shortcut]').last
+    reachable(last)
+    reachable(page.locator('#idle-continue'))
+    last.click(timeout=1500)
+    expect(page.locator('#shortcut-panel')).to_be_hidden()
+    expect(page.locator('#idle-continue')).to_be_hidden(timeout=2000)
+
+    open_tool('#logout')
+    reachable(page.locator('#logout-confirm'))
+    reachable(page.locator('#logout-cancel'))
+    page.locator('#logout-cancel').click(timeout=1500)
+    expect(page.locator('#logout-panel')).to_be_hidden()
+    open_tool('#logout')
+    reachable(page.locator('#idle-continue'))
+    page.locator('#logout-confirm').click(timeout=1500)
+    expect(page.locator('body')).to_have_attribute('data-state', 'signed-out')
+    assert page.request.get(desk.base+'/session').status == 401
+    assert not desk.errors
+    print('390x320 shortcut, logout cancellation and confirmation passed', flush=True)
+
+
 def check(desk, browser, scale):
     page = desk.page
     body = page.locator('body')
@@ -115,6 +156,7 @@ def check(desk, browser, scale):
     assert len(desk.leases) == 3 and desk.owner()['phase'] == 'fenced'
     assert not desk.errors
     print(f'{scale}x expired offline recovery stopped', flush=True)
+    check_landscape(desk)
 
 
 def main():
