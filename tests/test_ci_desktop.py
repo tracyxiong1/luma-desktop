@@ -130,6 +130,34 @@ class DesktopSuiteTest(unittest.TestCase):
             self.assertEqual(row['location'], f'{script}:4 {flags}')
             self.assertEqual(row['status'], 'failed')
 
+    def test_find_reports_only_a_known_round_and_step(self):
+        with tempfile.TemporaryDirectory() as directory, patch.object(ci, 'ROOT', Path(directory)):
+            root = Path(directory)
+            (root / 'scripts').mkdir()
+            args = dict(ci.scenarios('extended', root))['chrome-find-2x']
+            script = root / 'scripts' / args[0]
+            flags = 'find round=2 step=edit'
+            script.write_text(
+                f"print('CI_CHROME {flags} secret')\n"
+                f"print('CI_CHROME {flags.replace('round=2', 'round=5')}')\n"
+                f"print('CI_CHROME {flags.replace('edit', 'secret')}')\n"
+                f"print('CI_CHROME {flags}')\nraise AssertionError('secret')\n")
+            row = ci.run_case('chrome-find-2x', args, root)
+            self.assertEqual(row['location'], f'{args[0]}:5 {flags}')
+            self.assertEqual(row['status'], 'failed')
+            self.assertNotIn('secret', json.dumps(row))
+            self.assertNotIn('round=', ci.run_case('chrome-2x', args, root)['location'])
+
+    def test_find_needs_all_four_rounds(self):
+        with tempfile.TemporaryDirectory() as directory, patch.object(ci, 'ROOT', Path(directory)):
+            root = Path(directory)
+            (root / 'scripts').mkdir()
+            args = dict(ci.scenarios('extended', root))['chrome-find-2x']
+            for sequence in ('', '1 2 3', '1 1 3 4', '1 2 3 4'):
+                (root / 'scripts' / args[0]).write_text(f"print('CI_FIND {sequence}')\n")
+                row = ci.run_case('chrome-find-2x', args, root)
+                self.assertEqual(row['status'], 'passed' if sequence == '1 2 3 4' else 'failed')
+
     def test_chrome_wheel_diagnostic_rejects_extra_data_and_unknown_values(self):
         flags = 'wheel step=3 scroll=fractional selection=match'
         with tempfile.TemporaryDirectory() as directory, patch.object(ci, 'ROOT', Path(directory)):
