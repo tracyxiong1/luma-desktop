@@ -9,6 +9,8 @@ import { TouchpadPointer } from '/touchpad-pointer.js';
 import GestureHandler from '/novnc/core/input/gesturehandler.js';
 import { releaseCapture, setCapture, stopEvent } from '/novnc/core/util/events.js';
 import { installCanvasDamage, copyVisibleStrip, largeScrollBand, scrollCopySamples } from '/canvas-damage.js';
+import { previewTransforms, rotatedBoundsOrigin } from '/secondary-window.js';
+import { SecondaryView } from '/secondary-view.js';
 import { ConnectionHealth } from '/connection-health.js';
 import { IdleWarning, readIdle } from '/idle.js';
 import { connectionPanel } from '/quality.js';
@@ -37,21 +39,6 @@ const modifierFlags = new Map([
 const mouseButtonBits = [1, 4, 2, 8];
 const backMask = 1 << 7;
 const heldMouseMask = 7 | backMask;
-// Inverse of the rotation already applied to each output in the RFB canvas.
-const previewTransforms = {
-  0: [1, 0, 0, 1],
-  90: [0, -1, 1, 0],
-  180: [-1, 0, 0, -1],
-  270: [0, 1, -1, 0],
-};
-
-function rotatedBoundsOrigin([a, b, c, d], x, width, height) {
-  return [
-    a * x + Math.min(0, a * width) + Math.min(0, c * height),
-    b * x + Math.min(0, b * width) + Math.min(0, d * height),
-  ];
-}
-
 const SLOW_RFB_ROUND_TRIP_MS = 120;
 const RECOVERED_RFB_ROUND_TRIP_MS = 80;
 const SLOW_RFB_PROBES = 2;
@@ -273,7 +260,9 @@ class ClearRFB extends RFB {
 
   constructor(...args) {
     super(...args);
-    installCanvasDamage(this._display);
+    installCanvasDamage(this._display, right => {
+      if (this.secondaryView && right > this.previewRegions.secondary?.x) this.secondaryView.draw();
+    });
     this.quickCopies = 0;
     this.initialUpdateReceived = false;
     this.initialPullDeferred = true;
@@ -420,7 +409,7 @@ class ClearRFB extends RFB {
   get wantsContinuousUpdates() {
     return Boolean(this.continuousUpdatesPreference && !this.initialPullDeferred && !document.hidden);
   }
-  get suspendDesktopPulls() { return document.hidden && !this.viewOnly; }
+  get suspendDesktopPulls() { return document.hidden && !this.secondaryView && !this.viewOnly; }
 
   setContinuousUpdates(enabled) {
     if (!this.transportConnected || !this.continuousUpdatesSupported ||
@@ -1214,7 +1203,7 @@ class ClearRFB extends RFB {
     pull();
   }
   _handleMouse(event) {
-    if (this.touchInputInProgress) return stopEvent(event);
+    if (this.secondaryInput || this.touchInputInProgress) return stopEvent(event);
     if (event.type === 'mousemove' || event.type === 'mousedown') this.pad?.hide();
     if (event.type === 'mousedown' || event.type === 'mouseup') {
       this.pixelCarry = null;
@@ -1584,6 +1573,7 @@ class ClearRFB extends RFB {
     this.requestInputFrame();
   }
   _handleWheel(event) {
+    if (this.secondaryInput) return stopEvent(event);
     this.sceneChanges = 0;
     if (this.touchInputInProgress) return stopEvent(event);
     if (!this.inputConnected()) return super._handleWheel(event);
@@ -1983,6 +1973,10 @@ class ClearRFB extends RFB {
       Boolean(this._mouseButtonMask & heldMouseMask);
   }
   resumeViewportResize() {
+    if (this.restoreAfterInput && rfb === this && this.inputConnected() && !this.inputInProgress) {
+      this.restoreAfterInput = false;
+      if (!this.secondaryView && this.previewRegions.secondary) switchPreview(this, selectedPreview);
+    }
     if (this.resizeAfterInput && rfb === this && this.inputConnected() && !this.inputInProgress) {
       this.resizeAfterInput = false;
       scheduleOutput(true);
@@ -2008,14 +2002,53 @@ class ClearRFB extends RFB {
     if (this._mouseMoveTimer !== null) clearTimeout(this._mouseMoveTimer);
     this._mouseMoveTimer = null;
   }
-  reconcileInput(event) {
+  // Both canvases reserve the same local commands. Only the primary
+  // window owns the toolbar and may request browser clipboard access.
+  localCanvasCommand(event) {
+    const operation = clipboardMax && connected && clipboardShortcut(event);
+    const toolbar = event.code === 'KeyP' && event.ctrlKey && event.altKey &&
+      event.shiftKey && !event.metaKey && !event.getModifierState('AltGraph');
+    if (!toolbar && (!operation || !quickClipboard.allowed(operation))) return false;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    viewerKeys.takeLocal(event.code);
+    if (event.target !== this._canvas || event.repeat) return true;
+    if (toolbar) {
+      if (displayTools.popover) displayTools.showPopover();
+      fit.focus();
+    } else if (!this.touchInputInProgress && !(this._mouseButtonMask & heldMouseMask) &&
+        !Object.keys(this._keyboard._keyDownList).some(code => !modifierFlags.has(code))) {
+      quickClipboard.start(operation);
+    }
+    return true;
+  }
+
+  // Both canvases must inspect the original event before preventing the
+  // browser default. Keep noVNC's key ledger for physical release and blur.
+  normalizeCanvasKey(event) {
+    if (event.type === 'keydown' && this.localCanvasCommand(event)) return true;
+    if (isMac() && macOptionCommand(event, this._keyboard, viewerKeys.commandKeys)) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      return true;
+    }
+    if (event.type !== 'keydown') return false;
+    const command = isMac() && macCommandKeysym(event);
+    if (!command && !needsPeriodFallback(event)) return false;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    if (!event.repeat) this._keyboard._sendKeyEvent(command || 0x2e, event.code, true);
+    return true;
+  }
+  reconcileInput(event, canvas = this._canvas) {
     if (!event.isTrusted || !this.inputConnected()) return;
-    if (event.type !== 'pointermove' && this._screen.contains(event.target)) {
+    if (event.type !== 'pointermove' && (event.target === canvas || this._screen.contains(event.target))) {
       if (recoveryAttempts) this.firstRecoveryInput ??= performance.now();
       if (interactive && (event.type === 'pointerdown' || event.type === 'wheel' ||
           (event.type === 'keydown' && !event.repeat))) this.health?.noteInput();
     }
-    const pointer = event instanceof PointerEvent;
+    // A pointer in another window has a different PointerEvent prototype.
+    const pointer = event.type.startsWith('pointer');
     if (pointer && (event.pointerType !== 'mouse' ||
         (event.type === 'pointermove' && event.button !== -1))) return;
     if (!pointer && event.isComposing) return;
@@ -2026,7 +2059,7 @@ class ClearRFB extends RFB {
     const freshPress = event.type === 'keydown' && !event.repeat;
     const wasCompanion = freshPress && viewerKeys.commandKeys.has(event.code);
     const stale = (freshPress || viewerKeys.commandKeys.size) && isMac() ?
-      viewerKeys.missingCommandUps(event, this._canvas, keys, currentModifier) : [];
+      viewerKeys.missingCommandUps(event, canvas, keys, currentModifier) : [];
     for (const code of Object.keys(keys)) {
       const flag = modifierFlags.get(code);
       if (altGraph && (flag === 'ctrlKey' || flag === 'altKey')) continue;
@@ -2047,11 +2080,11 @@ class ClearRFB extends RFB {
       mask &= observed | this.touchButtonMask | ~heldMouseMask;
     }
     const pointerChanged = mask !== this._mouseButtonMask;
-    const recoverOption = event.target === this._canvas && event.altKey && !event.metaKey &&
+    const recoverOption = event.target === canvas && event.altKey && !event.metaKey &&
       keys.AltLeft === 0xffe9 && isMac();
     if (!stale.length && !pointerChanged && !recoverOption) return;
     if (!this.health?.check()) return;
-    if (isMac() && viewerKeys.completesMacShortcut(event, this._canvas, keys, stale, wasCompanion)) {
+    if (isMac() && viewerKeys.completesMacShortcut(event, canvas, keys, stale, wasCompanion)) {
       // Drain just the companion before noVNC forwards this physical event.
       // A later keyup after Command is suppressed by the guard.
       this._keyboard._sendKeyEvent(keys[stale[0]], stale[0], false);
@@ -2089,12 +2122,15 @@ class ClearRFB extends RFB {
     else if (cancelTouch) this.pad?.gesture.reset();
     const canSend = this.inputConnected() && this.health?.check();
     const release = () => {
+      // noVNC's deferred Windows Ctrl cannot follow focus to the other window.
+      clearTimeout(this._keyboard._altGrTimeout);
+      this._keyboard._altGrArmed = false;
       this._keyboard._allKeysUp();
       this.clearPendingMouseMove();
       this.touchButtonMask = 0;
       this._mouseButtonMask = 0;
       if (!canSend || !this.inputConnected()) return;
-      if (this.pad && !this.pad.ring.hidden) {
+      if (this.secondaryInput || (this.pad && !this.pad.ring.hidden)) {
         // A scale change can invalidate the previous CSS mouse position.
         if (this.lastPointer) RFB.messages.pointerEvent(this._sock, ...this.lastPointer, 0);
       } else if (Number.isFinite(this._mousePos.x)) {
@@ -2110,6 +2146,7 @@ class ClearRFB extends RFB {
       try { release(); }
       finally { this._keyboard.onkeyevent = onkeyevent; }
     }
+    this.secondaryInput = false;
     this.releaseMouseCapture();
     releaseCapture();
     this.resumeViewportResize();
@@ -2266,6 +2303,8 @@ const secondaryDisplay = document.querySelector('#secondary-display');
 const secondaryOrientation = document.querySelector('#secondary-orientation');
 const secondaryRotation = document.querySelector('#secondary-rotation');
 const previewOutput = document.querySelector('#preview-output');
+const secondaryWindow = document.querySelector('#secondary-window');
+const secondaryStatus = document.querySelector('#secondary-window-status');
 const previewOutputControl = document.querySelector('#preview-output-control');
 const desktop = document.querySelector('#desktop');
 const desktopSize = document.querySelector('#desktop-size');
@@ -2502,7 +2541,12 @@ function state(name, text, canCancelConnect = false) {
   disconnect.hidden = disconnect.disabled;
   secondaryDisplay.disabled = !connected || secondaryDisplay.hidden;
   secondaryRotation.disabled = !connected || secondaryOrientation.hidden;
-  previewOutput.disabled = !connected || previewOutputControl.hidden;
+  if (!connected) {
+    if (name === 'resizing') rfb?.secondaryView?.pause();
+    else rfb?.secondaryView?.window.close();
+    secondaryStatus.textContent = '';
+  }
+  updateSecondaryControls();
   clipboardOpen.disabled = !connected || !clipboardMax;
   textInput.update(activeLease, textInputCapability, connected);
   quickClipboard.update(connected ? rfb : null, activeLease, quickClipboardCapability);
@@ -2522,6 +2566,7 @@ function stopClient(client) {
   client.idleWarning?.stop();
   client.health?.stop();
   client.transportConnected = false;
+  client.secondaryView?.window.close();
   // Stop sends before ungrabbing: noVNC clears its pressed-key state while
   // ungrabbing, but those synthetic releases must not queue on a lost socket.
   client.viewOnly = true;
@@ -2906,6 +2951,7 @@ async function connect(recovering = false) {
       closeDetails = { closeCode: event.code, cleanClose: event.wasClean };
     }, { once: true });
     let client;
+    const prepare = initialFramebufferProbe();
     const health = new ConnectionHealth(socket, session.transport.browser,
       (reason, details) => connectionLost(client, connectionLease, reason, details),
       roundTripMs => {
@@ -2920,10 +2966,11 @@ async function connect(recovering = false) {
           client._sendEncodings();
           showBandwidthSelection(client);
         }
-      }, initialFramebufferProbe());
+      }, data => client?.secondaryInput ? client.secondaryView.guard(data) : prepare(data));
     client = new ClearRFB(desktop, socket, { shared: false });
     client.bandwidthPreference = bandwidthPreference;
     client.continuousUpdatesPreference = continuousUpdatesPreference;
+    client.supportsSecondaryWindow = session.remote_input?.delivery === 'control';
     client.pixelScroll = session.remote_input?.pixel_scroll === true;
     client.startupBitsPerSecond = startupBitsPerSecond;
     client.automaticBandwidthSaving = isNarrowDownload(startupBitsPerSecond);
@@ -2943,45 +2990,11 @@ async function connect(recovering = false) {
     client.resizeSession = false;
     client._canvas.setAttribute('aria-label', t('远端桌面，按 Ctrl+Alt+Shift+P 进入本机工具栏'));
     client._canvas.setAttribute('aria-keyshortcuts', 'Control+Alt+Shift+P');
-    client._canvas.addEventListener('keydown', event => {
-      if (!clipboardMax || rfb !== client || !connected || !client.inputConnected()) return;
-      const operation = clipboardShortcut(event);
-      if (!operation || !quickClipboard.allowed(operation)) return;
-      event.preventDefault();
-      event.stopImmediatePropagation();
-      viewerKeys.takeLocal(event.code);
-      if (client.touchInputInProgress || (client._mouseButtonMask & heldMouseMask) ||
-          Object.keys(client._keyboard._keyDownList).some(code => !modifierFlags.has(code))) return;
-      quickClipboard.start(operation);
-    }, true);
-    const optionCommand = event => {
-      if (rfb !== client || !client.inputConnected() || !isMac()) return;
-      if (macOptionCommand(event, client._keyboard, viewerKeys.commandKeys)) {
-        event.preventDefault();
-        event.stopImmediatePropagation();
-      }
+    const handleCanvasKey = event => {
+      if (rfb === client && client.inputConnected()) client.normalizeCanvasKey(event);
     };
-    client._canvas.addEventListener('keyup', optionCommand, true);
-    client._canvas.addEventListener('keydown', optionCommand, true);
-    client._canvas.addEventListener('keydown', event => {
-      if (rfb !== client || !client.inputConnected()) return;
-      const command = isMac() && macCommandKeysym(event);
-      if (command || needsPeriodFallback(event)) {
-        event.preventDefault();
-        event.stopImmediatePropagation();
-        // Keep the keysym in noVNC so keyup and blur release the same key.
-        if (!event.repeat) client._keyboard._sendKeyEvent(command || 0x2e, event.code, true);
-        return;
-      }
-      if (event.code !== 'KeyP' ||
-          !event.ctrlKey || !event.altKey || !event.shiftKey || event.metaKey || event.getModifierState('AltGraph')) return;
-      event.preventDefault();
-      event.stopImmediatePropagation();
-      if (!event.repeat) {
-        if (displayTools.popover) displayTools.showPopover();
-        fit.focus();
-      }
-    }, true);
+    client._canvas.addEventListener('keyup', handleCanvasKey, true);
+    client._canvas.addEventListener('keydown', handleCanvasKey, true);
     const scrollView = client._screen;
     scrollView.classList.add('preview-scroll');
     scrollView.tabIndex = -1;
@@ -3128,7 +3141,7 @@ async function updateOutput(client, connectionLease, secondaryChange = null, ref
     // request. Returning to the tab must refresh within that transaction.
     if (refreshOnForeground || secondaryChange) {
       client.outputFocus = document.activeElement;
-      if (secondaryChange) {
+      if (secondaryChange || client.secondaryInput) {
         client.releaseInput();
         if (!current()) return;
       }
@@ -3291,7 +3304,8 @@ async function updateOutput(client, connectionLease, secondaryChange = null, ref
         client.framebufferScale = scale;
         client.updatePreviewRegions(primary, right);
         previewOutputControl.hidden = !right;
-        previewOutput.value = right ? selectedPreview : 'all';
+        if (!right) client.secondaryView?.window.close();
+        previewOutput.value = client.secondaryView ? 'primary' : right ? selectedPreview : 'all';
         client.selectPreview(previewOutput.value);
         if (!client.health.check()) return;
         client.losslessRefreshPending = false;
@@ -3312,6 +3326,7 @@ async function updateOutput(client, connectionLease, secondaryChange = null, ref
         desktopSize.textContent = t('桌面 {width}×{height}', output);
         renderScale.textContent = `${output.scale}×`;
         state('connected', t('已连接'));
+        client.secondaryView?.resume();
         recoverable = true;
         if (recoveryAttempts && client.recoveryReadyAt === undefined) {
           client.recoveryReadyAt = performance.now();
@@ -3794,15 +3809,69 @@ fit.addEventListener('change', () => {
     if (!hint.hidden) panHintTimer = setTimeout(() => { hint.hidden = true; }, 4500);
   }
 });
-previewOutput.addEventListener('change', () => {
-  const client = rfb;
-  if (!client?.inputConnected() || previewOutput.disabled) return;
+let secondaryNoticeTimer;
+function secondaryNotice(message) {
+  clearTimeout(secondaryNoticeTimer);
+  if (displayTools.popover) displayTools.hidePopover();
+  secondaryStatus.textContent = message;
+  secondaryNoticeTimer = setTimeout(() => { secondaryStatus.textContent = ''; }, 6500);
+}
+
+function updateSecondaryControls() {
+  const split = Boolean(rfb?.secondaryView);
+  secondaryWindow.hidden = previewOutputControl.hidden || !rfb?.supportsSecondaryWindow;
+  secondaryWindow.disabled = !connected || secondaryWindow.hidden;
+  secondaryWindow.textContent = split ? t('还原到一个窗口') : t('副屏独立窗口');
+  previewOutput.disabled = !connected || previewOutputControl.hidden || split;
+}
+
+function switchPreview(client, view) {
+  client.restoreAfterInput = false;
   rememberNativeScroll(client);
   if (client.inputInProgress) client.releaseInput();
   if (rfb !== client) return;
+  previewOutput.value = view;
+  client.selectPreview(view);
+  if (!client.scaleViewport) client.restorePreviewScroll(nativePreviewScroll[view]);
+}
+
+secondaryWindow.addEventListener('click', () => {
+  const client = rfb;
+  if (secondaryWindow.disabled || !client?.inputConnected() || !client.previewRegions.secondary || !client.health.check()) return;
+  secondaryStatus.textContent = '';
+  if (client.secondaryView) {
+    client.secondaryView.window.close();
+    return;
+  }
+  const view = new SecondaryView(client, lease, viewerKeys, () => {
+    if (rfb !== client) return;
+    updateSecondaryControls();
+    if (connected && client.inputConnected()) {
+      // The popup can close without the primary losing focus. Preserve
+      // its held keys and the coordinate system of any active drag.
+      if (client.previewView !== selectedPreview) {
+        if (client.inputInProgress) client.restoreAfterInput = true;
+        else switchPreview(client, selectedPreview);
+      }
+      if (view.unavailable) secondaryNotice(t('副屏窗口已关闭。请确认桌面已解锁且连接正常，再重新打开。'));
+    }
+  });
+  if (!view.window.open(t('Luma · 副屏'))) {
+    secondaryNotice(t('无法打开副屏窗口。请允许弹出窗口后重试。'));
+    return;
+  }
+  if (displayTools.popover) displayTools.hidePopover();
+  client.secondaryView = view;
+  switchPreview(client, 'primary');
+  updateSecondaryControls();
+  view.resume();
+});
+
+previewOutput.addEventListener('change', () => {
+  const client = rfb;
+  if (!client?.inputConnected() || previewOutput.disabled) return;
   selectedPreview = previewOutput.value;
-  client.selectPreview(selectedPreview);
-  if (!client.scaleViewport) client.restorePreviewScroll(nativePreviewScroll[selectedPreview]);
+  switchPreview(client, selectedPreview);
   saveDisplayOptions();
 });
 previewPan.addEventListener('click', () => {
@@ -3925,7 +3994,7 @@ document.addEventListener('visibilitychange', () => {
   const hidden = document.hidden;
   if (hidden) {
     responseNotice.textContent = '';
-    release();
+    if (!rfb?.secondaryInput) release();
   } else focusReconnectOnReturn();
   const client = rfb;
   if (!client) {
@@ -3950,6 +4019,10 @@ for (const type of ['keydown', 'keyup', 'pointermove', 'pointerdown', 'pointerup
       event.preventDefault();
       event.stopImmediatePropagation();
       return;
+    }
+    if (rfb?.secondaryInput) {
+      if (!document.hasFocus()) return;
+      rfb.secondaryView.window.release();
     }
     if (connected) rfb?.reconcileInput(event);
   }, true);

@@ -32,7 +32,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .viewer-notice:not(:empty) { padding: 8px 12px; background: #fafbfe; color: #a33225;
   border: 1px solid #dce1ea; border-radius: 7px; }
 #fullscreen-status { inset-inline-end: 0; }
-#link-status { inset-inline-start: 10px; }
+#link-status, #secondary-window-status { inset-inline-start: 10px; }
 /* Keep the viewport, focus and fullscreen controls unchanged during a slow reply. */
 #response-notice { position: fixed; bottom: clamp(3rem, 16vh, 8rem); inset-inline-end: min(12px, 3vw);
   z-index: 1; pointer-events: none; width: max-content; max-width: 94vw; box-sizing: border-box; }
