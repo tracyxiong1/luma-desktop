@@ -40,6 +40,21 @@ class DesktopSuiteTest(unittest.TestCase):
             if '--failure-image' in args:
                 self.assertEqual(args[-1], str(report / (name + '.png')))
 
+    def test_viewer_tools_require_login_network_annotation_and_rotation(self):
+        with tempfile.TemporaryDirectory() as directory, patch.object(ci, 'ROOT', Path(directory)):
+            root = Path(directory)
+            (root / 'scripts').mkdir()
+            args = dict(ci.scenarios('collaboration', root))['viewer-tools']
+            self.assertEqual(args, ['verify-viewer-tools.py', '--hosted'])
+            complete = 'CI_VIEWER_TOOLS password network annotation rotation'
+            for output in ('', complete.removesuffix(' rotation'), complete.replace(' annotation', ''),
+                           complete + ' private-value', complete):
+                with self.subTest(output=output):
+                    (root / 'scripts' / args[0]).write_text(f'print({output!r})\n')
+                    row = ci.run_case('viewer-tools', args, root)
+                    self.assertEqual(row['status'], 'passed' if output == complete else 'failed')
+                    self.assertNotIn('private-value', json.dumps(row))
+
     def test_agent_desktop_requires_the_complete_hosted_result(self):
         with tempfile.TemporaryDirectory() as directory, patch.object(ci, 'ROOT', Path(directory)):
             root = Path(directory)

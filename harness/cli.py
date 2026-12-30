@@ -12,6 +12,8 @@ import subprocess
 import sys
 import tempfile
 
+from scripts.remote_password import default_path, set_password
+
 from .evaluate import STALL_MS, evaluate, status
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -89,6 +91,10 @@ def render(reports):
 
 def desktop_command(args):
     flags = ['--direct-desktop', '--with-xwayland', '--with-ime', '--with-x11-ime']
+    if args.password_file:
+        flags.extend(['--remote-password-file', str(args.password_file.expanduser().absolute())])
+    if args.remote_port is not None:
+        flags.extend(['--remote-port', str(args.remote_port)])
     if args.agent_browser:
         flags.extend(['--agent-browser', str(args.agent_browser.expanduser().absolute())])
     if args.agent_documents:
@@ -131,8 +137,16 @@ def main(argv=None):
     sub.add_parser('release', help='plan, publish or verify a Devbox release (maintainers)')
     sub.add_parser('agent', help='manage isolated desktops and open the local operator dashboard')
     sub.add_parser('skill', help='locate, install or update the optional Luma Desktop skill')
+    password = sub.add_parser('password', help='set or rotate a private viewer access password')
+    password.add_argument('operation', choices=['set'])
+    password.add_argument('--file', type=Path, default=default_path(), help='private verifier file')
     desktop = sub.add_parser('desktop', help='start the HD desktop with XWayland and Chinese input',
                              allow_abbrev=False)
+    login = desktop.add_mutually_exclusive_group()
+    login.add_argument('--password', dest='password_file', action='store_const', const=default_path(),
+                       help='allow password login after ./luma password set')
+    login.add_argument('--password-file', type=Path, help='use a specific Luma password verifier')
+    desktop.add_argument('--remote-port', type=int, help='fixed loopback port for the viewer')
     desktop.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'),
                          help='launch one named bundle without changing the active version')
     desktop.add_argument('--session-profile', type=Path, help='reuse private settings and data across logins')
@@ -161,7 +175,7 @@ def main(argv=None):
     collaborate.add_argument('session', type=Path, help='the selected run directory, never a URL or token')
     collaborate.add_argument('--stdio', action='store_true',
                              help='accept JSON lines in a private viewer (status, watch, request, withdraw, '
-                                  'allow, decline, connect, inspect, wait, capture, click, scroll, key, type, '
+                                  'allow, decline, connect, inspect, wait, capture, annotate, click, scroll, key, type, '
                                   'capabilities, window.*, browser.*, needs_human, resume, return, '
                                   'reclaim, stop, stop-sharing, disconnect, exit)')
     replay = sub.add_parser('report', help='read existing result.json files offline')
@@ -170,6 +184,13 @@ def main(argv=None):
     bench.add_argument('scenario', choices=PRESETS)
     bench.add_argument('--dry-run', action='store_true')
     args = parser.parse_args(argv)
+    if args.action == 'password':
+        try:
+            set_password(args.file)
+        except (ValueError, OSError) as error:
+            password.error(str(error))
+        print('Access password saved. Gateways using this file will restart.')
+        return 0
     if args.action == 'collaborate':
         python = str(ROOT/'.local/venv/bin/python') if args.stdio else sys.executable
         if not Path(python).is_file():
@@ -177,6 +198,10 @@ def main(argv=None):
         return os.execv(python, [python, '-B', str(ROOT/'scripts/collaborate.py'),
                                  str(args.session.expanduser().absolute()), *(['--stdio'] if args.stdio else [])])
     if args.action == 'desktop':
+        if args.installed_bundle and args.password_file:
+            desktop.error('password access requires a source checkout')
+        if args.remote_port is not None and not 1 <= args.remote_port <= 65535:
+            desktop.error('--remote-port must be between 1 and 65535')
         if args.session_profile is None:
             for option in ('restore_apps', 'restore_documents'):
                 if getattr(args, option):

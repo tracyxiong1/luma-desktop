@@ -11,7 +11,7 @@ description: Operate an explicitly selected Luma Desktop through its CLI, manage
 
 1. 使用已准备好的可信 Luma 源码目录。令 `LUMA_CLI` 指向其中的 `luma` 绝对路径。用 `"$LUMA_CLI" agent list` 查托管桌面。指定了私有注册目录时，在 `agent` 后、子命令前加 `--root DIR`。
 2. 把用户指定的本次运行目录设为 `RUN`。托管桌面用 `directory`，核对 `generation`。多个候选且无法确认目标时先询问。不要遍历别人目录猜测会话，绝不读取或回传连接文件、令牌、密码、验证码。
-3. `"$LUMA_CLI" collaborate "$RUN"` 只查询状态。需要交互时，用下方客户端保持同一个进程。每开一次进程都是新查看器。先 `status`，只在已有授权、状态为 `available` 且列出 `connect` 时接手。占用时走[会话与协作](references/session.md)。
+3. `"$LUMA_CLI" collaborate "$RUN"` 只查询状态。需要交互时，用下方客户端保持同一个进程。每开一次进程都是新查看器。先 `status`，只在已有授权、状态为 `available` 且列出 `connect` 时接手。需要观看、在画面上指示或接手时走[会话与协作](references/session.md)。仅标注时请求观看即可。
 4. 取得控制后先 `inspect`，按需请求 `capabilities`。读写都要核对目标。系统锁定、权限收回、会话变化时停下，等用户处理。
 
 ## 使用客户端

@@ -8,6 +8,7 @@ import re
 import secrets
 import shutil
 import stat
+import struct
 import sys
 import tempfile
 import time
@@ -17,6 +18,7 @@ import collaboration_commands as commands
 import agent_resources as resources
 import collaboration_files
 import collaboration_notes
+from collaboration_ink import TOOLS, coordinates
 from collaboration_desktop import Targets, desktop
 from collaboration_wait import Unavailable, conditions, outcome, request_result
 from control_client import ControlClient
@@ -116,6 +118,7 @@ class Viewer:
         self.page = self.identity = self.entry = self.lease = None
         self.generation = 0
         self.targets = Targets()
+        self.ink_revision = self.ink_capture = None
         self.scene = commands.Scene()
         self.viewer = self.assistance = None
         self.lock_generation = None
@@ -123,6 +126,7 @@ class Viewer:
         self.may_have_delegates = False
 
     def close(self):
+        self.ink_revision = self.ink_capture = None
         if self.page:
             if self.assistance:
                 try:
@@ -148,6 +152,7 @@ class Viewer:
         if url.path == '/websocket':
             self.lease = parse_qs(url.query).get('lease', [None])[0]
             self.viewer = parse_qs(url.query).get('viewer', [None])[0]
+            self.ink_revision = self.ink_capture = None
             self.generation += 1
 
     def resolve(self):
@@ -218,11 +223,22 @@ class Viewer:
                 const img = document.getElementById('shared-frame');
                 result.frame = visible('shared-frame') && img.complete && img.naturalWidth > 0;
             }
+            if (!document.hidden && (result.frame || state === 'connected'))
+                result.revision = document.querySelector('.ink-layer')?.dataset.revision;
             return result;
         }""", ACTIONS)
+        revision = view.pop('revision', None)
+        if revision != self.ink_revision:
+            self.ink_revision, self.ink_capture = revision, None
         if session:
             owner = status(session, self.lease)
             view.update(locked=owner['locked'], input=view['state'] == 'connected' and owner['input'])
+            if (revision and not self.worker and not self.assistance and not view['locked']
+                    and (view.get('frame') or view['input'])):
+                view['actions'].append('annotate')
+                view['annotation_tools'] = TOOLS
+            else:
+                self.ink_capture = None
             if view['state'] in ('failed', 'lost', 'unauthorized'):
                 view['error'] = 'entry_unavailable' if view['state'] == 'unauthorized' else 'network'
         return view
@@ -306,8 +322,10 @@ class Viewer:
 
     def capture(self, session, view):
         generation = self.generation
+        revision = self.ink_revision
         if view['state'] == 'watching' and view.get('frame'):
-            element = self.page.locator('#shared-frame')
+            # Match the annotation surface, excluding the preview's letterboxing.
+            element = self.page.locator('#shared-view .ink-layer' if revision else '#shared-frame')
         elif view['state'] == 'connected':
             self.inspect(session, view)
             element = self.page.locator('#desktop canvas')
@@ -315,13 +333,41 @@ class Viewer:
             raise Unavailable('no_frame')
         image = element.screenshot(timeout=2200, scale='css')
         current = self.view(session)
-        if (self.generation != generation or current['state'] != view['state'] or current['locked']
+        if (self.generation != generation or self.ink_revision != revision
+                or current['state'] != view['state'] or current['locked']
                 or not element.is_visible() or not current.get('input' if view['state'] == 'connected' else 'frame')):
             raise Unavailable('no_frame')
         fd, path = tempfile.mkstemp(prefix='collaboration-', suffix='.png', dir=self.directory)
         with os.fdopen(fd, 'wb') as stream:
             stream.write(image)
-        return path
+        result = dict(view, path=path, size=list(struct.unpack_from('>II', image, 16)))
+        if 'annotate' in view['actions']:
+            result['target'] = 'ink-' + secrets.token_urlsafe(18)
+            self.ink_capture = result['target'], result['size']
+        return result
+
+    def annotate(self, request, session, view):
+        if 'annotate' not in view['actions']:
+            raise Unavailable('no_frame')
+        target = request.get('target')
+        revision = self.ink_revision
+        controls = None
+        if self.ink_capture and target == self.ink_capture[0]:
+            size = self.ink_capture[1]
+        elif view['input'] and isinstance(target, str) and not target.startswith('ink-'):
+            # Only a controller can use logical coordinates or named controls.
+            model = self.inspect(session, view)
+            if target != model['target']:
+                raise Unavailable('inspect_again')
+            size, controls = model['size'], model['controls']
+        else:
+            raise Unavailable('capture_again')
+        points = coordinates(request, size, controls)
+        error = self.page.evaluate("async command => (await import('/viewer.js')).annotate(command)",
+                                   dict(revision=revision, tool=request['tool'], points=points))
+        if error:
+            raise Unavailable(error)
+        return dict(view, annotated=True, tool=request['tool'])
 
     def insert(self, text, target):
         if not isinstance(text, str) or not text or len(text.encode()) > 2048:
@@ -602,6 +648,8 @@ class Viewer:
         available = description['capabilities']
         if 'window' not in request:
             available.update(commands.viewer_commands(view))
+            if 'annotate' in available:
+                description['annotation_tools'] = TOOLS
             if session.get('agent_browser'):
                 available.update(resources.TABS, **resources.OWNER)
         if description['foreground']:
@@ -697,7 +745,9 @@ class Viewer:
         if action == 'needs_human':
             return self.pause(request, session, view)
         if action == 'capture':
-            return dict(view, path=self.capture(session, view))
+            return self.capture(session, view)
+        if action == 'annotate':
+            return self.annotate(request, session, view)
         if action == 'wait':
             return self.wait_until(request, conditions(request))
         if (action == 'inspect' or action in INPUT or action in commands.QUERIES or action in commands.WINDOWS

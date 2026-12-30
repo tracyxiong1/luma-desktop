@@ -82,6 +82,7 @@ if [[ ${1:-} == --devbox ]]; then
     python scripts/verify-chrome-text-roundtrip.py --headless --remote-input --with-ime
     python scripts/verify-switcher-ime.py
     python scripts/verify-desktop-handoff.py --cycles 1
+    python scripts/verify-viewer-tools.py
     python scripts/verify-codex-collaboration.py
     python scripts/verify-agent-desktop.py
     python scripts/verify-viewer-selection.py --profile release --scale 2

@@ -49,6 +49,7 @@ def application_completed(name, log):
     editor = name.removeprefix('editor-')
     expected = {
         'agent-desktop': b'CI_AGENT_DESKTOP sessions windows handoff browser grants hosted',
+        'viewer-tools': b'CI_VIEWER_TOOLS password network annotation rotation',
         'shell-frame': b'CI_SHELL_FRAME 2 delayed visible dock stable grid actions',
         'chrome-find-2x': b'CI_FIND 1 2 3 4',
     }.get(name, f'CI_EDITOR {editor} text empty marked-empty marked-text'.encode())
@@ -69,6 +70,7 @@ def scenarios(suite, report):
     if suite == 'collaboration':
         return [
             ('desktop-handoff', handoff),
+            ('viewer-tools', ['verify-viewer-tools.py', '--hosted']),
             ('codex-collaboration', ['verify-codex-collaboration.py', '--hosted']),
             ('agent-desktop', ['verify-agent-desktop.py', '--hosted']),
         ]
@@ -109,7 +111,8 @@ def run_case(name, args, logs):
         except subprocess.TimeoutExpired:
             status = 'timeout'
         if (status == 'passed' and
-                (script in ('verify-editor-paste.py', 'verify-shell-frame.py', 'verify-agent-desktop.py')
+                (script in ('verify-editor-paste.py', 'verify-shell-frame.py', 'verify-agent-desktop.py',
+                            'verify-viewer-tools.py')
                  or name == 'chrome-find-2x')
                 and not application_completed(name, Path(log.name))):
             status = 'failed'

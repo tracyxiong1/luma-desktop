@@ -1,5 +1,7 @@
 // A spectator never opens an RFB socket. Only a consenting, connected
 // owner can publish a short-lived preview of the remote canvas.
+import { Annotations } from '/annotations.js';
+
 const element = id => document.getElementById(id);
 function message(node, text) {
   if (node.textContent !== text) node.textContent = text;
@@ -28,6 +30,7 @@ export class Collaboration {
     this.handoff = handoff;
     this.frame = element('shared-frame');
     this.stage = element('shared-view');
+    this.ink = new Annotations(this.viewer, this.frame);
     this.owner = element('owner-panel');
     this.join = element('join-actions');
     for (const [id, action] of Object.entries({
@@ -49,6 +52,7 @@ export class Collaboration {
   }
 
   sync(state, lease) {
+    if (state === 'resizing') this.ink.reset();
     const mode = !this.supported ? null : ['connected', 'resizing'].includes(state) ? 'owner' :
       ['busy', 'available', 'watching'].includes(state) ? 'peer' : null;
     if (mode === this.mode && (mode !== 'owner' || this.lease === lease)) return;
@@ -70,6 +74,7 @@ export class Collaboration {
   }
 
   clearFrame() {
+    this.ink.reset();
     clearTimeout(this.expiry);
     this.received = null;
     this.frame.hidden = true;
@@ -150,6 +155,11 @@ export class Collaboration {
   }
 
   renderOwner(result) {
+    const client = this.client();
+    if (result.board && !document.hidden && client?.inputConnected() &&
+        Number(client.outputConfigurationId) === result.configuration) {
+      this.ink.attach(result.board, client.previewContent, this.lease);
+    } else this.ink.reset();
     if (result.role === 'yielding') return this.handoff();
     if ((result.role === 'paused' && !result.locked) || result.role === 'waiting') return;
     const focused = document.activeElement;
@@ -161,6 +171,7 @@ export class Collaboration {
     this.sharing = result.sharing === true && !this.assistance;
     this.delegated = result.delegated === true;
     this.stream = result.stream;
+    if (result.request && result.request !== this.request) element('quality-panel').hidePopover?.();
     this.request = result.request;
     this.owner.hidden = !this.request;
     this.owner.dataset.number = result.number ?? '';
@@ -180,8 +191,11 @@ export class Collaboration {
     if (this.request) {
       const take = result.mode === 'control';
       message(element('allow-request'), take ? '同意交接' : '允许观看');
-      message(element('owner-message'), '请核对请求编号 ' + result.number +
-        (take ? '。对方想接手桌面，交接后你可以观看和收回控制。' : '。对方想观看桌面，仅共享画面，不共享声音和输入。'));
+      message(element('request-title'), take ? '请求接手桌面' : '请求观看桌面');
+      message(element('request-number'), result.number);
+      message(element('request-info'), take ?
+        '请先核对编号。对方将控制桌面，你可以观看并随时收回控制。' :
+        '请先核对编号。对方可观看和标注画面，不能操作桌面或收听声音。');
     }
     if (inPanel && !focused.getClientRects().length && this.client()?.inputConnected()) this.client().focus();
   }
@@ -198,13 +212,14 @@ export class Collaboration {
     let detail = '另一个窗口正在操作';
     if (ready) {
       this.delegated = result.delegated === true;
-      detail = result.reserved ? '对方已交出控制权，可以接手。' : '桌面已空闲，可以接手。';
-      if (this.delegated) detail += '接手后原窗口可观看并收回控制。';
-    } else if (watching) detail = '仅观看 · 键鼠不会发送给对方' + (result.frame ? ' · ' + targetLabel(result.foreground) : '');
+      detail = result.reserved ? '可以接手桌面了' : '桌面已空闲';
+      message(element('handoff-context'), this.delegated ? '接手后，原窗口仍可观看并随时收回控制。' : '');
+    } else if (watching) detail = result.frame ? targetLabel(result.foreground) : '等待画面';
     else if (blocked) detail = '远端输入暂不可用，请检查会话状态。';
     else if (result.offering) detail = '正在等对方接手，最多保留 20 秒。';
     else if (result.reserved) detail = '正在交接控制权…';
     else if (paused) detail = result.locked ? '桌面已锁定，共享已停止。' : '正在等待桌面画面…';
+    else if (result.pending) detail = '正在等待对方同意';
     if (document.body.dataset.state !== state) this.setState(state, detail);
     else message(element('connection-detail'), detail);
     this.stage.hidden = !watching;
@@ -215,6 +230,7 @@ export class Collaboration {
       if (result.image) this.frame.src = 'data:image/jpeg;base64,' + result.image;
       this.received = result.frame;
       this.frame.hidden = false;
+      this.ink.attach(result.board, this.stage);
       element('shared-status').hidden = true;
       clearTimeout(this.expiry);
       this.expiry = setTimeout(() => this.clearFrame(), Math.max(0, 3000 - result.age_ms));
@@ -238,8 +254,8 @@ export class Collaboration {
     element('stop-watching').hidden = !watching || Boolean(pending) || result.reclaim;
     element('reclaim-control').hidden = !result.reclaim;
     message(element('reclaim-control'), result.offering ? '取消交接' : '收回控制');
-    let context = canAsk ? '接手后会向对方共享画面，对方可收回控制。' : '';
-    if (pending) context = '请求编号 ' + result.number + ' · 正在等待对方同意';
+    let context = canAsk && !watching ? '观看时可标注。接手后，对方可随时收回控制。' : '';
+    if (pending) context = (watching ? '等待同意 · ' : '请求编号 ') + result.number;
     else if (result.occupied) context = '对方正在与另一个窗口协作。';
     if (this.assistance) {
       const {reason, task, window} = this.assistance;
