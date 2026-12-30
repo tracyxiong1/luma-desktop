@@ -17,10 +17,10 @@
 | 每日定时、手动运行、`v*` 标签 | `full`，在快测基础上再做扩展回归 | 增加 1× Notes、桌面内 Chrome 2×、GTK 窗口、三款编辑器、Firefox 查看器和 Core 故障恢复 |
 | PR 或 main 修改工作流、交付脚本、桌面验证入口或选定的应用启动、焦点、输入、剪贴板、滚动、桌面绘制与查看器代码，强制推送或比较范围不确定 | `full` | 同上 |
 
-- `source` 检查整个变更、文件来源和协议兼容性，并把选中的范围写入 Actions 摘要。只有根目录 README.md、README.zh-CN.md、CONTRIBUTING.md、SECURITY.md 和 docs 下的 Markdown 走文档快路径。按删除和新增两条路径检查重命名，避免漏掉从代码目录移走的文件。具体规则见[选择脚本](../.github/ci/select-suite.py)。
+- `source` 检查整个变更、更新日志格式、文件来源和协议兼容性，并把选中的范围写入 Actions 摘要。只有根目录 README.md、README.zh-CN.md、CHANGELOG.md、CONTRIBUTING.md、SECURITY.md 和 docs 下的 Markdown 走文档快路径。按删除和新增两条路径检查重命名，避免漏掉从代码目录移走的文件。具体规则见[选择脚本](../.github/ci/select-suite.py)。
 - `portable` 验证 Wayland 协议、Rust 编译、格式和静态检查，并运行 Rust、Python 与 Node 测试。`desktop` 构建 Release 桌面，验证启动、锁屏、网关重连、选区、输入和代理。任何已执行的场景失败都会使任务失败。
-- `devbox` 在安装器、发行工具及相关工作流发生变化时试打包，也在推送 `v数字.数字.数字-preview.正整数` 标签时运行。它在 Debian 12 构建容器里生成安装包，再由无编译器的独立容器以普通用户断网安装，验证终端、真实桌面画面、运行中重装、重连和退出。选中该任务时，失败、取消或跳过都会阻塞 `baseline`。
-- 上游仓库推送预览标签且完整检查通过后，独立的 `publish-devbox` 任务校验提交和文件，创建 [GitHub 预览版](delivery.md#发布-devbox-预览版)。PR、分支、计划任务、手动检查和其他标签都不会发布。
+- `devbox` 在安装器、发行工具及相关工作流发生变化时试打包，也在推送 `vX.Y.Z-beta.N`、`vX.Y.Z-rc.N` 或 `vX.Y.Z` 标签时运行。它在 Debian 12 构建容器里生成安装包，再由无编译器的独立容器以普通用户断网安装，验证终端、真实桌面画面、运行中重装、重连和退出。选中该任务时，失败、取消或跳过都会阻塞 `baseline`。
+- 当上游仓库推送上述版本标签时，`devbox` 会核对版本顺序、提取更新日志，正式版还会与最近的同版本 RC 比较代码。完整检查通过后，独立的 `publish-devbox` 任务核对提交、前一版本和产物摘要，创建 [GitHub Release](delivery.md#发布-devbox-版本)。PR、分支、计划任务、手动检查和其他标签都不会发布。
 
 分支规则要求 GitHub Actions 的 `baseline` 通过。它在前置任务失败或跳过后仍会检查结果。仅文档变更跳过 `portable`、`desktop` 和 `devbox`。代码变更必须完成对应的编译、测试和桌面场景。桌面报告的提交、组别、用例列表和每项结果必须匹配本次运行。PR 验证的是 GitHub 生成的合并提交。启用步骤和外部贡献流程见[交付与审核](delivery.md)。
 

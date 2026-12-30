@@ -26,8 +26,10 @@ curl -fsSL https://github.com/tracyxiong1/luma-desktop/releases/download/v0.1.0-
 Start with `~/.local/bin/luma start`. Keep the terminal open and use the private
 `remote-url` in the printed session directory. For another computer, [forward the port over SSH](docs/guide.md#浏览器连接)
 and open the link in a browser. No client app, sudo or compiler is required.
-This [headless preview](docs/devbox.md) includes VTE, the built-in apps and
+This [headless package](docs/devbox.md) includes VTE, the built-in apps and
 the browser gateway. XWayland, Fcitx and audio forwarding are outside this package.
+
+See the [changelog](CHANGELOG.md) for released and upcoming changes.
 
 ## Build from source
 

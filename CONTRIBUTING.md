@@ -34,6 +34,10 @@ your fork. In the example, `origin` is the repository you can push to.
    check links and try the affected instructions. A docs-only contribution
    does not require a desktop setup.
 
+   For user-facing changes, add a bullet under **Unreleased** in the
+   [changelog](CHANGELOG.md). Describe the behavior or upgrade step. Use
+   absolute GitHub links so they also work in release notes.
+
 3. **Submit the branch.** After staging the intended files, use a focused
    commit message and push to your own branch.
 

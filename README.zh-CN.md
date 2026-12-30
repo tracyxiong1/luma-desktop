@@ -24,7 +24,7 @@ curl -fsSL https://github.com/tracyxiong1/luma-desktop/releases/download/v0.1.0-
 
 运行 `~/.local/bin/luma start` 启动。保持终端打开，按[连接说明](docs/devbox.md#启动和连接)在个人电脑用 SSH 转发端口，在浏览器打开会话目录中 `remote-url` 的私密链接。个人电脑无需安装 Luma。
 
-[预览版说明](docs/devbox.md)列出了支持范围、离线安装和回滚方法。
+[安装指南](docs/devbox.md)列出了支持范围、离线安装和回滚方法。已发布和待发布的改动见[更新日志](CHANGELOG.md)。
 
 ## 从源码构建
 

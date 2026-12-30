@@ -71,19 +71,47 @@ scripts/check-desktop-release.sh "$PREVIOUS"
 
 发行检查在全新的私有目录中分别装配旧版本与当前 HEAD。它使用新版本实测跨浏览器交接、中文输入与 Codex 协作，再验证升级、网关重启、连接连续性和回滚。现有远程升级用例要求两版的远程运行时清单一致，清单变化时需单独验证迁移。记录两个提交和结论，保留私有日志供本机排障。任何一项失败或缺失均暂停交付。命令不会发布软件或切换日常桌面。
 
-## 发布 Devbox 预览版
+## 发布 Devbox 版本
 
-仅维护者在**上述发行检查全部通过后**，从已合入 `main` 的候选提交推送一个新的轻量标签。以下示例要求当前 HEAD 就是已验证的提交。更新版本时同步更新 README 和[安装指南](devbox.md)里的版本号。
+维护者在可信的源码目录中使用 `./luma release`。Devbox 用户安装的 `~/.local/bin/luma` 只管理本机桌面。合并 PR 不会创建 Release。
+
+### 查看计划
+
+先拉取 `main` 和标签，检查[更新日志](../CHANGELOG.md)的 `Unreleased`。每个影响用户的 PR 应在这里说明变化和必要的升级步骤，链接使用完整的 GitHub 地址。纯内部改动无需写入。以下命令只读取本地状态，预览版本号和发布说明。
 
 ```sh
-git push origin HEAD:refs/tags/v0.1.0-preview.1
+./luma release status
+./luma release beta
 ```
 
-[Desktop checks](../.github/workflows/ci.yml) 会重新执行完整检查。预览标签使用干净的 Debian 12 构建环境，从锁定的源码构建 Qt，按标签提交打包。独立的无网络运行环境使用待发布文件实测安装和桌面。`baseline` 通过后，[发布任务](../.github/workflows/publish-devbox.yml) 在独立的 GitHub 托管 runner 上核对标签指向、`main` 祖先关系、同一次运行的产物和校验和。只有该任务取得发布所需的 `contents: write` 权限。它不检出源码或执行安装包。已存在的发行版不会被覆盖。
+| 命令 | 版本规则 | GitHub 标记 |
+| --- | --- | --- |
+| `beta` | 从已有 `v0.1.0-preview.1` 进入 `v0.1.0-beta.1`。同版本继续递增序号，正式版后默认递增补丁号。可用 `beta --version 0.2.0` 开始更高版本 | Pre-release |
+| `rc` | 从同版本 Beta 进入 `-rc.1`，修复后递增 RC 序号 | Pre-release |
+| `stable` | 仅允许已发布的同版本 RC 去掉后缀。除更新日志、两份 README 和安装指南外，文件必须与 RC 一致 | 正式版，标为 Latest |
 
-发布后用全新账号按预览说明实际下载、启动和重连。若有错误，保留原标签和检查记录，修复后使用新版本号。常规 PR 和 `main` 的安装检查使用测试版本号，可以复用校验过的 Qt 缓存。
+新增 Beta 或修复后的 RC 需要更新条目。仅晋级时若 `Unreleased` 为空，工具会生成指向上一版本的说明。已有 `preview.1` 继续保留。
 
-要在本地重新构建和验证预览包，请用干净的单独 Git 克隆检出对应提交，准备 x86-64 Linux、Docker、Git 和 rustup，确保输出目录尚不存在。构建时会下载锁定的依赖。以下命令只在本地产出文件。
+### 发布和验证
+
+先准备[发行检查](#发行前)所需环境、官方 GitHub CLI 登录态和上游仓库的标签推送权限。在已检出最新 `origin/main` 的干净工作树中执行。给 `status` 或预览命令加 `--gh /path/to/gh` 可以查询 GitHub。若本次 `main` 只跑过文档检查或快测，先在 Actions 中为 `main` 手动运行完整的 [Desktop checks](../.github/workflows/ci.yml)。
+
+**只有指定 `--publish` 才会向上游推送标签。** 以下命令会实际发布 Beta。发布 RC 或正式版时将 `beta` 替换为 `rc` 或 `stable`。
+
+```sh
+./luma release beta --publish
+```
+
+1. 命令核对上游仓库、前一版本和当前提交的完整托管检查，运行本机 `check-ci.sh --devbox` 和 `check-desktop-release.sh`。通过后再次核对提交与检查，只推送一个新标签。
+2. Actions 从锁定源码构建 Qt 和 Devbox 包，执行完整回归与断网安装测试。`baseline` 通过后，[发布任务](../.github/workflows/publish-devbox.yml)在独立 runner 上核对标签、`main` 祖先关系、上次发布和同一次运行的文件摘要。只有该任务持有 `contents: write`。它不检出代码或运行安装包，直接把标签中 `Unreleased` 的内容和安装说明写入 GitHub Release。
+3. 命令等待标签检查通过，从 GitHub 下载五个公开文件，核对发布说明和校验和。在新的临时 HOME 中验证安装、终端、桌面画面、重装、重连及退出。
+4. 验证通过后，命令在本地用发布日期归档更新日志、重建 `Unreleased` 比较链接，更新两份 README 及[安装指南](devbox.md)。核对 `git diff`，通过文档 PR 合入这些改动。工具不会直接提交或推送 `main`。
+
+若推送后中断，先检查对应标签的 Actions 和 Release。保留失败记录，不移动标签或覆盖现有版本。临时故障可在原 Actions 运行中重试。已发布时，在该标签对应的干净检出中运行 `./luma release sync TAG`，把 `TAG` 换成实际版本号。它会重验公开文件、生成本地文档改动，不会再次发布。
+
+### 本地重建
+
+要在本地重新构建和验证安装包，请用干净的单独 Git 克隆检出对应提交，准备 x86-64 Linux、Docker、Git 和 rustup，确保输出目录尚不存在。构建时会下载锁定的依赖。以下命令只在本地产出文件。
 
 ```sh
 GITHUB_SHA=$(git rev-parse HEAD) GITHUB_REF=refs/tags/v0.1.0-preview.1 \

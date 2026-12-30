@@ -1,6 +1,6 @@
-# 在 Devbox 安装 Luma 预览版
+# 在 Devbox 安装 Luma
 
-在运行桌面的 **Devbox** 上安装一次。个人电脑只需要浏览器和能登录 Devbox 的 SSH 客户端。安装命令不会启动桌面、打开公网端口或更改系统软件。
+在运行桌面的 **Devbox** 上安装一次 Luma 桌面、浏览器网关和启动器。个人电脑只需要浏览器和能登录 Devbox 的 SSH 客户端。安装命令不会启动桌面、打开公网端口或更改系统软件。
 
 ## 一条命令安装
 
@@ -33,11 +33,13 @@ ssh -N -L 127.0.0.1:18442:127.0.0.1:18442 my-devbox
 
 关掉标签页后可重连。在启动桌面的终端按 **Ctrl+C** 结束会话。需要剪贴板或文件传输时，按需使用 `luma start --clipboard --files`。执行 `luma start --help` 查看其他选项。
 
-此预览包使用无头 Wayland 桌面和 VTE 终端，包含内置应用、字体和浏览器网关。暂不附带 XWayland、Fcitx、音频转发或内置浏览器。需要其他运行方式时请参阅[源码构建和运行](guide.md#构建和运行)。
+此安装包使用无头 Wayland 桌面和 VTE 终端，包含内置应用、字体和浏览器网关。暂不附带 XWayland、Fcitx、音频转发或内置浏览器。需要其他运行方式时请参阅[源码构建和运行](guide.md#构建和运行)。
 
 ## 更新与回滚
 
-在 [GitHub Releases](https://github.com/tracyxiong1/luma-desktop/releases) 选择目标预览版，执行该版本说明中的安装命令。重复安装同一版本不会覆盖回滚记录。新选择在下次启动时生效。已运行的会话继续使用启动时的版本，个人配置保存在安装目录的 `profile` 中。
+[更新日志](../CHANGELOG.md)按版本记录变化。`Unreleased` 是尚未发布的改动。已有的 `preview.1` 可以继续使用。后续的 `-beta.N` 用于试用新功能，`-rc.N` 是候选版，两者都标记为 GitHub **Pre-release**。没有后缀的版本号代表正式版。
+
+在 [GitHub Releases](https://github.com/tracyxiong1/luma-desktop/releases) 选择目标版本，执行该版本说明中的安装命令。重复安装同一版本不会覆盖回滚记录。新选择在下次启动时生效。已运行的会话继续使用启动时的版本，个人配置保存在安装目录的 `profile` 中。
 
 ```sh
 ~/.local/bin/luma --version
@@ -49,7 +51,7 @@ ssh -N -L 127.0.0.1:18442:127.0.0.1:18442 my-devbox
 
 ## 离线安装与校验
 
-从同一个[预览版](https://github.com/tracyxiong1/luma-desktop/releases/tag/v0.1.0-preview.1)下载 `install.sh`、`luma.pyz`、`luma-linux-x86_64.tar.gz` 和 `SHA256SUMS`，放在同一目录。核对发布说明中的 `SHA256SUMS` 摘要，检查脚本，再执行安装。`luma-sources.tar` 只在查看或重建源码时需要。
+从同一个[发布版本](https://github.com/tracyxiong1/luma-desktop/releases/tag/v0.1.0-preview.1)下载 `install.sh`、`luma.pyz`、`luma-linux-x86_64.tar.gz` 和 `SHA256SUMS`，放在同一目录。核对发布说明中的 `SHA256SUMS` 摘要，检查脚本，再执行安装。`luma-sources.tar` 只在查看或重建源码时需要。
 
 ```sh
 sha256sum SHA256SUMS
@@ -57,4 +59,4 @@ sha256sum --check --strict --ignore-missing SHA256SUMS
 sh install.sh --offline .
 ```
 
-维护者可查看[预览包构建和发布步骤](delivery.md#发布-devbox-预览版)以及[第三方组件说明](../THIRD_PARTY.md#devbox-preview-assets)。
+维护者可查看[安装包构建和发布步骤](delivery.md#发布-devbox-版本)以及[第三方组件说明](../THIRD_PARTY.md#devbox-preview-assets)。
