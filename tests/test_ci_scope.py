@@ -88,6 +88,7 @@ class ScopeTest(unittest.TestCase):
         paths = ('scripts/application_environment.py', 'scripts/application_service.py', 'scripts/application_dbus.py',
                  'scripts/fcitx_xim.py', 'scripts/launch-ime.py', 'scripts/run-session.py', 'ime/xim.cpp',
                  'shell/launch_actions.py', 'shell/main.py', 'shell/Shell.qml',
+                 'scripts/wallpaper.py', 'shell/WallpaperWindow.qml', 'ui/Luma/WallpaperImage.qml',
                  'remote/viewer.js', 'remote/text-input.js', 'remote/transport.py',
                  'scripts/verify-transport.py', 'remote/rfb_capture.py',
                  'dependencies/smithay/new-clipboard.patch', *(core + name for name in modules))

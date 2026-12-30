@@ -22,6 +22,7 @@
 
 ### 修复
 
+- 修复了更换桌面壁纸时偶尔短暂显示默认壁纸的问题。
 - 从源码部署并使用 Backports Fcitx 时，Qt 5 Wayland 编辑器按原顺序接收按键，输入后立即保存也能保留刚输入的文字。[#16](https://github.com/tracyxiong1/luma-desktop/pull/16)
 - 在桌面协作中切换窗口、输入框或弹窗后，Luma 会拒绝发给旧目标的输入，避免文字误入新窗口。[#14](https://github.com/tracyxiong1/luma-desktop/pull/14)
 

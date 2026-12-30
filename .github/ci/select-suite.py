@@ -80,6 +80,7 @@ APPLICATION_PATHS = {
     'scripts/run-session.py', 'scripts/run-session.sh', 'scripts/stock_ime_runtime.py',
     'scripts/xwayland_supervision.py', 'shell/catalog_search.py', 'shell/launch_actions.py',
     'shell/launch_owners.py', 'shell/main.py', 'shell/Shell.qml', 'shell/switcher_actions.py',
+    'scripts/wallpaper.py', 'shell/WallpaperWindow.qml', 'ui/Luma/WallpaperImage.qml',
 }
 
 
