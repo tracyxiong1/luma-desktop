@@ -487,15 +487,16 @@ class BrowserFixture:
                                                       stdout=log, stderr=log, start_new_session=True,
                                                       pass_fds=(self.display_lease.fd,)))
             wait_xserver(self.children[-1], display)
+            # Viewer checks assert the localized controls by their Chinese accessible names.
             if firefox:
                 self.env.update(MOZ_ENABLE_WAYLAND='0', GDK_BACKEND='x11')
                 self.browser = playwright.firefox.launch(headless=False, env=self.env,
                     executable_path=firefox_executable, firefox_user_prefs=firefox_prefs)
                 if firefox_native_viewport:
-                    context = self.browser.new_context(no_viewport=True, accept_downloads=True)
+                    context = self.browser.new_context(locale='zh-CN', no_viewport=True, accept_downloads=True)
                 else:
                     context = self.browser.new_context(
-                        viewport={'width':size[0], 'height':size[1]},
+                        locale='zh-CN', viewport={'width':size[0], 'height':size[1]},
                         device_scale_factor=device_scale_factor, accept_downloads=True)
                 self.page = context.new_page()
                 return
@@ -507,7 +508,7 @@ class BrowserFixture:
                 self.children.append(subprocess.Popen([
                     str(chromium_executable or '/usr/bin/chromium'), '--ozone-platform=x11', '--disable-gpu', '--no-first-run',
                     '--no-default-browser-check', '--disable-background-networking', '--disable-component-update',
-                    '--password-store=basic', '--user-data-dir=' + str(profile), '--remote-debugging-port=0',
+                    '--accept-lang=zh-CN', '--password-store=basic', '--user-data-dir=' + str(profile), '--remote-debugging-port=0',
                     *scale_flags, f'--window-size={size[0]},{size[1]}', 'about:blank'], env=self.env,
                     stdout=log, stderr=log, start_new_session=True))
             wait(lambda: (profile / 'DevToolsActivePort').exists(), 'measurement browser endpoint')
@@ -517,7 +518,7 @@ class BrowserFixture:
                 f'http://127.0.0.1:{port}', no_defaults=True, is_local=True)
             viewport = {'width': size[0], 'height': size[1]}
             if device_scale_factor != 1 and not chromium_native_scale:
-                self.page = self.browser.new_context(viewport=viewport, device_scale_factor=device_scale_factor).new_page()
+                self.page = self.browser.new_context(locale='zh-CN', viewport=viewport, device_scale_factor=device_scale_factor).new_page()
             else:
                 self.page = self.browser.contexts[0].pages[0]
                 if not chromium_native_scale:

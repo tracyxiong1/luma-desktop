@@ -55,7 +55,7 @@ from remote_video import MAX_OFFER, RemoteVideo, TurnRelay
 
 MICROPHONE_LOCK_CLOSE_GRACE = .35
 MICROPHONE_TRACE_LIMIT = 512
-VIEWER_ASSETS = ('/viewer.js', '/logout.js', '/toolbar.js', '/collaboration.js', '/canvas-damage.js', '/connection-health.js',
+VIEWER_ASSETS = ('/viewer.js', '/i18n.js', '/logout.js', '/toolbar.js', '/collaboration.js', '/canvas-damage.js', '/connection-health.js',
                  '/secondary-window.js', '/secondary-view.js',
                  '/quick-clipboard.js',
                  '/wheel-input.js', '/audio.js', '/files.js', '/transfer-capabilities.js', '/quality.js', '/annotations.js',

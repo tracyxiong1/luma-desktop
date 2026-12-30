@@ -259,6 +259,7 @@ def check_command_keys(page, frames, clean, *, viewer=None):
 
 def exercise(base, session, run, home, result, record, extended, command_support):
     direct = result['direct_desktop']
+    english = result['viewer_language'] == 'en'
     profile = base/'remote-browser'
     env = dict(os.environ, HOME=str(home), XDG_RUNTIME_DIR=session['runtime'],
                WAYLAND_DISPLAY=session['wayland_display'], DBUS_SESSION_BUS_ADDRESS=session['dbus_address'])
@@ -361,8 +362,12 @@ def exercise(base, session, run, home, result, record, extended, command_support
                         }
                     })()""")
                     measure = ViewerMeasurement(page)
+                if english:
+                    url = urlsplit(link)
+                    link = url._replace(query=url.query + '&lang=en').geturl()
                 page.goto(link)
                 desk.ready()
+                expect(page.locator('html')).to_have_attribute('lang', result['viewer_language'])
                 window = wait(guest_window, 'visible remote Chromium')
                 desk.click_window(window['app_id'], window['width']//2, window['height']//2)
                 focus()
@@ -396,12 +401,16 @@ def exercise(base, session, run, home, result, record, extended, command_support
                 opener.focus()
                 drive('key', 'Return')
                 panel.wait_for(state='visible')
-                assert page.evaluate("document.activeElement.textContent.trim()") == '取消'
+                assert page.evaluate("document.activeElement.textContent.trim()") == ('Cancel' if english else '取消')
                 if command_support:
                     description = '以浏览器为例，操作因应用而异。'
-                    expect(panel).to_have_accessible_description(
-                        'Ctrl 快捷键' + description if result['dock_shortcut'] else description)
-                    expect(panel.locator('[data-shortcut="w"]')).to_have_accessible_name('Ctrl+W 关闭标签页或窗口')
+                    if english:
+                        description = 'These Ctrl shortcuts are for browsers. Actions vary by app.'
+                    elif result['dock_shortcut']:
+                        description = 'Ctrl 快捷键' + description
+                    expect(panel).to_have_accessible_description(description)
+                    expect(panel.locator('[data-shortcut="w"]')).to_have_accessible_name(
+                        'Ctrl+W Close tab or window' if english else 'Ctrl+W 关闭标签页或窗口')
                     record('the viewer identifies the key sent and qualifies its browser-specific example')
                 page.screenshot(path=base/'shortcuts.png')
                 start = len(frames)
@@ -426,7 +435,8 @@ def exercise(base, session, run, home, result, record, extended, command_support
                     page.evaluate("Object.defineProperty(navigator, 'platform', {value:'MacIntel', configurable:true})")
                     try:
                         opener.click()
-                        expect(dock).to_have_accessible_name('Super+Alt+D 切换 Dock 自动隐藏（⌥⌘D）')
+                        expect(dock).to_have_accessible_name(
+                            'Super+Alt+D Toggle Dock auto-hide (⌥⌘D)' if english else 'Super+Alt+D 切换 Dock 自动隐藏（⌥⌘D）')
                         start = len(frames)
                         dock.evaluate('button => button.click()')
                         dock.click(modifiers=['Shift'])
@@ -988,6 +998,12 @@ def main():
     if args.held_focus_return:
         result['check_focus_return'] = True
     product = target.root
+    # Exercise longer English labels in the compact HD dialog. Older bundles
+    # only provide the Chinese viewer.
+    localized = not args.installed_bundle or (product/'remote/i18n.js').is_file()
+    if localized:
+        files += ('remote/i18n.js',)
+    result['viewer_language'] = 'en' if args.direct_desktop and localized else 'zh-CN'
     result['keypad'] = not args.installed_bundle or (product/'remote/shortcuts.js').is_file()
     if result['keypad']:
         files += ('remote/shortcuts.js',)

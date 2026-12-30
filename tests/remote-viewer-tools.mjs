@@ -1,13 +1,8 @@
 import assert from 'node:assert/strict';
-import {readFileSync} from 'node:fs';
 import test from 'node:test';
-
-async function load(name) {
-  const source = readFileSync(new URL('../remote/' + name + '.js', import.meta.url));
-  return import('data:text/javascript;base64,' + source.toString('base64'));
-}
-const {latencyChart, sampleQuality} = await load('quality');
-const {Annotations, containedImage, trimStrokes} = await load('annotations');
+import { latencyChart, sampleQuality } from '../remote/quality.js';
+import { normalizeTransferCapabilities } from '../remote/transfer-capabilities.js';
+import { Annotations, containedImage, trimStrokes } from '../remote/annotations.js';
 
 test('RFB samples count compressed bytes, elapsed time and only this connection', () => {
   const health = {receivedBytes: 0, decodedUpdates: 0, roundTripMs: null};
@@ -93,7 +88,6 @@ test('both local tools and the agent keep the latest bounded strokes with room f
   assert.equal(rows.length, 2);
 });
 
-const {normalizeTransferCapabilities} = await load('transfer-capabilities');
 
 for (const [tool, first, second] of [['files', 'upload', 'download'], ['clipboard', 'send', 'receive']]) {
   test(tool + ' accepts legacy limits but never infers a missing direction from a partial grant', () => {

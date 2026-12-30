@@ -20,6 +20,7 @@ export class SecondaryView {
       },
       ready: () => this.ready() && client.health.check() && !document.querySelector('dialog[open]'),
       bind: canvas => {
+        canvas.ownerDocument.documentElement.lang = document.documentElement.lang;
         const unbind = this.bindKeyboard(canvas);
         const warning = this.mirrorIdleWarning(canvas.ownerDocument);
         return () => { unbind(); warning?.disconnect(); };

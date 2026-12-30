@@ -8,7 +8,7 @@ TextField {
     property bool edited: false
     signal submitted()
 
-    Accessible.name: "Folder path"
+    Accessible.name: qsTr("Folder path")
     selectByMouse: true
 
     function resetDraft() {

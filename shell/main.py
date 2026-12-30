@@ -26,11 +26,12 @@ activate()
 from luma.shell.startup import ShellHealth, parse_args, trace_startup
 
 from appearance import Appearance
+from panel_translations import PanelTranslator
 from preference_watch import enable_preference_hints
 from atspi_announcements import announcement_listeners
 from font_profile import VERIFIED_FONTS_FD_ENV, read_verified_profile
 
-from PySide6.QtCore import QAbstractListModel, QEvent, QLocale, QModelIndex, QObject, QPointF, Slot, SIGNAL, QMetaObject, QUrl, Property, Signal, QTimer, Qt
+from PySide6.QtCore import QAbstractListModel, QEvent, QModelIndex, QObject, QPointF, Slot, SIGNAL, QMetaObject, QUrl, Property, Signal, QTimer, Qt
 from PySide6.QtGui import QCursor, QGuiApplication, QKeySequence, QWindow
 from PySide6.QtQml import QQmlApplicationEngine
 from PySide6.QtQuick import QQuickItem
@@ -669,6 +670,13 @@ class ApplicationDirectory(QObject):
             rows.append(dict(entry, id=self.identities[identity], **self.icon_fields(entry)))
         self._model.update(rows)
 
+    @Slot()
+    def retranslate(self):
+        self.launcher_entries = [launcher_entry(row, QGuiApplication.translate) for row in self.entries]
+        self.name_counts = Counter(search_text(row['name']) for row in self.launcher_entries)
+        self.filter()
+        self.changed.emit()
+
     def receive(self):
         self.buffer.extend(bytes(self.socket.readAll()))
         if len(self.buffer) > 1048576:
@@ -700,13 +708,10 @@ class ApplicationDirectory(QObject):
                     state = message['state']
                     self.entries, self.launches = state['catalog'], state['launches']
                     self._settings_actions = take_shortcuts(self.entries)
-                    self.launcher_entries = [launcher_entry(row, QGuiApplication.translate) for row in self.entries]
-                    self.name_counts = Counter(search_text(row['name']) for row in self.launcher_entries)
                     self.recent_closed_apps = state.get('recent_closed_apps', [])
                     self.catalog_errors = state['catalog_errors']
                     self._ready = True
-                    self.filter()
-                    self.changed.emit()
+                    self.retranslate()
             except (ValueError, UnicodeError, KeyError, TypeError):
                 self.socket.abort(); return
 
@@ -955,6 +960,8 @@ class Desktop(QObject):
         self._file_search.scopeReduced.connect(self.file_search_scope_reduced)
         QGuiApplication.instance().aboutToQuit.connect(self._file_search.close)
         self._directory.changed.connect(self.directory_changed)
+        appearance.languageChanged.connect(self._directory.retranslate)
+        appearance.languageChanged.connect(self.changed)
         self._directory.requestFinished.connect(self.launch_service_reply)
         self._directory.connectionLost.connect(self.launch_service_lost)
         self._directory.connectionLost.connect(self._content_open.cancel)
@@ -3484,12 +3491,6 @@ def main(entry_ns=_STARTUP_ENTRY_NS, entry_cpu_ns=_STARTUP_ENTRY_CPU_NS):
     # The catalog always opens an editor. Only the explicit --with-demo
     # input probe runs without an application instance or a document.
     notes_app = args.demo and bool(os.environ.get('LUMA_APPLICATION_INSTANCE'))
-    locale = QLocale.system()
-    if (not args.demo or notes_app) and (
-            locale.language() == QLocale.Chinese and locale.script() == QLocale.SimplifiedHanScript):
-        from panel_translations import PanelTranslator
-        translator = PanelTranslator(app)
-        app.installTranslator(translator)
     verified_fonts = None
     if health_channel is not None and font_profile_value is not None:
         try:
@@ -3499,7 +3500,10 @@ def main(entry_ns=_STARTUP_ENTRY_NS, entry_cpu_ns=_STARTUP_ENTRY_CPU_NS):
         else:
             if font_profile_fd > 2 and font_profile_fd not in (health_fd, notification_fd):
                 verified_fonts = read_verified_profile(font_profile_fd)
-    appearance = Appearance(app, verified_fonts=verified_fonts)
+    # Notes supplies complete, translated titles for documents and dialogs.
+    # An explicit Qt display name would append a second application suffix.
+    appearance = Appearance(app, verified_fonts=verified_fonts,
+                            translator=PanelTranslator if not args.demo or notes_app else None)
     if not args.demo:
         trace_startup('appearance')
     note_outputs = OutputObserver(app, fallback_size=(360, 240)) if args.demo else None
@@ -3515,7 +3519,7 @@ def main(entry_ns=_STARTUP_ENTRY_NS, entry_cpu_ns=_STARTUP_ENTRY_CPU_NS):
     engine = QQmlApplicationEngine()
     if not args.demo:
         appearance.bind_token_engine(engine)
-    engine.rootContext().setContextProperty("theme", appearance)
+    appearance.bind_engine(engine)
     probe = Probe()
     engine.rootContext().setContextProperty('noteDocument', None)
     engine.rootContext().setContextProperty('notesWindows', None)

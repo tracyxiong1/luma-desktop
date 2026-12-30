@@ -11,6 +11,9 @@ class FilesTranslator(QTranslator):
         'Block device': '块设备', 'FIFO': '命名管道',
     }
     address_errors = {
+        'Home': '个人',
+        'The folder or selection changed while locating the task result.': '定位任务结果时，文件夹或所选项目已更改。',
+        'The task result has changed or is no longer available.': '任务结果已更改或不可用。',
         'Enter a valid local file URL.': '请输入有效的本地文件网址。',
         'The path is not valid.': '路径无效。',
         'The current folder changed. Try again.': '当前文件夹已更改，请重试。',
@@ -41,6 +44,7 @@ class FilesTranslator(QTranslator):
         '{count} recovered': '已恢复 {count} 项', '{count} undone': '已撤销 {count} 项',
     }
     preview = {
+        'Page {page} of {pages}': '第 {page} 页，共 {pages} 页', 'Limited preview': '部分预览',
         'Quick Preview': '快速预览', 'Close': '关闭', 'Tools': '工具', 'Hide tools': '隐藏工具',
         'Back to PDF preview': '返回 PDF 预览', 'Previous file': '上一个文件', 'Next file': '下一个文件',
         'Previous %1 page': '%1 上一页', 'Next %1 page': '%1 下一页', '%1 page number': '%1 页码',
@@ -251,20 +255,170 @@ class FilesTranslator(QTranslator):
         'Hide Hidden Files': '不显示隐藏文件', 'Actions ▾': '操作 ▾',
         'Refresh': '刷新', 'Back': '后退', 'Forward': '前进', 'Parent Folder': '上层文件夹',
         'Go to Folder…': '前往文件夹…', 'Open Trash…': '打开废纸篓…',
+        '%1 (No room for another tab)': '%1（无法再添加标签页）', '%1 (Window %2)': '%1（窗口 %2）', '%1 matches': '%1 项匹配',
+        '%1 of %2': '第 %1 项，共 %2 项', '%1 selected': '已选择 %1 项', '%1 to rename · %2 unchanged': '将重新命名 %1 项，%2 项不变',
+        '%1 · %2': '%1 · %2', '%1 · %2 selected': '%1 · 已选择 %2 项', 'Absolute folder path': '文件夹绝对路径',
+        'Access': '访问权限', 'Add Numbers': '添加编号', 'Add to Favorites': '添加到个人收藏', 'All items': '所有项目',
+        'All items (%1 to review)': '所有项目（%1 项待检查）', 'Apply': '应用', 'Ascending Order': '升序排列',
+        'Batch Rename': '批量重新命名', 'Batch item results': '批量任务结果', 'Browse for a destination folder': '浏览目标文件夹',
+        'Browse…': '浏览…', 'Checking Trash…': '正在检查废纸篓…', 'Clear': '清除',
+        'Clear Trash filter': '清除废纸篓筛选', 'Delete': '删除', 'Delete Permanently': '永久删除',
+        'Delete Permanently…': '永久删除…', 'Delete Selected…': '删除所选项目…', 'Delete Selection': '删除所选项目',
+        'Delete all selected items from Trash': '从废纸篓删除所有选中的项目', 'Delete permanently': '永久删除',
+        'Deleted %1': '删除时间：%1', 'Delete…': '删除…', 'Descending Order': '降序排列', 'Destination folder': '目标文件夹',
+        'Edit search': '编辑搜索', 'Empty Trash': '清倒废纸篓', 'Empty Trash…': '清倒废纸篓…', 'Empty…': '清倒…',
+        'Enter a folder name without a slash.': '输入不含斜杠的文件夹名称。', 'Enter a name without a slash.': '输入不含斜杠的名称。',
+        'Enter text to find in the selected names.': '输入要在所选名称中查找的文本。', 'File task queue entries': '文件任务队列条目',
+        'File task receipts': '文件任务记录', 'Filter Trash by name': '按名称筛选废纸篓', 'Find': '查找',
+        'Find in file names': '在文件名中查找', 'Folders': '文件夹', 'Items': '项目', 'Items in Trash': '废纸篓中的项目',
+        'Larger Icons': '放大图标', 'Links': '链接', 'Locating result…': '正在定位结果…', 'Location': '位置', 'Method': '方式',
+        'Move': '移动', 'Move Down': '下移', 'Move Up': '上移', 'Needs review': '待检查', 'Newer': '较新', 'Next': '下一页',
+        'No access': '无权限', 'No items need review': '没有待检查的项目', 'No matching paths': '没有匹配的路径', 'OK': '好',
+        'Older': '较早', 'Open Current Folder in Terminal': '在终端中打开当前文件夹', 'Open in Background Tab': '在后台标签页中打开',
+        'Open in Background Tabs': '在多个后台标签页中打开', 'Open in New Window': '在新窗口中打开', 'Open in Terminal': '在终端中打开',
+        'Original batch': '原批次', 'Original location unavailable': '原位置不可用', 'Other items': '其他项目',
+        'Page %1 of %2': '第 %1 页，共 %2 页', 'Permanently delete %1 items from Trash?': '要永久删除废纸篓中的 %1 个项目吗？',
+        'Permanently delete 1 item from Trash?': '要永久删除废纸篓中的 1 个项目吗？',
+        'Permanently delete all %1 selected items?': '要永久删除所选的全部 %1 个项目吗？',
+        'Permanently delete the selected item?': '要永久删除所选项目吗？', 'Permissions': '权限', 'Previous': '上一页',
+        'Proposed names': '新名称预览', 'Read and write': '可读写', 'Read only': '只读', 'Refresh Trash': '刷新废纸篓',
+        'Remove from Favorites': '从个人收藏移除', 'Rename': '重新命名', 'Rename method': '重新命名方式', 'Replace Text': '替换文本',
+        'Replace with': '替换为', 'Replacement text': '替换文本', 'Restore': '放回原处', 'Restore %1 to folder': '将“%1”恢复到文件夹',
+        'Restore Selected': '放回所选项目', 'Restore Selected To…': '将所选项目恢复到…', 'Restore To': '恢复到',
+        'Restore To…': '恢复到…', 'Restore selected items': '放回所选项目',
+        'Restore selected items to a folder': '将所选项目恢复到文件夹', 'Results': '结果', 'Search…': '搜索…',
+        'Select %1': '选择“%1”', 'Selection limit reached': '已达到选择上限', 'Show Original': '显示原始项目',
+        'Show Result': '显示结果', 'Show retry': '显示重试任务', 'Smaller Icons': '缩小图标', 'Sort by Kind': '按种类排序',
+        'Sort by Modified': '按修改时间排序', 'Sort by Name': '按名称排序', 'Sort by Size': '按大小排序',
+        'Source or destination path': '源路径或目标路径', 'Start at': '起始编号', 'Starting number': '起始编号', 'Tabs': '标签页',
+        'Target access': '目标访问权限',
+        'The folder chooser could not open. Enter the destination path.': '无法打开文件夹选择器，请输入目标路径。',
+        'This action can’t be undone.': '此操作无法撤销。',
+        'This will permanently delete the item from Trash.': '将从废纸篓永久删除此项目。', 'Total file size': '文件总大小',
+        'Unavailable': '不可用', 'Write only': '只写',
+        '%1 / %2 processed': '已处理 %1 / %2 项',
+        'Cancel batch': '取消批次', 'Cancel the file task and close?': '取消文件任务并关闭？', 'Cancelling…': '正在取消…',
+        'Completed %1 · Skipped %2 · Failed %3 · Cancelled %4 · Undone %5 · Recovered %6 · Needs attention %7':
+            '已完成 %1 · 已跳过 %2 · 失败 %3 · 已取消 %4 · 已撤销 %5 · 已恢复 %6 · 需处理 %7', 'Copy': '拷贝', 'Copy File URL': '拷贝文件网址',
+        'Copy Folder Path': '拷贝文件夹路径', 'Copy Folder URL': '拷贝文件夹网址', 'Copy Path': '拷贝路径', 'Copy…': '拷贝…',
+        'Create': '创建', 'Cut': '剪切', 'Destination already exists': '目标已存在',
+        'Destination folder for all selected items': '所有所选项目的目标文件夹',
+        'Destination path, including the file name': '目标路径（包括文件名）', 'Details': '详细信息',
+        'File task history': '文件任务历史记录', 'File task queue': '文件任务队列',
+        'Files will wait for the worker to stop safely. A task already being committed may finish.':
+            '文件管理器将等待后台任务安全停止。已在提交的任务可能仍会完成。', 'First': '首页', 'Folder name': '文件夹名称', 'Keep both': '两者都保留',
+        'Last': '末页', 'Move…': '移动…', 'New Folder': '新建文件夹',
+        'New name': '新名称', 'Open': '打开', 'Open Folder': '打开文件夹', 'Open in New Tab': '在新标签页中打开', 'Paste': '粘贴',
+        'Paste Into Folder': '粘贴到文件夹', 'Places': '位置', 'Quick Preview': '快速预览',
+        'Replace keeps the existing item in Trash for undo.': '替换后，现有项目将保留在废纸篓中，以便撤销。',
+        'Resume unstarted': '继续未开始的任务', 'Retry': '重试', 'Retry · ': '重试 · ',
+        'Review file task recovery': '检查文件任务恢复情况', 'Review recovery…': '检查恢复情况…', 'Stop undo': '停止撤销',
+        'Task destination': '任务目标位置', 'Trash…': '移到废纸篓…', 'Undo completed': '撤销已完成的任务',
+        'You can undo this task from its history.': '你可以在此任务的历史记录中撤销操作。', 'cancelled': '已取消', 'completed': '已完成',
+        'copy': '拷贝', 'create': '创建', 'delete': '删除', 'failed': '失败', 'interrupted': '已中断', 'move': '移动',
+        'needs attention': '需处理', 'pending': '待处理', 'queued': '排队中', 'recovered': '已恢复', 'rename': '重新命名',
+        'replace': '替换', 'restore': '恢复', 'running': '运行中', 'skipped': '已跳过', 'trash': '移到废纸篓', 'undo': '撤销',
+        'undone': '已撤销', 'unstarted': '未开始',
+        ', ': '，', 'Cancelled': '已取消', 'Choose files to open with an application.': '请选择要用应用打开的文件。',
+        'Choose up to 64 files.': '最多可选择 64 个文件。', 'Completed': '已完成',
+        'Could not start the file worker. Queued items remain available in Queue.': '无法启动文件处理进程。排队中的项目仍可在任务队列中查看。',
+        'Delete selected from Trash': '从废纸篓删除所选项目', 'Enter a file name without a slash.': '请输入不含斜杠的文件名。',
+        'Enter a starting number from 1 to 999999.': '请输入 1 至 999999 之间的起始编号。',
+        'Enter an absolute destination folder.': '请输入目标文件夹的绝对路径。',
+        'Enter an absolute destination path including the file name.': '请输入包含文件名的目标绝对路径。', 'Failed': '失败',
+        'Finish or cancel Open With before choosing another selection.': '请先完成或取消“打开方式”操作，再重新选择。',
+        'Finish or cancel the current application launch first.': '请先完成或取消当前的应用启动操作。', 'New folder': '新建文件夹',
+        'No names would change.': '没有名称需要更改。',
+        'Open With closed. Choose the files again to retry.': '“打开方式”已关闭。请重新选择文件后重试。',
+        'Open a writable folder before cutting.': '请先打开可写的文件夹再剪切。',
+        'Open a writable folder before pasting.': '请先打开可写的文件夹再粘贴。', 'Opening Terminal…': '正在打开终端…',
+        'Opening application choices…': '正在打开应用选择器…', 'Opening the selected files…': '正在打开所选文件…',
+        'Refresh this folder and select the items again.': '请刷新此文件夹并重新选择项目。',
+        'Rename one item at a time.': '每次只能重新命名一个项目。', 'Restore from Trash': '从废纸篓恢复',
+        'Select fewer items to delete in one batch.': '请减少每批要删除的项目数量。',
+        'Select fewer items to restore in one batch.': '请减少每批要恢复的项目数量。',
+        'Some batch items need review. Open Queue for individual results.': '此批次的部分项目需要检查。请打开“任务队列”逐项查看。',
+        'Some tasks need attention. Open History to inspect their recorded locations.':
+            '部分任务需要处理。请打开“任务历史记录”查看记录的位置。', 'The application chooser is unavailable.': '应用选择器不可用。',
+        'The application chooser returned an invalid response.': '应用选择器返回的结果无效。',
+        'The drop destination changed.': '拖放目标已更改。', 'The file drag changed.': '拖动的文件已更改。',
+        'The file worker reply exceeded its limit.': '文件处理进程返回的数据过大。',
+        'The file worker reported an error. Check task history.': '文件处理进程报告了错误。请查看任务历史记录。',
+        'The file worker returned an invalid reply.': '文件处理进程返回的结果无效。',
+        'The file worker stopped. Check task history before trying again.': '文件处理进程已停止。请检查任务历史记录后再重试。',
+        'The move must come from the original Files drag.': '请从文件管理器重新拖动以移动文件。',
+        'The original file activation is unavailable. Choose the files again.': '原来的文件打开请求已失效。请重新选择文件。',
+        'The original file input is unavailable. Choose the file and try again.': '原来的文件输入已失效。请选择文件后重试。',
+        'The original folder activation is unavailable. Try again.': '原来的文件夹打开请求已失效。请重试。',
+        'The paste destination changed.': '粘贴目标已更改。', 'The queue reply exceeded its limit.': '队列返回的数据过大。',
+        'The queue worker stopped. Check Queue before retrying.': '队列进程已停止。请检查“任务队列”后重试。',
+        'The selected files are unavailable. Refresh the folder and choose again.': '所选文件不可用。请刷新文件夹并重新选择。',
+        'The task result could not be located.': '无法定位任务结果。', 'This file selection is too large.': '选中的文件过多。',
+        'Trash could not be prepared. Refresh to try again.': '无法准备废纸篓。请刷新后重试。',
+        'Trash could not be read. Refresh to try again.': '无法读取废纸篓。请刷新后重试。', 'awaiting review': '等待检查',
+        'needs_attention': '需处理', 'partial': '部分完成', 'waiting conflict': '等待解决冲突', 'waiting_conflict': '等待解决冲突',
+        '{count} {state}': '{state} {count} 项', '{done} / {total} bytes': '{done} / {total} 字节',
+        '{operation} batch. {done} of {total} processed.': '批量{operation}。已处理 {done} 项，共 {total} 项。',
+        '{operation} batch. {outcomes}.': '批量{operation}。{outcomes}。', '{operation} cancelled.': '已取消{operation}。',
+        '{operation} completed.': '已完成{operation}。', '{operation} in progress.': '正在{operation}。',
+    }
+    contexts = {
+        'Files': labels,
+        'Browser': address_errors,
+        'ChooserBrowser': address_errors,
+        'Chooser': {
+            'Allow editing': '允许编辑',
+            'Allow the requesting application to modify the selected files.': '允许请求访问的应用修改所选文件。',
+            'Clear name filter': '清除名称筛选', 'Destination details': '目标位置详情',
+            'Editing is allowed for the selected files.': '允许编辑所选文件。', 'Existing file warning': '文件已存在警告',
+            'Files to save: %1': '要存储的文件：%1', 'Filter folder names': '按名称筛选文件夹内容', 'New…': '新建…',
+            'No matching names': '没有匹配的名称', 'Options…': '选项…', 'Places': '位置',
+            'The app will be allowed to edit the selected files.': '将允许此应用编辑所选文件。',
+            '%1 already exists. The application may replace its contents after you finish choosing.':
+                '“%1”已存在。完成选择后，应用可能会替换其内容。', '%1 selected': '已选择 %1 项', '%1 — File Chooser': '%1 — 文件选择器',
+            'Application': '应用', 'Back': '后退', 'Cancel': '取消',
+            'Choose a folder for %1 files. Review the file names before returning their locations.':
+                '为 %1 个文件选择文件夹。返回保存位置前，请先检查文件名。', 'Choose an item first.': '请先选择一个项目。',
+            'Choose another item.': '请选择其他项目。', 'Choose folder': '选择文件夹', 'Create': '创建',
+            'Enter a file name without a path.': '请输入文件名，不要包含路径。', 'File name': '文件名', 'File type filter': '文件类型筛选',
+            'Files in this folder': '此文件夹中的文件', 'Folder': '文件夹', 'Folder name': '文件夹名称', 'Forward': '前进',
+            'New Folder': '新建文件夹', 'New Folder…': '新建文件夹…', 'Open': '打开', 'Open file': '打开文件',
+            'Parent folder': '上层文件夹', 'Proposed save locations': '建议的保存位置', 'Refresh': '刷新',
+            'Replace the existing file?': '替换现有文件？', 'Requested by %1': '由“%1”请求',
+            'Return these locations to the application? Existing files will be kept.': '将这些位置返回给应用？现有文件将保留。',
+            'Review save locations': '检查保存位置', 'Save': '保存', 'Save file': '保存文件', 'Save file name': '保存文件名',
+            'Save files': '保存多个文件', 'Select folder': '选择文件夹', 'Use this folder': '使用此文件夹',
+            'A selected file is read-only. Turn off editing or choose another file.': '所选文件中有只读文件。请关闭编辑权限或选择其他文件。',
+            'Choose a folder.': '请选择一个文件夹。', 'Choose a regular file or a new file name.': '请选择常规文件或输入新文件名。',
+            'Choose a regular file.': '请选择常规文件。', 'Choose an absolute local path.': '请选择本地绝对路径。',
+            'Choose between one and 64 items.': '请选择 1 至 64 个项目。', 'Choose one destination folder.': '请选择一个目标文件夹。',
+            'Choose one folder for these files.': '请为这些文件选择一个文件夹。', 'Choose one save location.': '请选择一个保存位置。',
+            'Enter a file name.': '请输入文件名。',
+            'The save location changed after the overwrite prompt. Choose it again.': '显示覆盖提示后，保存位置已更改。请重新选择。',
+            'The selected file is not writable.': '所选文件不可写。',
+            'The selected folder changed during validation. Try again.': '验证时所选文件夹已更改。请重试。',
+            'The selected folder is not writable.': '所选文件夹不可写。',
+            'The selected item changed during validation. Try again.': '验证时所选项目已更改。请重试。',
+            'The selected item changed. Refresh and choose it again.': '所选项目已更改。请刷新后重新选择。',
+            'The selected item is not readable.': '所选项目不可读。',
+            'The selected target changed during validation. Try again.': '验证时所选目标已更改。请重试。',
+            'The selection exceeds 256 KiB.': '所选内容超出 256 KiB。',
+        },
+        'FilesTask': task_status,
+        'FilePreviewPanel': preview,
+        'FilePreviewMessage': preview_messages,
+        'FolderAddress': {
+            'Folder path': '文件夹路径',
+        },
+        'TaskPageButton': {
+            '%1 page': '%1页',
+        },
     }
 
     def isEmpty(self):
         return False
 
     def translate(self, context, sourceText, disambiguation=None, n=-1):
-        if context == 'Browser':
-            return self.address_errors.get(sourceText)
-        if context == 'FilesTask':
-            return self.task_status.get(sourceText)
-        if context == 'FilePreviewPanel':
-            return self.preview.get(sourceText)
-        if context == 'FilePreviewMessage':
-            return self.preview_messages.get(sourceText)
         if context == 'FilesKind':
             # GIO localizes the MIME description before the scanner appends
             # its link suffix. Keep specific labels such as Broken link first.
@@ -272,4 +426,4 @@ class FilesTranslator(QTranslator):
                 kind = sourceText.removesuffix(' link')
                 return self.kinds.get(kind, kind) + '链接'
             return self.kinds.get(sourceText)
-        return self.labels.get(sourceText) if context == 'Files' else None
+        return self.contexts.get(context, {}).get(sourceText)

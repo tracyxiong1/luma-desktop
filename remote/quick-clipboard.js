@@ -1,3 +1,5 @@
+import { t } from './i18n.js';
+
 // Only the final physical key belongs to the viewer. Keep the modifiers
 // with noVNC so a subsequent Ctrl+V with Control still held works normally.
 export function clipboardShortcut(event) {
@@ -10,14 +12,14 @@ export function clipboardShortcut(event) {
 }
 
 const errors = {
-  clipboard_locked: '远端桌面已锁定。',
-  text_input_locked: '远端桌面已锁定。',
-  clipboard_unavailable: '没有可传输的文本，请先在远端复制。',
-  clipboard_read_expired: '读取未完成，请在远端重新复制。',
-  text_input_changed: '远端输入框已变化，请重新选择。',
-  stale_connection: '连接已变化，请重新操作。',
-  browser: '浏览器未允许访问本机剪贴板，请改用「剪贴板」面板。',
-  invalid: '请使用限额内的非空纯文本。',
+  clipboard_locked: t('远端桌面已锁定。'),
+  text_input_locked: t('远端桌面已锁定。'),
+  clipboard_unavailable: t('没有可传输的文本，请先在远端复制。'),
+  clipboard_read_expired: t('读取未完成，请在远端重新复制。'),
+  text_input_changed: t('远端输入框已变化，请重新选择。'),
+  stale_connection: t('连接已变化，请重新操作。'),
+  browser: t('浏览器未允许访问本机剪贴板，请改用「剪贴板」面板。'),
+  invalid: t('请使用限额内的非空纯文本。'),
 };
 
 function size(text, limit) {
@@ -86,7 +88,7 @@ export class QuickClipboard {
     this.pending.controller.abort();
     this.textInput.cancelTicket(this.pending);
     this.pending = null;
-    this.notice('传输已中断，请核对结果。');
+    this.notice(t('传输已中断，请核对结果。'));
   }
 
   ready(operation) {
@@ -115,21 +117,21 @@ export class QuickClipboard {
     const deadline = 30000;
     const timeout = setTimeout(() => this.cancel(), deadline);
     controller.signal.addEventListener('abort', () => clearTimeout(timeout));
-    this.notice('正在传输纯文本…', deadline);
+    this.notice(t('正在传输纯文本…'), deadline);
     try {
       if (operation === 'receive') {
         const {text} = await this.transfer(edit, operation);
         if (!current()) return;
         size(text, this.limit);
         await browserClipboard('receive', text);
-        if (current()) this.notice('远端纯文本已复制到本机。');
+        if (current()) this.notice(t('远端纯文本已复制到本机。'));
       } else {
         await this.send(edit, current);
       }
     } catch (error) {
       if (current()) {
-        this.notice(error.message === 'clipboard_text_size' ? `文本超出 ${this.limit} 字节限额。` :
-          errors[error.message] ?? '无法确认传输结果，请核对后再试。');
+        this.notice(error.message === 'clipboard_text_size' ? t('文本超出 {limit} 字节限额。', {limit: this.limit}) :
+          errors[error.message] ?? t('无法确认传输结果，请核对后再试。'));
       }
     } finally {
       if (this.pending === edit) this.pending = null;
@@ -163,10 +165,10 @@ export class QuickClipboard {
       // delivery, even via a clipboard fallback.
       await this.textInput.request(edit, 'commit', text);
       edit.ticket = null;
-      if (current()) this.notice('已插入远端输入框。');
+      if (current()) this.notice(t('已插入远端输入框。'));
     } else {
       await this.transfer(edit, 'send', text);
-      if (current()) this.notice('已发送到远端剪贴板，请在目标应用中粘贴。');
+      if (current()) this.notice(t('已发送到远端剪贴板，请在目标应用中粘贴。'));
     }
   }
 

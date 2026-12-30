@@ -51,7 +51,8 @@ def logout(page, *, fail_once=False):
         page.keyboard.press('Tab')
         expect(confirm).to_be_focused()
     page.keyboard.press('Enter')
-    expect(page.locator('#connection-detail')).to_contain_text('已退出')
+    expected = '已退出' if page.locator('html').get_attribute('lang') == 'zh-CN' else 'Signed out'
+    expect(page.locator('#connection-detail')).to_contain_text(expected)
 
 
 def signed_out(page, url, expected='password'):
@@ -63,8 +64,8 @@ def signed_out(page, url, expected='password'):
 
 
 def exercise(browser, run, session, control, password):
-    with (browser.new_context(viewport=dict(width=1050, height=770)) as first,
-          browser.new_context(viewport=dict(width=1024, height=768), device_scale_factor=2) as second):
+    with (browser.new_context(locale='en-US', viewport=dict(width=1050, height=770)) as first,
+          browser.new_context(locale='zh-CN', viewport=dict(width=1024, height=768), device_scale_factor=2) as second):
         owner = VIEWER(first.new_page(), run, session, control)
         peer = VIEWER(second.new_page(), run, session, control)
         page = owner.page
@@ -193,7 +194,7 @@ def main():
         home.mkdir(mode=0o700)
         with TOOLS['SESSION']['launch'](run, home, None, remote=True, demo=False,
                                        extra_args=['--profile', 'debug', '--headless']) as (_, session):
-            context = browser.new_context()
+            context = browser.new_context(locale='zh-CN')
             page = context.new_page()
             open_link(page, run)
             state(page, 'connected')

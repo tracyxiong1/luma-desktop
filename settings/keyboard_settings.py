@@ -62,7 +62,7 @@ class KeyboardSettings(QObject):
         current = (self.session['layout'], self.session['variant']) if self.session else self.startup
         busy = self.busy
         return dict(available=bool(self.path), ready=ready, busy=busy,
-                    saving=self.operation == 'save', status=self.message, invalid=self.invalid,
+                    saving=self.operation == 'save', status=self.tr(self.message), invalid=self.invalid,
                     active=self.label(current), origin='live' if self.session.get('revision') else self.origin,
                     next=self.label(self.saved), live=live, remote=self.session.get('remote') is True,
                     applying=self.live_request is not None or self.session.get('pending') is True,
@@ -110,11 +110,11 @@ class KeyboardSettings(QObject):
         if model != self.session and model.get('revision', 0) >= self.session.get('revision', 0):
             if self.session.get('pending') and not model.get('pending'):
                 if model.get('reverted'):
-                    self.message = self.tr('The previous layout was restored.')
+                    self.message = 'The previous layout was restored.'
                 elif model.get('revision') != self.session.get('revision'):
-                    self.message = self.tr('Layout applied to this session.')
+                    self.message = 'Layout applied to this session.'
                 else:
-                    self.message = self.tr('Could not apply the keyboard layout.')
+                    self.message = 'Could not apply the keyboard layout.'
             self.session = model
             self.changed.emit()
 
@@ -125,12 +125,12 @@ class KeyboardSettings(QObject):
         self.timer.stop()
         if reply.get('status') == 'accepted':
             layout = reply['keyboard_layout']
-            self.message = '' if layout.get('pending') else self.tr('Layout applied to this session.')
+            self.message = '' if layout.get('pending') else 'Layout applied to this session.'
             self.update_session(layout)
         elif reply.get('reason') == 'keyboard_input_busy':
-            self.message = self.tr('Release held keys and finish composing, then try again.')
+            self.message = 'Release held keys and finish composing, then try again.'
         else:
-            self.message = self.tr('Could not apply the keyboard layout.')
+            self.message = 'Could not apply the keyboard layout.'
         self.changed.emit()
 
     def disconnected(self):
@@ -139,7 +139,7 @@ class KeyboardSettings(QObject):
         if self.live_request is not None:
             self.timer.stop()
             self.live_request = None
-            self.message = self.tr('Connection lost. Check the current layout before applying again.')
+            self.message = 'Connection lost. Check the current layout before applying again.'
         if previous:
             self.changed.emit()
 
@@ -163,7 +163,7 @@ class KeyboardSettings(QObject):
         elif self.live_request is not None:
             self.displays.requests.pop(self.live_request, None)
             self.live_request = None
-            self.message = self.tr('Check the current layout before applying again.')
+            self.message = 'Check the current layout before applying again.'
             self.changed.emit()
 
     def finish(self, process, ok):
@@ -183,10 +183,10 @@ class KeyboardSettings(QObject):
         elif ok:
             self.saved = self.draft
             self.invalid = False
-            self.message = self.tr('Saved for the next session.')
+            self.message = 'Saved for the next session.'
         if not ok:
-            self.message = (self.tr('Could not save the keyboard layout. Try again.') if operation == 'save'
-                            else self.tr('Could not load keyboard layouts. Try again.'))
+            self.message = ('Could not save the keyboard layout. Try again.' if operation == 'save'
+                            else 'Could not load keyboard layouts. Try again.')
         process.deleteLater()
         self.changed.emit()
 
