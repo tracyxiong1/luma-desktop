@@ -379,6 +379,8 @@ def session_options():
     parser.add_argument("--with-chromium", action="store_true")
     parser.add_argument("--chromium-executable", type=Path, metavar="PATH",
                         help="add this Chromium executable to Launcher with a private browser profile")
+    parser.add_argument("--collaboration-browser", action="store_true",
+                        help="enable AT-SPI tab and focus inspection for the remote session browser")
     parser.add_argument("--with-xwayland", action="store_true", help="enable X11 applications without starting a probe")
     parser.add_argument("--with-x11", action="store_true", help="enable XWayland and open the GTK X11 test client")
     qt_menus = parser.add_mutually_exclusive_group()
@@ -501,6 +503,8 @@ def main():
         parser.error("--recover-exporter requires a supervised Headless remote desktop")
     if args.desktop_preview and args.session_profile:
         parser.error("--desktop-preview cannot be combined with --session-profile")
+    if args.collaboration_browser and (not args.with_remote or args.chromium_executable is None):
+        parser.error("--collaboration-browser requires a remote desktop and --chromium-executable")
     if args.chromium_executable is not None:
         try:
             browser = args.chromium_executable.expanduser().resolve(strict=True)
@@ -1062,6 +1066,7 @@ def launch_generation(parser, args, core_recovery=None):
             browser_catalog = runtime / "browser-catalog"
             browser_profile = Path(env["XDG_CONFIG_HOME"]) / "luma-chromium"
             browser_command = [sys.executable, '-I', ROOT / 'scripts/browser_activation.py',
+                               *(['--collaboration-browser'] if args.collaboration_browser else []),
                                args.chromium_executable, "--ozone-platform=wayland",
                                "--no-first-run", "--no-default-browser-check",
                                f"--user-data-dir={browser_profile}"]
@@ -2181,6 +2186,7 @@ def launch_generation(parser, args, core_recovery=None):
         )
         manifest = {"session_pid": os.getpid(), "display": env.get("DISPLAY"),
                     "host_backend": host_backend,
+                    "collaboration_browser": args.collaboration_browser,
                     "session_status": "running", "session_failure": None,
                     "session_profile": str(session_profile.path) if session_profile else None,
                     "usage_time_pid": usage_process.pid if usage_process else None,

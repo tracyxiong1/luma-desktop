@@ -684,6 +684,12 @@ impl Control {
                                 Err(reason) => reply["reason"] = json!(reason),
                             }
                             reply["remote_input"] = state.remote_input.snapshot();
+                            // The browser can reach the gateway before there is a
+                            // Shell to present desktop shortcuts. Keep this hint
+                            // separate from lease admission and recovery.
+                            if state.shell_identity.awaiting_first_registration() {
+                                reply["remote_input"]["shell_starting"] = json!(true);
+                            }
                         }
                         "subscribe" | "snapshot" => {
                             let wire = self.snapshot.get_or_init(|| {
@@ -1104,12 +1110,15 @@ impl Control {
                                 Err(reason) => reply["reason"] = json!(reason),
                             }
                         }
-                        "dock_window_menu" | "dock_launcher" | "dock_workspace_menu" => match state
-                            .dock_popup_resize_command(peer.id, peer.pid, &request, command)
-                        {
-                            Ok(()) => reply["status"] = json!("accepted"),
-                            Err(reason) => reply["reason"] = json!(reason),
-                        },
+                        "dock_window_menu"
+                        | "dock_launcher"
+                        | "dock_workspace_menu"
+                        | "panel_search" => {
+                            match state.identify_panel_popup(peer.id, peer.pid, &request, command) {
+                                Ok(()) => reply["status"] = json!("accepted"),
+                                Err(reason) => reply["reason"] = json!(reason),
+                            }
+                        }
                         "dock_folder_reserve"
                         | "dock_folder_deliver"
                         | "dock_trash_accept"

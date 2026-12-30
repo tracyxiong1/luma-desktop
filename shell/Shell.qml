@@ -980,6 +980,7 @@ ApplicationWindow {
             // QML focus can precede the native grab. Register this opening
             // before the first edit, even if a retiring app resizes the Dock.
             if (launcherLoader.item?.visible) Qt.callLater(launcherLoader.item.identifyLauncher)
+            if (topPanel.searchPopup?.visible) Qt.callLater(topPanel.searchPopup.identifyLauncher)
             // A panel popup can take native focus without repainting the Dock.
             if (shellWindow.launcherPopup?.visible) Qt.callLater(shellWindow.recordSwitcherUi)
             // An Escape return belongs to the next native focus change.
@@ -2962,7 +2963,10 @@ ApplicationWindow {
                         }
                     }
                     function identifyLauncher() {
-                        if (!fromPanel && opened) desktop.identifyDockLauncher(applicationDirectory)
+                        if (!opened) return
+                        if (!fromPanel) desktop.identifyDockLauncher(applicationDirectory)
+                        else if (topPanel.searchPopup === applicationDirectory)
+                            desktop.identifyPanelSearch(applicationDirectory)
                     }
                     function openKey() {
                         if (desktop.beginPopupInput(applicationDirectory, 1, desktop.capturePopupInput(), "")) open()

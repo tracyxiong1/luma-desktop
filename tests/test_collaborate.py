@@ -63,3 +63,325 @@ class CollaborationClientTests(unittest.TestCase):
             dict(desktop_id='hidden', geometry=dict(bounds, visible=False))]))
         with patch.object(collaborate, 'read_model', return_value=model):
             self.assertEqual(collaborate.controls(ROOT, [dock], None), dict(launcher=[110, 315]))
+
+
+class DesktopContextTests(unittest.TestCase):
+    def setUp(self):
+        self.window = dict(id=12, app_id='test', title='File', workspace='7', active=True,
+                           role='application', visible=True, mapped=True, minimized=False)
+        self.state = dict(windows=[self.window], outputs=[dict(width=1024, height=768, configuration_id=1)],
+                          applications=[dict(id=41, desktop_id='app.desktop', name='App',
+                                             window_ids=[12], instance='private')],
+                          workspaces=dict(active='7', desktop_shown=False, entries=[dict(id='7', name='Work')]))
+        self.metrics = dict(ime_gate=dict(required_grab_generation=1))
+        self.targets = collaborate.Targets()
+
+    def observe(self, **app):
+        model, _, _, _ = collaborate.desktop(ROOT, self.state, self.metrics)
+        model.update(app=app, controls={})
+        model['target'] = self.targets.bind(1, self.state, self.metrics, model)
+        return model
+
+    def test_scoped_generation_geometry_and_field_identity(self):
+        fields = dict(kind='browser', tab='A', field='one', focus='entry')
+        initial = self.observe(**fields)
+        self.assertNotIn('instance', initial['applications'][0])
+        self.assertEqual(initial['windows'], [initial['window']])
+        self.assertEqual(initial['target'], self.observe(**fields)['target'])
+        self.assertNotEqual(initial['target'], collaborate.Targets().bind(1, self.state, self.metrics, initial))
+        for change in [dict(tab='B'), dict(field='two'), dict(modal='dialog'), dict(focus='button')]:
+            altered = self.observe(**{**fields, **change})
+            self.assertNotEqual(initial['target'], altered['target'])
+            restored = self.observe(**fields)
+            self.assertNotEqual(initial['target'], restored['target'])
+            initial = restored
+        self.metrics['ime_gate']['required_grab_generation'] += 1
+        latest = self.observe(**fields)
+        self.assertNotEqual(latest['target'], initial['target'])
+        self.window['x'] = 42
+        self.assertNotEqual(latest['target'], self.observe(**fields)['target'])
+
+    def test_files_target_tracks_truncated_selection_cursor_and_modal_changes(self):
+        app = dict(kind='files', focus='listing', selection=[str(i) for i in range(16)], selection_count=17,
+                   selection_revision='24', selected_row=3, selected_name='3', conflict_item=None, name_error=None)
+        for change in [dict(selection_revision='25'), dict(selected_row=4), dict(selected_name='new'),
+                       dict(conflict_item='item-2'), dict(name_error='invalid_name')]:
+            with self.subTest(change=change):
+                before = self.observe(**app)
+                self.assertEqual(before['target'], self.observe(**app)['target'])
+                self.assertNotEqual(before['target'], self.observe(**(app | change))['target'])
+
+    def test_switcher_target_tracks_the_selected_window_and_round(self):
+        self.state['switcher'] = switcher = dict(active=True, mode='applications', generation=4,
+                                                 selection_revision=1, selected=41,
+                                                 entries=[dict(id=41, window=13), dict(id=42, window=15)])
+        original = self.observe()
+        self.assertEqual(original['switcher'], dict(mode='applications', generation=4,
+                                                   selection_revision=1, selected=41, window=13))
+        switcher['entries'][1]['window'] = 16
+        self.assertEqual(original['target'], self.observe()['target'])
+        switcher['entries'][0]['window'] = 14
+        fallback = self.observe()
+        self.assertNotEqual(original['target'], fallback['target'])
+        switcher['selection_revision'] += 1
+        revised = self.observe()
+        self.assertNotEqual(fallback['target'], revised['target'])
+        switcher['generation'] += 1
+        self.assertNotEqual(revised['target'], self.observe()['target'])
+
+    def test_overview_selection_can_be_reused_in_window_wait(self):
+        self.state['overview'] = dict(scope='workspace', selection=None)
+        self.assertIsNone(self.observe()['overview']['selected'])
+        self.state['overview']['selection'] = dict(window='12')
+        selected = self.observe()['overview']['selected']
+        self.assertEqual(selected, self.window['id'])
+        condition = collaborate.conditions(dict(until=dict(window=selected)))
+        del self.state['overview']
+        self.assertEqual(collaborate.outcome(condition, self.observe()), 'observed')
+
+    def test_overlay_wait_tracks_the_deepest_modal_and_rejects_a_stale_confirmation(self):
+        for overlay, key, preview in [
+                ('switcher', 'window', dict(active=True, mode='windows', selected=13,
+                                            entries=[dict(id=13, window=13)])),
+                ('overview', 'selected', dict(scope='workspace', selection=dict(window='13')))]:
+            with self.subTest(overlay=overlay):
+                root = dict(self.window, id=13, active=False, blocked_by=14)
+                dialog = dict(root, id=14, parent=13, modal_hint=True, blocked_by=None)
+                self.state = dict(self.state, windows=[self.window, root, dialog],
+                                  overview=None, switcher={})
+                self.state[overlay] = preview
+                before = self.observe()
+                self.assertEqual(before[overlay][key], 14)
+                # The compositor publishes the final blocker on every ancestor.
+                nested = dict(dialog, id=15, parent=14)
+                self.state['windows'].append(nested)
+                root['blocked_by'] = dialog['blocked_by'] = 15
+                after = self.observe()
+                self.assertNotEqual(before['target'], after['target'])
+                with self.assertRaisesRegex(collaborate.Unavailable, 'inspect_again'):
+                    collaborate.Viewer(ROOT, Mock()).send(
+                        dict(action='key', key='Enter', target=before['target']), after)
+                self.assertEqual(after[overlay]['source_window'], 13)
+                self.assertEqual(after[overlay][key], 15)
+                condition = collaborate.conditions(dict(until=dict(window=after[overlay][key], mode='modal')))
+                del self.state[overlay]
+                self.state['windows'][0] = dict(self.window, active=False)
+                nested['active'] = True
+                self.assertEqual(collaborate.outcome(condition, self.observe()), 'observed')
+
+    def test_switcher_keeps_distinct_sources_that_share_a_group_modal(self):
+        self.state['windows'].extend(dict(self.window, id=n, active=False, blocked_by=15)
+                                     for n in (13, 14))
+        self.state['windows'].append(dict(self.window, id=15, active=False, modal_hint=True))
+        entry = dict(id=41, window=13)
+        self.state['switcher'] = dict(active=True, mode='applications', selected=41, entries=[entry])
+        first = self.observe()
+        entry['window'] = 14
+        second = self.observe()
+        self.assertEqual(first['switcher']['window'], 15)
+        self.assertEqual(second['switcher']['window'], 15)
+        self.assertEqual(second['switcher']['selected'], 41)
+        self.assertNotEqual(first['target'], second['target'])
+
+    def test_overview_workspace_confirmation_does_not_target_the_previous_card(self):
+        self.state['overview'] = overview = dict(scope='workspace', selection=dict(window='12'))
+        card = self.observe()
+        overview['keyboard_workspace'] = '8'
+        workspace = self.observe()
+        self.assertIsNone(workspace['overview']['selected'])
+        self.assertEqual(workspace['overview']['source_window'], 12)
+        self.assertNotEqual(card['target'], workspace['target'])
+
+    def test_overlays_hide_dock_and_editor_even_if_the_underlying_window_is_active(self):
+        for change, mode in [(dict(overview={'scope': 'workspace'}), 'overview'),
+                             (dict(switcher={'active': True}), 'switcher'),
+                             (dict(windows=[dict(self.window, popup_count=1)]), 'popup')]:
+            model, visible, _, rects = collaborate.desktop(ROOT, {**self.state, **change}, self.metrics)
+            self.assertEqual(model['mode'], mode)
+            self.assertFalse(visible or rects or model['app'])
+
+    def test_only_a_confirmed_launcher_search_accepts_text_and_each_opening_expires_the_target(self):
+        self.window.update(role='shell', shell_panel='dock', app_id='org.luma.Shell', popup_count=1)
+        self.assertEqual(self.observe()['mode'], 'popup')  # Older compositor
+        self.metrics['shell_popup_grab'] = False
+        self.assertEqual(self.observe()['mode'], 'normal')  # Dock tooltip
+        self.metrics['shell_popup_grab'] = True
+        viewer = collaborate.Viewer(ROOT, Mock())
+        menu = self.observe()
+        self.assertEqual(menu['mode'], 'popup')
+        with self.assertRaisesRegex(collaborate.Unavailable, 'text_unavailable'):
+            viewer.send(dict(action='type', target=menu['target'], text='write'), menu)
+
+        def launcher(opening):
+            self.metrics['launcher_search'] = opening
+            model, visible, _, rects = collaborate.desktop(ROOT, self.state, self.metrics)
+            self.assertFalse(visible or rects)
+            self.assertEqual(model['app'], dict(kind='launcher', focus='search'))
+            self.assertNotIn(opening, json.dumps(model))
+            model['controls'] = {}
+            model['target'] = self.targets.bind(1, self.state, self.metrics, model)
+            return model
+
+        first = launcher('private-opening-A')
+        reopened = launcher('private-opening-B')
+        with self.assertRaisesRegex(collaborate.Unavailable, 'inspect_again'):
+            viewer.send(dict(action='type', target=first['target'], text='write'), reopened)
+
+    def test_fresh_target_cannot_silently_resume_into_a_search_field_or_different_tab(self):
+        viewer = collaborate.Viewer(ROOT, Mock())
+        for app, guard in [(dict(kind='notes', focus='find', modal=None), {}),
+                           (dict(kind='browser', tab='B'), dict(tab='A')),
+                           (dict(kind='browser', field='B'), dict(field='A'))]:
+            current = self.observe(**app)
+            with self.assertRaisesRegex(collaborate.Unavailable, 'focus_changed'):
+                viewer.send(dict(action='type', target=current['target'], text='write', **guard), current)
+
+    def test_moving_pointer_can_change_the_target_before_click(self):
+        viewer = collaborate.Viewer(ROOT, Mock())
+        viewer.page = Mock()
+        canvas = viewer.page.locator.return_value
+        canvas.count.return_value = 0
+        canvas.bounding_box.return_value = dict(x=0, y=0, width=1024, height=768)
+        model = self.observe()
+        model['controls'] = {'notes:noteEditor': [50, 60]}
+        viewer.observe = Mock(return_value=dict(model, target='changed'))
+        with self.assertRaisesRegex(collaborate.Unavailable, 'inspect_again'):
+            viewer.send(dict(action='click', control='notes:noteEditor', target=model['target']), model)
+        viewer.page.mouse.click.assert_not_called()
+
+    def test_condition_validation_precedes_delivery(self):
+        viewer = collaborate.Viewer(ROOT, Mock())
+        viewer.resolve = Mock(return_value=({}, False))
+        viewer.view = Mock(return_value={'state': 'connected'})
+        viewer.inspect = Mock(return_value=self.observe())
+        viewer.send = Mock()
+        for invalid in [dict(wait={}), dict(wait={'unknown': True}), dict(wait={'dirty': 1}),
+                        dict(timeout_ms=-1), dict(timeout_ms=True), dict(timeout_ms=15001)]:
+            with self.assertRaises(collaborate.Unavailable):
+                viewer.execute(dict(action='key', key='Enter', **invalid))
+        viewer.send.assert_not_called()
+
+    def test_only_a_fresh_receipt_for_the_original_window_and_tab_completes_a_wait(self):
+        before = self.observe(kind='files', tab=9, result=dict(id='old'), operation=dict(id='pending'))
+        cond = {'result': 'new'}
+        for value in ['old', 'pending']:
+            current = self.observe(kind='files', tab=9, result=dict(id=value, status='success'))
+            self.assertIsNone(collaborate.outcome(cond, current, before))
+        fresh = dict(id='new', status='error', code='already_exists')
+        current = self.observe(kind='files', tab=9, result=fresh)
+        self.assertEqual(collaborate.outcome(cond, current, before), 'failed')
+        fresh['status'] = 'success'
+        self.assertEqual(collaborate.outcome(cond, current, before), 'success')
+        self.assertIsNone(collaborate.outcome(cond, dict(current, window={'id': 3}), before))
+        self.assertIsNone(collaborate.outcome(cond, self.observe(kind='files', tab=4, result=fresh), before))
+        self.assertIsNone(collaborate.outcome(cond, self.observe(kind='files', tab=9, busy=True, result=fresh), before))
+
+    def test_wait_for_files_cursor_and_selection_after_delayed_key(self):
+        initial = self.observe(kind='files', selected_row=16, selected_name='17.txt', selection_count=18)
+        changed = self.observe(kind='files', selected_row=16, selected_name='17.txt', selection_count=17)
+        expected = dict(selected_row=16, selected_name='17.txt', selection_count=17)
+        condition = collaborate.conditions(dict(until=expected))
+        self.assertIsNone(collaborate.outcome(condition, initial))
+        self.assertEqual(collaborate.outcome(condition, changed), 'observed')
+        for bad in (dict(selected_row=-2), dict(selection_count=-1), dict(selected_row=True), dict(selected_name=1)):
+            with self.assertRaisesRegex(collaborate.Unavailable, 'invalid_condition'):
+                collaborate.conditions(dict(until=bad))
+
+    def test_conflict_accepts_only_its_next_item_or_final_receipt(self):
+        app = dict(kind='files', tab=9, modal='conflict', conflict_item='first',
+                   operation=dict(id='batch', operation='copy'), busy=True)
+        before = self.observe(**app)
+        cond = {'result': 'new'}
+        for change in ({}, dict(modal=None), dict(conflict_item=None),
+                       dict(conflict_item='second', operation=dict(id='other'))):
+            self.assertIsNone(collaborate.outcome(cond, self.observe(**(app | change)), before))
+        second = self.observe(**(app | dict(conflict_item='second')))
+        self.assertEqual(collaborate.outcome(cond, second, before), 'needs_decision')
+        for status, expected in [('success', 'success'), ('error', 'failed')]:
+            result = dict(id='batch', operation='copy', status=status)
+            after = self.observe(kind='files', tab=9, modal=None, result=result, busy=False)
+            self.assertEqual(collaborate.outcome(cond, after, second), expected)
+            self.assertEqual(collaborate.outcome({'modal': None}, after, second), 'observed')
+            result['id'] = 'other'
+            self.assertIsNone(collaborate.outcome(cond, after, second))
+
+    def test_clipboard_receipt_does_not_wait_for_an_unrelated_worker(self):
+        app = dict(kind='files', tab=9, focus='listing', busy=True)
+        before = self.observe(**app, operation=dict(id='pending'))
+        for key, operation in [('Control+c', 'clipboard_copy'), ('Control+x', 'clipboard_cut')]:
+            cond = collaborate.conditions(dict(action='key', key=key), before)
+            receipt = dict(id='fresh', operation=operation, status='success')
+            current = self.observe(**app, result=receipt)
+            self.assertEqual(collaborate.outcome(cond, current, before), 'success')
+            self.assertEqual(collaborate.outcome({'result': 'new'}, current, before), 'success')
+            self.assertIsNone(collaborate.outcome({'result': 'new', 'busy': False}, current, before))
+            receipt['status'] = 'error'
+            self.assertEqual(collaborate.outcome(cond, current, before), 'failed')
+            explicit = {'result': 'new', 'busy': False}
+            self.assertIsNone(collaborate.outcome(explicit, current, before))
+            idle = self.observe(**dict(app, busy=False), result=receipt)
+            self.assertEqual(collaborate.outcome(explicit, idle, before), 'failed')
+            self.assertEqual(collaborate.outcome({'result': 'new'}, current, before), 'failed')
+            receipt['id'] = 'pending'
+            self.assertIsNone(collaborate.outcome(cond, current, before))
+
+    def test_decision_wait_uses_its_own_receipt_even_if_the_next_job_has_finished(self):
+        before = self.observe(kind='files', tab=9, modal='conflict', operation=dict(id='A'))
+        copy = dict(id='A', operation='copy', status='success', code='completed')
+        mkdir = dict(id='B', operation='mkdir', status='error', code='already_exists')
+        current = self.observe(kind='files', tab=9, busy=False, result=mkdir, conflict_result=copy)
+        viewer = collaborate.Viewer(ROOT, Mock())
+        viewer.observe = Mock(return_value=current)
+        request = dict(timeout_ms=0)
+        condition = dict(result='new', busy=False)
+        reply = viewer.wait_until(request, condition, before)
+        self.assertEqual(reply['outcome'], 'success')
+        self.assertEqual(reply['app']['result'], copy)
+        self.assertEqual(current['app']['result'], mkdir)
+        self.assertEqual(collaborate.outcome(condition, current, before), 'success')
+        unrelated = self.observe(kind='files', tab=9, operation=dict(id='B'))
+        self.assertIsNone(collaborate.outcome(condition, current, unrelated))
+        # The next batch may itself be asking a question by the first poll.
+        prompt = self.observe(kind='files', tab=9, operation=dict(id='B'), modal='conflict',
+                              busy=True, conflict_result=copy)
+        self.assertEqual(collaborate.outcome({'result': 'new'}, prompt, before), 'success')
+        self.assertIsNone(collaborate.outcome(condition, prompt, before))
+        for change in (dict(tab=10), dict(conflict_result=dict(copy, id='C')), dict(busy=True)):
+            viewer.observe.return_value = dict(current, app=current['app'] | change)
+            self.assertEqual(viewer.wait_until(request, condition, before)['outcome'], 'timeout')
+
+    def test_invalid_name_does_not_send_enter_or_wait_for_a_nonexistent_receipt(self):
+        viewer = collaborate.Viewer(ROOT, Mock())
+        viewer.resolve = Mock(return_value=({}, False))
+        viewer.view = Mock(return_value={'state': 'connected'})
+        viewer.page = Mock()
+        viewer.wait_until = Mock()
+        for modal, reason in [('mkdir', 'invalid_name'), ('rename', 'unchanged')]:
+            model = self.observe(kind='files', modal=modal, focus='destination', name_error=reason)
+            viewer.inspect = Mock(return_value=model)
+            for opts in ({}, dict(wait={'result': 'new'})):
+                with self.assertRaisesRegex(collaborate.Unavailable, '^'+reason+'$'):
+                    viewer.execute(dict(action='key', key='Enter', target=model['target'], **opts))
+            with self.assertRaisesRegex(collaborate.Unavailable, 'inspect_again'):
+                viewer.execute(dict(action='key', key='Enter', target='stale'))
+        viewer.page.locator.assert_not_called()
+        viewer.wait_until.assert_not_called()
+
+    def test_wait_stops_on_revocation_without_replaying_or_publishing_the_last_frame(self):
+        viewer = collaborate.Viewer(ROOT, Mock())
+        model = self.observe(kind='files', focus='listing')
+        viewer.resolve = Mock(return_value=({}, False))
+        viewer.view = Mock(return_value={'state': 'connected'})
+        viewer.inspect = Mock(return_value=model)
+        viewer.send = Mock()
+        viewer.observe = Mock(side_effect=collaborate.Unavailable('no_control'))
+        reply = viewer.execute(dict(action='key', key='Control+v', target=model['target']))
+        self.assertEqual(reply, dict(error='no_control', input=False, outcome='unknown', sent=True))
+        viewer.send.assert_called_once()
+
+    def test_wait_for_missing_modal_is_not_satisfied_by_an_unknown_application(self):
+        viewer = collaborate.Viewer(ROOT, Mock())
+        viewer.observe = Mock(return_value=self.observe())
+        reply = viewer.wait_until(dict(timeout_ms=0), dict(modal=None))
+        self.assertEqual(reply['outcome'], 'timeout')
+        self.assertFalse(reply['sent'])

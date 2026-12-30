@@ -135,7 +135,10 @@ def exercise(base, run, session, control, driver, send, commands, check, *, ime)
         connect()
         available('return')
         expect(human.locator('#shared-frame')).to_be_visible(timeout=15000)
-        focused = send('inspect')
+        focused = send('wait', until={'app': 'notes', 'focus': 'editor', 'control': 'notes:noteEditor'})
+        assert focused['outcome'] == 'observed' and not focused['sent']
+        assert focused['workspace'] in [w['id'] for w in focused['workspaces']]
+        assert any(w['id'] == note['id'] and w['active'] for w in focused['windows'])
         assert focused.get('window', {}).get('id') == note['id'], focused
         assert 'notes:noteEditor' in focused['controls'] and 'dock:org.luma.Files.desktop' in focused['controls']
         target = focused['target']
@@ -157,10 +160,43 @@ def exercise(base, run, session, control, driver, send, commands, check, *, ime)
         NOTES['note_state'](run, note, expected, dirty=True)
         check('Named controls, text input and voluntary return preserve the original window' if ime else
               'Unavailable text input is explicit and keyboard input survives voluntary return')
+        human.keyboard.press('Control+f')
         ask('request')
         connect()
         available('return')
         assert send('key', target=target, key='x')['error'] == 'inspect_again'
+        search = send('wait', until={'app': 'notes', 'focus': 'find'})
+        assert search['outcome'] == 'observed'
+        assert send('type', target=search['target'], text='wrong field')['error'] == 'focus_changed'
+        edit = send('key', target=search['target'], key='Escape', wait={'focus': 'editor'})
+        assert edit['outcome'] == 'observed' and edit['target'] != search['target']
+        assert send('type', target=search['target'], text='stale')['error'] == 'inspect_again'
+        check('A delegated search field cannot receive an implicit document edit')
+        overview = send('key', target=edit['target'], key='Meta+F9', wait={'mode': 'overview'})
+        assert overview['outcome'] == 'observed' and not overview['controls']
+        assert overview['overview']['selected'] == note['id']
+        assert send('click', target=edit['target'], control='notes:newNoteWindow')['error'] == 'inspect_again'
+        assert send('click', target=overview['target'], control='notes:newNoteWindow')['error'] == 'unknown_control'
+        restored = send('key', target=overview['target'], key='Enter',
+                        wait={'mode': 'normal', 'window': overview['overview']['selected'], 'focus': 'editor'})
+        assert restored['outcome'] == 'observed'
+        assert send('wait', until={'mode': 'overview'}, timeout_ms=0)['outcome'] == 'timeout'
+        NOTES['note_state'](run, note, expected, dirty=True)
+        check('Overview hides underlying controls and invalidates their targets')
+        if ime:
+            button = SESSION.read(run/'shell-state.json')['top_panel']['search_button']
+            panel = dict(x=button['x'] + button['width']/2, y=button['y'] + button['height']/2)
+            for source, query in [(dict(control='launcher'), '中文 Luma test'), (panel, '顶栏 Search')]:
+                launcher = send('click', target=send('inspect')['target'], **source,
+                                wait={'app': 'launcher', 'focus': 'search'})
+                assert launcher['outcome'] == 'observed' and launcher['mode'] == 'popup' and not launcher['controls']
+                assert send('type', target=launcher['target'], text=query).get('sent')
+                wait(lambda: SESSION.read(run/'shell-state.json').get('catalog_query') == query, 'launcher query')
+                closed = send('key', target=send('inspect')['target'], key='Escape', wait={'control': 'launcher'})
+                assert closed['outcome'] == 'observed'
+                assert send('type', target=launcher['target'], text='stale')['error'] == 'inspect_again'
+                NOTES['note_state'](run, note, expected, dirty=True)
+            check('Dock and panel search accept direct text and Escape restores Dock controls')
         response = send('key', target=send('inspect')['target'], key='Meta+l')
         assert response.get('sent'), response
         confirm_lock()

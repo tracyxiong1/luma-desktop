@@ -52,6 +52,24 @@ class NoteDocumentTests(unittest.TestCase):
             self.assertEqual(note.editor_text, content)
             self.assertFalse(note.dirty or note.externalChange)
 
+    def test_save_result_tracks_attempts_even_when_dirty_does_not_change(self):
+        note = self.opened()
+        self.assertIsNone(note.save_result)
+        note.save(note.editor_text)
+        self.assertEqual(note.save_result, dict(id=1, status='success', code='saved'))
+        self.path.write_text('changed externally')
+        note.save(note.editor_text)
+        self.assertFalse(note.dirty)
+        self.assertEqual(note.save_result, dict(id=2, status='error', code='save_conflict'))
+        self.assertEqual(self.path.read_text(), 'changed externally')
+        note.newNote()
+        self.assertIsNone(note.save_result)
+        note.save('draft', QUrl.fromLocalFile(str(self.folder/'missing'/'note.txt')))
+        self.assertEqual(note.save_result, dict(id=3, status='error', code='save_failed'))
+        note.save('draft', QUrl.fromLocalFile(str(self.folder/'copy.txt')))
+        self.assertEqual(note.save_result, dict(id=4, status='success', code='saved'))
+        self.assertEqual((self.folder/'copy.txt').read_text(), 'draft')
+
     def test_deletion_recreation_and_save_as_preserve_both_versions(self):
         note = self.opened(encoding='utf-16-le')
         note.edit('草稿')

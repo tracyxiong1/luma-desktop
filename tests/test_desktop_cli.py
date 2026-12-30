@@ -10,6 +10,13 @@ from harness import cli
 
 
 class DesktopCommand(unittest.TestCase):
+    def test_collaboration_browser_is_explicit_and_scoped_to_the_session(self):
+        with patch.object(cli.os, 'execv') as execute:
+            cli.main(['desktop', '--collaboration-browser', 'local browsers/chromium'])
+        argv = execute.call_args.args[1]
+        self.assertEqual(argv[-3:], ['--chromium-executable', str(Path.cwd()/'local browsers/chromium'),
+                                     '--collaboration-browser'])
+
     def test_temporary_session(self):
         with patch.object(cli.os, 'execv') as execute:
             cli.main(['desktop'])

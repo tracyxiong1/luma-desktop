@@ -1,8 +1,4 @@
-"""Join one explicitly selected Luma desktop through the ordinary browser viewer.
-
-The local control client only reads status and geometry. All operations that
-change the desktop go through the viewer and its single interactive lease.
-"""
+"""Inspect one authorized desktop. All input goes through the ordinary browser viewer."""
 import json
 import math
 import os
@@ -12,14 +8,13 @@ import shutil
 import stat
 import sys
 import tempfile
+import time
 from urllib.parse import parse_qs, urlsplit
 
+from collaboration_desktop import Targets, desktop
+from collaboration_wait import Unavailable, conditions, outcome, request_result
 from control_client import ControlClient
 from session_owner import matches_owner
-
-
-class Unavailable(Exception):
-    """Only fixed reason codes may appear in responses to the caller."""
 
 
 def private_file(path):
@@ -74,7 +69,7 @@ def read_model(path):
         return {}
 
 
-def controls(directory, windows, active):
+def controls(directory, windows, active, rects=None):
     """Project only known, visible controls to logical output coordinates."""
     points = {}
 
@@ -95,28 +90,8 @@ def controls(directory, windows, active):
         for button in ui.get('dock_buttons', []):
             if button.get('desktop_id'):
                 add(dock, 'dock:' + button['desktop_id'], button.get('geometry'))
-    if active and active['app_id'] == 'org.luma.Probe':
-        launches = read_model(directory/'application-service-state.json').get('launches', [])
-        instance = next((row['instance'] for row in launches if row['pid'] == active['pid']
-                         and row['desktop_id'] == 'org.luma.Notes.desktop'), None)
-        if instance and Path(instance).name == instance:
-            for path in (directory/'applications'/instance).glob('ime*.json'):
-                model = read_model(path)
-                chrome = model.get('chrome', {})
-                if not model.get('note') or not chrome.get('chrome', {}).get('active'):
-                    continue
-                if chrome.get('comparing'):
-                    break
-                modal = ('discardNote', 'cancelDiscard', 'saveBeforeClose')
-                names = modal if chrome.get('cancelDiscard') else (
-                    'noteEditor', 'newNoteWindow', 'saveAsNote', 'recoverNote', 'compactActions',
-                    'reloadNote', 'compareNote')
-                for name in names:
-                    add(active, 'notes:' + name, chrome.get(name))
-                if not chrome.get('cancelDiscard'):
-                    for name in ('close', 'minimize', 'fullscreen'):
-                        add(active, 'notes:' + name, chrome.get('chrome', {}).get(name))
-                break
+    for name, rect in (rects or {}).items():
+        add(active, name, rect)
     return points
 
 
@@ -134,6 +109,7 @@ class Viewer:
         self.browser = browser
         self.page = self.identity = self.entry = self.lease = None
         self.generation = 0
+        self.targets = Targets()
 
     def close(self):
         if self.page:
@@ -214,7 +190,8 @@ class Viewer:
             raise Unavailable('no_control')
         with ControlClient(session['runtime']) as client:
             state = client.state()['state']
-            if client.request('metrics')['session_lock'] != 'unlocked':
+            metrics = client.request('metrics')
+            if metrics['session_lock'] != 'unlocked':
                 raise Unavailable('locked')
             owner = client.request('remote_input_status')['remote_input']
             if owner.get('phase') != 'active' or owner.get('browser_lease') != self.lease:
@@ -224,12 +201,48 @@ class Viewer:
         output = state['outputs'][0]
         if output['configuration_id'] != output['presented_configuration_id']:
             raise Unavailable('resizing')
-        windows = [w for w in state['windows'] if w['visible'] and w['mapped']]
-        active = next((w for w in windows if w['active']), None)
-        target = f"{self.generation}.{output['configuration_id']}.{active['id'] if active else 0}"
-        model = controls(Path(session.get('run_directory', self.directory)), windows, active)
-        return dict(target=target, size=[output['width'], output['height']], controls=model,
-                    window={k: active[k] for k in ('id', 'app_id', 'x', 'y', 'width', 'height')} if active else None)
+        directory = Path(session.get('run_directory', self.directory))
+        model, visible, active, rects = desktop(directory, state, metrics)
+        model['controls'] = controls(directory, visible, active, rects)
+        # App projections can involve asynchronous IPC. Do not publish a
+        # snapshot if the controller was revoked while collecting it.
+        if active and not status(session, self.lease)['input']:
+            raise Unavailable('no_control')
+        model['target'] = self.targets.bind(self.generation, state, metrics, model)
+        self.dock = next((w['id'] for w in visible if w.get('shell_panel') == 'dock'), None)
+        self.pointer = metrics.get('pointer_window')
+        return model
+
+    def observe(self):
+        session, changed = self.resolve()
+        if changed:
+            raise Unavailable('entry_changed')
+        return self.inspect(session, self.view())
+
+    def wait_until(self, request, condition, before=None):
+        timeout = request.get('timeout_ms', 5000)
+        deadline = time.monotonic() + timeout / 1000
+        previous = None
+        while True:
+            current = self.observe()
+            result = outcome(condition, current, before)
+            # The first frame after a focus change can still contain the old
+            # button layout. Require a stable target for a nonzero state wait.
+            if timeout and result == 'observed' and previous != current['target']:
+                previous = current['target']
+                result = None
+            elif not result:
+                previous = None
+            if result or time.monotonic() >= deadline:
+                if before is not None and result in ('success', 'failed'):
+                    app = current['app']
+                    receipt = request_result(app, before['app'])
+                    if receipt is not app.get('result'):
+                        # Only change this reply. A fresh inspect reports the latest submission.
+                        current = dict(current, app=dict(app, result=receipt))
+                return dict(current, outcome=result or 'timeout', sent=before is not None,
+                            input=True, state='connected')
+            time.sleep(min(.075, max(0, deadline - time.monotonic())))
 
     def capture(self, session, view):
         if view['state'] == 'watching' and view.get('frame'):
@@ -247,7 +260,7 @@ class Viewer:
             stream.write(image)
         return path
 
-    def insert(self, text, session, target):
+    def insert(self, text, target):
         if not isinstance(text, str) or not text or len(text.encode()) > 2048:
             raise Unavailable('invalid_text')
         page = self.page
@@ -262,7 +275,7 @@ class Viewer:
                 page.locator('#local-text').fill(text, timeout=4000)
             except Exception:
                 raise Unavailable('text_unavailable') from None
-            if self.inspect(session, self.view())['target'] != target:
+            if self.observe()['target'] != target:
                 raise Unavailable('inspect_again')
             page.locator('#local-text-submit').click(timeout=1500)
             page.locator('#local-text-panel').wait_for(state='hidden', timeout=6000)
@@ -274,24 +287,54 @@ class Viewer:
                 if page.locator('#discard-text-confirm').is_visible():
                     page.locator('#discard-text-confirm').click()
 
-    def send(self, request, inspected, session):
+    def send(self, request, inspected):
         if request.get('target') != inspected['target']:
             raise Unavailable('inspect_again')
         action = request['action']
+        app = inspected['app']
+        for key in ('focus', 'field', 'tab'):
+            if key in request and (type(request[key]) not in (str, int) or request[key] != app.get(key)):
+                raise Unavailable('focus_changed')
+        # A disabled submit button cannot produce a receipt. Leave other
+        # controls (in particular the dialog's Cancel button) usable.
+        if (action == 'key' and request.get('key') == 'Enter' and app.get('kind') == 'files'
+                and app.get('modal') in ('mkdir', 'rename') and app.get('focus') == 'destination'
+                and app.get('name_error') in ('invalid_name', 'unchanged')):
+            raise Unavailable(app['name_error'])
+        if action == 'type':
+            # A resumed task must not silently append its document to a search field.
+            if inspected['mode'] in ('overview', 'switcher'):
+                raise Unavailable('focus_changed')
+            window = inspected['window'] or {}
+            if inspected['mode'] == 'popup' and window.get('app_id') == 'org.luma.Shell' and not app:
+                raise Unavailable('text_unavailable')
+            if not app and any(a.get('desktop_id') in ('org.luma.Notes.desktop', 'org.luma.Files.desktop')
+                               and window.get('id') in a['window_ids'] for a in inspected['applications']):
+                raise Unavailable('not_ready')
+            if app.get('kind') == 'notes' and app['modal'] not in ('save', 'open') and (
+                    app['focus'] == 'other' or app['focus'] != request.get('focus', 'editor')):
+                raise Unavailable('focus_changed')
         page = self.page
         canvas = page.locator('#desktop canvas')
         if page.locator('dialog[open]').count() or not canvas.is_visible():
             raise Unavailable('not_ready')
         if action == 'type':
-            self.insert(request.get('text'), session, inspected['target'])
+            self.insert(request.get('text'), inspected['target'])
         elif action == 'key':
             key = request.get('key')
             if not isinstance(key, str) or not 1 <= len(key) <= 64:
                 raise Unavailable('invalid_key')
             canvas.press(key)
         else:
+            if action == 'scroll':
+                delta = request.get('delta')
+                if type(delta) is not int or not -4000 <= delta <= 4000:
+                    raise Unavailable('invalid_delta')
             if 'control' in request:
-                point = inspected['controls'].get(request['control'])
+                name = request['control']
+                if not isinstance(name, str):
+                    raise Unavailable('unknown_control')
+                point = inspected['controls'].get(name)
                 if not point:
                     raise Unavailable('unknown_control')
                 x, y = point
@@ -305,12 +348,24 @@ class Viewer:
             px, py = box['x'] + x * box['width']/width, box['y'] + y * box['height']/height
             if not canvas.evaluate('(el, p) => document.elementFromPoint(...p) === el', [px, py]):
                 raise Unavailable('obscured')
+            if 'control' in request:
+                # Moving can itself reveal a Dock or dismiss a popup. Check the
+                # compositor hit after the move, before sending a button press.
+                owner = inspected['window']['id'] if name.startswith('notes:') else self.dock
+                page.mouse.move(px, py)
+                deadline = time.monotonic() + .45
+                while True:
+                    latest = self.observe()
+                    if latest['target'] != inspected['target'] or latest['controls'].get(name) != point:
+                        raise Unavailable('inspect_again')
+                    if owner is not None and self.pointer == owner:
+                        break
+                    if time.monotonic() >= deadline:
+                        raise Unavailable('obscured')
+                    time.sleep(.025)
             if action == 'click':
                 page.mouse.click(px, py)
             else:
-                delta = request.get('delta')
-                if type(delta) is not int or not -4000 <= delta <= 4000:
-                    raise Unavailable('invalid_delta')
                 page.mouse.move(px, py)
                 page.mouse.wheel(0, delta)
 
@@ -329,12 +384,23 @@ class Viewer:
             return view
         if action == 'capture':
             return dict(view, path=self.capture(session, view))
+        if action == 'wait':
+            return self.wait_until(request, conditions(request))
         if action == 'inspect' or action in INPUT:
             inspected = self.inspect(session, view)
             if action == 'inspect':
                 return dict(view, **inspected, input=True)
-            self.send(request, inspected, session)
-            return dict(self.view(session), sent=True)
+            condition = conditions(request, inspected)
+            self.send(request, inspected)
+            # An opaque app can change fields/tabs without changing its window.
+            if inspected['app'].get('kind') not in ('notes', 'files'):
+                self.targets.invalidate()
+            if condition:
+                try:
+                    return self.wait_until(request, condition, inspected)
+                except Unavailable as error:
+                    return dict(error=str(error), input=False, sent=True, outcome='unknown')
+            return dict(self.view(session), sent=True, outcome='sent')
         if action not in ACTIONS or action not in view['actions']:
             raise Unavailable('action_unavailable')
         if action == 'connect' and view['locked']:

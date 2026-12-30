@@ -85,6 +85,7 @@ struct Context {
     binding: Binding,
     focus_order: u64,
     dock_popup: Option<DockPopup>,
+    panel_search: bool,
     paged_dock_menu: bool,
     escaped: bool,
 }
@@ -218,15 +219,20 @@ impl Luma {
         }
     }
 
+    fn focused_launcher(&self) -> Option<&Context> {
+        let context = self.active_shell_popup_context()?;
+        let focus = self.seat.get_keyboard()?.current_focus()?;
+        ((context.dock_popup == Some(DockPopup::Launcher) || context.panel_search)
+            && focus.surface() == context.binding.popup.wl_surface())
+        .then_some(context)
+    }
+
     pub(crate) fn launcher_has_keyboard(&self) -> bool {
-        self.active_shell_popup_context().is_some_and(|context| {
-            context.dock_popup == Some(DockPopup::Launcher)
-                && self
-                    .seat
-                    .get_keyboard()
-                    .and_then(|keyboard| keyboard.current_focus())
-                    .is_some_and(|focus| focus.surface() == context.binding.popup.wl_surface())
-        })
+        self.focused_launcher().is_some_and(|c| !c.panel_search)
+    }
+
+    pub(crate) fn launcher_input_context(&self) -> Option<u64> {
+        self.focused_launcher().map(|context| context.id)
     }
 
     pub(crate) fn dock_resize_popup_root(
@@ -874,6 +880,7 @@ impl Luma {
             binding,
             focus_order: order,
             dock_popup: None,
+            panel_search: false,
             paged_dock_menu: false,
             escaped: false,
         });
@@ -1178,7 +1185,7 @@ impl Luma {
         }
     }
 
-    pub(crate) fn dock_popup_resize_command(
+    pub(crate) fn identify_panel_popup(
         &mut self,
         peer: u64,
         pid: i32,
@@ -1199,11 +1206,15 @@ impl Luma {
         let (root, _) = self
             .focused_dock_preview_popup(id, origin)
             .ok_or("popup_context_unavailable")?;
+        let panel_search = command == "panel_search";
         if !self.space.elements().any(|window| {
-            self.is_dock(window)
-                && window
-                    .toplevel()
-                    .is_some_and(|top| top.xdg_toplevel() == root.xdg_toplevel())
+            (if panel_search {
+                self.is_menu_bar(window)
+            } else {
+                self.is_dock(window)
+            }) && window
+                .toplevel()
+                .is_some_and(|top| top.xdg_toplevel() == root.xdg_toplevel())
         }) {
             return Err("dock_popup_unavailable");
         }
@@ -1214,6 +1225,11 @@ impl Luma {
             .iter_mut()
             .find(|context| context.id == id)
             .ok_or("popup_context_unavailable")?;
+        if panel_search {
+            // Search is not a Dock menu. It must not acquire Dock resize privileges.
+            context.panel_search = true;
+            return Ok(());
+        }
         context.paged_dock_menu = command == "dock_window_menu" && request["paged"] == true;
         context.dock_popup = Some(match command {
             "dock_launcher" => DockPopup::Launcher,

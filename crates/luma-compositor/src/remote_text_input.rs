@@ -24,6 +24,7 @@ struct Target {
     ticket: u64,
     source: InputSource,
     focus_epoch: u64,
+    launcher: Option<u64>,
     input: ZwpTextInputV3,
 }
 
@@ -148,6 +149,47 @@ impl RemoteTextInput {
 }
 
 impl Luma {
+    // An ordinary app must be eligible for focus restoration. A Shell surface
+    // is never such a target. Only the registered, currently grabbed search
+    // popup may borrow the text path, for this particular opening.
+    fn remote_text_target(
+        &self,
+        handle: &TextInputHandle,
+    ) -> Option<(ZwpTextInputV3, Option<u64>)> {
+        let focused = self.seat.get_keyboard()?.current_focus()?;
+        let KeyboardFocus::Wayland(surface) = &focused else {
+            return None;
+        };
+        let window = self.window_for_keyboard_focus(&focused)?;
+        let launcher = if self.popup_return_target_valid(&window) {
+            None
+        } else if self.is_dock(&window) || self.is_menu_bar(&window) {
+            Some(self.launcher_input_context()?)
+        } else {
+            return None;
+        };
+        let mut current = None;
+        handle.with_active_text_input(|input, focus| {
+            if focus == surface
+                && self.remote_text_input.context.as_ref() == Some(&(input.id(), false))
+            {
+                current = Some((input.clone(), launcher));
+            }
+        });
+        current
+    }
+
+    pub(crate) fn remote_launcher_search(&self) -> Option<u64> {
+        if !self.input_method_connected
+            || self.session_locked()
+            || self.remote_text_input.composing()
+        {
+            return None;
+        }
+        let handle = self.seat.user_data().get::<TextInputHandle>()?;
+        self.remote_text_target(handle)?.1
+    }
+
     pub(crate) fn remote_text_input_command(
         &mut self,
         request: &Value,
@@ -188,35 +230,14 @@ impl Luma {
         if self.remote_text_input.composing() {
             return Err("text_input_busy");
         }
-        let focused = self
-            .seat
-            .get_keyboard()
-            .and_then(|keyboard| keyboard.current_focus());
-        let Some(KeyboardFocus::Wayland(surface)) = focused.as_ref() else {
-            return Err("text_input_unavailable");
-        };
-        if !focused
-            .as_ref()
-            .and_then(|focus| self.window_for_keyboard_focus(focus))
-            .is_some_and(|window| self.popup_return_target_valid(&window))
-        {
-            return Err("text_input_unavailable");
-        }
         let handle = self
             .seat
             .user_data()
             .get::<TextInputHandle>()
             .ok_or("text_input_unavailable")?;
-        let mut current = None;
-        handle.with_active_text_input(|input, focus| {
-            if focus == surface {
-                current = Some(input.clone());
-            }
-        });
-        let input = current.ok_or("text_input_unavailable")?;
-        if self.remote_text_input.context.as_ref() != Some(&(input.id(), false)) {
-            return Err("text_input_unavailable");
-        }
+        let (input, launcher) = self
+            .remote_text_target(handle)
+            .ok_or("text_input_unavailable")?;
         let focus_epoch = self.ime_gate.focus_epoch();
         match operation {
             Some("prepare") => {
@@ -230,6 +251,7 @@ impl Luma {
                     ticket,
                     source,
                     focus_epoch,
+                    launcher,
                     input,
                 });
                 Ok(json!({"ticket": ticket.to_string()}))
@@ -254,6 +276,7 @@ impl Luma {
                         target.ticket == ticket
                             && target.source == source
                             && target.focus_epoch == focus_epoch
+                            && target.launcher == launcher
                             && target.input == input
                     })
                 {

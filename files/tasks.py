@@ -13,7 +13,7 @@ from file_clipboard_formats import bind_desktop_item, desktop_binding
 from file_names import copy_path
 from file_queue import batch_pending
 from scan import display
-from task_worker import REQUEST_SIZE_LIMIT, latest_undo, valid_entry_name
+from task_worker import FOLDER_EXISTS, REQUEST_SIZE_LIMIT, latest_undo, valid_entry_name
 from trash_entries import display_name
 
 
@@ -53,6 +53,8 @@ class FileTasks(QObject):
         self._history_page_request = None
         self._recovery={};self._request_operation='';self._request_target=''
         self._feedback_batch_id = ''
+        self._operation = self._operation_result = self._operation_revision = None
+        self._decision = self._decision_result = self._decision_revision = None
         self._result_selection = None
         self._batch_rename = None
         self._journal_ns = 0
@@ -78,6 +80,57 @@ class FileTasks(QObject):
         self._queue_request = None
         self._sidecars={};self._pending=[];self._accepted={};self._cancel_after_accept=set();self._batches=[];self._running_batch=None;self._batch_details={}
         QTimer.singleShot(0,lambda:self.launch(dict(operation='history')))
+
+    def operation_state(self):
+        # Only one worker can prompt at a time. Its answer and the latest
+        # submission can belong to different batches and navigation revisions.
+        revision = self.browser.navigationRevision
+        operation = result = None
+        if self._operation_revision == revision:
+            operation, result = self._operation, self._operation_result
+        if self.conflict:
+            operation = dict(id=self._request_target, operation=self._task['operation'])
+            result = None
+        elif self._decision_revision == revision and not operation and not result:
+            # Keep a later queued job visible once the dialog closes so that
+            # another input cannot claim its completion as a fresh receipt.
+            operation = self._decision
+        state = dict(operation=operation, result=result)
+        if self._decision_revision == revision and self._decision_result:
+            # The next batch may have finished before the client's next poll.
+            key = 'conflict_result' if result or self.conflict else 'result'
+            state[key] = self._decision_result
+        return state
+
+    def clear_operation_result(self):
+        self._operation_result = None
+        self._decision_result = None
+
+    def begin_operation(self, operation, identity=None):
+        self._operation_revision = self.browser.navigationRevision
+        self._operation = dict(id=identity or str(uuid.uuid4()), operation=operation)
+        self.clear_operation_result()
+        return self._operation['id']
+
+    def finish_operation(self, identity, code):
+        # Admission, the worker and shared journal updates can arrive out of order.
+        status = 'success' if code == 'completed' else 'error'
+        if self._decision and identity == self._decision['id']:
+            self._decision_result = dict(self._decision, status=status, code=code)
+            self._decision = None
+        elif self._operation and identity == self._operation['id']:
+            self._operation_result = dict(self._operation, status=status, code=code)
+            self._operation = None
+
+    def reject_operation(self, operation, code):
+        self.finish_operation(self.begin_operation(operation), code)
+
+    def finish_batch(self, identity, state, exit_code):
+        if exit_code or not state or state == 'running':
+            state = 'worker_error'
+        elif state == 'failed' and self._task.get('message') == FOLDER_EXISTS:
+            state = 'already_exists'
+        self.finish_operation(identity, state)
 
     @Property(bool,notify=changed)
     def busy(self):
@@ -687,6 +740,7 @@ class FileTasks(QObject):
                     pass  # Leave the destination editable for an unusually short limit.
                 else:
                     self._draft['suggested_destination'] = str(path)
+        self.clear_operation_result()
         self._message='';self.changed.emit();return True
 
     @Slot(str, result=bool)
@@ -801,18 +855,23 @@ class FileTasks(QObject):
     def publishFiles(self, operation):
         if self.closing or not self.clipboard:
             return
+        identity = self.begin_operation('clipboard_cut' if operation == 'move' else 'clipboard_copy')
         if operation == 'move' and (self.browser.busy or not self.browser.canCreateFolder):
+            self.finish_operation(identity, 'not_writable')
             self._message = 'Open a writable folder before cutting.'
             self.changed.emit()
             return
         items = self.selected_items()
         if not items:
+            self.finish_operation(identity, 'invalid_selection')
             return
         try:
             self.clipboard.publish_files(items, operation)
         except ValueError as error:
+            self.finish_operation(identity, 'clipboard_error')
             self._message = str(error)
         else:
+            self.finish_operation(identity, 'completed')
             action = 'Cut' if operation == 'move' else 'Copied'
             self._message = f'{action} 1 item.' if len(items) == 1 else f'{action} {len(items)} items.'
         self.changed.emit()
@@ -991,6 +1050,7 @@ class FileTasks(QObject):
         generation = self.browser.generation
         folder = self.paste_target(tab, index)
         if folder is None:
+            self.reject_operation('paste', 'not_writable')
             self._message = 'Open a writable folder before pasting.'
             self.changed.emit()
             return False
@@ -1002,6 +1062,7 @@ class FileTasks(QObject):
                 raise ValueError('The paste destination changed.')
             pending_cut = self.clipboard.reserve_move(offer, items) if operation == 'move' else None
         except ValueError as error:
+            self.reject_operation('paste', 'paste_unavailable')
             self._message = str(error)
             self.changed.emit()
             return False
@@ -1055,6 +1116,7 @@ class FileTasks(QObject):
 
     def admit_batch(self, request, on_admitted, *, select_move=False):
         batch_id = str(uuid.uuid4())
+        self.begin_operation(request.get('file_operation', request['operation']), batch_id)
         request['id'] = batch_id
         request['schedule'] = True
         self._pending.append(batch_id)
@@ -1079,6 +1141,7 @@ class FileTasks(QObject):
             accepted = batch is not None
             if accepted:self._accepted[batch_id] = batch['dispatch_order']
             else:
+                self.finish_operation(batch_id, 'admission_failed')
                 if batch_id in self._pending:self._pending.remove(batch_id)
                 if not any(event.get('event') == 'error' for event in events):
                     self.sidecar(dict(operation='abandon_dispatch', target_id=batch_id))
@@ -1125,7 +1188,12 @@ class FileTasks(QObject):
             self._cancel_after_accept.add(batch_id);return
         self._accepted.pop(batch_id, None)
         self._cancel_after_accept.discard(batch_id)
-        self.sidecar(dict(operation='cancel_batch',target_id=batch_id),lambda _:self._pump())
+        def cancelled(events):
+            state = next((e['batch']['state'] for e in events
+                          if e.get('event') == 'batch' and e['batch']['id'] == batch_id), None)
+            self.finish_batch(batch_id, state, 0)
+            self._pump()
+        self.sidecar(dict(operation='cancel_batch',target_id=batch_id),cancelled)
 
     @Slot(str)
     def resumeBatch(self,batch_id):
@@ -1326,6 +1394,11 @@ class FileTasks(QObject):
     @Slot(str, bool)
     def choose(self, choice, apply_remaining):
         if self.conflict and (choice != 'replace' or self.conflictCanReplace):
+            self.clear_operation_result()
+            self._decision_revision = self.browser.navigationRevision
+            self._decision = dict(id=self._request_target, operation=self._task['operation'])
+            if self._operation and self._operation['id'] == self._request_target:
+                self._operation = None
             self.send(dict(command='choice', choice=choice, item_id=self._task['id'],
                            apply_remaining=apply_remaining and self.conflictCanApplyRemaining))
             # Hide the prompt while the worker applies the original answer.
@@ -1364,8 +1437,9 @@ class FileTasks(QObject):
         request=dict(dict(id=str(uuid.uuid4()),parent_pid=os.getpid()),**request)
         buffer=bytearray();errors=bytearray();received=False
         journal_events = {}
+        batch_state = None
         def read():
-            nonlocal received
+            nonlocal received, batch_state
             buffer.extend(bytes(process.readAllStandardOutput()))
             while b'\n' in buffer:
                 line,_,rest=buffer.partition(b'\n');buffer[:]=rest
@@ -1373,6 +1447,8 @@ class FileTasks(QObject):
                 except ValueError:
                     self._message='The file worker returned an invalid reply.';continue
                 received=True
+                if event['event'] == 'batch' and event['batch']['id'] == request.get('target_id'):
+                    batch_state = event['batch']['state']
                 if event.get('journal_ns') and event['event'] in ('history', 'batches'):
                     journal_events[event['event']] = event
                 else:
@@ -1387,6 +1463,7 @@ class FileTasks(QObject):
             read();stderr();self.process=None
             if request['operation']=='run_batch':
                 batch_id=request['target_id']
+                self.finish_batch(batch_id, batch_state, code)
                 if batch_id in self._pending:self._pending.remove(batch_id)
                 self._accepted.pop(batch_id, None)
                 self._running_batch=None
@@ -1426,6 +1503,7 @@ class FileTasks(QObject):
                 self.process=None
                 if request['operation']=='run_batch':
                     batch_id = request['target_id']
+                    self.finish_operation(batch_id, 'worker_error')
                     if batch_id in self._pending:self._pending.remove(batch_id)
                     self._accepted.pop(batch_id, None)
                     self._running_batch=None

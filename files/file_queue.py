@@ -130,6 +130,9 @@ def wait_for_dispatch(request, channel, directory, lock):
             while True:
                 channel.poll()
                 if db.execute('SELECT state FROM batches WHERE id=?', (batch_id,)).fetchone()[0] == 'cancelled':
+                    # Another window's cancellation reply went to its own worker.
+                    # The waiting runner must also report this batch's final state.
+                    channel.emit(event='batch', batch=summary(db, batch_id))
                     return False
                 try:
                     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -510,11 +513,12 @@ def cancel(request,channel,directory):
     with connect(directory) as db:
         with transaction(db):
             value=summary(db,batch_id)
-            if value['state'] not in ('queued','running','needs_attention','partial'):return
             if value['state'] == 'running':
                 db.execute('UPDATE batches SET cancel_requested=1 WHERE id=?', (batch_id,))
-            else:
+            elif value['state'] in ('queued', 'needs_attention', 'partial'):
                 finish_cancellation(db, batch_id)
+            elif value['state'] != 'cancelled':
+                return
         channel.emit(event='batch',batch=summary(db,batch_id))
 
 
@@ -627,11 +631,15 @@ def run(request,channel,directory):
     with connect(directory) as db:
         with transaction(db):
             value=summary(db,batch_id)
-            if value['state'] == 'cancelled':
-                return
-            if value['state']!='queued':raise ValueError('This batch is already started; review its history before resuming')
-            db.execute('UPDATE batches SET state="running" WHERE id=?',(batch_id,))
-            db.execute('DELETE FROM dispatch WHERE batch=?', (batch_id,))
+            if value['state'] == 'queued':
+                db.execute('UPDATE batches SET state="running" WHERE id=?',(batch_id,))
+                db.execute('DELETE FROM dispatch WHERE batch=?', (batch_id,))
+            elif value['state'] != 'cancelled':
+                raise ValueError('This batch is already started; review its history before resuming')
+        if value['state'] == 'cancelled':
+            # Cancellation can commit between acquiring the lock and starting this transaction.
+            channel.emit(event='batch', batch=value)
+            return
 
         def cancel_requested():
             return bool(db.execute('SELECT cancel_requested FROM batches WHERE id=?', (batch_id,)).fetchone()[0])

@@ -1554,7 +1554,7 @@ class Desktop(QObject):
                     # Even a rejected preference leaves a usable Core layout.
                     self._initial_dock_request = None
                     self.changed.emit()
-                elif command in ('dock_window_menu', 'dock_launcher', 'dock_workspace_menu'):
+                elif command in ('dock_window_menu', 'dock_launcher', 'dock_workspace_menu', 'panel_search'):
                     pending = self._dock_popup_layout_request
                     if pending and pending[0] == message.get('id'):
                         self._dock_popup_layout_request = None
@@ -2290,6 +2290,10 @@ class Desktop(QObject):
     @Slot(QObject)
     def identifyDockLauncher(self, popup):
         self.identify_dock_popup(popup, 'dock_launcher')
+
+    @Slot(QObject)
+    def identifyPanelSearch(self, popup):
+        self.identify_dock_popup(popup, 'panel_search')
 
     @Slot(QObject)
     def identifyDockWorkspaceMenu(self, popup):
@@ -3283,6 +3287,7 @@ class Probe(QObject):
         self.focused = False
         self.selection_start = self.selection_end = 0
         self.chrome = {}
+        self.note_target = ''
         if notes is not None:
             notes.changed.connect(self.record_ime)
 
@@ -3304,11 +3309,18 @@ class Probe(QObject):
             else:
                 snapshot['note'] = dict(slot=self.window_slot, name=self.notes.name, dirty=self.notes.dirty,
                                         reopened=self.notes.reopened, pending=self.notes.pendingDraft,
-                                        message=self.notes.message)
+                                        message=self.notes.message, target=self.note_target,
+                                        result=self.notes.save_result)
                 if os.environ.get('LUMA_VERIFY_NOTE_DIGEST') == '1':
                     snapshot['note']['text_sha256'] = hashlib.sha256(self.text.encode('utf-8')).hexdigest()
             temporary.write_text(json.dumps(snapshot, ensure_ascii=False))
             temporary.replace(destination)
+
+    @Slot(str)
+    def noteTarget(self, target):
+        # File dialogs have their own surface. The parent need not present another frame.
+        self.note_target = target
+        self.record_ime()
 
     @Slot('QVariantMap')
     def recordChrome(self, value):
