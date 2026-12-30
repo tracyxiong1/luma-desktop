@@ -153,7 +153,7 @@ def main():
                     report[name + '_precompiled'] = True
                 url = (run/'remote-url').read_text().strip()
                 assert urlsplit(url).query == f'lite=1&hd={int(not args.low_bandwidth)}'
-                page = browser.new_page(viewport=dict(width=1024, height=768),
+                page = browser.new_page(locale='zh-CN', viewport=dict(width=1024, height=768),
                                         device_scale_factor=2 if hidpi else 1)
                 page.goto(url)
                 page.locator('body[data-state=connected]').wait_for(timeout=25000)

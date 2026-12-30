@@ -854,7 +854,7 @@ ApplicationWindow {
             Layout.leftMargin: chrome.integrated ? theme.tokens.space.md : 0
             Layout.rightMargin: chrome.integrated ? theme.tokens.space.md : 0
             visible: text.length > 0
-            text: root.documentMode ? [noteDocument.message, notesWindows.message].filter(value => value).join("\n") : ""
+            text: root.documentMode ? [qsTr(noteDocument.message), qsTr(notesWindows.message)].filter(value => value).join("\n") : ""
             textFormat: Text.PlainText
             wrapMode: Text.Wrap
             color: theme.tokens.colors.errorStrong

@@ -10,7 +10,7 @@ ScrollView {
     contentWidth: availableWidth
     clip: true
     activeFocusOnTab: true
-    Accessible.name: "Session recovery results"
+    Accessible.name: qsTr("Session recovery results")
     onVisibleChanged: sessionRecovery.activate(visible)
     background: Rectangle {
         color: "transparent"
@@ -38,13 +38,13 @@ ScrollView {
 
     function statusText(state) {
         switch (state) {
-        case "starting": return "Opening…"
-        case "running": return "Restored"
-        case "already_running": return "Already open"
-        case "closed": return "Closed"
-        case "no_window": return "Waiting for a window…"
-        case "failed": return "Skipped"
-        default: return "Unknown"
+        case "starting": return qsTr("Opening…")
+        case "running": return qsTr("Restored")
+        case "already_running": return qsTr("Already open")
+        case "closed": return qsTr("Closed")
+        case "no_window": return qsTr("Waiting for a window…")
+        case "failed": return qsTr("Skipped")
+        default: return qsTr("Unknown")
         }
     }
 
@@ -64,7 +64,7 @@ ScrollView {
         Item { Layout.preferredHeight: theme.tokens.space.xs }
         Label {
             Layout.leftMargin: theme.tokens.space.page
-            text: "Session Recovery"
+            text: qsTr("Session Recovery")
             visible: settingsWindow.compactNavigation
             Accessible.role: Accessible.Heading
             font.pixelSize: theme.tokens.font.page
@@ -76,15 +76,15 @@ ScrollView {
             Layout.leftMargin: theme.tokens.space.page
             Layout.rightMargin: theme.tokens.space.page
             visible: !root.ready || !root.report.profile
-            text: !root.ready ? "Connecting to session recovery…" : "This session has no saved profile."
+            text: !root.ready ? qsTr("Connecting to session recovery…") : qsTr("This session has no saved profile.")
             textFormat: Text.PlainText
             wrapMode: Text.WordWrap
         }
         Repeater {
             id: sections
             model: root.ready && root.report.profile ? [
-                { title: "Applications", data: root.report.applications, item: "applications" },
-                { title: "Documents", data: root.report.documents, item: "documents" }
+                { title: qsTr("Applications"), data: root.report.applications, applications: true },
+                { title: qsTr("Documents"), data: root.report.documents, applications: false }
             ] : []
             ColumnLayout {
                 required property var modelData
@@ -107,9 +107,12 @@ ScrollView {
                     id: sectionNotice
                     Layout.fillWidth: true
                     visible: !modelData.data.available || attempts.count === 0
-                    text: !modelData.data.available ? "The saved recovery record is unavailable."
-                        : !modelData.data.enabled ? "This session started without automatic recovery for " + modelData.item + "."
-                        : "No saved " + modelData.item + " were scheduled to reopen."
+                    text: !modelData.data.available ? qsTr("The saved recovery record is unavailable.")
+                        : !modelData.data.enabled ? (modelData.applications
+                            ? qsTr("This session started without automatic recovery for applications.")
+                            : qsTr("This session started without automatic recovery for documents."))
+                        : modelData.applications ? qsTr("No saved applications were scheduled to reopen.")
+                                                 : qsTr("No saved documents were scheduled to reopen.")
                     textFormat: Text.PlainText
                     wrapMode: Text.WordWrap
                     color: theme.tokens.colors.muted

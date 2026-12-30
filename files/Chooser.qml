@@ -16,7 +16,7 @@ ApplicationWindow {
     property bool nameFilterOpen: browser.nameFilter.length > 0
     readonly property bool compactFilter: compact && nameFilterOpen
     readonly property bool hasOptions: chooser.canAllowEditing || filters.count > 0 || choiceRepeater.count > 0
-    title: chooser.title + " — File Chooser"
+    title: qsTr("%1 — File Chooser").arg(chooser.title)
     color: "transparent"
     background: Luma.WindowBackdrop { targetWindow: root; appearance: theme }
     readonly property bool modalOpen: chooser.confirming || chooser.creatingFolder || placesMenu.visible || optionsPopup.visible
@@ -144,7 +144,7 @@ ApplicationWindow {
     }
     Connections {
         target: chooser
-        function onSelectionRequired() { selectionNotice.announce(chooser.message) }
+        function onSelectionRequired() { selectionNotice.announce(qsTr(chooser.message)) }
     }
     Item {
         id: selectionNotice
@@ -182,7 +182,7 @@ ApplicationWindow {
     }
     Dialog {
         id: newFolder
-        title: "New Folder"
+        title: qsTr("New Folder")
         modal: true; focus: true; anchors.centerIn: parent
         width: Math.min(440, root.width - 24)
         closePolicy: chooser.busy ? Popup.NoAutoClose : Popup.CloseOnEscape
@@ -193,28 +193,28 @@ ApplicationWindow {
             listing.forceActiveFocus()
         }
         contentItem: ColumnLayout {
-            Label { text: "Folder name"; color: theme.tokens.colors.text }
+            Label { text: qsTr("Folder name"); color: theme.tokens.colors.text }
             TextField {
                 id: folderName
                 Layout.fillWidth: true
                 readOnly: chooser.busy
-                Accessible.name: "Folder name"
+                Accessible.name: qsTr("Folder name")
                 onAccepted: if (createFolder.enabled) chooser.createFolder(text)
             }
             Label {
                 Layout.fillWidth: true
                 visible: text.length > 0
-                text: chooser.message
+                text: qsTr(chooser.message)
                 textFormat: Text.PlainText; wrapMode: Text.WrapAnywhere
                 color: theme.tokens.colors.errorStrong
                 Accessible.role: Accessible.AlertMessage
             }
             RowLayout {
                 Layout.alignment: Qt.AlignRight
-                Button { text: "Cancel"; enabled: !chooser.busy; onClicked: chooser.dismissFolder() }
+                Button { text: qsTr("Cancel"); enabled: !chooser.busy; onClicked: chooser.dismissFolder() }
                 Button {
                     id: createFolder
-                    text: "Create"
+                    text: qsTr("Create")
                     enabled: !chooser.busy && chooser.validFolderName(folderName.text)
                     onClicked: chooser.createFolder(folderName.text)
                 }
@@ -225,7 +225,7 @@ ApplicationWindow {
         id: overwrite
         property bool reviewFocusPending: false
         readonly property bool batch: chooser.modeName === "save-files"
-        title: batch ? "Review save locations" : "Replace the existing file?"
+        title: batch ? qsTr("Review save locations") : qsTr("Replace the existing file?")
         modal: true; focus: true; anchors.centerIn: Overlay.overlay
         width: Math.min(460, root.width - 24)
         height: Math.min(implicitHeight, root.height - 12)
@@ -270,8 +270,8 @@ ApplicationWindow {
                     width: reviewDetails.availableWidth
                     Label {
                         Layout.fillWidth: true
-                        text: overwrite.batch ? "Return these locations to the application? Existing files will be kept."
-                            : chooser.fileName + " already exists. The application may replace its contents after you finish choosing."
+                        text: overwrite.batch ? qsTr("Return these locations to the application? Existing files will be kept.")
+                            : qsTr("%1 already exists. The application may replace its contents after you finish choosing.").arg(chooser.fileName)
                         textFormat: Text.PlainText; wrapMode: Text.WrapAnywhere
                     }
                     Label {
@@ -344,7 +344,7 @@ ApplicationWindow {
                     contentWidth: availableWidth; clip: true
                     activeFocusOnTab: false
                     Accessible.role: Accessible.List
-                    Accessible.name: "Proposed save locations"
+                    Accessible.name: qsTr("Proposed save locations")
 
                     function scrollTo(y) {
                         contentItem.cancelFlick();
@@ -514,11 +514,11 @@ ApplicationWindow {
         anchors.margins: root.shortLayout ? 3 : root.compact ? 6 : 12
         spacing: root.shortLayout ? 2 : root.compact ? 4 : 8
         enabled: !chooser.creatingFolder
-        Label { id: requester; Layout.fillWidth: true; text: "Requested by " + chooser.application; textFormat: Text.PlainText; elide: Text.ElideRight; color: theme.tokens.colors.muted }
+        Label { id: requester; Layout.fillWidth: true; text: qsTr("Requested by %1").arg(chooser.application); textFormat: Text.PlainText; elide: Text.ElideRight; color: theme.tokens.colors.muted }
         Label {
             Layout.fillWidth: true; visible: chooser.modeName === "save-files"
             text: root.shortLayout ? qsTr("Files to save: %1").arg(chooser.fileCount)
-                                   : "Choose a folder for " + chooser.fileCount + " files. Review the file names before returning their locations."
+                                   : qsTr("Choose a folder for %1 files. Review the file names before returning their locations.").arg(chooser.fileCount)
             textFormat: Text.PlainText; wrapMode: Text.WordWrap; color: theme.tokens.colors.text
         }
         RowLayout {
@@ -555,19 +555,19 @@ ApplicationWindow {
             }
             NavigationIcon {
                 id: back
-                glyph: "back"; Accessible.name: "Back"
+                glyph: "back"; Accessible.name: qsTr("Back")
                 visible: !root.compactFilter
                 enabled: !root.modalOpen && !chooser.busy && browser.canBack
                 onClicked: { browser.back(); listing.forceActiveFocus(); }
             }
             NavigationIcon {
                 id: forward
-                glyph: "forward"; Accessible.name: "Forward"
+                glyph: "forward"; Accessible.name: qsTr("Forward")
                 visible: !root.compactFilter
                 enabled: !root.modalOpen && !chooser.busy && browser.canForward
                 onClicked: { browser.forward(); listing.forceActiveFocus(); }
             }
-            NavigationIcon { id: up; visible: !root.compactFilter; glyph: "parent"; Accessible.name: "Parent folder"; onClicked: browser.up() }
+            NavigationIcon { id: up; visible: !root.compactFilter; glyph: "parent"; Accessible.name: qsTr("Parent folder"); onClicked: browser.up() }
             Item {
                 id: addressSlot
                 Layout.fillWidth: true
@@ -590,7 +590,7 @@ ApplicationWindow {
                     onSubmitted: listing.forceActiveFocus()
                 }
             }
-            NavigationIcon { id: refresh; visible: !root.compactFilter; glyph: "refresh"; Accessible.name: "Refresh"; onClicked: browser.refresh() }
+            NavigationIcon { id: refresh; visible: !root.compactFilter; glyph: "refresh"; Accessible.name: qsTr("Refresh"); onClicked: browser.refresh() }
             NavigationIcon {
                 id: filterButton
                 glyph: root.nameFilterOpen ? "clear" : "search"
@@ -614,7 +614,7 @@ ApplicationWindow {
                         delegate: MenuItem {
                             required property int index
                             required property var modelData
-                            text: modelData.label
+                            text: modelData.standard ? qsTranslate("Files", modelData.label) : modelData.label
                             enabled: modelData.available
                             onTriggered: { browser.place(index); Qt.callLater(listing.forceActiveFocus) }
                         }
@@ -663,7 +663,7 @@ ApplicationWindow {
                     enabled: modelData.available
                     hoverEnabled: true
                     highlighted: browser.path === modelData.path
-                    Accessible.name: modelData.label
+                    Accessible.name: modelData.standard ? qsTranslate("Files", modelData.label) : modelData.label
                     onClicked: { browser.place(index); listing.forceActiveFocus(); }
                     background: Rectangle {
                         radius: 6
@@ -675,7 +675,7 @@ ApplicationWindow {
                     contentItem: Label {
                         leftPadding: 23
                         verticalAlignment: Text.AlignVCenter
-                        text: place.modelData.label
+                        text: place.modelData.standard ? qsTranslate("Files", place.modelData.label) : place.modelData.label
                         textFormat: Text.PlainText
                         elide: Text.ElideRight
                         color: place.enabled ? theme.tokens.colors.text : theme.tokens.colors.disabled
@@ -715,7 +715,7 @@ ApplicationWindow {
                             positionViewAtIndex(before, ListView.Contain)
                     }
                     Accessible.role: Accessible.List
-                    Accessible.name: "Files in this folder"
+                    Accessible.name: qsTr("Files in this folder")
                     readonly property bool _lumaReportsAccessibleSelection: true
                     readonly property bool interactionAllowed: root.active && !root.modalOpen
                     readonly property bool keyboardReady: interactionAllowed && activeFocus && !browser.busy && !chooser.busy
@@ -802,7 +802,7 @@ ApplicationWindow {
                         }
                         Accessible.role: Accessible.ListItem
                         Accessible.name: entryInfo.name
-                        Accessible.description: entryInfo.directory ? "Folder" : ""
+                        Accessible.description: entryInfo.directory ? qsTr("Folder") : ""
                         Accessible.focusable: true
                         Accessible.selectable: true
                         Accessible.selected: entrySelected
@@ -835,8 +835,8 @@ ApplicationWindow {
         }
         RowLayout {
             Layout.fillWidth: true; visible: chooser.modeName === "save"
-            Label { text: "File name"; color: theme.tokens.colors.text }
-            TextField { id: filename; Layout.fillWidth: true; Layout.preferredHeight: root.shortLayout ? 24 : implicitHeight; text: chooser.fileName; selectByMouse: true; Accessible.name: "Save file name"; onTextEdited: chooser.setFileName(text); onAccepted: chooser.accept(false) }
+            Label { text: qsTr("File name"); color: theme.tokens.colors.text }
+            TextField { id: filename; Layout.fillWidth: true; Layout.preferredHeight: root.shortLayout ? 24 : implicitHeight; text: chooser.fileName; selectByMouse: true; Accessible.name: qsTr("Save file name"); onTextEdited: chooser.setFileName(text); onAccepted: chooser.accept(false) }
         }
         Item {
             id: inlineOptions
@@ -860,7 +860,7 @@ ApplicationWindow {
                 onToggled: chooser.setAllowEditing(checked)
             }
             ChoiceField {
-                id: filters; visible: count > 0; enabled: count > 1; Layout.fillWidth: true; model: chooser.filterNames; currentIndex: chooser.filterIndex; onActivated: chooser.setFilter(currentIndex); Accessible.name: "File type filter"
+                id: filters; visible: count > 0; enabled: count > 1; Layout.fillWidth: true; model: chooser.filterNames; currentIndex: chooser.filterIndex; onActivated: chooser.setFilter(currentIndex); Accessible.name: qsTr("File type filter")
                 delegate: ItemDelegate { required property string modelData; width: filters.width; contentItem: Label { text: modelData; textFormat: Text.PlainText; elide: Text.ElideRight } }
             }
             ScrollView {
@@ -890,7 +890,7 @@ ApplicationWindow {
                 }
             }
         }
-        Label { visible: text.length > 0; Layout.fillWidth: true; text: (chooser.creatingFolder ? "" : chooser.message) || browser.error; textFormat: Text.PlainText; wrapMode: Text.WordWrap; color: theme.tokens.colors.muted }
+        Label { visible: text.length > 0; Layout.fillWidth: true; text: (chooser.creatingFolder ? "" : qsTr(chooser.message)) || browser.error; textFormat: Text.PlainText; wrapMode: Text.WordWrap; color: theme.tokens.colors.muted }
         RowLayout {
             Layout.fillWidth: true
             spacing: root.compact ? 4 : 5
@@ -918,15 +918,15 @@ ApplicationWindow {
             FooterButton {
                 id: newFolderButton
                 visible: chooser.modeName !== "open"
-                text: root.compact ? qsTr("New…") : "New Folder…"
-                Accessible.name: "New Folder…"
+                text: root.compact ? qsTr("New…") : qsTr("New Folder…")
+                Accessible.name: qsTr("New Folder…")
                 enabled: chooser.canCreateFolder
                 onClicked: chooser.prepareFolder()
             }
-            Label { id: selectionCount; visible: !root.compact || chooser.multiple; Layout.fillWidth: true; text: browser.selectedCount + " selected"; color: theme.tokens.colors.muted }
+            Label { id: selectionCount; visible: !root.compact || chooser.multiple; Layout.fillWidth: true; text: qsTr("%1 selected").arg(browser.selectedCount); color: theme.tokens.colors.muted }
             Item { visible: !selectionCount.visible; Layout.fillWidth: true }
-            FooterButton { id: currentFolder; visible: chooser.modeName === "directory" || chooser.modeName === "save-files"; text: "Use this folder"; enabled: !chooser.busy && !browser.busy; onClicked: chooser.accept(true) }
-            FooterButton { id: cancel; text: "Cancel"; onClicked: chooser.cancel() }
+            FooterButton { id: currentFolder; visible: chooser.modeName === "directory" || chooser.modeName === "save-files"; text: qsTr("Use this folder"); enabled: !chooser.busy && !browser.busy; onClicked: chooser.accept(true) }
+            FooterButton { id: cancel; text: qsTr("Cancel"); onClicked: chooser.cancel() }
             FooterButton {
                 id: accept
                 primary: true

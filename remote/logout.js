@@ -1,3 +1,5 @@
+import { t } from './i18n.js';
+
 // Serialize cookie changes across tabs, including two first visits from the
 // same private link before either tab has received its browser cookie.
 export function loginRequest(path, options) {
@@ -53,7 +55,7 @@ export function browserLogout(stop, signedOut) {
 
   button.addEventListener('click', () => {
     error.textContent = '';
-    confirm.textContent = '退出登录';
+    confirm.textContent = t('退出登录');
     dialog.showModal();
   });
   dialog.addEventListener('cancel', event => {
@@ -64,7 +66,7 @@ export function browserLogout(stop, signedOut) {
     const id = login;
     if (!id || confirm.disabled) return;
     confirm.disabled = cancel.disabled = true;
-    confirm.textContent = '正在退出…';
+    confirm.textContent = t('正在退出…');
     error.textContent = '';
     stop();
     let success = false, changed = false;
@@ -77,9 +79,9 @@ export function browserLogout(stop, signedOut) {
     confirm.disabled = cancel.disabled = false;
     if (!success) {
       if (login !== id) return;
-      error.textContent = changed ? '登录状态已改变。请刷新页面后重新退出。' :
-        '已断开，无法确认退出。请检查网络后重试。';
-      confirm.textContent = '重试退出';
+      error.textContent = changed ? t('登录状态已改变。请刷新页面后重新退出。') :
+        t('已断开，无法确认退出。请检查网络后重试。');
+      confirm.textContent = t('重试退出');
       confirm.focus();
       return;
     }

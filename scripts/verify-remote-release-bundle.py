@@ -113,6 +113,7 @@ def check_release(session, root, manifest):
     for url, path in (
         ('/', 'remote/index.html'),
         ('/viewer.js', 'remote/viewer.js'),
+        ('/i18n.js', 'remote/i18n.js'),
         ('/novnc/core/rfb.js', '.local/remote/usr/share/novnc/core/rfb.js'),
     ):
         with urlopen(base+url, timeout=5) as response:

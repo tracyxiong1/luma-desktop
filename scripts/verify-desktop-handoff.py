@@ -38,7 +38,7 @@ def exercise(browser, partner, run, live, control, report, base, cycles, *, ime)
     pages = []
 
     def open_view(width, height, dpr, engine=browser):
-        page = engine.new_page(viewport=dict(width=width, height=height), device_scale_factor=dpr)
+        page = engine.new_page(locale='zh-CN', viewport=dict(width=width, height=height), device_scale_factor=dpr)
         pages.append(page)
         page.set_default_timeout(14000)
         page.on('pageerror', lambda e: errors.append(str(e)[:160]))

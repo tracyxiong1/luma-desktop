@@ -41,9 +41,11 @@ WINDOW_LABELS = {
 }
 
 
-def window_label(text):
-    language = GLib.get_language_names()[0].split('.')[0]
-    return WINDOW_LABELS.get(text, text) if language in ('zh_CN', 'zh_SG', 'zh_Hans', 'zh') else text
+def window_label(text, language):
+    if language == 'system':
+        locale = GLib.get_language_names()[0].split('.')[0]
+        language = 'zh-CN' if locale in ('zh_CN', 'zh_SG', 'zh_Hans', 'zh') else 'en'
+    return WINDOW_LABELS.get(text, text) if language == 'zh-CN' else text
 
 
 def color(specification):
@@ -238,7 +240,7 @@ def layout_request(window):
     return apply
 
 
-def install_layout_menu(window, overlay, green):
+def install_layout_menu(window, overlay, green, translate):
     request = layout_request(window)
     panel = Gtk.EventBox(halign=Gtk.Align.START, valign=Gtk.Align.START, margin_start=8)
     panel.set_no_show_all(True)
@@ -246,8 +248,8 @@ def install_layout_menu(window, overlay, green):
     overlay.add_overlay(panel)
     grid = Gtk.Grid(column_homogeneous=True, column_spacing=2, row_spacing=2, margin=6)
     panel.add(grid)
-    heading = window_label('Move & Resize')
-    title = Gtk.Label(label=heading, xalign=0, margin_start=6, ellipsize=Pango.EllipsizeMode.END)
+    commands = []
+    title = Gtk.Label(xalign=0, margin_start=6, ellipsize=Pango.EllipsizeMode.END)
     title.get_style_context().add_class('heading')
     title.set_size_request(-1, 18)
     header = Gtk.Box(spacing=4, margin_end=6)
@@ -291,7 +293,7 @@ def install_layout_menu(window, overlay, green):
         return icon
 
     def heading_for(label, symbol=''):
-        title.set_text(label)
+        title.set_text(translate(label))
         direction.set_text(symbol)
 
     def binding(button, name, key):
@@ -302,12 +304,11 @@ def install_layout_menu(window, overlay, green):
             button.accelerator.set_text('⌃⌘ ' + key)
 
     def command(label, name, callback, x, y, span=1, key=''):
-        name = window_label(name)
         button = Gtk.Button(can_focus=False, focus_on_click=False)
         if isinstance(label, str):
             row = Gtk.Box(spacing=8, margin_start=8, margin_end=4)
             button.icon = action_icon(label)
-            button.caption = Gtk.Label(label=window_label(label), xalign=0)
+            button.caption = Gtk.Label(xalign=0)
             row.pack_start(button.icon, False, False, 0)
             row.pack_start(button.caption, True, True, 0)
             if key:
@@ -319,9 +320,8 @@ def install_layout_menu(window, overlay, green):
             button.add(label)
             symbol = '⌃⌘ ' + '←→↑↓'[x] if key else ''
             button.connect('enter-notify-event', lambda *_: heading_for(name, symbol))
-            button.connect('leave-notify-event', lambda *_: heading_for(heading))
-        button.get_accessible().set_name(name)
-        binding(button, name, key)
+            button.connect('leave-notify-event', lambda *_: heading_for('Move & Resize'))
+        commands.append((button, label, name, key))
         button.set_size_request(40, 30)
 
         def activate(_button):
@@ -377,12 +377,16 @@ def install_layout_menu(window, overlay, green):
             button.set_sensitive(bool(choices & bit))
         header.set_visible(has_tiles and overlay.get_allocated_height() >= 190)
         restore.set_visible(bool(choices & 16))
-        heading_for(heading)
-        action = window_label('Restore from Fill' if window.is_maximized() else 'Fill')
-        fill.caption.set_text(action)
+        heading_for('Move & Resize')
         set_restore_icon(fill, window.is_maximized())
-        binding(fill, action, 'R' if window.is_maximized() else 'F')
-        fill.get_accessible().set_name(action)
+        for button, label, name, key in commands:
+            if button is fill and window.is_maximized():
+                label = name = 'Restore from Fill'
+                key = 'R'
+            if isinstance(label, str):
+                button.caption.set_text(translate(label))
+            button.get_accessible().set_name(translate(name))
+            binding(button, translate(name), key)
         panel.show()
         return False
 
@@ -429,7 +433,11 @@ def install_titlebar(window, overlay):
     blur = TitlebarBlur(window, header)
     provider = Gtk.CssProvider()
     preference = Preferences()
+    controls = []
     timer = None
+
+    def translate(text):
+        return window_label(text, preference.language)
 
     def refresh():
         nonlocal timer
@@ -449,13 +457,16 @@ def install_titlebar(window, overlay):
             preference = read_preference(preference_path(), tokens)
         except (OSError, ValueError):
             pass  # Keep the last usable theme during a partial write.
+        for button, style, name in controls:
+            if style != 'full-dot':
+                button.set_tooltip_text(translate(name))
+            button.get_accessible().set_name(translate(name))
         if timer is not None:
             GLib.source_remove(timer)
         refresh()
 
     window.theme_monitor = Gio.File.new_for_path(str(preference_path())).monitor_file(Gio.FileMonitorFlags.NONE, None)
     window.theme_monitor.connect('changed', reload_theme)
-    reload_theme()
     Gtk.StyleContext.add_provider_for_screen(window.get_screen(), provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
     lights = Gtk.Box()
     lights.get_style_context().add_class('lights')
@@ -475,12 +486,9 @@ def install_titlebar(window, overlay):
             ('Enter Full Screen (F11 to exit)', 'full-dot', '⤢', window.fullscreen)):
         button = Gtk.Button()
         button.set_focus_on_click(False)
-        name = window_label(name)
+        controls.append((button, style, name))
         if style == 'full-dot':
-            install_layout_menu(window, overlay, button)
-        else:
-            button.set_tooltip_text(name)
-        button.get_accessible().set_name(name)
+            install_layout_menu(window, overlay, button, translate)
         button.get_style_context().add_class(style)
         # Locale-dependent font metrics must not stretch the traffic-light disc.
         face = Gtk.Overlay()
@@ -495,6 +503,8 @@ def install_titlebar(window, overlay):
         button.connect('leave-notify-event', reveal)
         button.connect('clicked', lambda _button, action=callback: action())
         lights.pack_start(button, False, False, 0)
+
+    reload_theme()
 
     def exit_fullscreen(widget, event):
         if event.keyval == Gdk.KEY_F11 and widget.get_window().get_state() & Gdk.WindowState.FULLSCREEN:

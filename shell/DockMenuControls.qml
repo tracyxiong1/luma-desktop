@@ -269,7 +269,7 @@ QtObject {
             : operation === "move_application_here" ? qsTranslate("Shell", "Move this application's windows to the current desktop")
             : operation === "new_files_window" ? qsTranslate("Shell", "Open a new Files window in Home")
             : operation === "open_files_trash" ? qsTranslate("Shell", "Open Trash in a new Files window")
-            : tileRestriction || "Apply to the selected window"
+            : tileRestriction || qsTr("Apply to the selected window")
         function cancelState() {
             if (stateHandle.length) controls.bridge.cancelWindowActivation(stateHandle)
             stateHandle = ""
