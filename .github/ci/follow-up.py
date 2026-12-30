@@ -1,0 +1,142 @@
+"""Reconcile failures from trusted main runs. No checkout of PR code or artifact extraction."""
+import json
+import os
+import re
+import subprocess
+
+REPO = 'tracyxiong1/luma-desktop'
+URL = f'https://github.com/{REPO}'
+TITLES = {'desktop': '[CI] Desktop checks · 待跟进的失败'}
+LABELS = {'failed': '检查失败', 'timeout': '超时', 'intermittent': '首次失败，复测通过',
+          'reproduced': '连续两次失败', 'incomplete': '准备或报告异常'}
+NAME = re.compile(r'[a-zA-Z0-9][a-zA-Z0-9_.-]{0,79}')
+MARK = '<!-- luma-ci-v1 '
+
+
+def api(path, method='GET', data=None):
+    command = ['gh', 'api', '--hostname', 'github.com', '--method', method, f'repos/{REPO}/{path}']
+    if data is not None:
+        command += ['--input', '-']
+    result = subprocess.run(command, input=json.dumps(data) if data else None, text=True,
+                            capture_output=True, timeout=30)
+    if result.returncode:
+        raise RuntimeError(f'GitHub API {method} {path.split("?")[0]} failed')
+    return json.loads(result.stdout)
+
+
+def tracked_issue(title):
+    page = 1
+    while True:
+        items = api('issues?state=all&creator=github-actions%5Bbot%5D&per_page=100&page=' + str(page))
+        for issue in items:
+            if ('pull_request' not in issue and issue['title'] == title
+                    and issue['user']['login'] == 'github-actions[bot]' and (issue.get('body') or '').startswith(MARK)):
+                return issue
+        if len(items) < 100:
+            return None
+        page += 1
+
+
+def previous_green(number):
+    # Ordinary pushes may have exercised only docs or smoke. Use only a
+    # scheduled, first-attempt full run as a comparison point.
+    runs = api('actions/workflows/ci.yml/runs?branch=main&event=schedule&status=success&per_page=50')
+    return next((r['head_sha'] for r in runs['workflow_runs']
+                 if r['run_number'] < number and r['run_attempt'] == 1
+                 and re.fullmatch('[0-9a-f]{40}', r['head_sha'])), None)
+
+
+def read_state(issue):
+    if not issue:
+        return 0, {}
+    header = issue['body'].splitlines()[0]
+    state = json.loads(header[len(MARK):].removesuffix(' -->'))
+    if type(state['number']) is not int or not isinstance(state['pending'], dict):
+        raise ValueError('Invalid CI tracking state')
+    for name, (first, last, status) in state['pending'].items():
+        if (not NAME.fullmatch(name) or type(first) is not int or type(last) is not int
+                or not 0 < first <= last or status not in LABELS):
+            raise ValueError('Invalid CI tracking entry')
+    return state['number'], state['pending']
+
+
+def update(domain, outcomes, number, run, sha):
+    if (not outcomes or len(outcomes) > 240 or not re.fullmatch('[0-9a-f]{40}', sha)
+            or any(not NAME.fullmatch(key) or value not in (*LABELS, 'passed') for key, value in outcomes.items())):
+        raise ValueError('Invalid CI observations')
+    title = TITLES[domain]
+    issue = tracked_issue(title)
+    prior, pending = read_state(issue)
+    if number <= prior:
+        return
+    resolved = []
+    for key, result in outcomes.items():
+        if result == 'passed':
+            if pending.pop(key, None):
+                resolved.append(key)
+        else:
+            first = pending[key][0] if key in pending else run
+            pending[key] = [first, run, result]
+    if not resolved and all(result == 'passed' for result in outcomes.values()):
+        return
+
+    state = json.dumps(dict(number=number, pending=pending), sort_keys=True, separators=(',', ':'))
+    lines = [f'{MARK}{state} -->', f'[本轮检查]({URL}/actions/runs/{run}) · [提交 `{sha[:9]}`]({URL}/commit/{sha})', '']
+    if pending:
+        green = previous_green(number)
+        if green and green != sha:
+            lines += [f'[自最近一次定时首轮通过以来的变更]({URL}/compare/{green}...{sha})。'
+                      '此范围仅用于排查。', '']
+        lines += ['| 检查项 | 最近结果 | 首次失败 | 最近失败 |', '|---|---|---|---|']
+        for key, (first, last, status) in sorted(pending.items()):
+            lines.append(f'| `{key}` | {LABELS[status]} | [记录]({URL}/actions/runs/{first}/attempts/1) '
+                         f'| [记录]({URL}/actions/runs/{last}/attempts/1) |')
+        lines += ['', '请检查原始报告和复测结果，区分应用回归、环境问题和用例不稳定。'
+                  '诊断性复测不会清除首次失败。']
+    if resolved:
+        lines += ['', '本轮首次执行通过的原失败项有 ' + '、'.join(f'`{key}`' for key in sorted(resolved)) + '。']
+    lines += ['', '自动维护。后续独立运行首次通过相同检查后移除该项，全部恢复后关闭。请在评论中记录排查结论。']
+    body = '\n'.join(lines)
+    if len(body) > 65000:
+        raise ValueError('Tracking report too large')
+    if issue:
+        api(f"issues/{int(issue['number'])}", 'PATCH', dict(body=body, state='open' if pending else 'closed'))
+    else:
+        api('issues', 'POST', dict(title=title, body=body))
+
+
+def desktop(env):
+    plan = env['PLAN']
+    if env['SOURCE'] != 'success':
+        return {'source': 'failed'}
+    if plan not in ('smoke', 'full'):
+        raise ValueError('Unexpected desktop plan')
+    result = json.loads(env['OUTCOMES'] or '{}')
+    if not isinstance(result, dict):
+        raise ValueError('Invalid desktop report')
+    expected = 'success' if all(status == 'passed' for status in result.values()) else 'failure'
+    if not result or env['DESKTOP'] != expected:
+        result = {'desktop-' + plan: 'incomplete'}
+    else:
+        # A full run includes the entire quick suite. The reverse is not true.
+        result['desktop-smoke'] = 'passed'
+        result['desktop-' + plan] = 'passed'
+    result['source'] = 'passed'
+    result['portable'] = 'passed' if env['PORTABLE'] == 'success' else 'failed'
+    if env['BASELINE'] != 'success' and all(value == 'passed' for value in result.values()):
+        result['baseline'] = 'incomplete'
+    elif env['BASELINE'] == 'success':
+        result['baseline'] = 'passed'
+    return result
+
+
+def main(env):
+    if (env['GITHUB_REPOSITORY'] != REPO or env['GITHUB_REF'] != 'refs/heads/main'
+            or env['GITHUB_EVENT_NAME'] not in ('push', 'schedule', 'workflow_dispatch')
+            or env['GITHUB_RUN_ATTEMPT'] != '1'):
+        return
+    update('desktop', desktop(env), int(env['GITHUB_RUN_NUMBER']), int(env['GITHUB_RUN_ID']), env['GITHUB_SHA'])
+
+
+if __name__ == '__main__':
+    main(os.environ)

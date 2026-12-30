@@ -120,6 +120,7 @@ jobs:
     needs: source
     outputs:
       verified: ${{ steps.reports.outputs.verified }}
+      outcomes: ${{ steps.reports.outputs.outcomes }}
     if: needs.source.outputs.suite != 'docs'
     concurrency:
       group: desktop-${{ github.event_name }}-${{ github.ref }}-${{ needs.source.outputs.suite }}
@@ -129,6 +130,7 @@ jobs:
     env:
       LIBGL_ALWAYS_SOFTWARE: '1'
       PYTHONDONTWRITEBYTECODE: '1'
+      LUMA_CI_RECHECK: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && github.run_attempt == 1 }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -181,13 +183,16 @@ jobs:
           google-chrome --version
           echo "LUMA_TEST_CHROMIUM=$(command -v google-chrome)" >> "$GITHUB_ENV"
       - name: Build release compositor, native helpers and headless exporter
+        id: build
         run: bash .github/ci/build-release.sh
       - name: Verify headless startup, reconnect, selection, application proxy, focus and Chrome paste
         run: .local/venv/bin/python scripts/ci_desktop.py --suite smoke --report-dir "$RUNNER_TEMP/luma-ci/smoke"
       - name: Verify desktop handoff and supervised Codex collaboration
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: .local/venv/bin/python scripts/ci_desktop.py --suite collaboration --report-dir "$RUNNER_TEMP/luma-ci/collaboration"
       - name: Prepare GTK, Qt and Electron editors for full regression
-        if: needs.source.outputs.suite == 'full'
+        id: editors
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && needs.source.outputs.suite == 'full' }}
         run: |
           set -euo pipefail
           version=1.151.1-1797643246
@@ -205,15 +210,23 @@ jobs:
           test "$(dpkg-query -W -f='${Version}' code)" = "$version"
           test -x /usr/share/code/code
           test "$(stat -c '%u:%a' /usr/share/code/chrome-sandbox)" = 0:4755
-      - name: Verify cross-browser handoff, browser and editor input, scaling and core recovery
-        if: needs.source.outputs.suite == 'full'
-        run: |
-          export PLAYWRIGHT_BROWSERS_PATH="$RUNNER_TEMP/luma-browsers"
-          .local/venv/bin/python -m playwright install firefox
-          .local/venv/bin/python scripts/ci_desktop.py --suite extended --report-dir "$RUNNER_TEMP/luma-ci/extended"
-          .local/venv/bin/python scripts/ci_desktop.py --suite cross-browser --report-dir "$RUNNER_TEMP/luma-ci/cross-browser"
+      - name: Prepare Firefox for the extended and cross-browser suites
+        id: firefox
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && needs.source.outputs.suite == 'full' }}
+        run: PLAYWRIGHT_BROWSERS_PATH="$RUNNER_TEMP/luma-browsers" .local/venv/bin/python -m playwright install firefox
+      - name: Verify browser and editor input, scaling and core recovery
+        if: ${{ !cancelled() && steps.editors.outcome == 'success' && steps.firefox.outcome == 'success' }}
+        env:
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/luma-browsers
+        run: .local/venv/bin/python scripts/ci_desktop.py --suite extended --report-dir "$RUNNER_TEMP/luma-ci/extended"
+      - name: Verify cross-browser handoff independently of extended failures
+        if: ${{ !cancelled() && steps.firefox.outcome == 'success' }}
+        env:
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/luma-browsers
+        run: .local/venv/bin/python scripts/ci_desktop.py --suite cross-browser --report-dir "$RUNNER_TEMP/luma-ci/cross-browser"
       - name: Check every expected scenario against the tested commit
         id: reports
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         env:
           SUITE: ${{ needs.source.outputs.suite }}
         run: .local/venv/bin/python scripts/ci_desktop.py --verify "$SUITE" --report-dir "$RUNNER_TEMP/luma-ci"
@@ -228,6 +241,37 @@ jobs:
             ${{ runner.temp }}/luma-ci/*/notes-*.png
             ${{ runner.temp }}/luma-ci/*/firefox-*.png
           retention-days: 7
+
+  # This runs after the gate on a clean runner. It never executes PR code
+  # or downloads artifacts and cannot change the gate's result.
+  desktop-follow-up:
+    needs: [source, portable, desktop, baseline]
+    if: >-
+      ${{ !cancelled() && github.repository == 'tracyxiong1/luma-desktop' &&
+          github.ref == 'refs/heads/main' && github.run_attempt == 1 &&
+          (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') &&
+          !contains(needs.*.result, 'cancelled') && needs.source.outputs.suite != 'docs' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    concurrency: desktop-follow-up
+    permissions:
+      contents: read
+      actions: read
+      issues: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Reconcile unresolved desktop checks
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PLAN: ${{ needs.source.outputs.suite }}
+          SOURCE: ${{ needs.source.result }}
+          PORTABLE: ${{ needs.portable.result }}
+          DESKTOP: ${{ needs.desktop.result }}
+          BASELINE: ${{ needs.baseline.result }}
+          OUTCOMES: ${{ needs.desktop.outputs.outcomes }}
+        run: python3 -I .github/ci/follow-up.py
 
   # Keep this name stable. A skipped required job alone does not block a merge.
   baseline:
