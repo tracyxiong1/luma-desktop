@@ -34,7 +34,8 @@
 
 全量共 144 项。按包分组，覆盖[清单](../tests/fixtures/linux-windows.csv)里的 107 个包、114 个窗口入口（90 个 Wayland、24 个 X11）。每项检查启动、初始焦点、窗口归属、Dock 和可见范围，并按清单验证最小化、恢复、填满、还原、关闭和窗口交接。另有 8 个编辑器各跑 1× 和 2× 输入法两种配置，逐项验证带选区和不带选区的空粘贴、文本粘贴及保存结果。11 组操作覆盖文件管理、中文输入、文档保存、播放和媒体编辑。X11 窗口替换检查四种时序。1×、2× 各采样三次 Notes 和 Mousepad 的输入、启动、保存耗时与内存，保留中位数供比较。
 
-- 在 GitHub 托管运行器上构建 Debian 12 环境。每次启动单独的断网容器，普通用户运行，只读挂载测试代码。安装包来源见 [Debian 清单](../.github/ci/debian-archives.txt)和[厂商地址及 SHA-256](../.github/ci/apps-vendors.txt)。仅临时解包测试，遵循各厂商的许可，不将软件、用户目录或镜像上传。浏览器使用 [Playwright 提供的容器配置](https://playwright.dev/docs/docker)，保留沙箱。
+- 在 GitHub 托管运行器上构建 Debian 12 环境。每次启动单独的断网容器，普通用户运行，只读挂载测试代码。安装包来源见 [Debian 清单](../.github/ci/debian-archives.txt)和[厂商地址及 SHA-256](../.github/ci/apps-vendors.txt)。仅临时解包测试，遵循各厂商的许可，不将软件、用户目录或镜像上传。
+- 容器使用固定版本的 [Docker 默认 seccomp 配置](https://github.com/moby/moby/blob/v28.3.3/profiles/seccomp/default.json)，按 [Playwright 的说明](https://playwright.dev/docs/docker)允许浏览器沙箱创建命名空间。每组先检查进程监控、XWayland、输入法和 Chromium 查看器。启动失败时整组标记为未完成，避免把公共环境故障重复记到每个应用上。
 - 首启许可和账号登录只验证到提示窗口。托管运行器使用 [WPS Linux 国际版](https://www.wps.com/office/linux/) 12.1.2.29182，测试文字、表格、演示和 PDF 的首启窗口。国内个人版和国际版的许可界面可能不同。需要同意条款或使用账号的文档编辑、消息和云同步必须在有授权的隔离环境另行验证，CI 不代为同意，不接入真实账号。
 - 失败项单独换容器复测一次。安装包缺失或校验失败记为 `unavailable`，Chromium 的密钥环抢焦点记为 `limited`，两者都不计通过。在 Actions 查看 `applications-*` 附件，包含首次与复测的 JSON 和 JUnit，保留 7 天。外部版本变更先核对来源和版本，再通过 PR 更新摘要。
 
@@ -88,7 +89,7 @@ LUMA_CI_BASE=origin/main scripts/check-ci.sh --devbox
 
 Devbox 还会检查 XWayland 软件 GLX 渲染和 GTK 窗口的驱动加载、XIM 按键顺序、输入法与 XWayland 分别重启时的中文输入、X11 启动画面与放映焦点、GTK 应用归属，以及开启输入法后的 Chrome 粘贴和跨标签页查找复制。X11 首启替换窗口检查覆盖延迟确认、用户改选、确认过期和窗口迟到。更新已有开发环境时，用 `scripts/bootstrap-xwayland.sh` 和 `scripts/bootstrap-compat.sh` 准备这些组件。
 
-手动复现见 [Linux 应用兼容性](#linux-应用兼容性)。专有软件的实际文档编辑和保存需在有授权的隔离环境复测。
+手动复现见 [Linux 应用兼容性](linux-applications.md)。专有软件的实际文档编辑和保存需在有授权的隔离环境复测。
 
 已有 Release 构建时，可以单跑与托管环境相同的场景。快测无需下载 Firefox。扩展组中的 Firefox 使用项目锁定的 Playwright 版本，浏览器缓存与其他项目隔离。
 

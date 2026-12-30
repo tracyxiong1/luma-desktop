@@ -1,5 +1,6 @@
 """A successful job must identify the exact cases that it exercised."""
 from collections import Counter
+from contextlib import nullcontext
 import hashlib
 import json
 import os
@@ -113,6 +114,22 @@ class ApplicationPlanTests(unittest.TestCase):
         self.assertEqual(apps.diagnosis(apps.WINDOWS, 'No usable sandbox for private-value'),
                          'verify-linux-windows.py sandbox-unavailable')
 
+    def test_preflight_requires_pidfd_and_a_complete_session_without_exposing_its_logs(self):
+        driver = Mock()
+        driver.desktop.return_value = nullcontext()
+        with patch.dict('sys.modules', validation_apps=driver), patch('builtins.print') as output:
+            with patch('os.pidfd_open', side_effect=PermissionError('Operation not permitted /private/token')):
+                self.assertEqual(apps.probe(), 1)
+            driver.desktop.assert_not_called()
+            self.assertIn('pidfd', str(output.call_args))
+            driver.desktop.side_effect = RuntimeError('No usable sandbox /private/token')
+            self.assertEqual(apps.probe(), 1)
+            self.assertIn('sandbox-unavailable', str(output.call_args))
+            self.assertNotIn('/private/token', str(output.call_args_list))
+            driver.desktop.side_effect = None
+            self.assertEqual(apps.probe(), 0)
+            self.assertEqual(driver.desktop.call_args.kwargs, dict(x11=True, ime=True))
+
     def test_exact_completion_and_metrics(self):
         cases = {c.name: c for i in range(4) for c in apps.cases('full', i)}
         examples = {
@@ -198,5 +215,8 @@ class ApplicationPlanTests(unittest.TestCase):
         self.assertIn("github.run_attempt == 1", writer)
         self.assertNotIn('download-artifact', writer)
         self.assertIn('fail-fast: false', checks)
+        self.assertIn('apps-run.sh scripts/ci_applications.py probe', checks)
+        self.assertIn('apps-seccomp.json', runner)
+        self.assertNotIn('seccomp=unconfined', runner)
         self.assertNotIn('continue-on-error', checks)
         self.assertNotIn('linux-applications', (ROOT / '.github/workflows/ci.yml').read_text())

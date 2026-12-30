@@ -6,6 +6,7 @@ import math
 import os
 from pathlib import Path
 import re
+import signal
 import subprocess
 import sys
 import tempfile
@@ -150,12 +151,43 @@ def diagnosis(script, tail):
                               ('SUID sandbox helper binary', 'sandbox-helper'),
                               ('Failed to move to new namespace', 'namespace'),
                               ('error while loading shared libraries', 'library'),
+                              ('Operation not permitted', 'not-permitted'),
+                              ('Permission denied', 'permission'),
                               ('Read-only file system', 'read-only'),
                               ('No space left on device', 'disk-full'),
                               ('docker: Error response from daemon', 'container')]:
         if pattern in tail:
             return location + ' ' + category
     return location
+
+
+def probe():
+    """Fail the shard setup once if even a blank desktop cannot start."""
+    from validation_apps import desktop
+
+    with tempfile.TemporaryDirectory(dir='/tmp', prefix='luma-') as temp:
+        base = Path(temp)
+        stage = 'pidfd'
+        try:
+            fd = os.pidfd_open(os.getpid())
+            try:
+                signal.pidfd_send_signal(fd, 0)
+            finally:
+                os.close(fd)
+            stage = 'desktop'
+            with desktop(base, x11=True, ime=True):
+                stage = 'shutdown'
+        except Exception as exc:
+            import traceback
+            detail = traceback.format_exc()
+            for name in ('compositor', 'shell', 'remote'):
+                path = base / 'session' / (name + '.log')
+                if path.is_file():
+                    detail += path.read_text(errors='replace')[-4096:]
+            print('Application environment failed', stage, type(exc).__name__, diagnosis(WINDOWS, detail))
+            return 1
+    print('Application environment ready with XWayland, IME and Chromium')
+    return 0
 
 
 def run_case(case, private, driver):
@@ -240,6 +272,8 @@ def outcomes(plan, shard, root, sha):
 
 
 def main():
+    if sys.argv[1:] == ['probe']:
+        return probe()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('mode', choices=('packages', 'run', 'verify'))
     parser.add_argument('plan', choices=('full', 'quick'))
