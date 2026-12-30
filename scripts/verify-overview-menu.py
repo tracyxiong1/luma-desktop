@@ -261,14 +261,17 @@ def exercise_compact_menus(desk, record, result, profile, *, recovery=False, lon
         def current_dock():
             state = desk.state()
             dock = surface('dock', state)
-            if not dock or not recovery:
-                return dock
+            if not dock or dock['layout_pending']:
+                return None
             # Core can retire the popup before Shell has closed the old menu
             # and published the new desktop. Do not reuse its focus snapshot.
             ui = shell()
-            if (dock['layout_pending'] or ui['switcher_ui'][view]['visible']
+            previous = ui.get('switcher_ui', {}).get(view)
+            if (not previous or previous['visible'] or previous['native_focused']
                     or ui['state']['workspaces']['revision'] != state['workspaces']['revision']):
                 return None
+            if not recovery:
+                return dock
             snapshot = next((row for row in ui['state']['windows'] if row['id'] == dock['id']), {})
             if dock['x'] > 160 and all(snapshot.get(key) == dock[key] for key in ('x', 'y', 'width', 'height')):
                 return dock

@@ -53,6 +53,20 @@ def probe():
             readonly property bool editing: popup.editingName
             function showMenu() { clicked = ""; popup.open() }
             function hideMenu() { popup.close() }
+            property bool extraDisplay: false
+            function showWindowMenu() {
+                nativeDock = false
+                popup.popupType = Popup.Window
+                popup.alternatePage = true
+                popup.width = 280
+                popup.height = 152
+                popup.open()
+            }
+            function closeVisible(): bool {
+                return popup.focusedVisible && popup.workspaceSnapshot(popup.contentItem)
+                    .some(row => row.name === "Close Window" && row.visible)
+            }
+            onExtraDisplayChanged: popup.bridge.changed()
             function hasAction(name: string): bool {
                 return popup.workspaceSnapshot(panel.contentItem).some(row => row.name === name)
             }
@@ -82,7 +96,19 @@ def probe():
                 popupType: panel.nativeDock ? Popup.Window : Popup.Item
                 dockMenuSize: panel.nativeDock ? Qt.size(panel.menuWidth, Math.ceil(desktopHeight)) : Qt.size(0, 0)
                 width: panel.menuWidth; height: panel.nativeDock ? dockMenuSize.height : 600
+                alternateContent: alternatePage ? windowCommands : null
+                Component {
+                    id: windowCommands
+                    WindowMenuContent { bridge: popup.bridge; menu: popup; windowTarget: popup.bridge.menuInfo.window }
+                }
                 bridge: QtObject {
+                    signal changed()
+                    signal windowActionFinished()
+                    property var tileMenuActions: []
+                    function menuWindowInfo(target) {
+                        return {available: true, window: {title: "Notes", can_move_to_other_display: panel.extraDisplay},
+                                hidden_commands: ["unmaximize", "unfullscreen"], enabled_operations: ["activate", "move_to_other_display", "close"]}
+                    }
                     property var workspaceEntries: rows
                     property var menuInfo: ({window: "8"})
                     property var shortcutLabels: ({show_desktop: "", workspace_overview: "", application_overview: ""})
@@ -176,6 +202,24 @@ def probe():
     assert window.height() == wrapped
     QTest.qWait(50)
     assert window.size() == wide and panel.property('selection') == 'New Desktop'
+    panel.hideMenu()
+    panel.resize(320, 240)
+    panel.showWindowMenu()
+    QTest.qWait(50)
+    window = panel.property('menuWindow')
+    assert window and window != panel and window.height() == 152
+    QTest.keyClick(window, Qt.Key_End)
+    QTest.qWait(50)
+    assert panel.property('selection') == 'Close Window' and panel.closeVisible()
+    assert not panel.hasAction('Move to Other Display')
+    # A new command above the selection moves it without changing focus or popup size.
+    panel.setProperty('extraDisplay', True)
+    QTest.qWait(50)
+    assert panel.hasAction('Move to Other Display')
+    assert panel.property('selection') == 'Close Window' and panel.closeVisible()
+    engine.rootContext().setContextProperty('theme', dict(theme, highContrast=True))
+    QTest.qWait(50)
+    assert panel.property('selection') == 'Close Window' and panel.closeVisible()
     panel.hideMenu()
     panel.close()
     assert not warnings, warnings

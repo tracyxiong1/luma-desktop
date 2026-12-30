@@ -375,7 +375,14 @@ Popup {
         diagnosticsChanged()
     }
     onFocusedItemChanged: { Qt.callLater(revealFocus); diagnosticsChanged() }
-    onHeightChanged: Qt.callLater(revealFocus)
+    Connections {
+        // Both pages can reflow after a key has already focused a command.
+        // Watch the row itself, not contentY, so manual scrolling stays free.
+        target: menu.focusedItem
+        function onYChanged() { Qt.callLater(menu.revealFocus) }
+        function onWidthChanged() { Qt.callLater(menu.revealFocus) }
+        function onHeightChanged() { Qt.callLater(menu.revealFocus) }
+    }
     background: PopupBackdrop { appearance: theme; reflectedEdge: true }
     Connections {
         target: menu.bridge
@@ -537,9 +544,6 @@ Popup {
             if (activeFocus) { menu.pageFocusPending = false; menu.focusedItem = desktopAction }
             else { if (menu.focusedItem === desktopAction) menu.focusedItem = null; cancel() }
         }
-        onYChanged: if (activeFocus) Qt.callLater(menu.revealFocus)
-        onWidthChanged: if (activeFocus) Qt.callLater(menu.revealFocus)
-        onHeightChanged: if (activeFocus) Qt.callLater(menu.revealFocus)
         onOperationChanged: cancel()
         onDestinationChanged: cancel()
         onWindowTargetChanged: cancel()
@@ -552,6 +556,8 @@ Popup {
         visible: menu.workspacePage
         Accessible.name: menu.title
         contentWidth: availableWidth
+        onAvailableHeightChanged: if (menu.visible) Qt.callLater(menu.revealFocus)
+        onContentHeightChanged: if (menu.visible) Qt.callLater(menu.revealFocus)
         ColumnLayout {
             id: pageColumn
             width: parent.width
