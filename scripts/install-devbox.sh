@@ -11,11 +11,11 @@ install_luma() {
     archive=luma-linux-x86_64.tar.gz
     case "$version" in
         v[0-9]*) ;;
-        *) echo 'Use the installer from a published Luma preview.' >&2; exit 1 ;;
+        *) echo 'Use the installer from a published Luma release.' >&2; exit 1 ;;
     esac
     case "$(uname -s)/$(uname -m)" in
         Linux/x86_64) ;;
-        *) echo 'This Luma preview requires x86-64 Linux.' >&2; exit 1 ;;
+        *) echo 'Luma requires x86-64 Linux.' >&2; exit 1 ;;
     esac
     if ! /usr/bin/python3 -I - <<'PYTHON'
 import ctypes

@@ -340,6 +340,6 @@ The release's separate `luma-sources.tar` contains the exact Git tree with
 the build scripts and patches, Rust crate archives matched to `Cargo.lock`,
 and [Qt, PySide and Debian source archives](dependencies/devbox-sources.sha256).
 See the [source collector](.github/ci/devbox-sources.py) and [rebuild
-instructions](docs/delivery.md#发布-devbox-预览版). To test a modified dependency,
+instructions](docs/delivery.md#发布-devbox-版本). To test a modified dependency,
 use a separate checkout, update its sources and corresponding pins and build
 a new test package. Each installed version is checked against its own manifest.

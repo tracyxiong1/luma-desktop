@@ -19,7 +19,7 @@ import package_devbox as package
 from releasectl import BUNDLE_SCHEMA, Releases, fingerprint, remove_worktree
 
 VERSION = 'v0.1.0-preview.1'
-NEXT = 'v0.1.0-preview.2'
+NEXT = 'v0.1.0-beta.1'
 
 
 class InstallerTest(unittest.TestCase):
@@ -95,10 +95,10 @@ class InstallerTest(unittest.TestCase):
         self.assertEqual(self.command.stat().st_ino, previous)
         self.assertEqual(self.releases.state()['active'], VERSION)
 
-    def test_invalid_preview_or_changed_payload_cannot_be_selected(self):
+    def test_invalid_version_or_changed_payload_cannot_be_selected(self):
         assets = self.build(VERSION)
         with self.assertRaises(ValueError):
-            package.write_installer(assets, 'v1.0.0')
+            package.write_installer(assets, 'v01.0.0')
         payload = assets/package.ARCHIVE
         expected = package.digest(payload)
         with payload.open('ab') as destination:
@@ -129,7 +129,9 @@ class PublisherTest(unittest.TestCase):
             stub.write_text("""#!/bin/bash
 set -eu
 case "$1 $2" in
-  api*/commits/*) echo "$TAG_SHA" ;;
+  api*/git/ref/tags/*) echo "$TAG_SHA" ;;
+  api*/releases/tags/*) echo "$PRERELEASE" ;;
+  api*/releases[?]*) echo "$LAST" ;;
   api*/compare/*) echo "$MERGE_BASE" ;;
   'run download') test "$3" = "$GITHUB_RUN_ID" ;;
   'release create') printf '%s\\n' "$@" >published ;;
@@ -138,13 +140,18 @@ esac
 """)
             stub.chmod(0o755)
             assets = ['install.sh', 'luma.pyz', 'luma-linux-x86_64.tar.gz', 'luma-sources.tar']
+            files = root/'assets'
+            files.mkdir()
             for path in assets:
-                (root/path).write_text(path)
-            sums = root/'SHA256SUMS'
+                (files/path).write_text(path)
+            sums = files/'SHA256SUMS'
             sums.write_text(''.join(f'{hashlib.sha256(p.encode()).hexdigest()}  {p}\n' for p in assets))
+            notes = root/'changes.md'
+            notes.write_text('### 新增\n\n- Keep $(touch unexpected) literal.\n')
             sha = 'a'*40
             env = dict(PATH=f'{root}:/usr/bin:/bin', TAG_SHA=sha, MERGE_BASE=sha,
-                       GITHUB_SHA=sha, GITHUB_REF_NAME=VERSION, GITHUB_REPOSITORY='owner/project',
+                       GITHUB_SHA=sha, GITHUB_REF_NAME=NEXT, GITHUB_REPOSITORY='owner/project',
+                       PREVIOUS=VERSION, LAST=VERSION, PRERELEASE='true', NOTES=package.digest(notes),
                        RUNNER_TEMP=directory, GITHUB_RUN_ID='79', ASSET_NAME='devbox-79-1',
                        CHECKSUMS=package.digest(sums))
 
@@ -154,15 +161,26 @@ esac
                 return result.returncode == 0
 
             for change in (dict(TAG_SHA='b'*40), dict(MERGE_BASE='b'*40), dict(CHECKSUMS='0'*64),
-                           dict(GITHUB_REF_NAME='v1.0.0'), dict(ASSET_NAME='devbox-78-1')):
+                           dict(GITHUB_REF_NAME='v1.0.0'), dict(ASSET_NAME='devbox-78-1'),
+                           dict(NOTES='0'*64), dict(LAST='v0.1.0-rc.1'), dict(GITHUB_REF_NAME=VERSION),
+                           dict(GITHUB_REF_NAME='v0.1.0-beta.0'), dict(GITHUB_REF_NAME='v0.1.0-rc.01'),
+                           dict(GITHUB_REF_NAME='v0.1.0', PREVIOUS='v0.1.0-rc.2', LAST='v0.1.0-rc.2',
+                                PRERELEASE='false')):
                 self.assertFalse(publish(**change))
-                self.assertFalse((root/'published').exists())
-            self.assertTrue(publish())
-            args = (root/'published').read_text().splitlines()
-            self.assertIn('--prerelease', args)
-            self.assertIn('--verify-tag', args)
-            self.assertEqual(args[-5:], [*assets, 'SHA256SUMS'])
-            (root/'published').unlink()
-            (root/'install.sh').write_text('changed')
+                self.assertFalse((files/'published').exists())
+            for tag, previous, stable in [(NEXT, VERSION, False), ('v0.1.0-rc.1', NEXT, False),
+                                          ('v0.1.0', 'v0.1.0-rc.1', True)]:
+                self.assertTrue(publish(GITHUB_REF_NAME=tag, PREVIOUS=previous, LAST=previous))
+                args = (files/'published').read_text().splitlines()
+                self.assertEqual('--prerelease' in args, not stable)
+                self.assertEqual('--latest' in args, stable)
+                self.assertIn('--verify-tag', args)
+                self.assertEqual(args[-5:], [*assets, 'SHA256SUMS'])
+                body = (root/'notes.md').read_text()
+                self.assertTrue(body.startswith(notes.read_text() + '\n'))
+                self.assertIn(f'releases/download/{tag}/install.sh', body)
+                self.assertFalse((files/'unexpected').exists())
+                (files/'published').unlink()
+            (files/'install.sh').write_text('changed')
             self.assertFalse(publish())
-            self.assertFalse((root/'published').exists())
+            self.assertFalse((files/'published').exists())

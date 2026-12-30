@@ -16,17 +16,19 @@ MAIN = 'refs/heads/main'
 
 
 class ScopeTest(unittest.TestCase):
-    def test_devbox_preview_gate_and_branch_dry_runs(self):
-        for ref in ('refs/tags/v0.1.0-preview.1', 'refs/tags/v12.34.56-preview.789'):
+    def test_devbox_release_gate_and_branch_dry_runs(self):
+        for ref in ('refs/tags/v0.1.0-beta.1', 'refs/tags/v12.34.56-rc.789', 'refs/tags/v0.1.0'):
             self.assertTrue(devbox_check('push', ref, []))
             self.assertFalse(devbox_check('workflow_dispatch', ref, []))
             self.assertEqual(select('push', ref, ['README.md']), 'full')
-        for ref in ('refs/tags/v0.1', 'refs/tags/v0.1.0', 'refs/tags/v0.1.0-preview.0',
+        for ref in ('refs/tags/v0.1', 'refs/tags/v0.1.0-preview.1', 'refs/tags/v0.1.0-beta.0',
+                    'refs/tags/v00.1.0', 'refs/tags/v0.1.0-rc.01', 'refs/tags/v0.1.0-beta.2/extra',
                     'refs/tags/v0.1.0-preview.1a', 'refs/tags/v0.1.0-preview.1/extra'):
             self.assertFalse(devbox_check('push', ref, ['scripts/package_devbox.py']))
         for event, ref in (('push', MAIN), ('pull_request', 'refs/pull/5/merge')):
             self.assertFalse(devbox_check(event, ref, ['README.md', 'docs/devbox.md']))
             for path in ('scripts/devbox_launcher.py', 'scripts/install-devbox.sh', 'scripts/package_devbox.py',
+                         'scripts/release.py', 'scripts/release_channels.py', 'harness/cli.py',
                          'dependencies/devbox-sources.sha256', '.github/ci/build-devbox.sh',
                          '.github/ci/verify-devbox.py', '.github/workflows/publish-devbox.yml'):
                 self.assertEqual(select(event, ref, [path]), 'full')
@@ -34,7 +36,7 @@ class ScopeTest(unittest.TestCase):
 
     def test_docs_only(self):
         for event in ('push', 'pull_request'):
-            self.assertEqual(select(event, MAIN, ['README.md', 'docs/decisions/test.md']), 'docs')
+            self.assertEqual(select(event, MAIN, ['README.md', 'CHANGELOG.md', 'docs/decisions/test.md']), 'docs')
             for code in ('docs/images/desktop.png', 'docs/tool.py', 'scripts/old.py', 'other.md',
                          'shell/new\nfile.py', 'tests/fixtures/control-v1.json', 'remote/video.js'):
                 self.assertEqual(select(event, MAIN, ['docs/new.md', code]), 'smoke')

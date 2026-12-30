@@ -49,6 +49,7 @@ jobs:
           git diff --check "$BASE" HEAD
           python3 -B scripts/check_changes.py "$BASE"
           python3 -B scripts/check_source.py
+          python3 -B scripts/release_channels.py
           python3 -B .github/ci/select-suite.py "$BASE"
       - name: Summarize coverage
         env:
@@ -249,6 +250,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     outputs:
+      previous: ${{ steps.assets.outputs.previous }}
+      notes: ${{ steps.assets.outputs.notes }}
       checksums: ${{ steps.assets.outputs.checksums }}
       artifact: ${{ steps.assets.outputs.artifact }}
     steps:
@@ -264,21 +267,24 @@ jobs:
           key: qt-bookworm-${{ hashFiles('dependencies/qt*', 'dependencies/qt-wayland/**', 'dependencies/native-packages.*', 'dependencies/build-tools.txt', 'protocols/luma-shell-input-v1.xml', 'shell/requirements.txt', 'shell/*.cpp', 'shell/gui_notify.map', 'scripts/bootstrap-qt-wayland.sh', 'scripts/build-gui-notify.sh', 'scripts/qt_runtime.py', '.github/ci/build-qt.sh') }}
       - name: Build and test the installer in separate Debian 12 containers
         env:
-          VERSION: ${{ github.ref_type == 'tag' && github.ref_name || 'v0.0.0-preview.1' }}
+          VERSION: ${{ github.ref_type == 'tag' && github.ref_name || 'v0.0.0-beta.1' }}
         run: bash .github/ci/package-devbox.sh "$VERSION" "$RUNNER_TEMP/devbox"
       - name: Identify the tested assets
         id: assets
         if: github.ref_type == 'tag'
         run: |
-          cd "$RUNNER_TEMP/devbox/assets"
-          echo "checksums=$(sha256sum SHA256SUMS | cut -d ' ' -f1)" >> "$GITHUB_OUTPUT"
+          # The build container owns assets/. Keep the notes in the runner-owned parent.
+          python3 -B scripts/release_channels.py "$GITHUB_REF_NAME" "$RUNNER_TEMP/devbox/changes.md" >> "$GITHUB_OUTPUT"
+          cd "$RUNNER_TEMP/devbox"
+          echo "notes=$(sha256sum changes.md | cut -d ' ' -f1)" >> "$GITHUB_OUTPUT"
+          echo "checksums=$(sha256sum assets/SHA256SUMS | cut -d ' ' -f1)" >> "$GITHUB_OUTPUT"
           echo "artifact=devbox-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
       - name: Pass the tested files to the release job
         if: github.ref_type == 'tag'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: ${{ steps.assets.outputs.artifact }}
-          path: ${{ runner.temp }}/devbox/assets/
+          path: ${{ runner.temp }}/devbox/
           if-no-files-found: error
           compression-level: 0
           retention-days: 3
@@ -355,7 +361,7 @@ jobs:
     needs: [source, devbox, baseline]
     if: >-
       ${{ github.repository == 'tracyxiong1/luma-desktop' && github.event_name == 'push' &&
-          github.ref_type == 'tag' && startsWith(github.ref, 'refs/tags/v') && contains(github.ref, '-preview.') &&
+          github.ref_type == 'tag' && startsWith(github.ref, 'refs/tags/v') &&
           needs.source.outputs.suite == 'full' && needs.source.outputs.devbox == 'true' &&
           needs.devbox.result == 'success' && needs.baseline.result == 'success' }}
     permissions:
@@ -364,4 +370,6 @@ jobs:
     uses: ./.github/workflows/publish-devbox.yml
     with:
       artifact: ${{ needs.devbox.outputs.artifact }}
+      previous: ${{ needs.devbox.outputs.previous }}
+      notes: ${{ needs.devbox.outputs.notes }}
       checksums: ${{ needs.devbox.outputs.checksums }}

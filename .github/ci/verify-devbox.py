@@ -1,4 +1,5 @@
-"""Run as a fresh, unprivileged user inside the runtime-only Bookworm container."""
+"""Exercise the tested or published installer in an empty, unprivileged HOME."""
+import argparse
 import hashlib
 import json
 import os
@@ -86,10 +87,11 @@ def exercise(root, installer):
     check(not (run/'remote-url').exists(), 'Session link outlived the desktop')
 
 
-def main(directory, tag, commit):
+def main(directory, tag, commit, host=False):
     check(os.getuid() and not STORE.exists(), 'Use an empty non-root HOME')
-    for program in ('cargo', 'rustc', 'cc', 'c++', 'git', 'pip3'):
-        check(not shutil.which(program), f'Unexpected build tool: {program}')
+    if not host:
+        for program in ('cargo', 'rustc', 'cc', 'c++', 'git', 'pip3'):
+            check(not shutil.which(program), f'Unexpected build tool: {program}')
     installer = ['sh', directory/'install.sh', '--offline', directory]
     subprocess.run(installer, check=True, timeout=180)
     check(subprocess.check_output([COMMAND, '--version'], text=True).strip() == tag, 'Wrong version')
@@ -109,4 +111,9 @@ subprocess.run([*vte_command(os.environ), '--help'], check=True, stdout=subproce
 
 
 if __name__ == '__main__':
-    main(Path(sys.argv[1]), *sys.argv[2:])
+    parser = argparse.ArgumentParser(allow_abbrev=False)
+    parser.add_argument('directory', type=Path)
+    parser.add_argument('tag')
+    parser.add_argument('commit')
+    parser.add_argument('--host', action='store_true', help='allow build tools on a maintainer workstation')
+    main(**vars(parser.parse_args()))

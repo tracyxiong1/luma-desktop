@@ -1,12 +1,17 @@
 """Choose a hosted suite after checking the full change, including both sides of renames."""
 import os
-from pathlib import PurePosixPath
-import re
+from pathlib import Path, PurePosixPath
+import runpy
 import subprocess
 import sys
 
 
+publishable = runpy.run_path(str(Path(__file__).resolve().parents[2]/'scripts/release_channels.py'))['publishable']
+
+
 DEVBOX_PATHS = {
+    '.github/ci/select-suite.py', 'harness/cli.py', 'scripts/release.py', 'scripts/release_channels.py',
+    'tests/test_release_channels.py',
     '.github/workflows/ci.yml', '.github/workflows/publish-devbox.yml',
     '.github/ci/build-release.sh', '.github/ci/build-qt.sh', '.github/ci/prepare-debs.py',
     'scripts/install-devbox.sh', 'scripts/devbox_launcher.py', 'scripts/package_devbox.py',
@@ -17,8 +22,7 @@ DEVBOX_PATHS = {
 
 def devbox_check(event, ref, paths):
     if ref.startswith('refs/tags/'):
-        return event == 'push' and bool(re.fullmatch(
-            r'refs/tags/v[0-9]{1,5}\.[0-9]{1,5}\.[0-9]{1,5}-preview\.[1-9][0-9]{0,5}', ref))
+        return event == 'push' and publishable(ref.removeprefix('refs/tags/'))
     return event in ('pull_request', 'push') and any(
         path in DEVBOX_PATHS or path.startswith('dependencies/devbox-')
         or (path.startswith('.github/ci/') and 'devbox' in path) for path in paths)
@@ -90,7 +94,7 @@ def application_change(path):
 
 
 def documentation(path):
-    return (path in {'README.md', 'README.zh-CN.md', 'CONTRIBUTING.md', 'SECURITY.md'}
+    return (path in {'README.md', 'README.zh-CN.md', 'CHANGELOG.md', 'CONTRIBUTING.md', 'SECURITY.md'}
             or (path.startswith('docs/') and PurePosixPath(path).suffix == '.md'))
 
 

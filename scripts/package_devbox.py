@@ -5,7 +5,6 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import re
 import shutil
 import subprocess
 import tempfile
@@ -13,6 +12,7 @@ import zipapp
 
 from font_profile import validate as validate_fonts
 from novnc_assets import verify as verify_novnc
+from release_channels import parse
 from release_deb import LAUNCHER_MODULES
 from remote_exporter import HeadlessCapture
 from releasectl import (BUNDLE_SCHEMA, BundleWork, Releases, archive_revision, compile_applications,
@@ -24,7 +24,6 @@ ROOT = Path(__file__).resolve().parents[1]
 ARCHIVE = 'luma-linux-x86_64.tar.gz'
 LAUNCHER = 'luma.pyz'
 INSTALLER = 'install.sh'
-TAG = re.compile(r'v[0-9]{1,5}\.[0-9]{1,5}\.[0-9]{1,5}-preview\.[1-9][0-9]{0,5}')
 
 
 def digest(path):
@@ -33,8 +32,7 @@ def digest(path):
 
 
 def write_installer(output, version):
-    if not TAG.fullmatch(version):
-        raise ValueError('Use a preview tag such as v0.1.0-preview.1')
+    parse(version)
     script = (ROOT/'scripts/install-devbox.sh').read_text()
     for key, value in (('VERSION', version), ('LAUNCHER_SHA256', digest(output/LAUNCHER)),
                        ('ARCHIVE_SHA256', digest(output/ARCHIVE))):
@@ -122,8 +120,7 @@ def stage(candidate, version, commit):
 
 
 def package(output, version):
-    if not TAG.fullmatch(version):
-        raise ValueError('Use a preview tag such as v0.1.0-preview.1')
+    parse(version)
     commit = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip()
     if (os.getenv('GITHUB_SHA', commit) != commit or
             subprocess.check_output(['git', 'status', '--porcelain'], cwd=ROOT)):

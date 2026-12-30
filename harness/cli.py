@@ -119,11 +119,12 @@ def desktop_command(args):
 
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
-    if argv and argv[0] == 'dev':
-        return os.execv('/usr/bin/python3', ['/usr/bin/python3', '-B', str(ROOT/'scripts/dev.py'), *argv[1:]])
+    if argv and argv[0] in ('dev', 'release'):
+        return os.execv('/usr/bin/python3', ['/usr/bin/python3', '-B', str(ROOT/'scripts'/f'{argv[0]}.py'), *argv[1:]])
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest='action', required=True)
     sub.add_parser('dev', help='prepare, start, test or clean an isolated worktree preview')
+    sub.add_parser('release', help='plan, publish or verify a Devbox release (maintainers)')
     desktop = sub.add_parser('desktop', help='start the HD desktop with XWayland and Chinese input',
                              allow_abbrev=False)
     desktop.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'),
