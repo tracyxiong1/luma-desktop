@@ -1,11 +1,9 @@
 import assert from 'node:assert/strict';
-import {readFileSync} from 'node:fs';
 import test from 'node:test';
 
-const capabilities = readFileSync(new URL('../remote/transfer-capabilities.js', import.meta.url));
-const {normalizeTransferCapabilities} = await import('data:text/javascript;base64,' + capabilities.toString('base64'));
-const source = readFileSync(new URL('../remote/quick-clipboard.js', import.meta.url));
-const {QuickClipboard, clipboardShortcut} = await import('data:text/javascript;base64,' + source.toString('base64'));
+import { locale } from '../remote/i18n.js';
+import { normalizeTransferCapabilities } from '../remote/transfer-capabilities.js';
+import { QuickClipboard, clipboardShortcut } from '../remote/quick-clipboard.js';
 
 test('only explicit Ctrl or Command shortcuts transfer text', () => {
   const key = {isTrusted: true, ctrlKey: true, metaKey: false, altKey: true, shiftKey: true,
@@ -77,7 +75,7 @@ test('browser refusal, invalid text and oversize UTF-8 never submit a payload', 
   const {quick, calls, clipboard} = setup(t);
   clipboard.readText = async () => { throw new Error('denied'); };
   await quick.start('send');
-  assert.match(quick.status.textContent, /剪贴板/);
+  assert.match(quick.status.textContent, locale === 'en' ? /Clipboard panel/ : /「剪贴板」面板/);
   for (const text of ['', 'x\0', '中'.repeat(1025)]) {
     clipboard.readText = async () => text;
     await quick.start('send');

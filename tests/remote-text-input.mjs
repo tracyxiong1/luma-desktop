@@ -1,10 +1,6 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import test from 'node:test';
-
-const source = readFileSync(new URL('../remote/text-input.js', import.meta.url));
-const { macCommandKeysym, macOptionCommand, needsPeriodFallback, restoreMacOption, TextInputPanel, ViewerKeyGuard } =
-  await import(`data:text/javascript;base64,${source.toString('base64')}`);
+import { macCommandKeysym, macOptionCommand, needsPeriodFallback, restoreMacOption, TextInputPanel, ViewerKeyGuard } from '../remote/text-input.js';
 
 test('only physical Command keys receive a Super keysym on Mac', () => {
   const event = {code: 'MetaLeft', key: 'Meta', isTrusted: true, metaKey: true};

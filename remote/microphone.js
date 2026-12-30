@@ -1,3 +1,5 @@
+import { t } from './i18n.js';
+
 // A link pause can deliver an entire window at once. When its ACKs arrive
 // together, return those credits within the gateway's rate budget. Never queue speech.
 export class MicrophoneWindow {
@@ -41,7 +43,7 @@ export class RemoteMicrophone {
       else void this.start();
     });
     document.addEventListener('visibilitychange', () => {
-      if (document.hidden && this.capture) this.stop('切到后台后麦克风已关闭，请重新开启。');
+      if (document.hidden && this.capture) this.stop(t('切到后台后麦克风已关闭，请重新开启。'));
     });
     window.addEventListener('pagehide', () => this.stop());
   }
@@ -53,7 +55,7 @@ export class RemoteMicrophone {
     this.button.hidden = !format;
     const supported = !!(navigator.mediaDevices?.getUserMedia && window.AudioContext && window.AudioWorkletNode);
     this.button.disabled = !lease || !format || !supported;
-    this.button.title = supported ? '' : '此浏览器无法共享麦克风';
+    this.button.title = supported ? '' : t('此浏览器无法共享麦克风');
     if (!lease) this.setStatus('');
   }
 
@@ -72,7 +74,7 @@ export class RemoteMicrophone {
       capture.socket?.close(1000);
       if (capture.context) void capture.context.close().catch(() => {});
     }
-    this.button.textContent = '开启麦克风';
+    this.button.textContent = t('开启麦克风');
     this.button.setAttribute('aria-pressed', 'false');
     this.setStatus(message);
   }
@@ -83,9 +85,9 @@ export class RemoteMicrophone {
     this.capture = capture;
     const lease = this.lease;
     const {rate, frame_samples: frameSamples, window_frames: windowFrames = 1} = this.format;
-    const failed = '麦克风共享中断，请重试。';
-    this.button.textContent = '取消麦克风';
-    this.setStatus('等待浏览器麦克风授权…');
+    const failed = t('麦克风共享中断，请重试。');
+    this.button.textContent = t('取消麦克风');
+    this.setStatus(t('等待浏览器麦克风授权…'));
     try {
       capture.context = new AudioContext({sampleRate: rate});
       const resumed = capture.context.resume().then(() => true, () => false);
@@ -97,10 +99,10 @@ export class RemoteMicrophone {
       capture.stream = stream;
       for (const track of stream.getAudioTracks()) {
         track.addEventListener('ended', () => {
-          if (this.capture === capture) this.stop('浏览器已停止共享麦克风。');
+          if (this.capture === capture) this.stop(t('浏览器已停止共享麦克风。'));
         }, {once: true});
       }
-      this.setStatus('正在连接远端麦克风…');
+      this.setStatus(t('正在连接远端麦克风…'));
       const timeout = () => {
         clearTimeout(capture.timer);
         capture.timer = setTimeout(() => { if (this.capture === capture) this.stop(failed); }, 2500);
@@ -136,14 +138,14 @@ export class RemoteMicrophone {
           // The worklet consumes the source and leaves its output silent.
           node.connect(capture.context.destination);
           source.connect(node);
-          this.button.textContent = '关闭麦克风';
+          this.button.textContent = t('关闭麦克风');
           this.button.setAttribute('aria-pressed', 'true');
-          this.setStatus('正在共享麦克风');
+          this.setStatus(t('正在共享麦克风'));
         }
       });
       socket.addEventListener('close', event => {
         if (this.capture === capture) {
-          this.stop(event.reason === 'microphone_locked' ? '桌面已锁定，请解锁后重新开启麦克风。' : failed);
+          this.stop(event.reason === 'microphone_locked' ? t('桌面已锁定，请解锁后重新开启麦克风。') : failed);
         }
       });
       node.addEventListener('processorerror', () => {
@@ -165,7 +167,7 @@ export class RemoteMicrophone {
       };
     } catch (error) {
       if (this.capture === capture) {
-        this.stop(error.name === 'NotAllowedError' ? '浏览器未授权麦克风。' : failed);
+        this.stop(error.name === 'NotAllowedError' ? t('浏览器未授权麦克风。') : failed);
       }
     }
   }

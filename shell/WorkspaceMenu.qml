@@ -95,8 +95,8 @@ Popup {
     readonly property int windowCommandCount: alternateLoader.item?.commandCount ?? 0
     readonly property real desktopHeight: desktopsPage.implicitHeight + topPadding + bottomPadding
     readonly property real alternateHeight: (alternateLoader.item?.implicitHeight ?? 0) + topPadding + bottomPadding
-    property string alternateTitle: "Window"
-    property string title: alternatePage ? alternateTitle : "Desktops"
+    property string alternateTitle: qsTr("Window")
+    property string title: alternatePage ? alternateTitle : qsTr("Desktops")
     signal navigate(int direction)
     function cancelFocusedConfirmation() {
         if (focusedItem?.confirmKey) focusedItem.cancel()
@@ -242,11 +242,11 @@ Popup {
     }
     onCurrentOpeningChanged: Qt.callLater(closeStaleDesktops)
     onPendingActionChanged: Qt.callLater(closeStaleDesktops)
-    readonly property string layoutFailure: "Desktop changes could not be saved. Retrying…"
+    readonly property string layoutFailure: qsTr("Desktop changes could not be saved. Retrying…")
     readonly property string nameFailure: qsTr("Desktop names could not be saved. Retrying…")
     readonly property string storageError: {
         const status = (bridge.workspaces.storage || {}).status
-        if (status === "unavailable") return "Saved desktops could not be loaded. Changes are temporary."
+        if (status === "unavailable") return qsTr("Saved desktops could not be loaded. Changes are temporary.")
         if (status === "write_failed") return layoutFailure
         const nameStatus = (bridge.workspaces.name_storage || {}).status
         if (nameStatus === "unavailable") return qsTr("Saved desktop names could not be loaded. Names are temporary.")
@@ -340,14 +340,14 @@ Popup {
         function onPointerMenuArmFinished(popup, accepted, reason) {
             if (popup !== menu || accepted) return
             menu.pointerGestureActive = false
-            menu.actionError = reason || "Pointer menu could not start."
+            menu.actionError = reason || qsTr("Pointer menu could not start.")
             if (reason === "pointer_menu_released_outside") menu.close()
         }
         function onWorkspaceActionFinished(id, accepted, reason) {
             if (id !== menu.pendingAction) return
             menu.pendingAction = ""
             if (accepted) menu.close()
-            else menu.actionError = reason || "Desktop change did not finish."
+            else menu.actionError = reason || qsTr("Desktop change did not finish.")
         }
     }
     component GroupSeparator: MenuSeparator {
@@ -437,7 +437,7 @@ Popup {
             if (localAction) { localAction(); return }
             menu.pendingAction = menu.bridge.releasePointerWorkspace(menu, desktopAction,
                 operation, destination, windowTarget, receipt, workspaceName)
-            if (!menu.pendingAction.length) menu.actionError = "Pointer selection is unavailable."
+            if (!menu.pendingAction.length) menu.actionError = qsTr("Pointer selection is unavailable.")
         }
         function begin(key = 0) {
             cancel()
@@ -459,7 +459,7 @@ Popup {
                 return
             }
             menu.pendingAction = menu.bridge.completeWorkspaceAction(original, receipt)
-            if (!menu.pendingAction.length) menu.actionError = "Desktop changed. Please choose again."
+            if (!menu.pendingAction.length) menu.actionError = qsTr("Desktop changed. Please choose again.")
         }
         onPressed: begin()
         onClicked: complete()
@@ -468,7 +468,7 @@ Popup {
             cancel()
             if (localAction) { localAction(); return }
             menu.pendingAction = menu.bridge.workspaceAccessible(operation, destination, windowTarget, workspaceName)
-            if (!menu.pendingAction.length) menu.actionError = "Desktop change is unavailable."
+            if (!menu.pendingAction.length) menu.actionError = qsTr("Desktop change is unavailable.")
         }
         Keys.priority: Keys.BeforeItem
         Keys.onPressed: event => {

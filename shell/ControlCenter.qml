@@ -2640,9 +2640,9 @@ Popup {
                 visible: controls.displayRejected || (!displayButton.available && controls.bridge.directory.ready)
                 text: !controls.bridge.remoteSession ? qsTr("Open Displays in System Settings.")
                     : controls.bridge.headlessPreview
-                        ? qsTr("To resize, choose “桌面 %1×%2” in the viewer toolbar.")
+                        ? qsTr("To resize, choose “Desktop %1×%2” in the viewer toolbar.")
                             .arg(controls.bridge.outputWidth).arg(controls.bridge.outputHeight)
-                        : qsTr("To resize, choose “桌面尺寸” in the viewer toolbar.")
+                        : qsTr("To resize, choose “Desktop size” in the viewer toolbar.")
                 wrapMode: Text.Wrap
                 color: theme.tokens.colors.muted
                 onVisibleChanged: if (visible && controls.opened) Accessible.announce(text, Accessible.Polite)

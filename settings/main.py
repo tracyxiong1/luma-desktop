@@ -10,6 +10,7 @@ sys.path.insert(0, str(ROOT / 'scripts'))
 sys.path.append(str(ROOT / 'shell'))
 
 from appearance import Appearance
+from panel_translations import PanelTranslator
 from preference_watch import enable_preference_hints
 from atspi_announcements import announcement_listeners
 from control_frames import ControlFrames
@@ -29,7 +30,7 @@ from keyboard_settings import KeyboardSettings
 from shortcut_settings import ShortcutSettings
 from widget_extensions import WidgetExtensions
 
-from PySide6.QtCore import QObject, Property, QLocale, QEvent, QThread, Qt, QTimer, QUrl, Signal, Slot
+from PySide6.QtCore import QObject, Property, QEvent, QThread, Qt, QTimer, QUrl, Signal, Slot
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtNetwork import QLocalSocket
 from PySide6.QtQml import QQmlApplicationEngine
@@ -580,25 +581,23 @@ def main():
         app.setAttribute(Qt.AA_CompressHighFrequencyEvents, False)
     app.setApplicationName('Luma Settings')
     app.setDesktopFileName('org.luma.Settings')
-    locale = QLocale.system()
-    if locale.language() == QLocale.Chinese and locale.script() == QLocale.SimplifiedHanScript:
-        from panel_translations import PanelTranslator
-        translator = PanelTranslator(app)
-        app.installTranslator(translator)
-    app.setApplicationDisplayName(app.translate('Displays', 'System Settings'))
+    appearance = Appearance(app, translator=PanelTranslator, display_name=('Displays', 'System Settings'))
     displays = Displays()
     enable_preference_hints(announcement_listeners(app).session_bus)
     preferences = DefaultApplications(displays)
+    appearance.languageChanged.connect(displays.keyboard.changed)
+    appearance.languageChanged.connect(displays.shortcuts.changed)
+    appearance.languageChanged.connect(preferences.typesChanged)
+    appearance.languageChanged.connect(preferences.changed)
     recovery = SessionRecovery(displays)
     desktop_items = DesktopVisibilityPreference(displays, 'items', editable=True)
     desktop_calendar = DesktopVisibilityPreference(displays, 'calendar', editable=True)
     search_locations = SearchLocations(displays, editable=True)
     displays.preferences = preferences
     preferences.changed.connect(displays.record)
-    appearance = Appearance(app)
     engine = QQmlApplicationEngine()
     appearance.bind_token_engine(engine)
-    engine.rootContext().setContextProperty("theme", appearance)
+    appearance.bind_engine(engine)
     engine.rootContext().setContextProperty('displays', displays)
     engine.rootContext().setContextProperty('preferences', preferences)
     engine.rootContext().setContextProperty('sessionRecovery', recovery)

@@ -1,10 +1,12 @@
+import { t } from './i18n.js';
+
 const errors = {
-  text_input_unavailable: '当前远端控件不支持本机输入。请选择支持的应用文本框。',
-  text_input_locked: '远端桌面已锁定。',
-  text_input_busy: '请先完成或取消远端正在组合的文本。',
-  text_input_changed: '远端输入框已失效。',
-  stale_connection: '远端连接已变化。请重新打开。',
-  text_input_invalid: '请输入字节限额内的纯文本。',
+  text_input_unavailable: t('当前远端控件不支持本机输入。请选择支持的应用文本框。'),
+  text_input_locked: t('远端桌面已锁定。'),
+  text_input_busy: t('请先完成或取消远端正在组合的文本。'),
+  text_input_changed: t('远端输入框已失效。'),
+  stale_connection: t('远端连接已变化。请重新打开。'),
+  text_input_invalid: t('请输入字节限额内的纯文本。'),
 };
 
 const reselectErrors = new Set(['text_input_changed', 'text_input_unavailable', 'text_input_busy']);
@@ -224,7 +226,7 @@ export class TextInputPanel {
     this.reselect.addEventListener('click', () => {
       if (this.reselect.hidden || this.reselect.disabled) return;
       this.close({ refocus: true, keepDraft: true });
-      this.result.textContent = '草稿已保留。选好远端输入框后，再打开「本机输入」。';
+      this.result.textContent = t('草稿已保留。选好远端输入框后，再打开「本机输入」。');
     });
   }
 
@@ -248,7 +250,7 @@ export class TextInputPanel {
   render() {
     const bytes = new TextEncoder().encode(this.field.value).byteLength;
     const submitting = this.edit?.submitting === true;
-    this.count.textContent = `${bytes} / ${this.limit} 字节`;
+    this.count.textContent = t('{bytes} / {limit} 字节', {bytes, limit: this.limit});
     this.field.disabled = !this.edit?.ticket && !this.field.value;
     this.field.readOnly = submitting;
     this.closeButton.disabled = submitting;
@@ -291,7 +293,7 @@ export class TextInputPanel {
       submitting: false, canReselect: false };
     this.edit = edit;
     this.result.textContent = '';
-    this.status.textContent = '正在确认远端输入框…';
+    this.status.textContent = t('正在确认远端输入框…');
     this.render();
     this.dialog.showModal();
     try {
@@ -303,7 +305,7 @@ export class TextInputPanel {
       this.field.focus();
     } catch (error) {
       if (this.edit !== edit) return;
-      this.showError(edit, error.message, '无法打开远端输入框。');
+      this.showError(edit, error.message, t('无法打开远端输入框。'));
     }
   }
 
@@ -312,7 +314,7 @@ export class TextInputPanel {
     if (!edit || this.submit.disabled || !this.healthy()) return;
     edit.submitting = true;
     this.render();
-    this.status.textContent = '正在插入…';
+    this.status.textContent = t('正在插入…');
     try {
       await this.request(edit, 'commit', this.field.value);
     } catch (error) {
@@ -320,21 +322,21 @@ export class TextInputPanel {
       const known = errors[error.message];
       let confirmed = false;
       if (!known) {
-        this.status.textContent = '正在核对插入结果…';
+        this.status.textContent = t('正在核对插入结果…');
         confirmed = await this.request(edit, 'receipt').then(result => result?.committed === true, () => false);
         if (this.edit !== edit) return;
       }
       if (!confirmed) {
         if (error.message !== 'text_input_invalid') edit.ticket = null;
         edit.submitting = false;
-        this.showError(edit, error.message, '无法确认是否已插入，请核对远端文本。');
+        this.showError(edit, error.message, t('无法确认是否已插入，请核对远端文本。'));
         return;
       }
     }
     if (this.edit !== edit) return;
     edit.ticket = null;
     this.close({ refocus: true });
-    this.result.textContent = '已插入远端输入框。';
+    this.result.textContent = t('已插入远端输入框。');
   }
 
   cancelTicket(edit) {

@@ -411,7 +411,7 @@ try:
     record('HTTP and WebSocket authentication, origin, private token and path boundaries')
     if b'def gzip_asset(' in (product_root/'remote/gateway.py').read_bytes():
         received_assets = {}
-        for path in ('/viewer.js', '/style.css', '/novnc/core/rfb.js'):
+        for path in ('/viewer.js', '/i18n.js', '/style.css', '/novnc/core/rfb.js'):
             raw_status, raw_headers, raw = http(path)
             compressed_status, headers, body = http(path, extra_headers={'Accept-Encoding': 'gzip'})
             assert raw_status == compressed_status == 200
@@ -465,7 +465,7 @@ try:
             profile = browser_profiles.enter_context(chromium_profile(run / f'browser-profile-{len(browser_processes)}'))
             child = subprocess.Popen([str(viewer_executable), '--ozone-platform=x11', '--disable-gpu',
                                       '--no-first-run', '--no-default-browser-check', '--disable-background-networking',
-                                      '--disable-component-update', '--password-store=basic',
+                                      '--disable-component-update', '--password-store=basic', '--accept-lang=zh-CN',
                                       '--user-data-dir=' + str(profile), '--remote-debugging-port=0',
                                       '--window-size=1440,1040', 'about:blank'], env=browser_env,
                                      stdout=log, stderr=log, start_new_session=True)

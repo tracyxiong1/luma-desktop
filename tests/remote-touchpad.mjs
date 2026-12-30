@@ -1,9 +1,6 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import test from 'node:test';
-
-const source = readFileSync(new URL('../remote/touchpad.js', import.meta.url));
-const { Touchpad } = await import(`data:text/javascript;base64,${source.toString('base64')}`);
+import { Touchpad } from '../remote/touchpad.js';
 
 function finger(identifier, clientX, clientY = 100) {
   return {identifier, clientX, clientY};

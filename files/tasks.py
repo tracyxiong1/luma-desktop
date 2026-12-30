@@ -22,6 +22,11 @@ from trash_entries import display_name
 BATCH_REVIEW_MESSAGE = 'Some batch items need review. Open Queue for individual results.'
 READ_ONLY_TASK_REQUESTS = ('history', 'history_page', 'inspect_recovery')
 
+
+def task_label(source):
+    return QGuiApplication.translate('Files', source)
+
+
 def operation_name(operation):
     return {'mkdir': 'New folder', 'restore_trash': 'Restore from Trash',
             'purge_trash': 'Delete permanently', 'purge_selected_trash': 'Delete selected from Trash',
@@ -343,7 +348,7 @@ class FileTasks(QObject):
         if self.browser.reveal_task_result(target['path'], target['identity'], completed):
             self.changed.emit()
         else:
-            completed(self.tr('The task result could not be located.'))
+            completed(task_label('The task result could not be located.'))
 
     @Property('QVariantMap', notify=changed)
     def trashView(self):
@@ -659,7 +664,7 @@ class FileTasks(QObject):
                 if outcomes:
                     summary = task_text('{operation} batch. {outcomes}.').format(operation=operation, outcomes=outcomes)
                     if self.message not in ('', BATCH_REVIEW_MESSAGE, display(self._task.get('message', ''))):
-                        summary += ' ' + self.message
+                        summary += ' ' + task_label(self.message)
                     return summary
             if batch['state'] == 'cancelled' and self.message in ('', 'Cancelled'):
                 return task_text('{operation} cancelled.').format(operation=operation)
@@ -671,7 +676,7 @@ class FileTasks(QObject):
                              'Replaced “{name}”.' if self._task.get('replaced') else 'Created “{name}”.')
                     return QGuiApplication.translate('Files', label).format(name=display(Path(self._task['destination']).name))
                 return task_text('{operation} completed.').format(operation=operation)
-        return self.message
+        return task_label(self.message)
 
     @Property(float,notify=changed)
     def fraction(self):return min(1,self._task.get('bytes_done',0)/max(1,self._task.get('bytes_total',0)))

@@ -1102,14 +1102,14 @@ ApplicationWindow {
         })
 
         FileActionRow {
-            text: "Open Folder"
+            text: qsTr("Open Folder")
             hint: "Ctrl+Down"
             included: fileMenu.actions.folder === true && !fileMenu.backgroundMenu
             enabled: fileMenu.actions.readable === true
             onTriggered: if (fileMenu.current()) fileOpener.activateFolder(fileMenu.row)
         }
         FileActionRow {
-            text: "Open in New Tab"
+            text: qsTr("Open in New Tab")
             included: fileMenu.actions.folder === true && !fileMenu.backgroundMenu
             enabled: fileMenu.actions.openInNewTab === true
             onTriggered: if (fileMenu.current()) browser.openFolderTab(fileMenu.row)
@@ -1137,12 +1137,12 @@ ApplicationWindow {
             owner: fileMenu
             inputValid: fileMenu.current()
             row: fileMenu.row
-            text: "Open"
+            text: qsTr("Open")
             hint: "Ctrl+O"
             included: fileMenu.actions.openWith === true && !fileMenu.backgroundMenu
         }
         FileActionRow {
-            text: "Quick Preview"
+            text: qsTr("Quick Preview")
             hint: "Space"
             included: fileMenu.actions.preview === true && !fileMenu.backgroundMenu
             onTriggered: if (fileMenu.current()) filePreview.showSelected()
@@ -1167,14 +1167,14 @@ ApplicationWindow {
             height: included ? implicitHeight : 0
         }
         FileActionRow {
-            text: "Copy"
+            text: qsTr("Copy")
             hint: root.commandHint(copyFilesAction)
             included: !fileMenu.backgroundMenu
             enabled: fileMenu.actions.transfer === true
             onTriggered: if (fileMenu.current()) fileTasks.copyFiles()
         }
         FileActionRow {
-            text: "Cut"
+            text: qsTr("Cut")
             hint: root.commandHint(cutFilesAction)
             included: !fileMenu.backgroundMenu
             enabled: fileMenu.actions.transfer === true && cutFilesAction.enabled
@@ -1188,7 +1188,7 @@ ApplicationWindow {
             onTriggered: if (fileMenu.current()) duplicateAction.trigger()
         }
         FileActionRow {
-            text: "Paste Into Folder"
+            text: qsTr("Paste Into Folder")
             included: !fileMenu.backgroundMenu && fileMenu.actions.folder === true
             enabled: fileMenu.actions.pasteInto === true && fileClipboard.available
             onTriggered: if (fileMenu.current()) fileTasks.pasteIntoFolder(fileMenu.row, fileMenu.directoryGeneration)
@@ -1215,7 +1215,7 @@ ApplicationWindow {
             onTriggered: if (fileMenu.current()) root.taskDialog("mkdir")
         }
         FileActionRow {
-            text: "Paste"
+            text: qsTr("Paste")
             hint: root.commandHint(pasteFilesAction)
             included: fileMenu.backgroundMenu
             enabled: pasteFilesAction.enabled
@@ -1229,18 +1229,18 @@ ApplicationWindow {
             onTriggered: if (fileMenu.current()) moveHereAction.trigger()
         }
         FileActionRow {
-            text: "Refresh"
+            text: qsTr("Refresh")
             hint: "Ctrl+R"
             included: fileMenu.backgroundMenu
             onTriggered: if (fileMenu.current()) browser.refresh()
         }
         FileActionRow {
-            text: fileMenu.backgroundMenu ? "Copy Folder Path" : "Copy Path"
+            text: fileMenu.backgroundMenu ? qsTr("Copy Folder Path") : qsTr("Copy Path")
             included: true
             onTriggered: if (fileMenu.current()) fileTasks.copyLocations(fileMenu.backgroundMenu, false)
         }
         FileActionRow {
-            text: fileMenu.backgroundMenu ? "Copy Folder URL" : "Copy File URL"
+            text: fileMenu.backgroundMenu ? qsTr("Copy Folder URL") : qsTr("Copy File URL")
             included: true
             onTriggered: if (fileMenu.current()) fileTasks.copyLocations(fileMenu.backgroundMenu, true)
         }
@@ -2114,8 +2114,8 @@ ApplicationWindow {
         readonly property bool validDestination: validName && (!renaming || destination.text !== fileTasks.suggestion)
         readonly property string nameError: creatingFolder ? qsTr("Enter a folder name without a slash.")
             : qsTr("Enter a name without a slash.")
-        title: creatingFolder ? "New Folder" : (movingToTrash ? qsTr("Move to Trash")
-            : operation.charAt(0).toUpperCase() + operation.slice(1))
+        title: creatingFolder ? qsTr("New Folder") : (movingToTrash ? qsTr("Move to Trash")
+            : qsTr(operation.charAt(0).toUpperCase() + operation.slice(1)))
         shortHeading: creatingFolder || !fileTasks.draftName ? title : qsTr("%1 · %2").arg(title).arg(fileTasks.draftName)
         standardButtons: Dialog.Ok | Dialog.Cancel
         header: Label {
@@ -2149,7 +2149,7 @@ ApplicationWindow {
         onOpened: {
             const button = standardButton(Dialog.Ok)
             button.enabled = Qt.binding(() => operationDialog.validDestination)
-            button.text = creatingFolder ? "Create" : movingToTrash ? qsTr("Move to Trash") : qsTr("OK")
+            button.text = creatingFolder ? qsTr("Create") : movingToTrash ? qsTr("Move to Trash") : qsTr("OK")
             standardButton(Dialog.Cancel).text = qsTr("Cancel")
             if (movingToTrash) button.forceActiveFocus(Qt.ShortcutFocusReason)
         }
@@ -2178,10 +2178,10 @@ ApplicationWindow {
                 Layout.fillWidth: !operationDialog.shortPanel || operationDialog.operation === "trash"
                 Layout.maximumWidth: operationDialog.shortPanel && operationDialog.operation !== "trash" ? 124 : Infinity
                 text: operationDialog.shortPanel && !operationDialog.validName ? operationDialog.nameError
-                    : operationDialog.creatingFolder ? "Folder name" : (operationDialog.operation === "trash"
+                    : operationDialog.creatingFolder ? qsTr("Folder name") : (operationDialog.operation === "trash"
                     ? qsTr("You can undo this move or put items back from the Trash.") : operationDialog.renaming
-                    ? "New name" : fileTasks.draftBatch ? "Destination folder for all selected items"
-                    : "Destination path, including the file name")
+                    ? qsTr("New name") : fileTasks.draftBatch ? qsTr("Destination folder for all selected items")
+                    : qsTr("Destination path, including the file name"))
                 color: operationDialog.shortPanel && !operationDialog.validName ? theme.tokens.colors.errorStrong
                     : operationDialog.movingToTrash ? theme.tokens.colors.muted : palette.windowText
                 wrapMode: operationDialog.shortPanel ? Text.NoWrap : Text.WordWrap
@@ -2194,7 +2194,7 @@ ApplicationWindow {
                 Layout.fillWidth: true
                 Layout.preferredHeight: operationDialog.inlineRename ? operationDialog.editorHeight : -1
                 visible: operationDialog.operation !== "trash"
-                Accessible.name: operationDialog.creatingFolder ? "Folder name" : (operationDialog.renaming ? "New name" : "Task destination")
+                Accessible.name: operationDialog.creatingFolder ? qsTr("Folder name") : (operationDialog.renaming ? qsTr("New name") : qsTr("Task destination"))
                 Accessible.description: operationDialog.validName ? fileTasks.draftName : operationDialog.nameError
                 selectByMouse: true
                 onTextEdited: taskNotice.destinationEdited()
@@ -2530,7 +2530,7 @@ ApplicationWindow {
         id: closeTask
         regularWidth: Math.min(450, root.width - 24)
         regularHeight: Math.min(124, root.contentItem.height - 8)
-        title: "Cancel the file task and close?"
+        title: qsTr("Cancel the file task and close?")
         standardButtons: Dialog.Yes | Dialog.No
         contentItem: TaskDialogScroll {
             hostWindow: root
@@ -2538,7 +2538,7 @@ ApplicationWindow {
             body: Label {
                 parent: closeTaskScroll.contentItem
                 width: closeTaskScroll.width
-                text: "Files will wait for the worker to stop safely. A task already being committed may finish."
+                text: qsTr("Files will wait for the worker to stop safely. A task already being committed may finish.")
                 wrapMode: Text.WordWrap
             }
         }
@@ -2548,7 +2548,7 @@ ApplicationWindow {
         hostWindow: root
         id: historyDialog
         regularHeight: Math.min(450, root.contentItem.height - 24)
-        title: "File task history"
+        title: qsTr("File task history")
         standardButtons: Dialog.Close
         readonly property var view: fileTasks.historyView
         readonly property int currentPage: view.page
@@ -2563,16 +2563,16 @@ ApplicationWindow {
                 TaskPageButton {
                     hostWindow: root
                     id: historyNewer
-                    label: "Newer"
+                    label: qsTr("Newer")
                     symbol: "‹"
                     enabled: historyDialog.currentPage > 0 && !fileTasks.busy
                     onClicked: fileTasks.showHistoryPage(historyDialog.currentPage - 1)
                 }
-                Label { text: "Page " + (historyDialog.currentPage + 1) + " of " + historyDialog.view.pages }
+                Label { text: qsTr("Page %1 of %2").arg(historyDialog.currentPage + 1).arg(historyDialog.view.pages) }
                 TaskPageButton {
                     hostWindow: root
                     id: historyOlder
-                    label: "Older"
+                    label: qsTr("Older")
                     symbol: "›"
                     enabled: historyDialog.currentPage + 1 < historyDialog.view.pages && !fileTasks.busy
                     onClicked: fileTasks.showHistoryPage(historyDialog.currentPage + 1)
@@ -2589,12 +2589,12 @@ ApplicationWindow {
                     required property var modelData
                     objectName: "history-row-" + modelData.id
                     width: ListView.view.width
-                    Label { Layout.fillWidth: true; text: modelData.operation + " · " + modelData.state; textFormat: Text.PlainText }
-                    Button { objectName: "review-recovery-" + modelData.id; text: "Review recovery…"; visible: modelData.can_recover; enabled: !fileTasks.busy; onClicked: fileTasks.reviewRecovery(modelData.id) }
-                    Button { text: "Undo"; visible: modelData.undo; enabled: !fileTasks.busy; onClicked: fileTasks.undo(modelData.id) }
+                    Label { Layout.fillWidth: true; text: qsTr(modelData.operation) + " · " + qsTr(modelData.state); textFormat: Text.PlainText }
+                    Button { objectName: "review-recovery-" + modelData.id; text: qsTr("Review recovery…"); visible: modelData.can_recover; enabled: !fileTasks.busy; onClicked: fileTasks.reviewRecovery(modelData.id) }
+                    Button { text: qsTr("Undo"); visible: modelData.undo; enabled: !fileTasks.busy; onClicked: fileTasks.undo(modelData.id) }
                     Label { Layout.fillWidth: true; text: modelData.source; textFormat: Text.PlainText; wrapMode: Text.WrapAnywhere }
                     Label { Layout.fillWidth: true; text: modelData.destination; textFormat: Text.PlainText; wrapMode: Text.WrapAnywhere }
-                    Label { Layout.fillWidth: true; visible: !!modelData.message; text: modelData.message; textFormat: Text.PlainText; wrapMode: Text.WordWrap }
+                    Label { Layout.fillWidth: true; visible: !!modelData.message; text: qsTr(modelData.message); textFormat: Text.PlainText; wrapMode: Text.WordWrap }
                     Label { Layout.fillWidth: true; visible: !!modelData.recovery; text: modelData.recovery; textFormat: Text.PlainText; wrapMode: Text.WrapAnywhere }
                 }
             }
@@ -2604,7 +2604,7 @@ ApplicationWindow {
         hostWindow: root
         id: recoveryDialog
         regularHeight: Math.min(430, root.height - 24)
-        title: "Review file task recovery"
+        title: qsTr("Review file task recovery")
         standardButtons: fileTasks.recoveryPlan.can_apply ? Dialog.Ok | Dialog.Cancel : Dialog.Close
         onAccepted: fileTasks.applyRecovery()
         onRejected: fileTasks.dismissRecovery()
@@ -2613,7 +2613,7 @@ ApplicationWindow {
             contentWidth: availableWidth
             ColumnLayout {
                 width: parent.width
-                Label { Layout.fillWidth: true; text: fileTasks.recoveryPlan.message || ""; textFormat: Text.PlainText; wrapMode: Text.WordWrap }
+                Label { Layout.fillWidth: true; text: qsTr(fileTasks.recoveryPlan.message || ""); textFormat: Text.PlainText; wrapMode: Text.WordWrap }
                 Repeater {
                     model: fileTasks.recoveryPlan.actions || []
                     delegate: Label { required property string modelData; Layout.fillWidth: true; text: modelData; textFormat: Text.PlainText; wrapMode: Text.WrapAnywhere }
@@ -2628,7 +2628,7 @@ ApplicationWindow {
     FileTaskDialog {
         hostWindow: root
         id: queueDialog
-        title: "File task queue"
+        title: qsTr("File task queue")
         standardButtons: Dialog.Close
         onOpened: queueViewport.view.positionViewAtBeginning()
         readonly property var view: fileTasks.queueView
@@ -2677,27 +2677,39 @@ ApplicationWindow {
                     columns: queueDialog.shortPanel ? 2 : 1
                     Label {
                         Layout.fillWidth: true
-                        text: (modelData.retry_of ? "Retry · " : "") + modelData.operation_name + " · " + modelData.state.replace(/_/g, " ") + " · " + modelData.finished + " / " + modelData.total + " processed"
+                        text: (modelData.retry_of ? qsTr("Retry · ") : "") + qsTr(modelData.operation_name)
+                            + " · " + qsTr(modelData.state.replace(/_/g, " "))
+                            + " · " + qsTr("%1 / %2 processed").arg(modelData.finished).arg(modelData.total)
                         textFormat: Text.PlainText
                         wrapMode: Text.WordWrap
                     }
                     GridLayout {
                         columns: root.compactWidth ? 2 : 4
-                        Button { objectName: "details-batch-" + modelData.id; text: "Details"; onClicked: fileTasks.reviewBatch(modelData.id) }
+                        Button { objectName: "details-batch-" + modelData.id; text: qsTr("Details"); onClicked: fileTasks.reviewBatch(modelData.id) }
                         Button {
                             objectName: "cancel-batch-" + modelData.id
-                            text: modelData.cancel_requested ? "Cancelling…" : "Cancel batch"
+                            text: modelData.cancel_requested ? qsTr("Cancelling…") : qsTr("Cancel batch")
                             visible: modelData.state === "queued" || modelData.state === "running"
                             enabled: !modelData.cancel_requested
                             onClicked: fileTasks.cancelBatch(modelData.id)
                         }
-                        Button { objectName: "resume-batch-" + modelData.id; text: "Resume unstarted"; visible: modelData.can_resume; enabled: !fileTasks.busy; onClicked: fileTasks.resumeBatch(modelData.id) }
-                        Button { objectName: "undo-batch-" + modelData.id; text: "Undo completed"; visible: modelData.can_undo_completed && fileTasks.undoingBatch !== modelData.id; enabled: !fileTasks.busy; onClicked: fileTasks.undoBatch(modelData.id) }
+                        Button { objectName: "resume-batch-" + modelData.id; text: qsTr("Resume unstarted"); visible: modelData.can_resume; enabled: !fileTasks.busy; onClicked: fileTasks.resumeBatch(modelData.id) }
+                        Button { objectName: "undo-batch-" + modelData.id; text: qsTr("Undo completed"); visible: modelData.can_undo_completed && fileTasks.undoingBatch !== modelData.id; enabled: !fileTasks.busy; onClicked: fileTasks.undoBatch(modelData.id) }
                         Button { objectName: "redo-batch-" + modelData.id; text: qsTr("Redo"); visible: fileTasks.redoBatchId === modelData.id; Accessible.name: fileTasks.redoLabel; onClicked: fileTasks.redoLatest() }
-                        Button { text: "Stop undo"; visible: fileTasks.undoingBatch === modelData.id; onClicked: fileTasks.cancel() }
+                        Button { text: qsTr("Stop undo"); visible: fileTasks.undoingBatch === modelData.id; onClicked: fileTasks.cancel() }
                     }
-                    Label { Layout.columnSpan: queueDialog.shortPanel ? 2 : 1; Layout.fillWidth: true; text: "Completed " + (modelData.counts.completed || 0) + " · Skipped " + (modelData.counts.skipped || 0) + " · Failed " + (modelData.counts.failed || 0) + " · Cancelled " + (modelData.counts.cancelled || 0) + " · Undone " + (modelData.counts.undone || 0) + " · Recovered " + (modelData.counts.recovered || 0) + " · Needs attention " + (modelData.counts.needs_attention || 0); textFormat: Text.PlainText; wrapMode: Text.WrapAnywhere }
-                    Label { Layout.columnSpan: queueDialog.shortPanel ? 2 : 1; Layout.fillWidth: true; visible: !!modelData.message; text: modelData.message; textFormat: Text.PlainText; wrapMode: Text.WordWrap }
+                    Label {
+                        Layout.columnSpan: queueDialog.shortPanel ? 2 : 1
+                        Layout.fillWidth: true
+                        text: qsTr("Completed %1 · Skipped %2 · Failed %3 · Cancelled %4 · Undone %5 · Recovered %6 · Needs attention %7")
+                            .arg(modelData.counts.completed || 0).arg(modelData.counts.skipped || 0)
+                            .arg(modelData.counts.failed || 0).arg(modelData.counts.cancelled || 0)
+                            .arg(modelData.counts.undone || 0).arg(modelData.counts.recovered || 0)
+                            .arg(modelData.counts.needs_attention || 0)
+                        textFormat: Text.PlainText
+                        wrapMode: Text.WrapAnywhere
+                    }
+                    Label { Layout.columnSpan: queueDialog.shortPanel ? 2 : 1; Layout.fillWidth: true; visible: !!modelData.message; text: qsTr(modelData.message); textFormat: Text.PlainText; wrapMode: Text.WordWrap }
                 }
             }
         }
@@ -2713,7 +2725,7 @@ ApplicationWindow {
     FileTaskDialog {
         hostWindow: root
         id: batchDetailsDialog
-        title: "Batch item results"
+        title: qsTr("Batch item results")
         shortHeading: qsTr("Results")
         standardButtons: Dialog.Close
         readonly property string detailsBatch: fileTasks.batchDetails.id || ""
@@ -2794,7 +2806,7 @@ ApplicationWindow {
             Label {
                 Layout.fillWidth: true
                 visible: !batchDetailsDialog.editingPathQuery && text.length > 0
-                text: fileTasks.batchResultPending ? qsTr("Locating result…") : fileTasks.batchResultError
+                text: fileTasks.batchResultPending ? qsTr("Locating result…") : qsTr(fileTasks.batchResultError)
                 wrapMode: Text.WordWrap
                 Accessible.role: fileTasks.batchResultError ? Accessible.AlertMessage : Accessible.StaticText
             }
@@ -2824,7 +2836,7 @@ ApplicationWindow {
                 TaskPageButton {
                     hostWindow: root
                     id: detailsFirst
-                    label: "First"
+                    label: qsTr("First")
                     symbol: "«"
                     enabled: detailsPrevious.enabled
                     onClicked: fileTasks.showBatchPage(0)
@@ -2832,7 +2844,7 @@ ApplicationWindow {
                 TaskPageButton {
                     hostWindow: root
                     id: detailsPrevious
-                    label: "Previous"
+                    label: qsTr("Previous")
                     symbol: "‹"
                     enabled: batchDetailsDialog.currentPage > 0 && !fileTasks.batchDetailsLoading
                     onClicked: fileTasks.showBatchPage(batchDetailsDialog.currentPage - 1)
@@ -2841,12 +2853,12 @@ ApplicationWindow {
                     id: detailsPageLabel
                     Layout.fillWidth: root.compactWidth
                     horizontalAlignment: Text.AlignHCenter
-                    text: "Page " + (batchDetailsDialog.currentPage + 1) + " of " + batchDetailsDialog.pageCount
+                    text: qsTr("Page %1 of %2").arg(batchDetailsDialog.currentPage + 1).arg(batchDetailsDialog.pageCount)
                 }
                 TaskPageButton {
                     hostWindow: root
                     id: detailsNext
-                    label: "Next"
+                    label: qsTr("Next")
                     symbol: "›"
                     enabled: batchDetailsDialog.currentPage + 1 < batchDetailsDialog.pageCount && !fileTasks.batchDetailsLoading
                     onClicked: fileTasks.showBatchPage(batchDetailsDialog.currentPage + 1)
@@ -2854,7 +2866,7 @@ ApplicationWindow {
                 TaskPageButton {
                     hostWindow: root
                     id: detailsLast
-                    label: "Last"
+                    label: qsTr("Last")
                     symbol: "»"
                     enabled: detailsNext.enabled
                     onClicked: fileTasks.showBatchPage(batchDetailsDialog.pageCount - 1)
@@ -2875,7 +2887,7 @@ ApplicationWindow {
                     objectName: "batch-item-" + modelData.id
                     Label {
                         Layout.fillWidth: true
-                        text: (modelData.position + 1) + " · " + modelData.state.replace(/_/g, " ")
+                        text: (modelData.position + 1) + " · " + qsTr(modelData.state.replace(/_/g, " "))
                         textFormat: Text.PlainText
                         wrapMode: Text.WordWrap
                     }
@@ -2889,9 +2901,9 @@ ApplicationWindow {
                             enabled: !fileTasks.batchDetailsLoading && !fileTasks.batchResultPending
                             onClicked: fileTasks.showBatchResult(modelData.id)
                         }
-                        Button { text: "Undo"; visible: modelData.undo; enabled: !fileTasks.busy && !fileTasks.batchResultPending; onClicked: fileTasks.undo(modelData.id) }
-                        Button { text: "Review recovery…"; visible: modelData.can_recover; enabled: !fileTasks.busy && !fileTasks.batchResultPending; onClicked: fileTasks.reviewRecovery(modelData.id) }
-                        Button { objectName: "retry-item-" + modelData.id; text: "Retry"; visible: modelData.can_retry; enabled: !fileTasks.busy && !fileTasks.batchResultPending; onClicked: fileTasks.retryFailedItem(modelData.id) }
+                        Button { text: qsTr("Undo"); visible: modelData.undo; enabled: !fileTasks.busy && !fileTasks.batchResultPending; onClicked: fileTasks.undo(modelData.id) }
+                        Button { text: qsTr("Review recovery…"); visible: modelData.can_recover; enabled: !fileTasks.busy && !fileTasks.batchResultPending; onClicked: fileTasks.reviewRecovery(modelData.id) }
+                        Button { objectName: "retry-item-" + modelData.id; text: qsTr("Retry"); visible: modelData.can_retry; enabled: !fileTasks.busy && !fileTasks.batchResultPending; onClicked: fileTasks.retryFailedItem(modelData.id) }
                         Button {
                             objectName: "show-retry-" + modelData.id
                             text: qsTr("Show retry")
@@ -2902,7 +2914,7 @@ ApplicationWindow {
                     }
                     Label { Layout.fillWidth: true; text: modelData.source; textFormat: Text.PlainText; wrapMode: Text.WrapAnywhere }
                     Label { Layout.fillWidth: true; text: modelData.destination; textFormat: Text.PlainText; wrapMode: Text.WrapAnywhere }
-                    Label { Layout.fillWidth: true; visible: !!modelData.message; text: modelData.message; textFormat: Text.PlainText; wrapMode: Text.WordWrap }
+                    Label { Layout.fillWidth: true; visible: !!modelData.message; text: qsTr(modelData.message); textFormat: Text.PlainText; wrapMode: Text.WordWrap }
                 }
             }
         }
@@ -2926,8 +2938,8 @@ ApplicationWindow {
             })
         }
     }
-    Action { id: copyAction; text: "Copy…"; enabled: browser.selectedCount > 0; onTriggered: root.taskDialog("copy") }
-    Action { id: moveAction; text: "Move…"; enabled: copyAction.enabled; onTriggered: root.taskDialog("move") }
+    Action { id: copyAction; text: qsTr("Copy…"); enabled: browser.selectedCount > 0; onTriggered: root.taskDialog("copy") }
+    Action { id: moveAction; text: qsTr("Move…"); enabled: copyAction.enabled; onTriggered: root.taskDialog("move") }
     Action {
         id: renameAction
         text: browser.selectedCount > 1 ? qsTr("Batch Rename…") : qsTr("Rename…")
@@ -4067,7 +4079,7 @@ ApplicationWindow {
                                     anchors.bottom: parent.bottom
                                     anchors.margins: 3
                                     visible: tabButton.dropMode === "move"
-                                    text: "Move"
+                                    text: qsTr("Move")
                                     font.pixelSize: theme.tokens.font.caption
                                     color: theme.tokens.colors.text
                                     background: Rectangle { color: theme.tokens.colors.surface }
@@ -4475,7 +4487,7 @@ ApplicationWindow {
                     parent: root.shortBrowser ? addressToolbar : placesSlot
                     anchors.fill: parent === placesSlot ? placesSlot : undefined
                     visible: root.compactWidth
-                    text: "Places"
+                    text: qsTr("Places")
                     onClicked: placesDrawer.open()
                 }
             }
@@ -5164,7 +5176,7 @@ ApplicationWindow {
                                         anchors.verticalCenter: parent.verticalCenter
                                         anchors.rightMargin: 4
                                         visible: openFavorite.dropMode === "move"
-                                        text: "Move"
+                                        text: qsTr("Move")
                                         font.pixelSize: theme.tokens.font.caption
                                         color: theme.tokens.colors.text
                                         background: Rectangle { color: theme.tokens.colors.surface }
@@ -5401,7 +5413,7 @@ ApplicationWindow {
                                 anchors.verticalCenter: parent.verticalCenter
                                 anchors.rightMargin: 4
                                 visible: placeRow.dropMode === "move"
-                                text: "Move"
+                                text: qsTr("Move")
                                 font.pixelSize: theme.tokens.font.caption
                                 color: theme.tokens.colors.text
                                 background: Rectangle { color: theme.tokens.colors.surface }
@@ -6199,7 +6211,7 @@ ApplicationWindow {
                             anchors.top: parent.top
                             anchors.margins: 8
                             visible: fileDrop.mode === "move"
-                            text: "Move"
+                            text: qsTr("Move")
                             color: theme.tokens.colors.text
                             background: Rectangle { color: theme.tokens.colors.surface }
                         }
@@ -6774,7 +6786,7 @@ ApplicationWindow {
                                 Layout.column: listing.iconView ? 0 : 3
                                 Layout.alignment: listing.iconView ? Qt.AlignHCenter : Qt.AlignVCenter
                                 visible: row.moveTarget && !listing.detailedColumns
-                                text: "Move"
+                                text: qsTr("Move")
                                 font: row.font
                                 color: row.accented && !listing.iconView ? theme.tokens.colors.onAccent : theme.tokens.colors.text
                                 Accessible.ignored: true
@@ -7050,7 +7062,7 @@ ApplicationWindow {
                                     anchors.bottom: parent.bottom
                                     anchors.margins: 3
                                     visible: crumbButton.dropMode === "move"
-                                    text: "Move"
+                                    text: qsTr("Move")
                                     font.pixelSize: theme.tokens.font.caption
                                     color: theme.tokens.colors.text
                                     background: Rectangle { color: theme.tokens.colors.surface }
@@ -7127,8 +7139,8 @@ ApplicationWindow {
                     || (root.compactWidth && !!fileOpener.message)
                 topPadding: root.compactHeight ? 4 : 0
                 bottomPadding: topPadding
-                text: fileTasks.showProgress ? (fileTasks.message || fileTasks.progress)
-                    : (fileTasks.taskAnnouncement || (root.compactWidth ? fileOpener.message : "") || root.browsingStatus)
+                text: fileTasks.showProgress ? (qsTr(fileTasks.message) || fileTasks.progress)
+                    : (fileTasks.taskAnnouncement || (root.compactWidth ? qsTr(fileOpener.message) : "") || root.browsingStatus)
                 activeFocusOnTab: statusFooter.hasTaskFeedback && !fileTasks.showProgress
                 Accessible.name: text
                 Accessible.focusable: activeFocusOnTab
@@ -7156,7 +7168,7 @@ ApplicationWindow {
                 Layout.columnSpan: 3
                 Layout.fillWidth: true
                 visible: !root.compactWidth && text.length > 0
-                text: fileOpener.message
+                text: qsTr(fileOpener.message)
                 textFormat: Text.PlainText
                 wrapMode: Text.WordWrap
                 color: theme.tokens.colors.text

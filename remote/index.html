@@ -5,10 +5,11 @@
 <title>Luma Desktop</title>
 <link rel="icon" href="data:,">
 <link rel="stylesheet" href="/style.css">
+<script type="module" blocking="render" src="/i18n.js"></script>
 <header>
   <strong><span class="mark"><span>L</span><svg aria-hidden="true" viewBox="0 0 24 24"><path fill="currentColor" d="M12 0C13.5 8.5 15.5 10.5 24 12 15.5 13.5 13.5 15.5 12 24 10.5 15.5 8.5 13.5 0 12 8.5 10.5 10.5 8.5 12 0Z"/></svg></span> Luma</strong>
   <div class="connection">
-    <span id="status" role="status">正在连接…</span>
+    <span id="status" role="status" data-view-only="键鼠输入已关闭">正在连接…</span>
     <button id="return-desktop" type="button" aria-keyshortcuts="Escape" aria-label="返回远端桌面" hidden><kbd>Esc</kbd> 返回</button>
   </div>
   <span id="link-status" class="viewer-notice" role="status"></span>
@@ -89,7 +90,7 @@
     </button>
     <button id="audio" disabled aria-pressed="false" aria-describedby="audio-status">播放声音</button>
     <label hidden title="适用于读屏和语音的低带宽单声道播放"><input id="audio-voice" type="checkbox" disabled>语音省流</label>
-    <button id="microphone" hidden disabled aria-label="麦克风" aria-pressed="false" aria-describedby="microphone-status">开启麦克风</button>
+    <button id="microphone" hidden disabled aria-label="麦克风" aria-pressed="false" aria-describedby="microphone-status" data-stop-mic="关麦">开启麦克风</button>
     <span id="microphone-status" role="status" hidden></span>
     <button id="clipboard-quick-send" type="button" hidden disabled
       aria-keyshortcuts="Control+Alt+Shift+V Meta+Alt+Shift+V"
@@ -102,7 +103,7 @@
     <button id="video-mode" type="button" aria-pressed="false" hidden>实时画面</button>
     <span id="video-status" role="status" class="visually-hidden"></span>
     <button id="logout" type="button" hidden aria-haspopup="dialog" title="退出此浏览器在当前桌面的登录">退出登录</button>
-    <button type="button" id="more-options" hidden popovertarget="more-tools">更多</button>
+    <button type="button" id="more-options" aria-label="更多" hidden popovertarget="more-tools">更多</button>
     <div id="more-tools" class="tool-group" role="group" aria-label="更多工具" popover></div>
   </div>
   <div class="session-actions" role="group" aria-label="会话操作">
@@ -228,7 +229,7 @@
 <span id="file-reveal-notice" role="status"></span>
 <span id="clipboard-quick-status" role="status"></span>
 <span id="response-notice" role="status"></span>
-<main id="desktop" aria-label="Luma 桌面"></main>
+<main id="desktop" aria-label="Luma 桌面" data-drop-hint="松开后确认上传到远端收件箱"></main>
 <figure id="shared-view" hidden>
   <img id="shared-frame" hidden alt="对方共享的桌面，仅观看">
   <figcaption id="shared-status" role="status">正在等待共享画面…</figcaption>

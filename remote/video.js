@@ -1,3 +1,5 @@
+import { t } from './i18n.js';
+
 // Optional display plane. The original canvas remains the input target.
 const VIDEO_STALL_MS = 850;
 const VIDEO_RECOVERY_MS = 2200;
@@ -29,8 +31,8 @@ export class RemoteVideo {
     } else {
       this.pendingResume = resume;
       this.button.disabled = false;
-      this.button.textContent = '停止实时画面';
-      this.status.textContent = '桌面调整完成后恢复实时画面。';
+      this.button.textContent = t('停止实时画面');
+      this.status.textContent = t('桌面调整完成后恢复实时画面。');
     }
   }
 
@@ -40,7 +42,7 @@ export class RemoteVideo {
     this.pendingResume = null;
     this.button.disabled = !this.session;
     this.button.setAttribute('aria-pressed', 'false');
-    this.button.textContent = '实时画面';
+    this.button.textContent = t('实时画面');
     this.button.title = message;
     this.status.textContent = message;
     if (!attempt) return;
@@ -82,8 +84,8 @@ export class RemoteVideo {
     };
     this.attempt = attempt;
     const active = () => this.attempt === attempt && canvas.isConnected && !this.desktop.inert;
-    this.button.textContent = '返回无损画面';
-    this.status.textContent = '正在连接实时画面…';
+    this.button.textContent = t('返回无损画面');
+    this.status.textContent = t('正在连接实时画面…');
 
     const matchingSize = () => video.videoWidth === canvas.width && video.videoHeight === canvas.height;
     const present = (now) => {
@@ -93,8 +95,8 @@ export class RemoteVideo {
         if (video.style.opacity !== '1') {
           video.style.opacity = '1';
           this.button.setAttribute('aria-pressed', 'true');
-          this.button.textContent = '返回无损画面';
-          this.status.textContent = '正在显示实时画面';
+          this.button.textContent = t('返回无损画面');
+          this.status.textContent = t('正在显示实时画面');
         }
       }
       video.requestVideoFrameCallback(present);
@@ -120,14 +122,14 @@ export class RemoteVideo {
       const peer = attempt.peer = new RTCPeerConnection(options);
       peer.onconnectionstatechange = () => {
         if (active() && ['failed', 'disconnected', 'closed'].includes(peer.connectionState)) {
-          this.stop('实时画面已断开，继续显示无损画面。');
+          this.stop(t('实时画面已断开，继续显示无损画面。'));
         }
       };
       peer.ontrack = ({ track }) => {
         if (!active()) return;
         video.srcObject = new MediaStream([track]);
         void video.play().catch(() => {
-          if (active()) this.stop('实时画面无法播放，继续显示无损画面。');
+          if (active()) this.stop(t('实时画面无法播放，继续显示无损画面。'));
         });
       };
       const offer = await localOffer(peer, config.client_address ?? config.address, config.turn, controller.signal);
@@ -148,7 +150,7 @@ export class RemoteVideo {
       await peer.setRemoteDescription({ type: 'answer', sdp: reply.answer });
       if (!active()) return;
       const ended = () => {
-        if (active()) this.stop('实时画面已结束，继续显示无损画面。');
+        if (active()) this.stop(t('实时画面已结束，继续显示无损画面。'));
       };
       void fetch('/video/watch', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -172,7 +174,7 @@ export class RemoteVideo {
             lastProgress: advanced ? now : previous?.lastProgress ?? -Infinity };
         }).catch(() => {}).finally(() => { pendingStats = false; });
       };
-      const stopStalled = () => this.stop('实时画面已停更，继续显示无损画面。');
+      const stopStalled = () => this.stop(t('实时画面已停更，继续显示无损画面。'));
       attempt.timer = setInterval(() => {
         if (!active()) return;
         const now = performance.now();
@@ -196,12 +198,12 @@ export class RemoteVideo {
         } else if (video.style.opacity !== '0') {
           video.style.opacity = '0';
           this.button.setAttribute('aria-pressed', 'false');
-          this.button.textContent = '停止实时画面';
-          this.status.textContent = '正在恢复实时画面，暂时显示无损画面。';
+          this.button.textContent = t('停止实时画面');
+          this.status.textContent = t('正在恢复实时画面，暂时显示无损画面。');
         }
       }, 50);
     } catch {
-      if (active()) this.stop('实时画面不可用，继续显示无损画面。');
+      if (active()) this.stop(t('实时画面不可用，继续显示无损画面。'));
     }
   }
 }

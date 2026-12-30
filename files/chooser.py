@@ -11,6 +11,7 @@ from main import Browser,ROOT,Appearance,OutputObserver,display,shiboken6
 from PySide6.QtCore import QObject,Property,Signal,Slot,QProcess,QTimer,QUrl,Qt
 from PySide6.QtGui import QGuiApplication,QKeySequence
 from PySide6.QtQml import QQmlApplicationEngine
+from menu_translations import FilesTranslator
 from chooser_batch import names as batch_names
 from chooser_identity import decision_fingerprint
 from output_observer import show_window_with_work_area
@@ -53,6 +54,7 @@ class ChooserBrowser(Browser):
 
 class Chooser(QObject):
     changed=Signal()
+    languageChanged = Signal()
     finished=Signal()
     selectionRequired = Signal()
 
@@ -104,14 +106,23 @@ class Chooser(QObject):
     def diagnostics(self):return bool(os.environ.get('LUMA_CHOOSER_STATE_LOG'))
     @Property(str,constant=True)
     def modeName(self):return self.mode
-    @Property(str,constant=True)
-    def title(self):return display(self.request.get('title')or('Save files'if self.mode=='save-files'else'Save file'if self.mode=='save'else'Select folder'if self.mode=='directory'else'Open file'))
-    @Property(str,constant=True)
-    def application(self):return display(self.request.get('app_id')or'Application')
-    @Property(str,constant=True)
-    def acceptLabel(self):return self._accept_label
-    @Property(str,constant=True)
-    def acceptStyledLabel(self):return self._accept_styled
+    @Property(str, notify=languageChanged)
+    def title(self):
+        defaults = {'open': 'Open file', 'save': 'Save file', 'directory': 'Select folder', 'save-files': 'Save files'}
+        return display(self.request.get('title') or self.tr(defaults[self.mode]))
+
+    @Property(str, notify=languageChanged)
+    def application(self):
+        return display(self.request.get('app_id') or self.tr('Application'))
+
+    @Property(str, notify=languageChanged)
+    def acceptLabel(self):
+        return self._accept_label if self.request.get('accept_label') else self.tr(self._accept_label)
+
+    @Property(str, notify=languageChanged)
+    def acceptStyledLabel(self):
+        return self._accept_styled if self.request.get('accept_label') else escape(self.acceptLabel, quote=False)
+
     @Property(str,constant=True)
     def acceptShortcut(self):return self._accept_shortcut
     @Property(bool, constant=True)
@@ -350,7 +361,9 @@ class Chooser(QObject):
 def load_chooser_window(chooser, appearance, outputs):
     engine = QQmlApplicationEngine()
     context = engine.rootContext()
-    context.setContextProperty('theme', appearance)
+    appearance.bind_engine(engine)
+    appearance.languageChanged.connect(chooser.languageChanged)
+    appearance.languageChanged.connect(chooser.browser.retranslate)
     context.setContextProperty('chooser', chooser)
     context.setContextProperty('browser', chooser.browser)
     context.setContextProperty('outputs', outputs)
@@ -379,7 +392,7 @@ def main():
         else:
             os.close(fd)
     app=QGuiApplication(sys.argv);app.setApplicationName('Luma File Chooser');app.setDesktopFileName('org.luma.FileChooser')
-    appearance=Appearance(app);outputs=OutputObserver(app);chooser=Chooser(request)
+    appearance=Appearance(app, translator=FilesTranslator);outputs=OutputObserver(app);chooser=Chooser(request)
     loaded = load_chooser_window(chooser, appearance, outputs)
     if loaded is None:
         return 1
