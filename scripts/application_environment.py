@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 
 PROXY_NAMES = ('http_proxy', 'https_proxy', 'all_proxy', 'no_proxy')
+GTK_THEME_DIR = Path(__file__).resolve().parents[1] / 'ui/gtk'
 QT5_PLUGINS = Path(__file__).resolve().parents[1] / '.local/compat/usr/lib/x86_64-linux-gnu/qt5/plugins'
 OFFICE_LAUNCHERS = frozenset('/usr/bin/' + name for name in ('wps', 'wpp', 'et', 'wpspdf'))
 
@@ -42,6 +43,17 @@ def proxy_environment(source):
         if name in source:
             proxies[name] = source[name]
     return proxies
+
+
+def agent_browser_environment(session, home, defaults):
+    """Use Luma's GTK window controls in the managed Chromium's private home."""
+    # Only include the generated desktop defaults, bundled theme and system
+    # paths. The user's XDG search paths can include profile-specific data.
+    env = {key: session[key] for key in ('WAYLAND_DISPLAY', 'XDG_RUNTIME_DIR', 'LANG', 'USER') if key in session}
+    env.update(HOME=str(home), PATH='/usr/local/bin:/usr/bin:/bin', XDG_SESSION_TYPE='wayland',
+               XDG_CURRENT_DESKTOP='Luma:GNOME', XDG_CONFIG_DIRS=f'{defaults}:/etc/xdg',
+               XDG_DATA_DIRS=f'{defaults}:{GTK_THEME_DIR}:/usr/local/share:/usr/share')
+    return env
 
 
 def external_environment(session, *, with_ime, qt5_plugins=None):
