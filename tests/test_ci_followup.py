@@ -182,6 +182,17 @@ class TrackerTests(unittest.TestCase):
                       PORTABLE='failure')
         self.assertIn('`portable`', self.issue['body'])
 
+    def test_green_desktop_without_installer_cannot_clear_a_devbox_failure(self):
+        ok = dict(DESKTOP='success', OUTCOMES='{"startup":"passed"}')
+        self.exercise(**ok, DEVBOX_REQUESTED='true', DEVBOX='failure')
+        self.assertEqual(follow['read_state'](self.issue)[1], {'devbox': [100, 100, 'failed']})
+        self.exercise(**ok, GITHUB_RUN_NUMBER='11', BASELINE='success', DEVBOX_REQUESTED='', DEVBOX='skipped')
+        self.assertEqual(self.issue['state'], 'open')
+        self.exercise(**ok, GITHUB_RUN_NUMBER='12', DEVBOX_REQUESTED='true', DEVBOX='skipped')
+        self.assertEqual(follow['read_state'](self.issue)[1]['devbox'][2], 'incomplete')
+        self.exercise(**ok, GITHUB_RUN_NUMBER='13', BASELINE='success', DEVBOX_REQUESTED='true', DEVBOX='success')
+        self.assertEqual(self.issue['state'], 'closed')
+
     def test_all_application_failures_fit_one_issue_and_require_matching_recovery(self):
         def matrix(plan, status):
             return json.dumps({f'shard{index}': json.dumps({case.name: status for case in
@@ -221,6 +232,8 @@ class TrackerTests(unittest.TestCase):
         self.assertNotIn("pull_request", job)
         self.assertNotIn('download-artifact', job)
         self.assertNotIn('desktop-follow-up', gate)
-        self.assertIn('needs: [source, portable, desktop, baseline]', job)
+        self.assertIn('needs: [source, portable, desktop, devbox, baseline]', job)
+        self.assertIn('DEVBOX_REQUESTED: ${{ needs.source.outputs.devbox }}', job)
+        self.assertIn('DEVBOX: ${{ needs.devbox.result }}', job)
         self.assertIn("steps.firefox.outcome == 'success'", setup)
         self.assertIn("github.event_name != 'pull_request'", setup)

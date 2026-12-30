@@ -137,6 +137,9 @@ def desktop(env):
         result['desktop-' + plan] = 'passed'
     result['source'] = 'passed'
     result['portable'] = 'passed' if env['PORTABLE'] == 'success' else 'failed'
+    # A green desktop run may have skipped the optional installer entirely.
+    if env.get('DEVBOX_REQUESTED') == 'true':
+        result['devbox'] = {'success': 'passed', 'failure': 'failed'}.get(env['DEVBOX'], 'incomplete')
     if env['BASELINE'] != 'success' and all(value == 'passed' for value in result.values()):
         result['baseline'] = 'incomplete'
     elif env['BASELINE'] == 'success':

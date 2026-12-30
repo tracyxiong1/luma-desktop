@@ -286,7 +286,7 @@ jobs:
   # This runs after the gate on a clean runner. It never executes PR code
   # or downloads artifacts and cannot change the gate's result.
   desktop-follow-up:
-    needs: [source, portable, desktop, baseline]
+    needs: [source, portable, desktop, devbox, baseline]
     if: >-
       ${{ !cancelled() && github.repository == 'tracyxiong1/luma-desktop' &&
           github.ref == 'refs/heads/main' && github.run_attempt == 1 &&
@@ -310,6 +310,8 @@ jobs:
           SOURCE: ${{ needs.source.result }}
           PORTABLE: ${{ needs.portable.result }}
           DESKTOP: ${{ needs.desktop.result }}
+          DEVBOX_REQUESTED: ${{ needs.source.outputs.devbox }}
+          DEVBOX: ${{ needs.devbox.result }}
           BASELINE: ${{ needs.baseline.result }}
           OUTCOMES: ${{ needs.desktop.outputs.outcomes }}
         run: python3 -I .github/ci/follow-up.py
