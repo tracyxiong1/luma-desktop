@@ -52,8 +52,11 @@ def upstream(sha, previous, target):
         raise ValueError(f'{target} already exists. Inspect its workflow or run ./luma release sync {target}.')
 
 
-def latest(api):
-    published = [r for r in api('releases?per_page=100') if not r['draft'] and r['published_at']]
+def latest(api, *, allow_empty=False):
+    releases = api('releases?per_page=100')
+    if allow_empty and releases == []:
+        return None
+    published = [r for r in releases if not r['draft'] and r['published_at']]
     if not published:
         raise ValueError('No published GitHub release found.')
     return max(published, key=lambda r: r['published_at'])
@@ -88,21 +91,28 @@ def verify_workflow(api, sha, branch, wait=False):
     print(f'Full checks passed  {link}')
 
 
-def check_previous(api, previous):
-    release = latest(api)
+def check_previous(api, previous, target):
+    release = latest(api, allow_empty=True)
+    if release is None:
+        # The preview was withdrawn before the first Beta. Its original
+        # lightweight tag is still required for ancestry and upgrade tests.
+        if (str(previous) == 'v0.1.0-preview.1' and str(target) == 'v0.1.0-beta.1'
+                and api(f'git/ref/tags/{previous}')['object']['sha'] == '3bb88b6b43526d34dd11ce7ad65a4c2b958b1c95'):
+            return
+        raise ValueError('Cannot verify the previous release against the empty release list.')
     if release['tag_name'] != str(previous) or release['prerelease'] != (previous.channel != 'stable'):
         raise ValueError('The latest published version does not match CHANGELOG.md. Sync it first.')
 
 
 def publish(api, sha, previous, target):
     upstream(sha, previous, target)
-    check_previous(api, previous)
+    check_previous(api, previous, target)
     verify_workflow(api, sha, 'main')
     old = git('rev-parse', f'refs/tags/{previous}^{{commit}}')
     subprocess.run(['scripts/check-ci.sh', '--devbox'], cwd=ROOT, check=True,
                    env={**os.environ, 'LUMA_CI_BASE': old})
     subprocess.run(['scripts/check-desktop-release.sh', old], cwd=ROOT, check=True)
-    check_previous(api, previous)
+    check_previous(api, previous, target)
     verify_workflow(api, sha, 'main')
     upstream(sha, previous, target)
     result = git('push', '--porcelain', '--no-follow-tags', 'origin', f'{sha}:refs/tags/{target}')
@@ -198,7 +208,8 @@ def status(log, sha, cli):
         print(f'Candidate      {candidate}  ./luma release {channel}')
     if cli:
         api = github(cli)
-        print(f"GitHub         {latest(api)['tag_name']}")
+        public = latest(api, allow_empty=True)
+        print('GitHub        ', public['tag_name'] if public else 'no published releases')
         run = workflow(api, sha, 'main')
         print('Desktop checks', (run['conclusion'] or run['status']) if run else 'no run on main')
 
@@ -243,7 +254,7 @@ def main(argv=None):
         if args.gh:
             api = github(args.gh)
             upstream(sha, log.previous, target)
-            check_previous(api, log.previous)
+            check_previous(api, log.previous, target)
             verify_workflow(api, sha, 'main')
         print('Dry run only. Use --publish on a trusted, clean main checkout to run release checks and tag.')
         return

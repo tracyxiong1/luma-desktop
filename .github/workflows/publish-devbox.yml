@@ -50,7 +50,16 @@ jobs:
           repo=$GITHUB_REPOSITORY
           test "$(gh api "repos/$repo/git/ref/tags/$tag" --jq .object.sha)" = "$GITHUB_SHA"
           test "$(gh api "repos/$repo/compare/$GITHUB_SHA...main" --jq .merge_base_commit.sha)" = "$GITHUB_SHA"
-          test "$(gh api "repos/$repo/releases?per_page=100" --jq '[.[] | select(.draft == false)] | max_by(.published_at) | .tag_name')" = "$PREVIOUS"
+          latest=$(gh api "repos/$repo/releases?per_page=100" --jq '
+            if . == [] then "no releases"
+            else [.[] | select(.draft == false)] | max_by(.published_at) | .tag_name end')
+          if [[ $latest == "no releases" ]]; then
+            # Only the first Beta can replace the withdrawn preview, with its original tag intact.
+            [[ $PREVIOUS == v0.1.0-preview.1 && $tag == v0.1.0-beta.1 ]]
+            test "$(gh api "repos/$repo/git/ref/tags/$PREVIOUS" --jq .object.sha)" = 3bb88b6b43526d34dd11ce7ad65a4c2b958b1c95
+          else
+            test "$latest" = "$PREVIOUS"
+          fi
           flag=--prerelease
           if [[ $tag != *-* ]]; then
             [[ $PREVIOUS == "$tag"-rc.* ]]
@@ -72,7 +81,7 @@ jobs:
             echo '~/.local/bin/luma start'
             echo '```'
             echo
-            echo "See [installation and SSH access](https://github.com/$repo/blob/$GITHUB_SHA/docs/devbox.md) for runtime requirements, offline use and rollback."
+            echo "See [installation and SSH access](https://github.com/$repo/blob/main/docs/devbox.md) for runtime requirements, offline use and rollback."
             echo "Built and tested from $GITHUB_SHA. SHA-256 of SHA256SUMS is \`$CHECKSUMS\`."
           } > "$RUNNER_TEMP/notes.md"
           gh release create "$tag" --repo "$repo" --verify-tag "$flag" \
