@@ -41,6 +41,7 @@ class OpenContent(QObject):
         press,self.press=self.press,None
         if self.browser._closing:return
         if not press or press[0]!=handle or press[1]!=self.browser.current.identity or press[2]!=self.selection()or not receipt or receipt==press[3]:
+            self.browser.tasks.reject_operation('open', 'activation_unavailable')
             self.publish('The original file activation is unavailable. Choose the files again.');return
         self.last_activation=dict(press=press[3],release=receipt)
         self.connect_request(dict(sources=press[2],activation=self.last_activation))
@@ -87,7 +88,9 @@ class OpenContent(QObject):
     @Slot(int)
     def activateFolder(self,index):
         if 0<=index<len(self.browser.current.rows)and self.browser.current.rows[index]['directory']:self.browser.activate(index)
-        else:self.publish('The original file input is unavailable. Choose the file and try again.')
+        else:
+            self.browser.tasks.reject_operation('open', 'input_unavailable')
+            self.publish('The original file input is unavailable. Choose the file and try again.')
 
     @Property(str,notify=changed)
     def message(self):return self._message
@@ -125,6 +128,9 @@ class OpenContent(QObject):
         return True
 
     def connect_request(self,value):
+        # Once the shell takes over, observe the chooser or destination
+        # window. A previous input rejection no longer describes this request.
+        self.browser.tasks.clear_operation_result()
         self.cancel();self.pending=value
         if len(json.dumps(self.pending,ensure_ascii=True).encode())>16384:self.publish('This file selection is too large.', selection_notice=True);return
         peer=QLocalSocket(self);self.socket=peer;self.buffer=bytearray();self.terminal=False

@@ -21,6 +21,10 @@ DIGEST = re.compile('[0-9a-f]{64}')
 ENCODING_BOMS = {'utf-8': b'', 'utf-8-sig': BOM_UTF8, 'utf-16-le': BOM_UTF16_LE, 'utf-16-be': BOM_UTF16_BE}
 
 
+class SaveConflict(ValueError):
+    """The destination changed since this note was read."""
+
+
 def document_state(path):
     return dict(version=1, document=os.fspath(path) if path is not None else None)
 
@@ -131,6 +135,8 @@ class NoteDocument(QObject):
         self.editor_view = {}
         self.view_text = ''
         self.modified = self.conflict = self.reopened = self.ready = False
+        self.save_sequence = 0
+        self.save_result = None
         self.error = self.record_error = self.recovery_notice = ''
         self.saved_state = document_state(None)
         self.writable = True
@@ -337,6 +343,7 @@ class NoteDocument(QObject):
     def select(self, path, text, version, encoding='utf-8'):
         if not self.remove_checkpoint(path):
             return
+        self.save_result = None
         self.path, self.version = path, version
         self.original_encoding = self.encoding = encoding
         self.original = self.editor_text = text
@@ -415,7 +422,7 @@ class NoteDocument(QObject):
         data = plain_text_bytes(text, self.encoding)
         before = disk_revision(path)
         if path == self.path and (self.conflict or before != self.version):
-            raise ValueError('The note changed on disk. Reopen it or save a copy.')
+            raise SaveConflict('The note changed on disk. Reopen it or save a copy.')
         if self.checkpoint.isActive():
             self.checkpoint.stop()
             self.write_checkpoint()
@@ -440,6 +447,7 @@ class NoteDocument(QObject):
     @Slot(str)
     @Slot(str, QUrl)
     def save(self, text, url=None):
+        self.save_sequence += 1
         try:
             path = file_path(url) if url is not None else self.path
             if path is None:
@@ -447,8 +455,13 @@ class NoteDocument(QObject):
             self.save_to(path, text)
         except OSError:
             self.error = 'The note could not be saved.'
+            code = 'save_failed'
         except ValueError as error:
             self.error = str(error)
+            code = 'save_conflict' if isinstance(error, SaveConflict) else 'invalid_note'
+        else:
+            code = 'saved'
+        self.save_result = dict(id=self.save_sequence, status='success' if code == 'saved' else 'error', code=code)
         self.changed.emit()
 
     def check_document_path(self, path):

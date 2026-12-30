@@ -7,10 +7,11 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime
 from difflib import SequenceMatcher
 from hashlib import sha256
-from itertools import chain
+from itertools import chain, islice
 import json
 import os
 from pathlib import Path
+import socket
 import stat
 import sys
 
@@ -24,12 +25,13 @@ activate()
 from luma.files.models import FavoriteModel, TabModel
 
 from PySide6.QtCore import (
-    QAbstractListModel, QEvent, QLocale, QModelIndex, QObject, Property, QProcess, Qt, QTimer, QUrl,
+    QAbstractListModel, QEvent, QLocale, QModelIndex, QObject, Property, QProcess, QSocketNotifier, Qt, QTimer, QUrl,
     Signal, Slot,
 )
 from PySide6.QtGui import QAccessible, QAccessibleEvent, QFont, QFontMetricsF, QGuiApplication, QKeySequence, QShortcut, QTextLayout, QTextOption
 from PySide6.QtQml import QQmlApplicationEngine
 from application_content import FIELDS
+from collaboration_files import SOCKET_NAME, endpoint
 from standard_folders import LOCATIONS, SIDEBAR_LOCATIONS, standard_folders
 from appearance import Appearance
 from font_profile import take_files_profile
@@ -726,6 +728,16 @@ class Browser(QAbstractListModel):
     @Property(str, notify=changed)
     def selectionRevision(self):
         return str(self._selection_revision)
+
+    def collaboration_selection(self, focus):
+        # Ctrl+Arrow moves the keyboard cursor without changing the selection.
+        # The revision covers selection changes beyond the bounded list of names.
+        tab = self.current
+        row = tab.selected_row
+        names = [display(tab.rows[i]['_name']) for i in islice(tab.matching_positions(tab.selection), 16)]
+        return dict(selection=names, selection_count=self.selectedCount, selection_revision=self.selectionRevision,
+                    selected_row=row, selected_name=display(tab.rows[row]['_name'])
+                    if focus == 'listing' and 0 <= row < len(tab.rows) else None)
 
     @Slot(int, result=bool)
     def rowSelected(self, index):
@@ -2403,6 +2415,53 @@ class FilesWindows(QObject):
         self.quit_shortcut.setContext(Qt.ApplicationShortcut)
         self.quit_shortcut.setAutoRepeat(False)
         self.quit_shortcut.activated.connect(self.quit)
+        self.context_socket = None
+        if directory := os.environ.get('LUMA_APPLICATION_STATE_DIR'):
+            self.listen_for_context(Path(directory))
+
+    def listen_for_context(self, directory):
+        # Unlike diagnostics, this produces no log, polling timer or disk
+        # writes during navigation. A connection receives one snapshot only.
+        listener = None
+        try:
+            with endpoint(directory) as address:
+                listener = socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET | socket.SOCK_NONBLOCK)
+                listener.bind(address)
+                listener.listen(4)
+        except OSError:
+            if listener:
+                listener.close()
+            return
+        self.context_path = directory/SOCKET_NAME
+        self.context_socket = listener
+        self.context_notifier = QSocketNotifier(listener.fileno(), QSocketNotifier.Type.Read, self)
+        self.context_notifier.activated.connect(self.send_context)
+
+    def send_context(self):
+        try:
+            peer, _ = self.context_socket.accept()
+            with peer:
+                peer.setblocking(False)
+                for slot, (browser, _) in self.opened.items():
+                    window = browser.window
+                    if slot in self.closing or not window.isVisible() or window is not QGuiApplication.focusWindow():
+                        continue
+                    focus = window.property('collaborationFocus')
+                    preview = browser.preview if window.property('previewVisible') else None
+                    tasks = browser.tasks
+                    state = dict(title=window.title(), width=window.width(), height=window.height(),
+                                 slot=browser.window_id, tab=browser.current.identity, path=browser.path,
+                                 focus=focus, **browser.collaboration_selection(focus),
+                                 modal=window.property('collaborationModal') or None,
+                                 conflict_item=tasks.conflictItemId or None,
+                                 name_error=window.property('collaborationNameError') or None,
+                                 preview=preview.kind if preview else None,
+                                 busy=browser.busy or browser.addressPending or tasks.busy or bool(preview and preview.busy),
+                                 **tasks.operation_state())
+                    peer.send(json.dumps(state).encode())
+                    break
+        except OSError:
+            pass  # An inspector may time out or leave at any point.
 
     @Property(bool, notify=viewChanged)
     def iconView(self):
@@ -2698,6 +2757,13 @@ class FilesWindows(QObject):
         self.closing.discard(slot)
 
     def dispose(self):
+        if self.context_socket:
+            self.context_notifier.setEnabled(False)
+            self.context_socket.close()
+            try:
+                self.context_path.unlink(missing_ok=True)
+            except OSError:
+                pass
         self.thumbnails.stop()
         for slot in tuple(self.restore_pickers):
             self.cancel_restore_folder_picker(slot)

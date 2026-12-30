@@ -89,6 +89,9 @@ def render(reports):
 
 def desktop_command(args):
     flags = ['--direct-desktop', '--with-xwayland', '--with-ime', '--with-x11-ime']
+    if args.collaboration_browser:
+        flags.extend(['--chromium-executable', str(args.collaboration_browser.expanduser().absolute()),
+                      '--collaboration-browser'])
     if args.low_bandwidth:
         flags.append('--low-bandwidth')
     if args.recover_exporter:
@@ -126,6 +129,8 @@ def main(argv=None):
     desktop.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'),
                          help='launch one named bundle without changing the active version')
     desktop.add_argument('--session-profile', type=Path, help='reuse private settings and data across logins')
+    desktop.add_argument('--collaboration-browser', type=Path, metavar='PATH',
+                         help='offer a session Chromium with accessible tab and focus identities')
     desktop.add_argument('--restore-apps', action='store_true',
                          help='reopen supported apps in a saved session profile')
     desktop.add_argument('--restore-documents', action='store_true',
@@ -145,7 +150,7 @@ def main(argv=None):
     collaborate.add_argument('session', type=Path, help='the selected run directory, never a URL or token')
     collaborate.add_argument('--stdio', action='store_true',
                              help='accept JSON lines in a private viewer (status, watch, request, withdraw, '
-                                  'allow, decline, connect, inspect, capture, click, scroll, key, type, '
+                                  'allow, decline, connect, inspect, wait, capture, click, scroll, key, type, '
                                   'return, reclaim, stop, stop-sharing, disconnect, exit)')
     replay = sub.add_parser('report', help='read existing result.json files offline')
     replay.add_argument('paths', nargs='+', type=Path)

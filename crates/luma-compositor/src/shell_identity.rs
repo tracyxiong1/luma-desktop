@@ -18,6 +18,11 @@ pub struct ShellIdentity {
 }
 
 impl ShellIdentity {
+    /// A replacement Shell must not put an existing desktop back into startup.
+    pub fn awaiting_first_registration(&self) -> bool {
+        self.last_generation == 0
+    }
+
     pub fn current(&self) -> Option<ShellRegistration> {
         self.current
     }
@@ -67,13 +72,17 @@ mod tests {
     #[test]
     fn owning_connection_is_idempotent() {
         let mut identity = ShellIdentity::default();
+        assert!(identity.awaiting_first_registration());
         assert_eq!(identity.current(), None);
         let owner = identity.register(10, 100).unwrap();
+        assert!(!identity.awaiting_first_registration());
         assert_eq!(owner.generation, 1);
         for _ in 0..32 {
             assert_eq!(identity.register(10, 100), Ok(owner));
         }
         assert_eq!(identity.current(), Some(owner));
+        assert_eq!(identity.closed(10), Some(owner));
+        assert!(!identity.awaiting_first_registration());
     }
 
     #[test]

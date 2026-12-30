@@ -2148,6 +2148,9 @@ const microphone = new RemoteMicrophone(document.querySelector('#microphone'), d
 const files = new RemoteFiles(focusDesktop);
 const previewOptions = new URLSearchParams(location.search);
 const interactive = previewOptions.get('lite') === '1';
+// Share one startup budget between passive admission and the first connect.
+// A failed Shell must not keep ordinary applications out of reach.
+const initialShellDeadline = performance.now() + 10000;
 const hd = document.querySelector('#preview-hd');
 document.querySelector('#lite-control').hidden = !interactive;
 document.body.classList.toggle('interactive-preview', interactive);
@@ -2647,7 +2650,8 @@ async function connect(recovering = false) {
     const sessionPath = previousConnection ? `/session?${new URLSearchParams(previousConnection)}` : '/session';
     let session;
     let busyElsewhere;
-    for (let attempt = 0; attempt < 50; attempt++) {
+    let waitingForShell = false;
+    for (let drainPolls = 0; drainPolls < 50;) {
       // A transient HTTP outage can outlast the socket retry budget while
       // the browser still reports online. No desktop connection exists yet.
       sessionUnavailable = true;
@@ -2660,12 +2664,24 @@ async function connect(recovering = false) {
       sessionUnavailable = false;
       if (!current()) return;
       document.body.dataset.inputState = session.input_state || 'unavailable';
-      document.body.dataset.inputReady = String(session.input_ready === true);
       busyElsewhere = session.busy && session.previous_connection !== true;
-      if (!session.authenticated || ['blocked', 'unavailable'].includes(session.input_state) ||
-          (!session.busy && session.input_ready) || busyElsewhere) break;
-      if (document.body.dataset.state !== 'draining') {
-        state('draining', '正在结束上一次连接，确认完成后才能继续操作…', true);
+      // The gateway may precede the first Shell. Never delay a handoff,
+      // a reconnect to an existing desktop, or the previous lease's drain.
+      const starting = !session.busy && session.input_ready &&
+        session.remote_input?.shell_starting === true && session.remote_input.lease_generation === 0 &&
+        performance.now() < initialShellDeadline;
+      document.body.dataset.inputReady = String(session.input_ready === true && !starting);
+      if (!session.authenticated || ['blocked', 'unavailable'].includes(session.input_state) || busyElsewhere) break;
+      if (starting) {
+        if (!waitingForShell) state('connecting', '桌面正在启动…', true);
+        waitingForShell = true;
+      } else {
+        if (!session.busy && session.input_ready) break;
+        waitingForShell = false;
+        drainPolls++;
+        if (document.body.dataset.state !== 'draining') {
+          state('draining', '正在结束上一次连接，确认完成后才能继续操作…', true);
+        }
       }
       await new Promise(resolve => setTimeout(resolve, 100));
       if (!current()) return;
@@ -2707,7 +2723,7 @@ async function connect(recovering = false) {
     }
     // The longer draining message can wrap and temporarily reduce the
     // desktop height. Restore the connecting layout before measuring it.
-    if (document.body.dataset.state === 'draining') state('connecting', '正在连接…', true);
+    if (waitingForShell || document.body.dataset.state === 'draining') state('connecting', '正在连接…', true);
     if (!initialDisplayOptionsApplied) {
       restoreDisplayOptions(session.follow_window);
       fit.disabled = resizeDesktop.disabled = false;

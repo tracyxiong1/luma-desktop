@@ -109,6 +109,7 @@ def exercise(browser, partner, run, live, control, report, base, cycles, *, ime)
     first = open_view(1440, 940, 2)
     try:
         state(first, 'connected')
+        assert control.state()['state']['shell_connected']
         desk = SESSION.Desktop(run, live, control, ViewerInput(first))
         window = desk.open_app('Notes', NOTES['APP'], desktop_id=NOTES['DESKTOP'])
         note = lambda text: NOTES['note_state'](run, window, text, dirty=True)
@@ -243,6 +244,27 @@ def exercise(browser, partner, run, live, control, report, base, cycles, *, ime)
         note(expected)
         path = base/'home/a.txt'
         first.keyboard.press('Control+s')
+        def focused_dialog():
+            dialog = NOTES['named_window'](control, 'Save Note')
+            return dialog['id'] if dialog and dialog['active'] else None
+
+        # Send the chord as soon as the modal gains focus, without a click.
+        dialog_id = wait(focused_dialog, 'the new Save Note dialog gains focus')
+        first.keyboard.down('Meta')
+        try:
+            first.keyboard.press('Backquote')
+            preview = wait(lambda: (s := control.state()['state']['switcher'])['active'] and s,
+                           'keyboard switcher opens over Save Note')
+            assert preview['keyboard'] and preview['mode'] == 'windows'
+            wait(lambda: (ui := SESSION.read(run/'shell-state.json')['switcher_ui'])['active']
+                 and ui['generation'] == preview['generation'], 'Shell presents this preview')
+            first.screenshot(path=base/'save-switcher.png', scale='css')
+            first.keyboard.press('Escape')
+        finally:
+            first.keyboard.up('Meta')
+        wait(lambda: not control.state()['state']['switcher']['active'] and focused_dialog() == dialog_id,
+             'cancelling the switcher returns to the original Save Note dialog')
+        check('The keyboard switcher opens immediately on a new dialog and cancels back to it')
         NOTES['save_dialog'](desk, path)
         wait(lambda: path.exists() and path.read_text() == expected, 'temporary Notes saves to disk')
         NOTES['note_state'](run, window, expected, name=path.name)

@@ -82,6 +82,21 @@ ApplicationWindow {
         || batchRenameDialog.visible || showingTrash
     readonly property bool chromeBlocked: goPanel.visible || taskDialogOpen || propertiesDialog.visible || fileMenu.visible
         || tabMenu.visible || navigationHistory.visible
+    // Project roles only. In particular, don't expose the contents of editors or the preview.
+    readonly property string collaborationModal: conflictDialog.visible ? "conflict"
+        : operationDialog.visible ? operationDialog.operation
+        : closeTask.visible ? "close_task" : historyDialog.visible ? "history"
+        : recoveryDialog.visible ? "recovery" : queueDialog.visible ? "queue"
+        : batchDetailsDialog.visible ? "batch_details" : batchRenameDialog.visible ? "batch_rename"
+        : showingTrash ? "trash" : propertiesDialog.visible ? "properties"
+        : goPanel.visible ? "go_to_folder" : previewVisible ? "preview"
+        : fileMenu.visible || tabMenu.visible || navigationHistory.visible || actionsMenu.visible ? "menu" : ""
+    readonly property string collaborationFocus: destination.activeFocus ? "destination"
+        : goDestination.activeFocus ? "go_to_folder" : nameFilterInput.activeFocus ? "filter"
+        : address.activeFocus ? "address" : listing.activeFocus ? "listing"
+        : tabs.focusedTab !== null ? "tab" : collaborationModal || (activeFocusItem ? "control" : "none")
+    readonly property string collaborationNameError: !operationDialog.visible || operationDialog.validDestination
+        ? "" : operationDialog.validName ? "unchanged" : "invalid_name"
     readonly property bool canChangeView: active && !chromeBlocked && !root.previewVisible
         && !listing.Drag.active && !fileDrop.containsDrag && !tabs.Drag.active && !marquee.armed
     background: Luma.WindowBackdrop { targetWindow: root; appearance: theme }

@@ -589,6 +589,7 @@ impl Luma {
                 return true;
             }
         }
+        let control_down = self.system_keys.physical.iter().any(|&key| control(key));
         if self.system_keys.passthrough && !self.switcher.active {
             if pressed
                 && logo(event.code)
@@ -599,9 +600,10 @@ impl Luma {
                         || self.system_keys.forwarded_shifts.contains(key)
                 })
                 && self.switcher_pointer_ready()
-                && self
-                    .shell_input
-                    .fresh_key_press(event, self.capture_shell_input_origin())
+                && ((self.shell_pid.is_none() && !control_down)
+                    || self
+                        .shell_input
+                        .fresh_key_press(event, self.capture_shell_input_origin()))
             {
                 // Keep the existing Shift press in the seat. Only buffer the
                 // new Super press, and admit a switcher trigger below.
@@ -731,7 +733,6 @@ impl Luma {
             self.system_keys.prefix.push(event);
             return true;
         }
-        let control_down = self.system_keys.physical.iter().any(|&key| control(key));
         let fresh_logo = pressed
             && logo(event.code)
             && self
@@ -896,23 +897,29 @@ impl Luma {
                 .iter()
                 .all(|prefix| prefix_modifier(prefix.code))
             && matches!(event.code.raw(), 23 | 49)
-            && ((self.system_keys.prefix_scope == PrefixScope::Ordinary
-                && !self.system_keys.shift_first_prefix())
-                || (self
-                    .shell_input
-                    .fresh_key_press(event, self.capture_shell_input_origin())
-                    && self.system_keys.prefix.iter().all(|prefix| {
-                        self.shell_input
-                            .fresh_key_press(*prefix, self.capture_shell_input_origin())
-                    })))
         {
+            if self.shell_pid.is_none() && !control_down {
+                // No preview can be shown. Never forward a reserved chord
+                // as text or focus traversal, or replay it after registration.
+                self.system_keys.cancel_prefix();
+                self.system_keys.consumed.insert(event.code);
+                return true;
+            }
+            let eligible = (self.system_keys.prefix_scope == PrefixScope::Ordinary
+                && !self.system_keys.shift_first_prefix())
+                || (self.shell_input.fresh_key_press(event, origin)
+                    && self
+                        .system_keys
+                        .prefix
+                        .iter()
+                        .all(|prefix| self.shell_input.fresh_key_press(*prefix, origin)));
             let mode = if event.code.raw() == 23 {
                 "applications"
             } else {
                 "windows"
             };
             let prefix = self.system_keys.held_logo_prefix();
-            if self.start_switcher(mode, reverse, true) {
+            if eligible && self.start_switcher(mode, reverse, true) {
                 self.switcher.shortcut_prefix = prefix;
                 self.system_keys.clear_prefix();
                 self.system_keys.gesture = true;
