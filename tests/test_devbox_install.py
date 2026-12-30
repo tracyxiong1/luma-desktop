@@ -155,7 +155,7 @@ class RuntimeTest(unittest.TestCase):
         """)
         self.tool('curl', """
             case " $* " in
-                *" --speed-limit 1024 --speed-time 120 --max-time 7200 "*) ;;
+                *" --http1.1 "*" --retry 3 --retry-all-errors "*" --speed-limit 1024 --speed-time 120 --max-time 7200 "*) ;;
                 *) exit 12 ;;
             esac
             for arg in "$@"; do

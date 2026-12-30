@@ -146,7 +146,9 @@ PYTHON
             cp -- "$offline/$file" "$work/$file"
         else
             echo "Downloading $file ($version)..." >&2
-            curl -q --proto '=https' -fsSL --retry 3 --connect-timeout 20 \
+            # Slow HTTP/2 streams can reset repeatedly on the same network.
+            # Use a regular output file so curl discards partial responses on retry.
+            curl -q --proto '=https' --http1.1 -fsSL --retry 3 --retry-all-errors --connect-timeout 20 \
                 --speed-limit 1024 --speed-time 120 --max-time 7200 \
                 "$base/$file" -o "$work/$file"
         fi

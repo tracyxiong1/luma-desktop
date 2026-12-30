@@ -269,6 +269,9 @@ class HostedTest(unittest.TestCase):
 
         def download(args, **kwargs):
             path = args[-1]
+            self.assertIn('--http1.1', args)
+            self.assertEqual(args[args.index('--retry')+1], '3')
+            self.assertIn('--retry-all-errors', args)
             self.assertEqual(args[args.index('--speed-limit')+1], '1024')
             self.assertEqual(args[args.index('--speed-time')+1], '120')
             self.assertEqual(args[args.index('--max-time')+1], '7200')
