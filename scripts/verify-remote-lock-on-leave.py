@@ -26,8 +26,8 @@ def state(page, name):
     expect(page.locator('body')).to_have_attribute('data-state', name, timeout=15000)
 
 
-def viewer(browser, run, width, scale):
-    page = browser.new_page(viewport=dict(width=width, height=844), device_scale_factor=scale)
+def viewer(browser, run, width, scale, locale):
+    page = browser.new_page(viewport=dict(width=width, height=844), device_scale_factor=scale, locale=locale)
     page.set_default_timeout(15000)
     # Keep the real socket so we can interrupt just the desktop transport.
     page.add_init_script("""window.WebSocket = new Proxy(WebSocket, {
@@ -41,6 +41,7 @@ def viewer(browser, run, width, scale):
         page.goto((run/'remote-url').read_text().strip())
     except PlaywrightError:
         raise RuntimeError('Could not open the private test viewer') from None
+    expect(page.locator('html')).to_have_attribute('lang', locale)
     return page
 
 
@@ -64,7 +65,7 @@ def exercise(browser, run, live, control, commands, enabled, check):
         assert metrics['session_lock'] == 'unlocked' and metrics['session_lock_generation'] == generation
         assert not (commands/'locked').exists()
 
-    first = viewer(browser, run, 1280, 1)
+    first = viewer(browser, run, 1280, 1, 'en')
     state(first, 'connected')
     generation = control.request('metrics')['session_lock_generation']
     assert seat()['phase'] == 'active'
@@ -104,7 +105,7 @@ def exercise(browser, run, live, control, commands, enabled, check):
     type_in_note(first, 'b', 'ab')
     check('A short interruption recovers with a fresh lease and cancels the pending lock')
 
-    guest = viewer(browser, run, 804, 2)
+    guest = viewer(browser, run, 804, 2, 'zh-CN')
     state(guest, 'busy')
     guest.locator('#request-watch').click()
     first.locator('#allow-request').click()
