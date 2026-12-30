@@ -1468,7 +1468,7 @@ def main():
                     browser = driver.chromium.launch(executable_path='/usr/bin/chromium', chromium_sandbox=True)
                     try:
                         results['browser_version'] = browser.version
-                        page = browser.new_page(viewport={'width': 1120, 'height': 800}, device_scale_factor=2)
+                        page = browser.new_page(locale='zh-CN', viewport={'width': 1120, 'height': 800}, device_scale_factor=2)
                         exercise(run, session['runtime'], page, proxy, results, product)
                     finally:
                         browser.close()

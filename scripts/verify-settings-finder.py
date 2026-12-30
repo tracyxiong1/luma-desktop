@@ -778,6 +778,14 @@ def exercise(desk, args, record, orca, qt_libraries=None):
             actor.press('Dark appearance, Appearance', 'list item')
             assert page('appearance', 'dark')['mode'] == initial['mode']
             record('native AT-SPI enters a Chinese keyword and activates the named result without toggling it')
+            desk.send('key', 'ctrl+f')
+            field = actor.node('Find a setting', 'text', focused=True)
+            assert actor.request('set_text', path=field['path'], text='界面语言') is True
+            wait(lambda: finder()['names'] == ['Display language'], 'Chinese query finds the language setting in English')
+            actor.press('Display language, Appearance', 'list item')
+            language = page('appearance', 'language_choice')
+            assert language['language'] == initial['language'] and not language['language_popup']
+            record('the Chinese display language query focuses the picker without changing the preference')
     finally:
         actor.close()
 

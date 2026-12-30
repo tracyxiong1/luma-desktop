@@ -501,7 +501,7 @@ FileTaskDialog {
                     Layout.fillWidth: true
                     Layout.preferredWidth: 96
                     Layout.minimumWidth: 0
-                    text: (filePreview.details || "").replace(/ · Limited preview$/, qsTr(" · Limited preview"))
+                    text: filePreview.details
                     elide: Text.ElideRight
                     color: theme.tokens.colors.muted
                 }

@@ -69,7 +69,7 @@ GridLayout {
         function onWindowActionFinished(id, accepted, reason) {
             if (id !== content.menu.pendingAction) return
             content.menu.pendingAction = ""
-            content.menu.actionError = accepted ? "" : (reason || "Window action did not finish.")
+            content.menu.actionError = accepted ? "" : (reason || qsTr("Window action did not finish."))
         }
     }
     Label {
@@ -273,7 +273,7 @@ GridLayout {
                 cancel()
                 content.menu.pendingAction = content.bridge.releasePointerWindow(content.menu,
                     action, windowTarget, operation, receipt)
-                if (!content.menu.pendingAction.length) content.menu.actionError = "Pointer selection is unavailable."
+                if (!content.menu.pendingAction.length) content.menu.actionError = qsTr("Pointer selection is unavailable.")
             }
             function begin(key = 0) {
                 cancel()
@@ -289,7 +289,7 @@ GridLayout {
                 confirmKey = 0
                 content.menu.pendingAction = content.bridge.completeWindowState(content.menu, action, windowTarget,
                                                                                operation, original, receipt)
-                if (!content.menu.pendingAction.length) content.menu.actionError = "Window changed. Please choose again."
+                if (!content.menu.pendingAction.length) content.menu.actionError = qsTr("Window changed. Please choose again.")
             }
             onPressed: begin()
             onClicked: complete()
@@ -298,7 +298,7 @@ GridLayout {
                 if (!enabled || !visible) return
                 content.menu.pendingAction = content.bridge.stateWindowAccessible(content.menu,
                     action, windowTarget, operation)
-                if (!content.menu.pendingAction.length) content.menu.actionError = "Window action is unavailable."
+                if (!content.menu.pendingAction.length) content.menu.actionError = qsTr("Window action is unavailable.")
             }
             Keys.priority: Keys.BeforeItem
             Keys.onPressed: event => {

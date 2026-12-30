@@ -304,7 +304,7 @@ ColumnLayout {
         keyNavigationEnabled: true
         keyNavigationWraps: true
         Accessible.role: Accessible.List
-        Accessible.name: root.showingRecent ? root.recentTitle : "Matching settings"
+        Accessible.name: root.showingRecent ? root.recentTitle : qsTr("Matching settings")
         Keys.onDownPressed: root.navigate(1)
         Keys.onUpPressed: root.navigate(-1)
         Keys.onReturnPressed: root.choose(root.matches[currentIndex])

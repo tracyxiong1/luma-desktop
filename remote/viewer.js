@@ -1,3 +1,4 @@
+import { t } from './i18n.js';
 import ZStream from '/novnc/vendor/pako/lib/zlib/zstream.js';
 import { inflateInit, inflate, inflateEnd, Z_STREAM_END, Z_OK } from '/novnc/vendor/pako/lib/zlib/inflate.js';
 import { clientToElement } from '/novnc/core/util/element.js';
@@ -84,11 +85,11 @@ const SLOW_FRAME_HOLD_MS = 3000;
 const HD_REFINE_DEADLINE_MS = 2400;
 const HD_PRESSURE_HOLD_MS = 5000;
 const CONNECTION_END_MESSAGES = {
-  graphics_timeout: '桌面画面停止响应，已暂停操作。请重新连接。',
-  transport_closed: '桌面连接中断，已暂停操作。请重新连接。',
-  handshake_closed: '桌面连接未建立，请重新连接。',
-  authentication: '桌面认证失败，请使用当前会话的连接链接。',
-  peer_closed: '远程连接已关闭，可以重新连接。',
+  graphics_timeout: t('桌面画面停止响应，已暂停操作。请重新连接。'),
+  transport_closed: t('桌面连接中断，已暂停操作。请重新连接。'),
+  handshake_closed: t('桌面连接未建立，请重新连接。'),
+  authentication: t('桌面认证失败，请使用当前会话的连接链接。'),
+  peer_closed: t('远程连接已关闭，可以重新连接。'),
 };
 const isNarrowDownload = bitsPerSecond =>
   bitsPerSecond !== null && bitsPerSecond < NARROW_DOWNLOAD_BITS_PER_SECOND;
@@ -2199,9 +2200,9 @@ function showPreviewScale(ratio) {
   if (previewScale.textContent === text) return;
   previewScale.textContent = text;
   updateCompactScale();
-  const description = text ? `${fitDescription}当前预览为原尺寸的 ${text}。` : fitDescription;
+  const description = text ? t('{hint}当前预览为原尺寸的 {scale}。', {hint: fitDescription, scale: text}) : fitDescription;
   fit.setAttribute('aria-description', description);
-  fit.parentElement.title = `缩放预览 · ${description}`;
+  fit.parentElement.title = t('缩放预览 · {description}', {description});
 }
 
 const resizeDesktop = document.querySelector('#resize');
@@ -2247,7 +2248,7 @@ if (interactive) {
   // Reuse the live output summary and the actual form controls. No secondary
   // copy of the negotiated desktop state is maintained by the toolbar.
   fixedSizeOpen.append(document.querySelector('.display-info'));
-  fixedSizeOpen.setAttribute('aria-label', '设置固定桌面尺寸');
+  fixedSizeOpen.setAttribute('aria-label', t('设置固定桌面尺寸'));
   fixedSizeOpen.setAttribute('aria-describedby', 'desktop-size render-scale');
   document.querySelector('footer').hidden = true;
   arrangeToolbar(toolbar, fit);
@@ -2321,7 +2322,7 @@ const logout = browserLogout(() => {
   collaboration.ticket = null;
   fileCapability = fileSource = null;
   reconnect.disabled = true;
-  state(password ? 'password' : 'signed-out', password ? '已退出登录' : '已退出登录。请重新打开私有链接登录。');
+  state(password ? 'password' : 'signed-out', password ? t('已退出登录') : t('已退出登录。请重新打开私有链接登录。'));
   if (password) passwordField.focus();
   else document.querySelector('#connection-detail').focus();
 });
@@ -2384,9 +2385,9 @@ function saveEncodingOptions() {
 function updateCompactScale() {
   if (!interactive) return;
   toggleFit.hidden = !connected || (fit.checked && !previewScale.textContent);
-  toggleFit.textContent = fit.checked ? '适应 ' + previewScale.textContent : '原尺寸';
+  toggleFit.textContent = fit.checked ? t('适应 {scale}', {scale: previewScale.textContent}) : t('原尺寸');
   toggleFit.setAttribute('aria-pressed', String(fit.checked));
-  toggleFit.setAttribute('aria-label', fit.checked ? '切换至原尺寸' : '适合窗口');
+  toggleFit.setAttribute('aria-label', fit.checked ? t('切换至原尺寸') : t('适合窗口'));
 }
 
 function updatePanButton() {
@@ -2400,9 +2401,9 @@ function state(name, text, canCancelConnect = false) {
   document.body.dataset.state = name;
   logout.place(name);
   document.body.classList.toggle('entry-view', ['password', 'busy', 'available', 'signed-out'].includes(name));
-  const shortStatus = { password: '等待登录', connected: '我在操作', resizing: '调整中', busy: '已占用', available: '可接手',
-    watching: '仅观看', disconnected: '已断开', retrying: '重连中', failed: '连接失败', blocked: '已暂停',
-    lost: '已中断', unauthorized: '链接失效', draining: '交接中', validating: '验证中', connecting: '连接中' };
+  const shortStatus = { password: t('等待登录'), connected: t('我在操作'), resizing: t('调整中'), busy: t('已占用'), available: t('可接手'),
+    watching: t('仅观看'), disconnected: t('已断开'), retrying: t('重连中'), failed: t('连接失败'), blocked: t('已暂停'),
+    lost: t('已中断'), unauthorized: t('链接失效'), draining: t('交接中'), validating: t('验证中'), connecting: t('连接中') };
   status.textContent = interactive || name === 'watching' ? shortStatus[name] ?? text : text;
   const panel = document.querySelector('#connection-panel');
   document.querySelector('#handoff-context').hidden = name !== 'available';
@@ -2413,8 +2414,9 @@ function state(name, text, canCancelConnect = false) {
     showPassword(false);
     passwordError('');
   }
-  document.querySelector('#connection-detail').textContent = name === 'resizing' ? text + ' 暂时无法输入。' : text;
-  reconnect.textContent = name === 'retrying' ? '立即重试' : name === 'available' ? '接手桌面' : '重新连接';
+  document.querySelector('#connection-detail').textContent = name === 'resizing'
+    ? t('{status} 暂时无法输入。', {status: text}) : text;
+  reconnect.textContent = name === 'retrying' ? t('立即重试') : name === 'available' ? t('接手桌面') : t('重新连接');
   if (name === 'retrying') reconnect.disabled = !navigator.onLine;
   if (!connected && name === 'connected') viewerKeys.beginCanvas();
   connected = name === 'connected';
@@ -2432,8 +2434,8 @@ function state(name, text, canCancelConnect = false) {
   if (!activeLease && fixedSizePanel.open) fixedSizePanel.close();
   if (!connected) video.update(videoConfig, activeLease);
   disconnect.disabled = activeLease === null && !canCancelConnect;
-  disconnect.querySelector('span').textContent = canCancelConnect ? '取消连接' : interactive ? '断开连接' : '断开';
-  disconnect.title = canCancelConnect ? '取消连接' : '断开连接，桌面应用继续运行';
+  disconnect.querySelector('span').textContent = canCancelConnect ? t('取消连接') : interactive ? t('断开连接') : t('断开');
+  disconnect.title = canCancelConnect ? t('取消连接') : t('断开连接，桌面应用继续运行');
   if (!activeLease) {
     fillViewport.hidden = true;
     if (displayTools.popover) displayTools.hidePopover();
@@ -2502,7 +2504,7 @@ function showBandwidthSelection(client) {
   bandwidthSaving.dataset.handshakeMs = String(client?.initRoundTripMs ?? '');
   bandwidthSaving.dataset.startupBitsPerSecond = String(client?.startupBitsPerSecond ?? '');
   bandwidthSaving.title = bandwidthPreference === null && bandwidthSaving.checked
-    ? '已根据连接状况启用无损省流量' : '';
+    ? t('已根据连接状况启用无损省流量') : '';
 }
 
 function setBandwidthPreference(preference) {
@@ -2579,18 +2581,18 @@ function retryPreview(retirement) {
   clearTimeout(recoveryTimer);
   if (recoveryAttempts >= 3 || sessionFailures >= retryDelaysSeconds.length) {
     recoverable = false;
-    state('failed', '自动重连已停止。网络恢复后，请点击“重新连接”。若网关已重启，请用会话目录中最新的连接链接。');
+    state('failed', t('自动重连已停止。网络恢复后，请点击“重新连接”。若网关已重启，请用会话目录中最新的连接链接。'));
     offerReconnect();
     return;
   }
   if (!navigator.onLine || document.hidden) {
-    state('retrying', !navigator.onLine ? '网络已断开，恢复后自动重连…' : '连接中断，返回后重连…', true);
+    state('retrying', !navigator.onLine ? t('网络已断开，恢复后自动重连…') : t('连接中断，返回后重连…'), true);
     return;
   }
   const generation = connectGeneration;
   const index = Math.min(recoveryAttempts + sessionFailures, retryDelaysSeconds.length - 1);
   const deadline = performance.now() + 1000 * retryDelaysSeconds[index];
-  state('retrying', '连接中断，自动重连', true);
+  state('retrying', t('连接中断，自动重连'), true);
   // Keep the live announcement stable while the visible time counts down.
   const remaining = document.createElement('span');
   remaining.setAttribute('aria-hidden', 'true');
@@ -2600,7 +2602,7 @@ function retryPreview(retirement) {
     const ms = deadline - performance.now();
     if (ms <= 0) return resumePreview();
     const seconds = Math.ceil(ms / 1000);
-    remaining.textContent = `（${seconds} 秒）`;
+    remaining.textContent = t('（{seconds} 秒）', {seconds});
     recoveryTimer = setTimeout(countdown, Math.ceil(ms - (seconds - 1) * 1000));
   }
   // On the first retry, start the session check early only if the
@@ -2608,7 +2610,7 @@ function retryPreview(retirement) {
   // waits for the input fence and rejects an occupied desktop.
   if (index === 0 && lease) {
     const retiring = lease;
-    remaining.textContent = '（1 秒）';
+    remaining.textContent = t('（{seconds} 秒）', {seconds: 1});
     recoveryTimer = setTimeout(() => {
       if (generation !== connectGeneration || !remaining.isConnected) return;
       if (lease === retiring && acknowledgedDisconnect === retiring) return resumePreview();
@@ -2632,7 +2634,8 @@ function stopIdleRecovery(unknown = false) {
   clearTimeout(recoveryTimer);
   recoverable = false;
   document.body.dataset.healthReason = unknown ? 'transport_closed' : 'idle_timeout';
-  state('disconnected', unknown ? '上一次连接已失效，请重新连接。' : '因长时间未操作，连接已断开。桌面应用仍在运行。');
+  state('disconnected', unknown ? t('上一次连接已失效，请重新连接。') :
+    t('因长时间未操作，连接已断开。桌面应用仍在运行。'));
   offerReconnect();
 }
 
@@ -2662,7 +2665,7 @@ function connectionLost(client, connectionLease, reason, details) {
   if (details) document.body.dataset.healthDetails = JSON.stringify(details);
   if (reason === 'idle_timeout') return stopIdleRecovery();
   state(delegated ? 'busy' : reason === 'peer_closed' ? 'disconnected' : 'lost',
-    CONNECTION_END_MESSAGES[reason] ?? '连接已失去响应，已暂停操作。请重新连接。');
+    CONNECTION_END_MESSAGES[reason] ?? t('连接已失去响应，已暂停操作。请重新连接。'));
   offerReconnect();
   // Closing a browser WebSocket may flush bytes it already queued. Revoke
   // only this lease when the independent control request can still arrive.
@@ -2703,7 +2706,7 @@ async function connect(recovering = false) {
   reconnect.disabled = true;
   delete document.body.dataset.healthReason;
   delete document.body.dataset.healthDetails;
-  state('connecting', '正在连接…', true);
+  state('connecting', t('正在连接…'), true);
   const previous = rfb;
   const previousLease = lease;
   rfb = null;
@@ -2746,14 +2749,14 @@ async function connect(recovering = false) {
       document.body.dataset.inputReady = String(session.input_ready === true && !starting);
       if (!session.authenticated || ['blocked', 'unavailable'].includes(session.input_state) || busyElsewhere) break;
       if (starting) {
-        if (!waitingForShell) state('connecting', '桌面正在启动…', true);
+        if (!waitingForShell) state('connecting', t('桌面正在启动…'), true);
         waitingForShell = true;
       } else {
         if (!session.busy && session.input_ready) break;
         waitingForShell = false;
         drainPolls++;
         if (document.body.dataset.state !== 'draining') {
-          state('draining', '正在结束上一次连接，确认完成后才能继续操作…', true);
+          state('draining', t('正在结束上一次连接，确认完成后才能继续操作…'), true);
         }
       }
       await new Promise(resolve => setTimeout(resolve, 100));
@@ -2765,20 +2768,20 @@ async function connect(recovering = false) {
         passwordField.focus();
         return;
       }
-      state('unauthorized', '入口已失效，请用会话目录中最新的连接链接。');
+      state('unauthorized', t('入口已失效，请用会话目录中最新的连接链接。'));
       offerReconnect();
       return;
     }
     collaboration.supported = session.collaboration === true;
     if (session.input_state === 'blocked' || session.input_state === 'unavailable') {
       state('blocked', session.input_state === 'blocked'
-        ? '远程输入已关闭，当前桌面不能重新接受远程操作。应用仍在运行。'
-        : '远程输入控制不可用，操作已暂停。应用仍在运行。');
+        ? t('远程输入已关闭，当前桌面不能重新接受远程操作。应用仍在运行。')
+        : t('远程输入控制不可用，操作已暂停。应用仍在运行。'));
       offerReconnect();
       return;
     }
     if (busyElsewhere) {
-      state('busy', '另一个窗口正在操作');
+      state('busy', t('另一个窗口正在操作'));
       offerReconnect();
       return;
     }
@@ -2790,18 +2793,18 @@ async function connect(recovering = false) {
         retryPreview();
         return;
       }
-      state('draining', '旧连接尚未结束，操作仍已暂停。请稍后重新连接。');
+      state('draining', t('旧连接尚未结束，操作仍已暂停。请稍后重新连接。'));
       offerReconnect();
       return;
     }
     if (waitForConsent) {
-      state('available', '桌面已空闲');
+      state('available', t('桌面已空闲'));
       offerReconnect();
       return;
     }
     // The longer draining message can wrap and temporarily reduce the
     // desktop height. Restore the connecting layout before measuring it.
-    if (waitingForShell || document.body.dataset.state === 'draining') state('connecting', '正在连接…', true);
+    if (waitingForShell || document.body.dataset.state === 'draining') state('connecting', t('正在连接…'), true);
     if (!initialDisplayOptionsApplied) {
       restoreDisplayOptions(session.follow_window);
       fit.disabled = resizeDesktop.disabled = false;
@@ -2826,12 +2829,12 @@ async function connect(recovering = false) {
     fileCapability = session.files && { ...session.files, reveal: session.file_reveal };
     fileSource = session.remote_input?.source_epoch;
     videoConfig = session.video;
-    clipboardOpen.title = !clipboardMax ? '此会话未启用剪贴板传输' : !clipboardCanSend ? '仅读取远端剪贴板' :
-      !clipboardCanReceive ? '仅发送到远端剪贴板' : '手动传输文本';
+    clipboardOpen.title = !clipboardMax ? t('此会话未启用剪贴板传输') : !clipboardCanSend ? t('仅读取远端剪贴板') :
+      !clipboardCanReceive ? t('仅发送到远端剪贴板') : t('手动传输文本');
     clipboardSequence = 0;
     inputHint.textContent = imeEnabled
-      ? '中文输入请点“中 / 英”。'
-      : '此会话未启用中文输入法。';
+      ? t('中文输入请点“中 / 英”。')
+      : t('此会话未启用中文输入法。');
     ime.title = inputHint.textContent;
     const connectionLease = crypto.randomUUID();
     const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(connectionLease));
@@ -2904,7 +2907,7 @@ async function connect(recovering = false) {
     client.viewOnly = true;
     client.scaleViewport = fit.checked;
     client.resizeSession = false;
-    client._canvas.setAttribute('aria-label', '远端桌面，按 Ctrl+Alt+Shift+P 进入本机工具栏');
+    client._canvas.setAttribute('aria-label', t('远端桌面，按 Ctrl+Alt+Shift+P 进入本机工具栏'));
     client._canvas.setAttribute('aria-keyshortcuts', 'Control+Alt+Shift+P');
     client._canvas.addEventListener('keydown', event => {
       if (!clipboardMax || rfb !== client || !connected || !client.inputConnected()) return;
@@ -2949,7 +2952,7 @@ async function connect(recovering = false) {
     scrollView.classList.add('preview-scroll');
     scrollView.tabIndex = -1;
     scrollView.setAttribute('role', 'region');
-    scrollView.setAttribute('aria-label', '预览视野');
+    scrollView.setAttribute('aria-label', t('预览视野'));
     scrollView.setAttribute('aria-describedby', 'preview-pan-help');
     const localKeys = new Set();
     let returnToCanvas = false;
@@ -2987,7 +2990,7 @@ async function connect(recovering = false) {
       showBandwidthSelection(client);
       health.start(() => client.requestHealthFrame(), interactive ? delayed => {
         if (rfb !== client || lease !== connectionLease || !connected || document.hidden) return;
-        responseNotice.textContent = delayed ? '等待桌面响应…' : '';
+        responseNotice.textContent = delayed ? t('等待桌面响应…') : '';
       } : null);
     });
     client.addEventListener('continuousupdateschange', () => {
@@ -3007,7 +3010,7 @@ async function connect(recovering = false) {
     });
   } catch {
     if (!current()) return;
-    state('failed', '无法连接，请检查网络和会话状态。若网关已重启，请用会话目录中最新的连接链接。');
+    state('failed', t('无法连接，请检查网络和会话状态。若网关已重启，请用会话目录中最新的连接链接。'));
     offerReconnect();
     if (recovering) {
       if (sessionUnavailable) {
@@ -3097,7 +3100,7 @@ async function updateOutput(client, connectionLease, secondaryChange = null, ref
       }
       client.endHDScroll();
       client.viewOnly = true;
-      state('resizing', refreshOnForeground ? '正在恢复桌面画面…' : '正在调整桌面…');
+      state('resizing', refreshOnForeground ? t('正在恢复桌面画面…') : t('正在调整桌面…'));
       reconnect.disabled = true;
     }
     const supersedesResize = document.body.dataset.state === 'resizing';
@@ -3148,7 +3151,7 @@ async function updateOutput(client, connectionLease, secondaryChange = null, ref
       client.previewMotion(MEDIUM_SCROLL_QUALITY, client.losslessStripBudget ? 480 : 1800);
     }
     client.viewOnly = true;
-    state('resizing', refreshOnForeground ? '正在恢复桌面画面…' : '正在调整桌面…');
+    state('resizing', refreshOnForeground ? t('正在恢复桌面画面…') : t('正在调整桌面…'));
     reconnect.disabled = true;
     client.framebufferScale = scale;
     client._updateScale();
@@ -3265,16 +3268,16 @@ async function updateOutput(client, connectionLease, secondaryChange = null, ref
         client.viewOnly = false;
         client.secondaryConnected = secondary;
         secondaryDisplay.hidden = typeof secondary !== 'boolean';
-        secondaryDisplay.textContent = secondary ? '断开副屏' : '连接副屏';
+        secondaryDisplay.textContent = secondary ? t('断开副屏') : t('连接副屏');
         secondaryOrientation.hidden = !secondary || !right;
         if (right) secondaryRotation.value = String(right.rotation);
         fixedWidth.min = output.min_width ?? 640;
         fixedHeight.min = 480;
         [fixedWidth.max, fixedHeight.max] = output.max_physical_size;
         client.presentedSize = { width: output.width, height: output.height };
-        desktopSize.textContent = `桌面 ${output.width}×${output.height}`;
+        desktopSize.textContent = t('桌面 {width}×{height}', output);
         renderScale.textContent = `${output.scale}×`;
-        state('connected', '已连接');
+        state('connected', t('已连接'));
         recoverable = true;
         if (recoveryAttempts && client.recoveryReadyAt === undefined) {
           client.recoveryReadyAt = performance.now();
@@ -3329,7 +3332,7 @@ async function updateOutput(client, connectionLease, secondaryChange = null, ref
     clearTimeout(outputTimer);
     outputTimer = null;
     stopClient(client);
-    state('failed', refreshOnForeground ? '无法恢复桌面画面，请重新连接。' : '无法调整桌面，请重新连接。');
+    state('failed', refreshOnForeground ? t('无法恢复桌面画面，请重新连接。') : t('无法调整桌面，请重新连接。'));
     offerReconnect();
     void retireLease(connectionLease);
     void checkIdleDisconnect(client, connectionLease);
@@ -3384,7 +3387,7 @@ function release(cancelTouch = true) {
 }
 
 function clipboardSizeError() {
-  return `文本超出 ${clipboardMax} 字节限额。`;
+  return t('文本超出 {limit} 字节限额。', {limit: clipboardMax});
 }
 
 function updateClipboardButtons(draftMessage) {
@@ -3392,8 +3395,9 @@ function updateClipboardButtons(draftMessage) {
   const limit = html ? clipboardHtmlMax : clipboardMax;
   const bytes = clipboardSize(text, html);
   clipboardLimit.textContent = png
-    ? `PNG · ${png.size} / ${clipboardPngMax} 字节`
-    : `${bytes} / ${limit} 字节${html ? '（含格式）' : ''}`;
+    ? t('PNG · {bytes} / {limit} 字节', {bytes: png.size, limit: clipboardPngMax})
+    : html ? t('{bytes} / {limit} 字节（含格式）', {bytes, limit})
+           : t('{bytes} / {limit} 字节', {bytes, limit});
   clipboardText.setAttribute('aria-invalid', String(bytes > limit));
   if (draftMessage !== undefined) clipboardStatus.textContent = bytes > limit ? clipboardSizeError() : draftMessage;
   const transferring = clipboardAbort !== null;
@@ -3472,7 +3476,7 @@ async function transferClipboard(operation, receiveImage = false) {
   const readAction = receiveImage ? clipboardReceiveImage : clipboardReceive;
   let returnToRead = operation === 'receive' && document.activeElement === readAction;
   const keepNewFocus = () => { returnToRead = false; };
-  clipboardStatus.textContent = '正在传输…';
+  clipboardStatus.textContent = t('正在传输…');
   updateClipboardButtons();
   clipboardText.focus({preventScroll: returnToRead});
   if (returnToRead) {
@@ -3488,33 +3492,33 @@ async function transferClipboard(operation, receiveImage = false) {
       const image = await response.blob();
       if (!current()) return;
       setClipboardDraft(edit, '', '', image);
-      clipboardStatus.textContent = '已读取图片，可选择复制到本机。';
+      clipboardStatus.textContent = t('已读取图片，可选择复制到本机。');
       return;
     }
     const result = await response.json();
     if (!current()) return;
     if (!response.ok) {
       const errors = {
-        clipboard_locked: '桌面已锁定，解锁后可重试。',
-        clipboard_text: '请使用限额内的文本或格式化文本。',
+        clipboard_locked: t('桌面已锁定，解锁后可重试。'),
+        clipboard_text: t('请使用限额内的文本或格式化文本。'),
         clipboard_text_size: clipboardSizeError(),
-        clipboard_unavailable: '远端没有可传输的文本。请在远端重新复制。',
-        clipboard_image_unavailable: '远端没有可传输的 PNG，请在远端重新复制。',
-        clipboard_image_format: '图片格式不可用，请复制一张静态 PNG。',
-        clipboard_image_size: '图片超出 4 MiB 限额。',
-        clipboard_image_busy: '已有图片正在传输，请重试。',
-        clipboard_read_expired: '读取未完成。请在远端重新复制后重试。',
+        clipboard_unavailable: t('远端没有可传输的文本。请在远端重新复制。'),
+        clipboard_image_unavailable: t('远端没有可传输的 PNG，请在远端重新复制。'),
+        clipboard_image_format: t('图片格式不可用，请复制一张静态 PNG。'),
+        clipboard_image_size: t('图片超出 4 MiB 限额。'),
+        clipboard_image_busy: t('已有图片正在传输，请重试。'),
+        clipboard_read_expired: t('读取未完成。请在远端重新复制后重试。'),
       };
-      clipboardStatus.textContent = errors[result.error] ?? '传输未完成，请重试。';
+      clipboardStatus.textContent = errors[result.error] ?? t('传输未完成，请重试。');
     } else if (operation === 'receive' && typeof result.text === 'string') {
       setClipboardDraft(edit, result.text, typeof result.html === 'string' ? result.html : '');
-      clipboardStatus.textContent = '已读取，可选择复制到本机。';
+      clipboardStatus.textContent = t('已读取，可选择复制到本机。');
     } else if (operation === 'send') {
       setClipboardDraft(edit, '');
-      clipboardStatus.textContent = '已发送。在远端应用中粘贴即可。';
+      clipboardStatus.textContent = t('已发送。在远端应用中粘贴即可。');
     }
   } catch {
-    if (current()) clipboardStatus.textContent = '传输未完成，请重试。';
+    if (current()) clipboardStatus.textContent = t('传输未完成，请重试。');
   } finally {
     clipboardPanel.removeEventListener('focusin', keepNewFocus);
     clipboardPanel.removeEventListener('pointerdown', keepNewFocus);
@@ -3552,7 +3556,7 @@ clipboardText.addEventListener('paste', event => {
   if (png) {
     event.preventDefault();
     if (png.size > clipboardPngMax) {
-      clipboardStatus.textContent = '图片超出 4 MiB 限额。';
+      clipboardStatus.textContent = t('图片超出 4 MiB 限额。');
       return;
     }
     setClipboardDraft(edit, '', '', png);
@@ -3565,7 +3569,7 @@ clipboardText.addEventListener('paste', event => {
   event.preventDefault();
   const dropHtml = html && clipboardSize(text, html) > clipboardHtmlMax;
   setClipboardDraft(edit, text, dropHtml ? '' : html);
-  updateClipboardButtons(dropHtml ? '格式超出限额，保留纯文本。' : '');
+  updateClipboardButtons(dropHtml ? t('格式超出限额，保留纯文本。') : '');
 });
 clipboardSend.addEventListener('click', () => transferClipboard('send'));
 clipboardReceive.addEventListener('click', () => transferClipboard('receive'));
@@ -3588,16 +3592,16 @@ clipboardCopy.addEventListener('click', async () => {
     } else {
       await navigator.clipboard.writeText(text);
     }
-    if (current()) clipboardStatus.textContent = png ? '图片已复制到本机。' :
-      richCopy ? '已复制到本机，保留格式。' : '已复制到本机。';
+    if (current()) clipboardStatus.textContent = png ? t('图片已复制到本机。') :
+      richCopy ? t('已复制到本机，保留格式。') : t('已复制到本机。');
   } catch {
     if (!current()) return;
     if (png) {
-      clipboardStatus.textContent = '浏览器未能写入图片，请重试。';
+      clipboardStatus.textContent = t('浏览器未能写入图片，请重试。');
       return;
     }
     clipboardText.select();
-    clipboardStatus.textContent = '已选中文本，可用系统快捷键复制。';
+    clipboardStatus.textContent = t('已选中文本，可用系统快捷键复制。');
   }
 });
 
@@ -3621,8 +3625,8 @@ function disconnectViewer(handoff) {
   outputAbort?.abort();
   clearTimeout(outputTimer);
   outputTimer = null;
-  if (handoff) state('busy', '正在交接控制权…');
-  else state('disconnected', cancelling ? '已取消连接。' : '已断开，桌面应用继续运行。');
+  if (handoff) state('busy', t('正在交接控制权…'));
+  else state('disconnected', cancelling ? t('已取消连接。') : t('已断开，桌面应用继续运行。'));
   offerReconnect();
   void retireLease(lease);
 }
@@ -3646,7 +3650,7 @@ if (document.fullscreenEnabled) {
     }
     if (!revealTimer) revealTimer = setTimeout(() => document.body.classList.add('show-tools'), 250);
   }
-  if (interactive) fullscreenButton.title = '全屏时将鼠标停在顶部中央可显示工具栏';
+  if (interactive) fullscreenButton.title = t('全屏时将鼠标停在顶部中央可显示工具栏');
   document.addEventListener('fullscreenchange', () => {
     hideTools();
     if (interactive && document.fullscreenElement) {
@@ -3659,8 +3663,8 @@ if (document.fullscreenEnabled) {
       document.removeEventListener('pointerdown', revealAtTop, true);
       document.removeEventListener('pointerleave', hideTools);
     }
-    fullscreenButton.querySelector('span').textContent = document.fullscreenElement ? '退出全屏' : '全屏预览';
-    fullscreenButton.title = document.fullscreenElement ? '退出全屏' : '全屏预览';
+    fullscreenButton.querySelector('span').textContent = document.fullscreenElement ? t('退出全屏') : t('全屏预览');
+    fullscreenButton.title = document.fullscreenElement ? t('退出全屏') : t('全屏预览');
     fullscreenStatus.textContent = '';
   });
   fullscreenButton.addEventListener('click', async () => {
@@ -3672,7 +3676,7 @@ if (document.fullscreenEnabled) {
         await document.documentElement.requestFullscreen();
       }
     } catch {
-      fullscreenStatus.textContent = '浏览器无法切换全屏，请重试。';
+      fullscreenStatus.textContent = t('浏览器无法切换全屏，请重试。');
     }
   });
 }
@@ -3769,7 +3773,9 @@ fixedSizeOpen.addEventListener('click', () => {
   }
   const current = rfb.presentedSize;
   document.querySelector('#fixed-size-actual').textContent =
-    `当前桌面 ${current.width}×${current.height} · ${renderScale.textContent} 渲染。下方为目标尺寸。`;
+    t('当前桌面 {width}×{height} · {scale} 渲染。下方为目标尺寸。', {
+      width: current.width, height: current.height, scale: renderScale.textContent,
+    });
   showFixedSize(interactive && resizeDesktop.checked ? current : fixedSize);
   fixedSizePanel.showModal();
 });
@@ -3918,7 +3924,7 @@ window.addEventListener('pagehide', () => {
   release();
   stopClient(rfb);
   if (initialDisplayOptionsApplied) saveDisplayOptions();
-  state('disconnected', '已断开，桌面应用继续运行。');
+  state('disconnected', t('已断开，桌面应用继续运行。'));
   reconnect.disabled = false;
   void retireLease(lease);
 }, true);
@@ -3928,7 +3934,7 @@ window.addEventListener('pageshow', event => {
 
 function showPassword(visible) {
   passwordField.type = visible ? 'text' : 'password';
-  revealPassword.title = visible ? '隐藏密码' : '显示密码';
+  revealPassword.title = visible ? t('隐藏密码') : t('显示密码');
   revealPassword.setAttribute('aria-label', revealPassword.title);
 }
 
@@ -3952,7 +3958,7 @@ passwordForm.addEventListener('submit', async event => {
   const submit = passwordForm.querySelector('button[type=submit]');
   const label = submit.querySelector('span');
   submit.disabled = passwordField.disabled = revealPassword.disabled = true;
-  label.textContent = '正在验证…';
+  label.textContent = t('正在验证…');
   showPassword(false);
   passwordError('');
   const body = JSON.stringify({password: passwordField.value});
@@ -3963,12 +3969,12 @@ passwordForm.addEventListener('submit', async event => {
       body, signal: AbortSignal.any([controller.signal, AbortSignal.timeout(8000)])});
   } catch { /* Report transport failure without echoing the request. */ }
   submit.disabled = passwordField.disabled = revealPassword.disabled = false;
-  label.textContent = '连接桌面';
+  label.textContent = t('连接桌面');
   if (linkAbort !== controller) return;
   linkAbort = null;
   if (response?.ok) return connect();
-  passwordError(response?.status === 429 ? '尝试过于频繁，请稍后再试。' :
-    response?.status === 403 ? '访问密码不正确，请重试。' : '无法连接，请稍后再试。');
+  passwordError(response?.status === 429 ? t('尝试过于频繁，请稍后再试。') :
+    response?.status === 403 ? t('访问密码不正确，请重试。') : t('无法连接，请稍后再试。'));
   passwordField.focus();
 });
 
@@ -3983,7 +3989,7 @@ async function connectFromLink(event) {
   cancelLinkValidation();
   if (!rfb && !reconnect.disabled) {
     reconnect.disabled = true;
-    state('validating', '正在验证连接链接…', true);
+    state('validating', t('正在验证连接链接…'), true);
   }
   const controller = new AbortController();
   linkAbort = controller;
@@ -4000,7 +4006,7 @@ async function connectFromLink(event) {
     return;
   }
   const rejected = response?.status === 403;
-  const message = rejected ? '连接链接无效，请使用当前会话的链接。' : '无法验证连接链接，请稍后重试。';
+  const message = rejected ? t('连接链接无效，请使用当前会话的链接。') : t('无法验证连接链接，请稍后重试。');
   if (rfb || (reconnect.disabled && document.body.dataset.state !== 'validating')) {
     linkStatus.textContent = message;
   } else {

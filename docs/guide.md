@@ -359,6 +359,12 @@ Backports 会话单独加载 [Luma 的 XIM 前端](../ime/xim.cpp)。它在 Fcit
 手动重启时，输入法两秒内没有退出，监督器会结束原输入法进程并启动替代进程。
 启用 `--with-x11-ime` 的会话在 XWayland 重建后会重新登记 XIM。重新打开 X11 应用即可继续输入，原生 Wayland 应用当前的拼音组合会保留。
 
+## 界面语言
+
+在 **系统设置 → 外观 → 界面语言**（**System Settings → Appearance → Display language**）选择简体中文、English 或跟随系统。在设置里按 **Ctrl+F** 搜索 `界面语言` 也可直接跳转。切换会立即更新桌面和已打开的内置窗口。使用同一 `--session-profile` 可跨会话保留选择。
+
+浏览器的登录页、工具栏和协作提示按当前浏览器的语言偏好选择简体中文或英语，找不到匹配语言时使用英语。要单独指定本页的语言，在连接地址中加入 `?lang=zh-CN` 或 `?lang=en`。已有查询参数时用 `&lang=zh-CN` 或 `&lang=en` 追加。参数放在 `#` 前，保留原有的认证信息并将链接保密。
+
 ## 浏览器连接
 
 默认浏览器会话使用 Debian 原版 x11vnc、LibVNC 和 noVNC。加上 `--headless` 后，Luma 直接将离屏画面交给原版 LibVNCServer。两条路径的输入均由 Luma 处理。

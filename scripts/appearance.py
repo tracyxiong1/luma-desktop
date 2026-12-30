@@ -11,12 +11,12 @@ import tempfile
 import time
 import weakref
 
-from PySide6.QtCore import QEvent, QJsonValue, QLocale, QObject, Property, Signal, Slot, Qt, QTimer, QTranslator
+from PySide6.QtCore import QEvent, QJsonValue, QLibraryInfo, QLocale, QObject, Property, Signal, Slot, Qt, QTimer, QTranslator
 from PySide6.QtGui import QNativeInterface, QWindow, QColor, QPalette, QFont
 
 from appearance_preferences import (DESKTOP_ITEM_ORDERS, DOCK_POSITIONS, DOCK_SIZES, HOT_CORNER_ACTIONS, HOT_CORNER_MODIFIERS, HOT_CORNER_NAMES,
                                     MENU_BAR_AUTO_HIDE_MODES, MODES, TITLE_BAR_DOUBLE_CLICK_ACTIONS, TOKENS_PATH,
-                                    WALLPAPER_CLICK_MODES, Preferences, hot_corner_document,
+                                    UI_LANGUAGES, WALLPAPER_CLICK_MODES, Preferences, hot_corner_document,
                                     palette_colors, preference_path, read_preference, seconds_until_local_minute, valid_schedule)
 from preference_watch import PreferenceWatch
 from typography import configure
@@ -49,6 +49,7 @@ class WindowTranslator(QTranslator):
 
 class Appearance(QObject):
     changed = Signal()
+    languageChanged = Signal()
     windowMaterialChanged = Signal()
     menuDecorationChanged = Signal(QObject, bool)
     windowControlsChanged = Signal(QObject, int)
@@ -86,13 +87,13 @@ class Appearance(QObject):
             self.titleAltChanged.emit(window, bool(event.modifiers() & Qt.KeyboardModifier.AltModifier))
         return False
 
-    def __init__(self, app, *, verified_fonts=None, multiple_engines=False):
+    def __init__(self, app, *, verified_fonts=None, multiple_engines=False, translator=None, display_name=None):
         super().__init__(app)
         self.app = app
-        locale = QLocale.system()
-        if locale.language() == QLocale.Chinese and locale.script() == QLocale.SimplifiedHanScript:
-            self._window_translator = WindowTranslator(app)
-            app.installTranslator(self._window_translator)
+        self._translator = translator
+        self._display_name = display_name
+        self._effective_language = None
+        self._translators = []
         self._window_material = None
         self._menu_decorations = None
         raw = TOKENS_PATH.read_bytes()
@@ -123,6 +124,48 @@ class Appearance(QObject):
         self.watcher = PreferenceWatch(self, self.path, topic='Appearance')
         self.watcher.changed.connect(self.directory_changed)
         self.reload()
+
+    @Property(str, notify=changed)
+    def language(self):
+        return self._preference.language
+
+    @Slot(str, result=bool)
+    def chooseLanguage(self, language):
+        return language in UI_LANGUAGES and self.save_preference(language=language)
+
+    def apply_language(self):
+        # Keep regional date, number and keyboard preferences independent of
+        # the UI language. The original Qt strings are the English fallback.
+        language = self.language
+        if language == 'system':
+            locale = QLocale.system()
+            simplified = locale.language() == QLocale.Chinese and locale.script() == QLocale.SimplifiedHanScript
+            language = 'zh-CN' if simplified else 'en'
+        if language == self._effective_language:
+            return
+        self._effective_language = language
+        for translator in self._translators:
+            self.app.removeTranslator(translator)
+            translator.deleteLater()
+        self._translators.clear()
+        if language == 'zh-CN':
+            directory = QLibraryInfo.path(QLibraryInfo.TranslationsPath)
+            for catalog in ('qtbase_zh_CN', 'qtdeclarative_zh_CN'):
+                translator = QTranslator()
+                if translator.load(catalog, directory):
+                    self._translators.append(translator)
+            self._translators.append(WindowTranslator(self))
+            if self._translator:
+                self._translators.append(self._translator(self))
+            for translator in self._translators:
+                self.app.installTranslator(translator)
+        if self._display_name:
+            self.app.setApplicationDisplayName(self.app.translate(*self._display_name))
+        self.languageChanged.emit()
+
+    def bind_engine(self, engine):
+        engine.rootContext().setContextProperty('theme', self)
+        self.languageChanged.connect(engine.retranslate)
 
     @Property(str, notify=changed)
     def scheme(self):
@@ -389,12 +432,15 @@ class Appearance(QObject):
             return
         update_palette = not self.revision or (scheme, preference.high_contrast, preference.accent) != (
             self._scheme, self.highContrast, self.accent)
+        update_language = not self.revision or preference.language != self.language
         self._preference, self._scheme, self._error = preference, scheme, error
         self.revision += 1
         self.token_values = self._token_values()
         self._qml_tokens = self._engine_tokens()
         if update_palette:
             self.apply_palette()
+        if update_language:
+            self.apply_language()
         self.changed.emit()
         self.record()
 
@@ -576,7 +622,7 @@ class Appearance(QObject):
             path.mkdir(parents=True, exist_ok=True)
             destination = path / (str(os.getpid()) + '.json')
             temporary = destination.with_suffix('.tmp')
-            temporary.write_text(json.dumps(dict(pid=os.getpid(), scheme=self._scheme, mode=self.mode,
+            temporary.write_text(json.dumps(dict(pid=os.getpid(), scheme=self._scheme, mode=self.mode, language=self.language,
                 light_at=self.lightTime, dark_at=self.darkTime, clock_active=self.clock.isActive(),
                 reduce_motion=self.reduceMotion, high_contrast=self.highContrast, accent=self.accent, revision=self.revision,
                 translucent_popups=self.translucentPopups,

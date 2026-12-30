@@ -6,7 +6,7 @@ import "../ui/Luma" as Luma
 
 ApplicationWindow {
     id: root
-    title: "Luma Transfer"
+    title: qsTr("Luma Transfer")
     width: 720
     height: 530
     minimumWidth: 525
@@ -26,8 +26,8 @@ ApplicationWindow {
         openPicker.createObject(root, {action: action, title: title, nameFilters: filters}).open()
     }
     function saveFile(action, title, suffix, options, suggested) {
-        const filters = suffix === "asc" ? ["OpenPGP public keys (*.asc)"]
-            : suffix === "luma-transfer" ? ["Luma transfers (*.luma-transfer)"] : ["All files (*)"]
+        const filters = suffix === "asc" ? [qsTr("OpenPGP public keys (*.asc)")]
+            : suffix === "luma-transfer" ? [qsTr("Luma transfers (*.luma-transfer)")] : [qsTr("All files (*)")]
         savePicker.createObject(root, {action: action, transferOptions: options, title: title,
                                        selectedFile: suggested || "", defaultSuffix: suffix, nameFilters: filters}).open()
     }
@@ -77,7 +77,7 @@ ApplicationWindow {
         modal: true
         focus: true
         closePolicy: Popup.CloseOnEscape
-        title: "Forget device?"
+        title: qsTr("Forget device?")
         onOpened: cancelForget.forceActiveFocus(Qt.PopupFocusReason)
         onAccepted: {
             if (!root.state.busy && root.state.peers.some(item =>
@@ -99,14 +99,14 @@ ApplicationWindow {
             }
             Label {
                 Layout.fillWidth: true
-                text: "You’ll need to pair this device again to send or receive transfers."
+                text: qsTr("You’ll need to pair this device again to send or receive transfers.")
                 wrapMode: Text.WordWrap
             }
             RowLayout {
                 Layout.alignment: Qt.AlignRight
-                Button { id: cancelForget; text: "Cancel"; onClicked: unpair.reject() }
+                Button { id: cancelForget; text: qsTr("Cancel"); onClicked: unpair.reject() }
                 Button {
-                    text: "Forget Device"
+                    text: qsTr("Forget Device")
                     enabled: !root.state.busy
                     onClicked: unpair.accept()
                 }
@@ -132,9 +132,9 @@ ApplicationWindow {
         TabBar {
             id: tabs
             Layout.fillWidth: true
-            TabButton { text: "Devices" }
-            TabButton { text: "Send" }
-            TabButton { text: "Receive" }
+            TabButton { text: qsTr("Devices") }
+            TabButton { text: qsTr("Send") }
+            TabButton { text: qsTr("Receive") }
         }
 
         StackLayout {
@@ -148,13 +148,13 @@ ApplicationWindow {
                     width: devicesPage.availableWidth
                     spacing: theme.tokens.space.md
                     Button {
-                        text: "Create device identity"
+                        text: qsTr("Create device identity")
                         visible: !root.state.identity
                         enabled: !root.state.busy
                         onClicked: transfer.run("create", {})
                     }
                     FieldLabel {
-                        text: "This device’s fingerprint"
+                        text: qsTr("This device’s fingerprint")
                         visible: !!root.state.identity
                     }
                     RowLayout {
@@ -165,45 +165,45 @@ ApplicationWindow {
                             text: root.state.identity
                             readOnly: true
                             selectByMouse: true
-                            Accessible.name: "Device fingerprint"
+                            Accessible.name: qsTr("Device fingerprint")
                         }
                         Button {
-                            text: "Export public key…"
+                            text: qsTr("Export public key…")
                             enabled: !root.state.busy
-                            onClicked: root.saveFile("export", "Save public device key", "asc", {})
+                            onClicked: root.saveFile("export", qsTr("Save public device key"), "asc", {})
                         }
                     }
-                    FieldLabel { text: "Pair a device"; visible: !!root.state.identity }
+                    FieldLabel { text: qsTr("Pair a device"); visible: !!root.state.identity }
                     Label {
                         visible: !!root.state.identity
                         Layout.fillWidth: true
                         wrapMode: Text.WordWrap
-                        text: "Compare the fingerprint with the other device before choosing its public key."
+                        text: qsTr("Compare the fingerprint with the other device before choosing its public key.")
                         color: theme.tokens.colors.muted
                     }
                     TextField {
                         id: peerName
                         Layout.fillWidth: true
                         visible: !!root.state.identity
-                        placeholderText: "Device name"
-                        Accessible.name: "Device name"
+                        placeholderText: qsTr("Device name")
+                        Accessible.name: qsTr("Device name")
                         maximumLength: 64
                     }
                     TextField {
                         id: peerFingerprint
                         Layout.fillWidth: true
                         visible: !!root.state.identity
-                        placeholderText: "Verified fingerprint"
-                        Accessible.name: "Verified fingerprint"
+                        placeholderText: qsTr("Verified fingerprint")
+                        Accessible.name: qsTr("Verified fingerprint")
                         maximumLength: 80
                     }
                     Button {
-                        text: "Choose public key…"
+                        text: qsTr("Choose public key…")
                         visible: !!root.state.identity
                         enabled: !root.state.busy && !!peerName.text.trim() && !!peerFingerprint.text.trim()
-                        onClicked: root.openFile("pair", "Choose public device key", ["OpenPGP public keys (*.asc)"])
+                        onClicked: root.openFile("pair", qsTr("Choose public device key"), [qsTr("OpenPGP public keys (*.asc)")])
                     }
-                    FieldLabel { text: "Paired devices"; visible: root.state.peers.length > 0 }
+                    FieldLabel { text: qsTr("Paired devices"); visible: root.state.peers.length > 0 }
                     Repeater {
                         model: root.state.peers
                         RowLayout {
@@ -216,8 +216,8 @@ ApplicationWindow {
                                 elide: Text.ElideRight
                             }
                             Button {
-                                text: "Forget"
-                                Accessible.name: "Forget " + modelData.name
+                                text: qsTr("Forget")
+                                Accessible.name: qsTr("Forget %1").arg(modelData.name)
                                 enabled: !root.state.busy
                                 onClicked: {
                                     unpair.deviceName = modelData.name
@@ -235,17 +235,17 @@ ApplicationWindow {
                 ColumnLayout {
                     width: sendPage.availableWidth
                     spacing: theme.tokens.space.md
-                    FieldLabel { text: "Receiving device" }
+                    FieldLabel { text: qsTr("Receiving device") }
                     ComboBox {
                         id: peer
                         Layout.fillWidth: true
-                        Accessible.name: "Receiving device"
+                        Accessible.name: qsTr("Receiving device")
                         // Never retarget a draft by list position or device name.
                         // Only the first single-device setup selects automatically.
                         property string recipient: ""
                         property bool initialized: false
                         readonly property bool ready: !!recipient && currentValue === recipient
-                        displayText: ready ? currentText : "Choose a device…"
+                        displayText: ready ? currentText : qsTr("Choose a device…")
                         model: root.state.peers.map(item => ({
                             fingerprint: item.fingerprint,
                             label: item.fingerprint.slice(-8) + "  ·  " + item.name
@@ -268,12 +268,12 @@ ApplicationWindow {
                         Layout.fillWidth: true
                         text: peer.ready ? peer.recipient : ""
                         elide: Text.ElideMiddle
-                        Accessible.name: "Receiving device fingerprint"
+                        Accessible.name: qsTr("Receiving device fingerprint")
                         color: theme.tokens.colors.muted
                     }
                     Label {
                         visible: !peer.count
-                        text: "Pair a device before sending."
+                        text: qsTr("Pair a device before sending.")
                         color: theme.tokens.colors.muted
                     }
                     ScrollView {
@@ -282,25 +282,25 @@ ApplicationWindow {
                         clip: true
                         TextArea {
                             id: outgoing
-                            Accessible.name: "Text to transfer"
-                            placeholderText: "Paste or type text to send"
+                            Accessible.name: qsTr("Text to transfer")
+                            placeholderText: qsTr("Paste or type text to send")
                             textFormat: TextEdit.PlainText
                             wrapMode: TextEdit.Wrap
                             readOnly: root.state.busy
                         }
                     }
                     Button {
-                        text: "Save text transfer…"
+                        text: qsTr("Save text transfer…")
                         enabled: peer.ready && !!outgoing.text && !root.state.busy
-                        onClicked: root.saveFile("send_text", "Save encrypted text transfer", "luma-transfer",
+                        onClicked: root.saveFile("send_text", qsTr("Save encrypted text transfer"), "luma-transfer",
                                                  {peer: peer.recipient, text: outgoing.text})
                     }
                     RowLayout {
                         Layout.fillWidth: true
                         Button {
-                            text: "Choose a file…"
+                            text: qsTr("Choose a file…")
                             enabled: peer.ready && !root.state.busy
-                            onClicked: root.openFile("attach", "Choose a file to send", ["All files (*)"])
+                            onClicked: root.openFile("attach", qsTr("Choose a file to send"), [qsTr("All files (*)")])
                         }
                         Label {
                             Layout.fillWidth: true
@@ -309,9 +309,9 @@ ApplicationWindow {
                             elide: Text.ElideMiddle
                         }
                         Button {
-                            text: "Save file transfer…"
+                            text: qsTr("Save file transfer…")
                             enabled: peer.ready && !!root.attachment.toString() && !root.state.busy
-                            onClicked: root.saveFile("send_file", "Save encrypted file transfer", "luma-transfer",
+                            onClicked: root.saveFile("send_file", qsTr("Save encrypted file transfer"), "luma-transfer",
                                                      {peer: peer.recipient, path: root.attachment})
                         }
                     }
@@ -324,20 +324,20 @@ ApplicationWindow {
                     width: receivePage.availableWidth
                     spacing: theme.tokens.space.md
                     Button {
-                        text: "Open transfer…"
+                        text: qsTr("Open transfer…")
                         enabled: !!root.state.identity && !root.state.busy
-                        onClicked: root.openFile("review", "Open encrypted transfer", ["Luma transfers (*.luma-transfer)"])
+                        onClicked: root.openFile("review", qsTr("Open encrypted transfer"), [qsTr("Luma transfers (*.luma-transfer)")])
                     }
                     FieldLabel {
                         visible: !!root.state.offer.kind
-                        text: root.state.offer.kind ? "From " + root.state.offer.sender : ""
+                        text: root.state.offer.kind ? qsTr("From %1").arg(root.state.offer.sender) : ""
                     }
                     Label {
                         visible: !!root.state.offer.kind
                         Layout.fillWidth: true
                         text: root.state.offer.fingerprint || ""
                         elide: Text.ElideMiddle
-                        Accessible.name: "Verified sender fingerprint"
+                        Accessible.name: qsTr("Verified sender fingerprint")
                         color: theme.tokens.colors.muted
                     }
                     Label {
@@ -345,12 +345,12 @@ ApplicationWindow {
                         Layout.fillWidth: true
                         wrapMode: Text.WordWrap
                         text: !root.state.offer.kind ? "" : (root.state.offer.kind === "text"
-                            ? "Text" : root.state.offer.name) + "  ·  " + root.state.offer.size + " bytes"
+                            ? qsTr("Text") : root.state.offer.name) + "  ·  " + qsTr("%1 bytes").arg(root.state.offer.size)
                         textFormat: Text.PlainText
                         color: theme.tokens.colors.muted
                     }
                     Button {
-                        text: "Show verified text"
+                        text: qsTr("Show verified text")
                         visible: root.state.offer.kind === "text" && !root.state.received
                         enabled: !root.state.busy
                         onClicked: transfer.run("read_text", {})
@@ -365,20 +365,20 @@ ApplicationWindow {
                             textFormat: TextEdit.PlainText
                             readOnly: true
                             wrapMode: TextEdit.Wrap
-                            Accessible.name: "Verified transfer text"
+                            Accessible.name: qsTr("Verified transfer text")
                         }
                     }
                     Button {
-                        text: "Copy to clipboard"
+                        text: qsTr("Copy to clipboard")
                         visible: !!root.state.received
                         enabled: !root.state.busy
                         onClicked: transfer.copyReceived()
                     }
                     Button {
-                        text: "Save verified file…"
+                        text: qsTr("Save verified file…")
                         visible: root.state.offer.kind === "file"
                         enabled: !root.state.busy
-                        onClicked: root.saveFile("save_file", "Save received file", "", {}, transfer.suggestedDestination())
+                        onClicked: root.saveFile("save_file", qsTr("Save received file"), "", {}, transfer.suggestedDestination())
                     }
                 }
             }
@@ -386,7 +386,7 @@ ApplicationWindow {
 
         Label {
             Layout.fillWidth: true
-            text: root.state.status
+            text: qsTr(root.state.status)
             textFormat: Text.PlainText
             wrapMode: Text.WordWrap
             color: theme.tokens.colors.muted
