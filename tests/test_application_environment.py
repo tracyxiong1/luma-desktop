@@ -7,7 +7,8 @@ import unittest
 from unittest.mock import patch
 
 with patch.object(sys, 'path', [str(Path(__file__).resolve().parents[1]/'scripts'), *sys.path]):
-    from application_environment import adopts_components, application_environment, external_environment, proxy_environment
+    from application_environment import (adopts_components, agent_browser_environment, application_environment,
+                                         external_environment, proxy_environment)
     from desktop_catalog import DesktopEntry, SYSTEM_BROWSER_COMMANDS
 
 
@@ -100,6 +101,23 @@ class ApplicationEnvironment(unittest.TestCase):
             no_proxy='localhost'))
         self.assertNotIn('http_proxy', proxy_environment(dict(HTTP_PROXY='header', REQUEST_METHOD='GET')))
         self.assertEqual(proxy_environment({}), {})
+
+    def test_agent_browser_uses_luma_controls_without_inheriting_the_session_profile(self):
+        session = dict(WAYLAND_DISPLAY='wayland-1', XDG_RUNTIME_DIR='/runtime', LANG='C.UTF-8', USER='agent',
+                       HOME='/personal', PATH='/personal/bin', XDG_CURRENT_DESKTOP='Luma',
+                       XDG_CONFIG_HOME='/personal/config', XDG_CONFIG_DIRS='/personal/config-dirs',
+                       XDG_DATA_DIRS='/personal/data', GTK_THEME='other', DBUS_SESSION_BUS_ADDRESS='private',
+                       CHROME_USER_DATA_DIR='/personal/chrome', HTTPS_PROXY='http://proxy.test')
+        original = session.copy()
+        defaults = Path('/runtime/desktop-defaults')
+        theme = Path(__file__).resolve().parents[1] / 'ui/gtk'
+        env = agent_browser_environment(session, Path('/fresh'), defaults)
+        self.assertEqual(session, original)
+        self.assertEqual(env, dict(WAYLAND_DISPLAY='wayland-1', XDG_RUNTIME_DIR='/runtime', LANG='C.UTF-8',
+                                   USER='agent', HOME='/fresh', PATH='/usr/local/bin:/usr/bin:/bin',
+                                   XDG_SESSION_TYPE='wayland', XDG_CURRENT_DESKTOP='Luma:GNOME',
+                                   XDG_CONFIG_DIRS=f'{defaults}:/etc/xdg',
+                                   XDG_DATA_DIRS=f'{defaults}:{theme}:/usr/local/share:/usr/share'))
 
     def test_browser_hint_does_not_change_the_session_or_other_launches(self):
         for identity, command in SYSTEM_BROWSER_COMMANDS.items():
