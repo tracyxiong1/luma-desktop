@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import test from 'node:test';
 
+const capabilities = readFileSync(new URL('../remote/transfer-capabilities.js', import.meta.url));
+const {normalizeTransferCapabilities} = await import('data:text/javascript;base64,' + capabilities.toString('base64'));
 const source = readFileSync(new URL('../remote/quick-clipboard.js', import.meta.url));
 const {QuickClipboard, clipboardShortcut} = await import('data:text/javascript;base64,' + source.toString('base64'));
 
@@ -37,7 +39,7 @@ function setup(t) {
     },
   };
   const quick = new QuickClipboard(input, () => 1, () => {});
-  quick.update(client, 'first', {max_bytes: 3072});
+  quick.update(client, 'first', normalizeTransferCapabilities({clipboard: {max_bytes: 3072}}).clipboard);
   quick.transfer = async (_, operation) => { calls.push(operation); return {text: 'remote'}; };
   t.after(() => { quick.cancel(); clearTimeout(quick.timer); });
   return {quick, client, clipboard, input, calls};
@@ -54,7 +56,7 @@ test('direction gates run before browser access, clipboard requests and text inp
       await quick.start(operation);
     }
   }
-  quick.update(client, 'first', {max_bytes: 3072});
+  quick.update(client, 'first', normalizeTransferCapabilities({clipboard: {max_bytes: 3072}}).clipboard);
   client.inputConnected = () => false;
   await quick.start('send');
   await quick.start('receive');

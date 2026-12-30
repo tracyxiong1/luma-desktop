@@ -55,9 +55,7 @@ export class QuickClipboard {
   }
 
   allowed(operation) {
-    // Older sessions advertise a byte limit without directional flags.
-    const caps = this.capability;
-    return this.limit > 0 && (caps[operation] === true || !('send' in caps || 'receive' in caps));
+    return this.capability?.[operation] === true;
   }
 
   update(client, lease, capability) {
@@ -77,10 +75,10 @@ export class QuickClipboard {
     }
   }
 
-  notice(message) {
+  notice(message, duration = 5000) {
     clearTimeout(this.timer);
     this.status.textContent = message;
-    if (message) this.timer = setTimeout(() => { this.status.textContent = ''; }, 5000);
+    if (message) this.timer = setTimeout(() => { this.status.textContent = ''; }, duration);
   }
 
   cancel() {
@@ -114,9 +112,10 @@ export class QuickClipboard {
       }, { capture: true, signal: controller.signal });
     }
     // Bound an unanswered browser permission prompt as well as the HTTP request.
-    const timeout = setTimeout(() => this.cancel(), 30000);
+    const deadline = 30000;
+    const timeout = setTimeout(() => this.cancel(), deadline);
     controller.signal.addEventListener('abort', () => clearTimeout(timeout));
-    this.notice('正在传输纯文本…');
+    this.notice('正在传输纯文本…', deadline);
     try {
       if (operation === 'receive') {
         const {text} = await this.transfer(edit, operation);
