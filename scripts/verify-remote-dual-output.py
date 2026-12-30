@@ -1358,11 +1358,25 @@ def exercise_secondary_window(desk, report, right, viewport, leases, socket, rec
                 actual, expected, point, box, scale)
         record('Qt receives one click from a narrow secondary window', rotation=degrees, dpr=dpr, click=hit['click'])
 
+    # Background the main tab in its own window. Chromium suspends its
+    # animation frames, but the visible secondary still needs fresh pixels.
+    with page.context.expect_page(timeout=5000) as new:
+        page.evaluate("() => {window.open('about:blank', '_blank')}")
+    foreground = new.value
+    foreground.bring_to_front()
+    page.wait_for_function('document.hidden', polling=100, timeout=5000)
+    activate(popup)
+    assert page.evaluate('document.hidden') and not popup.evaluate('document.hidden')
     popup.keyboard.press('F8')
     popup.wait_for_function("""() => {
         const pixel = document.querySelector('canvas').getContext('2d').getImageData(90, 90, 1, 1).data;
         return pixel[0] === 36 && pixel[1] === 179 && pixel[2] === 92;
     }""")
+    record('secondary keyboard repaints the Qt client while the primary tab is hidden')
+    foreground.close()
+    settled()
+    activate(popup)
+    popup.locator('canvas').wait_for(state='visible', timeout=5000)
     keys = []
 
     def secondary_key(frame):
