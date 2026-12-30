@@ -1367,7 +1367,12 @@ def exercise_secondary_window(desk, report, right, viewport, leases, socket, rec
     page.wait_for_function('document.hidden', polling=100, timeout=5000)
     activate(popup)
     assert page.evaluate('document.hidden') and not popup.evaluate('document.hidden')
+    warning = popup.locator('aside [role=timer]')
+    warning.wait_for(state='visible', timeout=10000)
+    assert warning.inner_text().strip() and popup.locator('aside [role=alert]').inner_text().strip()
     popup.keyboard.press('F8')
+    warning.wait_for(state='hidden', timeout=5000)
+    record('the secondary shows the idle warning and its key resets the deadline with the main tab hidden')
     popup.wait_for_function("""() => {
         const pixel = document.querySelector('canvas').getContext('2d').getImageData(90, 90, 1, 1).data;
         return pixel[0] === 36 && pixel[1] === 179 && pixel[2] === 92;
@@ -2171,7 +2176,8 @@ def main():
             locker = base/'locker'
             locker.write_text('#!/bin/sh\nexec '+shlex.join([str(binary), str(commands)])+'\n')
             locker.chmod(0o700)
-            flags.extend(['--session-locker', str(locker), '--with-remote-clipboard'])
+            flags.extend(['--session-locker', str(locker), '--with-remote-clipboard',
+                          '--remote-idle-timeout', '60', '--remote-idle-warning', '56'])
             for path in ('remote/secondary-window.js', 'remote/secondary-view.js', 'remote/canvas-damage.js',
                          'remote/rfb_capture.py', 'remote/transport.py'):
                 sources[path] = hashlib.sha256((product/path).read_bytes()).hexdigest()

@@ -19,7 +19,11 @@ export class SecondaryView {
         closed();
       },
       ready: () => this.ready() && client.health.check() && !document.querySelector('dialog[open]'),
-      bind: canvas => this.bindKeyboard(canvas),
+      bind: canvas => {
+        const unbind = this.bindKeyboard(canvas);
+        const warning = this.mirrorIdleWarning(canvas.ownerDocument);
+        return () => { unbind(); warning?.disconnect(); };
+      },
       pointer: (x, y, mask) => this.pointer(x, y, mask),
       wheel: (x, y, event) => this.wheel(x, y, event),
       release: () => {
@@ -94,6 +98,31 @@ export class SecondaryView {
     new DataView(guarded.buffer).setBigUint64(1, BigInt(this.lock));
     guarded.set(data, 9);
     return guarded;
+  }
+
+  // The main tab can be hidden while this window is in use. Mirror only
+  // the translated warning and timer, with no additional lease or polling.
+  mirrorIdleWarning(doc) {
+    if (!this.client.idleWarning) return;
+    const {panel, countdown} = this.client.idleWarning;
+    const warning = doc.createElement('aside');
+    warning.style.cssText = 'position:fixed;top:8px;max-width:85vw;padding:8px 12px;border-radius:8px;' +
+      'background:#fff2cc;color:#422b00;font:16px system-ui;pointer-events:none';
+    const label = doc.createElement('span');
+    label.setAttribute('role', 'alert');
+    label.textContent = panel.querySelector('[role=alert]').textContent;
+    const timer = doc.createElement('span');
+    timer.setAttribute('role', 'timer');
+    warning.append(label, ' ', timer);
+    const sync = () => {
+      warning.hidden = panel.hidden;
+      timer.textContent = countdown.textContent;
+    };
+    const observer = new MutationObserver(sync);
+    observer.observe(panel, {attributes: true, attributeFilter: ['hidden'], childList: true, subtree: true});
+    sync();
+    doc.body.append(warning);
+    return observer;
   }
 
   bindKeyboard(canvas) {
