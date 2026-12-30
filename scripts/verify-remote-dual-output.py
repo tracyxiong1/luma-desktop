@@ -1493,11 +1493,29 @@ def exercise_secondary_window(desk, report, right, viewport, leases, socket, rec
     page.locator('#reconnect').click()
     settled()
     assert len(set(leases)) == len(leases) == 3 and popup.is_closed()
+    record('disconnect closes the popup and reconnect starts a fresh lease')
+
+    popup = open_window()
+    activate(page)
+    if page.locator('#more-tools #logout').count():
+        page.locator('#more-options').click()
+    page.locator('#logout').click()
+    with popup.expect_event('close', timeout=5000):
+        page.locator('#logout-confirm').click()
+    page.wait_for_selector('body[data-state=signed-out]')
+    wait(lambda: owner()['phase'] == 'fenced' and released(), 'logout retires the lease')
+    assert page.evaluate("async () => (await fetch('/session')).status") == 401
+    record('logout closes the popup and revokes the browser login')
+
+    page.goto('about:blank')
+    page.goto((desk.run/'remote-url').read_text().strip())
+    settled()
+    assert len(set(leases)) == len(leases) == 4 and popup.is_closed()
     popup = open_window()
     with popup.expect_event('close', timeout=5000):
         page.close()
     wait(lambda: owner()['phase'] == 'fenced' and released(), 'closing the primary retires all input')
-    record('disconnect and primary window exit both close the popup and release ownership')
+    record('primary window exit closes the popup and releases ownership')
 
 
 def exercise(desk, report, secondary_scale, record, *, hotplug, result, viewport=None, proxy=None, focus=None):
