@@ -219,6 +219,22 @@ class ReleaseTest(unittest.TestCase):
 
 
 class HostedTest(unittest.TestCase):
+    def test_only_the_first_beta_can_follow_the_withdrawn_preview(self):
+        lookup = {'releases?per_page=100': [],
+                  f'git/ref/tags/{PREVIEW}': {'object': {'sha': '3bb88b6b43526d34dd11ce7ad65a4c2b958b1c95'}}}
+        api = lookup.__getitem__
+        release.check_previous(api, parse(PREVIEW), parse(BETA))
+        with self.assertRaises(ValueError):
+            release.latest(api)
+        for previous, target in [(PREVIEW, 'v0.1.0-beta.2'), (BETA, RC), (RC, STABLE)]:
+            with self.assertRaises(ValueError):
+                release.check_previous(api, parse(previous), parse(target))
+        with patch.dict(lookup, {'releases?per_page=100': [dict(draft=True)]}), self.assertRaises(ValueError):
+            release.check_previous(api, parse(PREVIEW), parse(BETA))
+        lookup[f'git/ref/tags/{PREVIEW}']['object']['sha'] = 'b'*40
+        with self.assertRaises(ValueError):
+            release.check_previous(api, parse(PREVIEW), parse(BETA))
+
     def test_only_full_checks_for_the_matching_branch_and_commit_count(self):
         steps = [dict(name=name, conclusion='success') for name in (release.EXTENDED, release.CROSS_BROWSER)]
         jobs = [dict(name=name, conclusion='success', steps=steps)

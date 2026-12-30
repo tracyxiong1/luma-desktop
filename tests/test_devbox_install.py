@@ -129,6 +129,7 @@ class PublisherTest(unittest.TestCase):
             stub.write_text("""#!/bin/bash
 set -eu
 case "$1 $2" in
+  api*/git/ref/tags/v0.1.0-preview.1) echo "$OLD_SHA" ;;
   api*/git/ref/tags/*) echo "$TAG_SHA" ;;
   api*/releases/tags/*) echo "$PRERELEASE" ;;
   api*/releases[?]*) echo "$LAST" ;;
@@ -150,6 +151,7 @@ esac
             notes.write_text('### 新增\n\n- Keep $(touch unexpected) literal.\n')
             sha = 'a'*40
             env = dict(PATH=f'{root}:/usr/bin:/bin', TAG_SHA=sha, MERGE_BASE=sha,
+                       OLD_SHA='3bb88b6b43526d34dd11ce7ad65a4c2b958b1c95',
                        GITHUB_SHA=sha, GITHUB_REF_NAME=NEXT, GITHUB_REPOSITORY='owner/project',
                        PREVIOUS=VERSION, LAST=VERSION, PRERELEASE='true', NOTES=package.digest(notes),
                        RUNNER_TEMP=directory, GITHUB_RUN_ID='79', ASSET_NAME='devbox-79-1',
@@ -162,6 +164,9 @@ esac
 
             for change in (dict(TAG_SHA='b'*40), dict(MERGE_BASE='b'*40), dict(CHECKSUMS='0'*64),
                            dict(GITHUB_REF_NAME='v1.0.0'), dict(ASSET_NAME='devbox-78-1'),
+                           dict(LAST='no releases', OLD_SHA='b'*40), dict(LAST='no releases', GITHUB_REF_NAME='v0.1.0-beta.2'),
+                           dict(LAST='no releases', PREVIOUS=NEXT, GITHUB_REF_NAME='v0.1.0-rc.1'),
+                           dict(LAST='no releases', PREVIOUS='v0.1.0-rc.1', GITHUB_REF_NAME='v0.1.0'), dict(LAST=''),
                            dict(NOTES='0'*64), dict(LAST='v0.1.0-rc.1'), dict(GITHUB_REF_NAME=VERSION),
                            dict(GITHUB_REF_NAME='v0.1.0-beta.0'), dict(GITHUB_REF_NAME='v0.1.0-rc.01'),
                            dict(GITHUB_REF_NAME='v0.1.0', PREVIOUS='v0.1.0-rc.2', LAST='v0.1.0-rc.2',
@@ -181,6 +186,9 @@ esac
                 self.assertIn(f'releases/download/{tag}/install.sh', body)
                 self.assertFalse((files/'unexpected').exists())
                 (files/'published').unlink()
+            self.assertTrue(publish(LAST='no releases'))
+            self.assertIn('--prerelease', (files/'published').read_text().splitlines())
+            (files/'published').unlink()
             (files/'install.sh').write_text('changed')
             self.assertFalse(publish())
             self.assertFalse((files/'published').exists())

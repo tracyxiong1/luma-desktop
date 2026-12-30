@@ -9,6 +9,12 @@
 
 ## [Unreleased](https://github.com/tracyxiong1/luma-desktop/compare/v0.1.0-preview.1...main)
 
+### 安装与升级
+
+- 在兼容 Debian 12 的 x86-64 Devbox 上，用一条命令安装 Luma 桌面、浏览器网关和启动器。个人电脑通过 SSH 和浏览器连接，无需安装客户端。[安装指南](https://github.com/tracyxiong1/luma-desktop/blob/main/docs/devbox.md)
+- 已安装早期预览包的用户可以直接升级。运行中的桌面继续使用原版本，下次启动时切换到 Beta。保留旧版安装的用户可用 `~/.local/bin/luma rollback` 回滚。
+- 此包使用无头 Wayland 桌面，需要系统 Python 3.11 和[桌面运行库](https://github.com/tracyxiong1/luma-desktop/blob/main/.github/ci/devbox-runtime.txt)，暂不附带 XWayland、Fcitx、音频转发或内置浏览器。
+
 ### 新增
 
 - 维护者可用 `./luma release` 预览 Beta、RC 和正式版的版本号与发布说明。查看[发布步骤](https://github.com/tracyxiong1/luma-desktop/blob/main/docs/delivery.md#发布-devbox-版本)。

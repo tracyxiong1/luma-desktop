@@ -48,7 +48,7 @@ if missing:
     sys.exit('Missing Debian runtime packages: ' + ' '.join(missing))
 PYTHON
     then
-        echo "Luma requires a Debian 12 compatible desktop runtime. See https://github.com/tracyxiong1/luma-desktop/blob/$version/docs/devbox.md" >&2
+        echo "Luma requires a Debian 12 compatible desktop runtime. See https://github.com/tracyxiong1/luma-desktop/blob/$version/.github/ci/devbox-runtime.txt" >&2
         exit 1
     fi
     case "$#:${1:-}" in
