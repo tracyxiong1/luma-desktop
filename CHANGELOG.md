@@ -12,6 +12,7 @@
 ### 新增
 
 - 远程双屏桌面可把副屏放到独立的浏览器窗口，两个窗口共用连接和控制权。关闭副屏窗口即可恢复此前的预览。
+- 远程桌面支持单独上传或下载最大 128 MiB 的文件。连接中断后可在原页面继续传输。批量传输和文件夹内每个文件仍限 32 MiB。
 - 远程桌面可以[退出此浏览器的登录](https://github.com/tracyxiong1/luma-desktop/blob/main/docs/guide.md#断开连接和退出登录)。同一浏览器中打开该桌面的标签页会一起退出，其他浏览器的登录和桌面应用不受影响。只想暂时离开时，点「断开连接」即可保留登录。
 - Devbox 在线安装器会列出缺少的系统依赖，经确认后用 APT 补装，复查通过再继续安装。依赖齐全时无需 sudo。离线安装不会修改系统软件。
 - 从源码启动远程桌面时，可选择[固定访问密码](https://github.com/tracyxiong1/luma-desktop/blob/main/docs/guide.md#固定访问密码)。连接后可查看延迟和流量。获准观看的人和 [Agent](https://github.com/tracyxiong1/luma-desktop/blob/main/docs/collaboration.md#让-agent-标注画面) 可以在画面上指示或绘图，键鼠仍由你控制。
