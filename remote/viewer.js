@@ -1973,6 +1973,10 @@ class ClearRFB extends RFB {
       Boolean(this._mouseButtonMask & heldMouseMask);
   }
   resumeViewportResize() {
+    if (this.restoreAfterInput && rfb === this && this.inputConnected() && !this.inputInProgress) {
+      this.restoreAfterInput = false;
+      if (!this.secondaryView && this.previewRegions.secondary) switchPreview(this, selectedPreview);
+    }
     if (this.resizeAfterInput && rfb === this && this.inputConnected() && !this.inputInProgress) {
       this.resizeAfterInput = false;
       scheduleOutput(true);
@@ -3822,6 +3826,7 @@ function updateSecondaryControls() {
 }
 
 function switchPreview(client, view) {
+  client.restoreAfterInput = false;
   rememberNativeScroll(client);
   if (client.inputInProgress) client.releaseInput();
   if (rfb !== client) return;
@@ -3842,7 +3847,12 @@ secondaryWindow.addEventListener('click', () => {
     if (rfb !== client) return;
     updateSecondaryControls();
     if (connected && client.inputConnected()) {
-      switchPreview(client, selectedPreview);
+      // The popup can close without the primary losing focus. Preserve
+      // its held keys and the coordinate system of any active drag.
+      if (client.previewView !== selectedPreview) {
+        if (client.inputInProgress) client.restoreAfterInput = true;
+        else switchPreview(client, selectedPreview);
+      }
       if (view.unavailable) secondaryNotice(t('副屏窗口已关闭。请确认桌面已解锁且连接正常，再重新打开。'));
     }
   });

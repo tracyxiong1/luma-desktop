@@ -1500,15 +1500,18 @@ def exercise_secondary_window(desk, report, right, viewport, leases, socket, rec
     popup = open_window()
     # Suppress the next permission reply while the RFB socket is still live.
     # Closing the popup must not depend on a successful response.
-    page.evaluate('''() => {
-        const fetch = window.fetch;
-        window.fetch = (path, options) => {
-            if (path !== '/output/secondary/window') return fetch(path, options);
-            window.fetch = fetch;
-            window.checkStalled = true;
-            return new Promise((_, reject) => options.signal.addEventListener('abort', () => reject(options.signal.reason)));
-        };
-    }''')
+    def stall_check():
+        page.evaluate('''() => {
+            const fetch = window.fetch;
+            window.fetch = (path, options) => {
+                if (path !== '/output/secondary/window') return fetch(path, options);
+                window.fetch = fetch;
+                window.checkStalled = true;
+                return new Promise((_, reject) => options.signal.addEventListener('abort', () => reject(options.signal.reason)));
+            };
+        }''')
+
+    stall_check()
     with popup.expect_event('close', timeout=5000):
         popup.keyboard.down('Shift')
         wait(lambda: metrics()['keyboard_modifiers']['shift'], 'popup Shift reaches the seat')
@@ -1517,6 +1520,22 @@ def exercise_secondary_window(desk, report, right, viewport, leases, socket, rec
     assert ('The secondary window closed' if english else '副屏窗口已关闭') in status
     wait(released, 'permission timeout releases popup input')
     record('an unanswered output check closes the popup and releases its key without retiring the viewer')
+
+    for previous in ('primary', 'all'):
+        display(preview).select_option(previous)
+        popup = open_window()
+        activate(page)
+        desk.canvas.focus()
+        page.keyboard.down('Shift')
+        wait(lambda: metrics()['keyboard_modifiers']['shift'], 'primary holds Shift')
+        with popup.expect_event('close', timeout=5000):
+            stall_check()
+        assert page.evaluate('document.hasFocus()') and preview.input_value() == 'primary'
+        assert metrics()['keyboard_modifiers']['shift'], 'a secondary timeout cancelled primary input'
+        page.keyboard.up('Shift')
+        wait(released, 'primary key releases normally after a secondary timeout')
+        wait(lambda: preview.input_value() == previous, 'restore the former crop after the key release')
+    record('a secondary timeout preserves held primary input and defers changing the crop until release')
 
     popup = open_window()
     page.evaluate('window.holdTestKey = true')
