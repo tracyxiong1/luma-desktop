@@ -5,4 +5,4 @@ linuxqq  68da7d61a0798f79e65788fb8c07497e1800954c3b7110e510a576d21312f48c  https
 microsoft-edge-stable  3e53834d9d6e505bc57e6bff44d92cfe8cf0bed9064e88efc5b0d8f1c75f70fa  https://packages.microsoft.com/repos/edge/pool/main/m/microsoft-edge-stable/microsoft-edge-stable_155.0.4283.62-1_amd64.deb
 obsidian  e9423adc37eda5fd60abb335a4c3b5e008c204ec90dfb59b7ab68dc557bcaeaf  https://github.com/obsidianmd/obsidian-releases/releases/download/v1.16.2/obsidian_1.16.2_amd64.deb
 wechat  d5b21c6e21186a58b2c2fd41712a4ef90f9452735931a6b8500e85c5b0913b0b  https://dldir1v6.qq.com/weixin/Universal/Linux/WeChatLinux_x86_64.deb
-wps-office  7b3b25acb55f66471981e2884990c235013feb097214e833815eb6cc19e988be  https://wps-linux-personal.wpscdn.cn/wps/download/ep/Linux2023/30327/wps-office_12.1.2.30327.AK.preread.sw.Personal_873350_amd64.deb
+wps-office  ca6be0aa3d803c8fb810dc95f888e7221a95d173dc81e2ea5a3e54535b7e9b48  https://wdl1.pcfg.cache.wpscdn.com/wpsdl/wpsoffice/download/linux/wps-office.deb

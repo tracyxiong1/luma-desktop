@@ -8,7 +8,7 @@ RUN set -eu; export DEBIAN_FRONTEND=noninteractive; \
     apt-get -q -o Acquire::Retries=3 update; \
     apt-get -q -o Acquire::Retries=3 install -y --no-install-recommends \
         build-essential ca-certificates curl git patch pkg-config python3-venv python3-pip \
-        zlib1g-dev libssl-dev libelf-dev libffi-dev libbsd-dev \
+        zlib1g-dev libssl-dev libelf-dev libffi-dev \
         python3-gi python3-gi-cairo python3-pil gir1.2-gtk-3.0 libuv1 libxml2 libglib2.0-0 liblzo2-2 \
         dbus-daemon dbus-bin dbus-x11 procps file xz-utils libegl1 libgl1-mesa-dri libgl1 \
         libxkbcommon0 xkb-data libwayland-client0 libwayland-cursor0 libwayland-egl1 \

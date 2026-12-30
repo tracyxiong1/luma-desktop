@@ -6,8 +6,8 @@ import sys
 import tempfile
 
 
-def browser_download(name, target):
-    # These sites distribute Linux packages through a web download button.
+def download_qq(target):
+    # The QQ site distributes its Linux packages through a web download button.
     # Use a disposable browser context. Never visit a sign-in or accept terms.
     from playwright.sync_api import sync_playwright
 
@@ -16,18 +16,10 @@ def browser_download(name, target):
         try:
             page = browser.new_page(accept_downloads=True, viewport={'width': 1600, 'height': 960})
             page.set_default_timeout(60000)
-            print(f'Loading official download page for {name}', flush=True)
-            if name == 'wps-office':
-                page.goto('https://linux.wps.cn/', wait_until='domcontentloaded')
-                page.locator('#banner_btn').click()
-                button = page.locator('.pop a[onclick*=".deb"]').first
-            else:
-                page.goto('https://im.qq.com/linuxqq/index.shtml', wait_until='domcontentloaded')
-                # The x86-64 package formats are shown only while the menu is open.
-                page.get_by_text('X86 版下载', exact=True).filter(visible=True).first.hover()
-                button = page.get_by_text('deb', exact=True).filter(visible=True).first
-            button.wait_for(state='visible')
-            print(f'Requesting {name} from the Linux package selector', flush=True)
+            page.goto('https://im.qq.com/linuxqq/index.shtml', wait_until='domcontentloaded')
+            # The x86-64 package formats are shown only while the menu is open.
+            page.get_by_text('X86 版下载', exact=True).filter(visible=True).first.hover()
+            button = page.get_by_text('deb', exact=True).filter(visible=True).first
             with page.expect_download(timeout=60000) as download:
                 button.click()
             download.value.save_as(target)
@@ -38,11 +30,11 @@ def browser_download(name, target):
 def download(name, expected, url, folder):
     with tempfile.TemporaryDirectory(dir=folder) as work:
         archive = Path(work) / 'download.deb'
-        result = subprocess.run(['curl', '-fsSL', '--proto', '=https', '--retry', '2', '--max-time', '360',
-                                 '--retry-max-time', '420', '--max-filesize', '800000000', '-o', archive, url])
-        if result.returncode and name in ('wps-office', 'linuxqq'):
+        result = subprocess.run(['curl', '-fsSL', '--proto', '=https', '--retry', '2', '--connect-timeout', '20',
+                                 '--max-time', '720', '--retry-max-time', '120', '--max-filesize', '800000000', '-o', archive, url])
+        if result.returncode and name == 'linuxqq':
             archive.unlink(missing_ok=True)
-            browser_download(name, archive)
+            download_qq(archive)
         else:
             result.check_returncode()
         with archive.open('rb') as data:

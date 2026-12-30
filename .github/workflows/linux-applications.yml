@@ -103,7 +103,7 @@ jobs:
           cp dependencies/ime-host-packages.tsv "$image"
           python3 scripts/ci_applications.py packages "$PLAN" "$SHARD" > "$RUNNER_TEMP/packages"
           python3 -m venv "$RUNNER_TEMP/downloads"
-          if grep -Eq '^(wps-office|linuxqq)$' "$RUNNER_TEMP/packages"; then
+          if grep -qx linuxqq "$RUNNER_TEMP/packages"; then
             "$RUNNER_TEMP/downloads/bin/pip" install --only-binary=:all: -r dependencies/remote-test-requirements.txt
           fi
           timeout 15m "$RUNNER_TEMP/downloads/bin/python" .github/ci/apps-download.py "$image" < "$RUNNER_TEMP/packages"

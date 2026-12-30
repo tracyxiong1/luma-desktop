@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from scripts import ci_desktop as desktop
+from scripts import ci_applications, ci_desktop as desktop
 
 SHA = 'a' * 40
 ROOT = Path(__file__).resolve().parents[1]
@@ -181,6 +181,27 @@ class TrackerTests(unittest.TestCase):
         self.exercise(GITHUB_RUN_NUMBER='11', DESKTOP='success', OUTCOMES='{"startup":"passed"}',
                       PORTABLE='failure')
         self.assertIn('`portable`', self.issue['body'])
+
+    def test_all_application_failures_fit_one_issue_and_require_matching_recovery(self):
+        def matrix(plan, status):
+            return json.dumps({f'shard{index}': json.dumps({case.name: status for case in
+                               ci_applications.cases(plan, index)}) for index in range(4 if plan == 'full' else 1)})
+
+        self.exercise(DOMAIN='applications', APPLICATIONS='failure', OUTCOMES=matrix('full', 'intermittent'))
+        self.assertEqual(self.issue['title'], follow['TITLES']['applications'])
+        self.assertLess(len(self.issue['body'].encode()), 65536)
+        self.assertEqual(len(follow['read_state'](self.issue)[1]), 144)
+        self.assertTrue(any(path.startswith('actions/workflows/linux-applications.yml/') for path, _, _ in self.calls))
+        self.exercise(DOMAIN='applications', APPLICATIONS='success', PLAN='quick', GITHUB_RUN_NUMBER='11',
+                      GITHUB_RUN_ID='110', OUTCOMES=matrix('quick', 'passed'))
+        pending = follow['read_state'](self.issue)[1]
+        self.assertEqual(len(pending), 144 - len(ci_applications.QUICK))
+        self.assertNotIn('window-google-chrome', pending)
+        self.assertIn('window-gnome-system-monitor', pending)
+        self.exercise(DOMAIN='applications', APPLICATIONS='success', GITHUB_RUN_NUMBER='12',
+                      GITHUB_RUN_ID='120', OUTCOMES=matrix('full', 'passed'))
+        self.assertEqual(self.issue['state'], 'closed')
+        self.assertEqual(follow['read_state'](self.issue)[1], {})
 
     def test_private_fields_and_diagnostic_text_cannot_be_published(self):
         for case in ({'unknown|@mention': 'failed'}, {'startup': 'private data'}, {'plugin\nvalue': 'timeout'}):

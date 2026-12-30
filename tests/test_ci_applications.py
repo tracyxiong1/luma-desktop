@@ -64,10 +64,10 @@ class ApplicationPlanTests(unittest.TestCase):
                 Path(command[-2]).write_bytes(content)
                 return Mock(returncode=0)
 
-            def website(name, file):
+            def website(file):
                 file.write_bytes(content)
 
-            with patch.dict(download.__globals__, browser_download=website), patch('subprocess.run', fetch), patch(
+            with patch.dict(download.__globals__, download_qq=website), patch('subprocess.run', fetch), patch(
                     'subprocess.check_output', return_value='linuxqq'):
                 with self.assertRaises(ValueError):
                     download('linuxqq', '0' * 64, 'https://example.test/one', folder)
