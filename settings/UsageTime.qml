@@ -36,9 +36,9 @@ ScrollView {
         const seconds = Math.floor(milliseconds / 1000)
         const hours = Math.floor(seconds / 3600)
         const minutes = Math.floor(seconds / 60) % 60
-        if (hours > 0) return hours + " h " + minutes + " min"
-        if (minutes > 0) return minutes + " min " + seconds % 60 + " s"
-        return seconds + " s"
+        if (hours > 0) return qsTr("%1 h %2 min").arg(hours).arg(minutes)
+        if (minutes > 0) return qsTr("%1 min %2 s").arg(minutes).arg(seconds % 60)
+        return qsTr("%1 s").arg(seconds)
     }
     function applicationName(entry) {
         return qsTr("%1, %2").arg(entry.name).arg(duration(entry.milliseconds))
@@ -99,7 +99,7 @@ ScrollView {
         Item { Layout.preferredHeight: theme.tokens.space.xs }
         Label {
             Layout.leftMargin: theme.tokens.space.page
-            text: "Usage Time"
+            text: qsTr("Usage Time")
             visible: settingsWindow.compactNavigation
             Accessible.role: Accessible.Heading
             font.pixelSize: theme.tokens.font.page
@@ -108,7 +108,7 @@ ScrollView {
         CheckBox {
             id: track
             Layout.leftMargin: theme.tokens.space.page
-            text: "Record foreground app time"
+            text: qsTr("Record foreground app time")
             checked: root.usage.enabled
             enabled: root.usage.usable && (root.usage.ready || checked)
             nextCheckState: function() {
@@ -120,7 +120,7 @@ ScrollView {
             Layout.fillWidth: true
             Layout.leftMargin: theme.tokens.space.page
             Layout.rightMargin: theme.tokens.space.page
-            text: "Recording pauses after five minutes without input. Daily totals stay in this profile for up to 30 days."
+            text: qsTr("Recording pauses after five minutes without input. Daily totals stay in this profile for up to 30 days.")
             color: theme.tokens.colors.muted
             wrapMode: Text.WordWrap
         }
@@ -130,15 +130,15 @@ ScrollView {
             Layout.rightMargin: theme.tokens.space.page
             ComboBox {
                 id: period
-                Accessible.name: "Usage period"
-                model: ["Today", "Last 7 days"]
+                Accessible.name: qsTr("Usage period")
+                model: [qsTr("Today"), qsTr("Last 7 days")]
                 currentIndex: root.usage.days === 1 ? 0 : 1
                 onActivated: usageTime.setPeriod(currentIndex === 0 ? 1 : 7)
             }
             Label {
                 Layout.fillWidth: true
                 horizontalAlignment: Text.AlignRight
-                text: "Total " + root.duration(root.usage.total)
+                text: qsTr("Total %1").arg(root.duration(root.usage.total))
                 font.bold: true
                 color: theme.tokens.colors.text
             }
@@ -146,7 +146,7 @@ ScrollView {
         Label {
             visible: root.usage.rows.length === 0
             Layout.leftMargin: theme.tokens.space.page
-            text: "No recorded usage in this period."
+            text: qsTr("No recorded usage in this period.")
             color: theme.tokens.colors.muted
         }
         Rectangle {
@@ -256,19 +256,19 @@ ScrollView {
                 id: clear
                 visible: !root.confirming
                 enabled: root.usage.usable
-                text: "Clear history…"
+                text: qsTr("Clear history…")
                 onClicked: { root.confirming = true; keepHistory.forceActiveFocus() }
             }
             Button {
                 id: keepHistory
                 visible: root.confirming
-                text: "Keep history"
+                text: qsTr("Keep history")
                 onClicked: { root.confirming = false; clear.forceActiveFocus() }
             }
             Button {
                 id: confirm
                 visible: root.confirming
-                text: "Clear all usage"
+                text: qsTr("Clear all usage")
                 onClicked: { usageTime.clearHistory(); root.confirming = false; clear.forceActiveFocus() }
             }
         }
@@ -376,7 +376,7 @@ ScrollView {
         Label {
             visible: text.length > 0
             Layout.leftMargin: theme.tokens.space.page
-            text: root.usage.message
+            text: qsTr(root.usage.message)
             color: theme.tokens.colors.errorStrong
             Accessible.role: Accessible.AlertMessage
         }

@@ -43,6 +43,7 @@ def main():
     from PySide6.QtGui import QGuiApplication
     from PySide6.QtQml import QQmlApplicationEngine
     from appearance import Appearance
+    from dialog_translations import DialogTranslator
     from output_observer import OutputObserver
 
     app = QGuiApplication(sys.argv)
@@ -86,14 +87,14 @@ def main():
         def finish(self, index):
             decision.finish(self.offer, index)
 
-    review, appearance = Review(), Appearance(app)
+    review, appearance = Review(), Appearance(app, translator=DialogTranslator)
     app.lastWindowClosed.connect(lambda: decision.finish(review.offer, -1, closing=True))
     notifier = QSocketNotifier(updates.fileno(), QSocketNotifier.Type.Read, review)
     notifier.activated.connect(review.updateOffer)
     outputs = OutputObserver(app)
     engine = QQmlApplicationEngine()
     context = engine.rootContext()
-    context.setContextProperty('theme', appearance)
+    appearance.bind_engine(engine)
     context.setContextProperty('outputs', outputs)
     context.setContextProperty('review', review)
     context.setContextProperty('targetUri', request['uri'])

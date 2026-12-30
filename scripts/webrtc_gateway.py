@@ -276,14 +276,14 @@ def verify_gateway(playwright, env, run, output, get_geometry, commands, runtime
         viewport = {'width': 1440, 'height': 920}
         if firefox_profile:
             context = browser_type.launch_persistent_context(firefox_profile, executable_path=executable,
-                                                             env=browser_env, viewport=viewport)
+                                                             env=browser_env, viewport=viewport, locale='zh-CN')
             stack.callback(context.close)
             browser = context.browser
             page = context.pages[0] if context.pages else context.new_page()
         else:
             browser = browser_type.launch(executable_path=executable, env=browser_env)
             stack.callback(browser.close)
-            page = browser.new_page(viewport=viewport)
+            page = browser.new_page(viewport=viewport, locale='zh-CN')
         if split_network:
             browser_pid = int(browser_pid_file.read_text())
             assert os.readlink(f'/proc/{browser_pid}/ns/net') == namespace

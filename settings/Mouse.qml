@@ -10,7 +10,7 @@ ScrollView {
     readonly property var state: displays.model
     readonly property var preference: state.scrolling
     readonly property string failure: {
-        if (state.scroll_error) return state.scroll_error
+        if (state.scroll_error) return qsTr(state.scroll_error)
         if (preference.storage_unavailable || preference.storage?.status === "write_failed")
             return qsTr("Could not save the scrolling preference.")
         if (preference.read_failed) return qsTr("Could not read the saved scrolling preference.")

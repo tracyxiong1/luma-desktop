@@ -11,6 +11,7 @@
 
 ### 新增
 
+- 在[系统设置的外观页](https://github.com/tracyxiong1/luma-desktop/blob/main/docs/guide.md#界面语言)切换简体中文、英语或跟随系统。已打开的内置窗口会立即更新。远程登录页和工具栏可按浏览器单独选择语言。
 - 远程桌面支持单独上传或下载最大 128 MiB 的文件。连接中断后可在原页面继续传输。批量传输和文件夹内每个文件仍限 32 MiB。
 - 按 **Super+F2** 进入菜单栏，或按 **Super+F6** 进入 Dock 后，输入名称开头的字符即可定位菜单或应用。连续按相同的首字母可在匹配项之间切换。选中 Dock 应用或最小化窗口后，按 **Enter** 或 **空格** 即可打开或还原。
 - 启动远程桌面时，可以[分别允许上传、下载、发送或读取剪贴板](https://github.com/tracyxiong1/luma-desktop/blob/main/docs/guide.md#文件与剪贴板传输权限)。默认仍关闭传输，`--files` 和 `--clipboard` 继续开启双向传输。

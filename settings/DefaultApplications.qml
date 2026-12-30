@@ -84,7 +84,7 @@ ScrollView {
         Item { Layout.preferredHeight: theme.tokens.space.xs }
         Label {
             Layout.leftMargin: theme.tokens.space.page
-            text: "Default Applications"; textFormat: Text.PlainText
+            text: qsTr("Default Applications"); textFormat: Text.PlainText
             visible: settingsWindow.compactNavigation
             Accessible.role: Accessible.Heading
             font.pixelSize: theme.tokens.font.page; font.bold: true
@@ -92,7 +92,7 @@ ScrollView {
         Label {
             Layout.fillWidth: true
             Layout.leftMargin: theme.tokens.space.page; Layout.rightMargin: theme.tokens.space.page
-            text: "Choose which applications open files and links."
+            text: qsTr("Choose which applications open files and links.")
             textFormat: Text.PlainText; wrapMode: Text.WordWrap
             color: theme.tokens.colors.muted
         }
@@ -101,8 +101,8 @@ ScrollView {
             Layout.fillWidth: true
             Layout.leftMargin: theme.tokens.space.page; Layout.rightMargin: theme.tokens.space.page
             enabled: !preferences.closing
-            placeholderText: "Search types, such as PDF or web links"
-            Accessible.name: "Search default application types"
+            placeholderText: qsTr("Search types, such as PDF or web links")
+            Accessible.name: qsTr("Search default application types")
             Accessible.description: root.searchSummary
             text: preferences.query
             onTextEdited: preferences.setQuery(text)
@@ -139,7 +139,7 @@ ScrollView {
                 }
                 activeFocusOnTab: true
                 enabled: !preferences.saving && !preferences.closing
-                Accessible.name: "File and link types"
+                Accessible.name: qsTr("File and link types")
                 Accessible.role: Accessible.List
                 currentIndex: -1
                 function choose(index) {
@@ -225,7 +225,7 @@ ScrollView {
         Label {
             Layout.fillWidth: true
             Layout.leftMargin: theme.tokens.space.page; Layout.rightMargin: theme.tokens.space.page
-            text: !preferences.typeLabel.length ? "Choose a file or link type."
+            text: !preferences.typeLabel.length ? qsTr("Choose a file or link type.")
                 : preferences.mimeTypes.length === 1 ? preferences.typeLabel + " · " + preferences.mimeType
                 : preferences.typeLabel
             textFormat: Text.PlainText; wrapMode: Text.WordWrap
@@ -235,7 +235,7 @@ ScrollView {
             Layout.fillWidth: true
             Layout.leftMargin: theme.tokens.space.page; Layout.rightMargin: theme.tokens.space.page
             visible: preferences.mimeType.length > 0 && !preferences.busy
-            text: "Current default: " + preferences.defaultName
+            text: qsTr("Current default: %1").arg(preferences.defaultName)
             textFormat: Text.PlainText; wrapMode: Text.WordWrap
             color: theme.tokens.colors.muted
         }
@@ -259,7 +259,7 @@ ScrollView {
             currentIndex: preferences.applicationIndex
             onActivated: index => preferences.selectApplication(index)
             enabled: !preferences.busy && !preferences.closing && count > 0
-            Accessible.name: "Application for " + (preferences.mimeTypes.length === 1 ? preferences.mimeType : preferences.typeLabel)
+            Accessible.name: qsTr("Application for %1").arg(preferences.mimeTypes.length === 1 ? preferences.mimeType : preferences.typeLabel)
             Connections {
                 target: applicationChoice.popup
                 function onAboutToShow() { applicationChoice.awaitPointerMotion() }
@@ -294,7 +294,7 @@ ScrollView {
             Layout.fillWidth: true
             Layout.leftMargin: theme.tokens.space.page; Layout.rightMargin: theme.tokens.space.page
             visible: preferences.mimeType.length > 0 && !preferences.busy && applicationChoice.count === 0
-            text: "No available application can open this file type."
+            text: qsTr("No available application can open this file type.")
             textFormat: Text.PlainText; wrapMode: Text.WordWrap
             color: theme.tokens.colors.muted
         }
@@ -307,7 +307,7 @@ ScrollView {
                 id: resultMessage
                 Layout.fillWidth: true
                 visible: preferences.message.length > 0
-                text: preferences.message; textFormat: Text.PlainText; wrapMode: Text.WordWrap
+                text: qsTr(preferences.message); textFormat: Text.PlainText; wrapMode: Text.WordWrap
                 color: preferences.error ? theme.tokens.colors.error : theme.tokens.colors.muted
                 Accessible.role: preferences.error ? Accessible.AlertMessage : Accessible.StaticText
             }
@@ -322,23 +322,23 @@ ScrollView {
                 rowSpacing: theme.tokens.space.md
                 PreferenceButton {
                     id: saveButton
-                    text: "Set as Default"
+                    text: qsTr("Set as Default")
                     highlighted: true
-                    Accessible.name: "Set selected application as default"
+                    Accessible.name: qsTr("Set selected application as default")
                     enabled: preferences.canSave
                     onClicked: preferences.save()
                 }
                 PreferenceButton {
                     id: reloadButton
-                    text: "Reload"
-                    Accessible.name: "Reload default applications"
+                    text: qsTr("Reload")
+                    Accessible.name: qsTr("Reload default applications")
                     enabled: !preferences.busy && !preferences.closing
                     onClicked: preferences.reload()
                 }
                 PreferenceButton {
                     id: clearButton
-                    text: "Clear Override"
-                    Accessible.name: "Clear default application override"
+                    text: qsTr("Clear Override")
+                    Accessible.name: qsTr("Clear default application override")
                     enabled: preferences.canClearOverride
                     onClicked: preferences.clearOverride()
                 }

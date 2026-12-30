@@ -259,7 +259,7 @@ def main():
             browser = driver.chromium.launch(executable_path='/usr/bin/chromium', chromium_sandbox=True)
             try:
                 # Open the exact user-facing link before any test overrides.
-                page = browser.new_page(viewport=dict(width=1120, height=800), device_scale_factor=2)
+                page = browser.new_page(locale='zh-CN', viewport=dict(width=1120, height=800), device_scale_factor=2)
                 link = run/'remote-url'
                 assert link.stat().st_mode & 0o777 == 0o600
                 page.goto(link.read_text().strip())
@@ -291,7 +291,7 @@ def main():
                 check_display_tools(page, result, base)
                 page.close()
                 for width, ratio, scale in [(2680, 2, 1), (1120, 1, 1), (1120, 2, 2)]:
-                    page = browser.new_page(viewport=dict(width=width, height=800), device_scale_factor=ratio)
+                    page = browser.new_page(locale='zh-CN', viewport=dict(width=width, height=800), device_scale_factor=ratio)
                     case = result[f'{width}@{ratio}'] = {}
                     # A fast loopback connection is already lossless at 1x.
                     # Exercise the actual JPEG-to-lossless transition over a delayed socket.

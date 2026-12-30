@@ -28,7 +28,7 @@ class ShortcutSettings(QObject):
         stale = ready and self.revision != self.current['revision']
         conflict = ready and len({self.draft[action] for action in ACTIONS}) != len(ACTIONS)
         retry = storage == 'write_failed'
-        message = self.message
+        message = self.tr(self.message)
         if stale:
             message = self.tr('Shortcuts changed. Reload the current bindings before editing.')
         elif conflict:
@@ -101,13 +101,13 @@ class ShortcutSettings(QObject):
                 self.current = value
             self.draft = dict(value['bindings'])
             self.revision = value['revision']
-            self.message = self.tr('Shortcuts applied.')
+            self.message = 'Shortcuts applied.'
         elif reply.get('reason') == 'keyboard_input_busy':
-            self.message = self.tr('Release held keys, then try again.')
+            self.message = 'Release held keys, then try again.'
         elif reply.get('reason') == 'shortcut_conflict':
-            self.message = self.tr('Each shortcut needs a different key.')
+            self.message = 'Each shortcut needs a different key.'
         else:
-            self.message = self.tr('Could not apply the shortcuts.')
+            self.message = 'Could not apply the shortcuts.'
         self.changed.emit()
 
     def disconnected(self):
@@ -120,5 +120,5 @@ class ShortcutSettings(QObject):
         if self.request is not None:
             self.displays.requests.pop(self.request, None)
             self.request = None
-            self.message = self.tr('Check the current shortcuts before applying again.')
+            self.message = 'Check the current shortcuts before applying again.'
             self.changed.emit()

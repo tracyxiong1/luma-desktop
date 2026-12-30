@@ -25,7 +25,7 @@ activate()
 from luma.files.models import FavoriteModel, TabModel
 
 from PySide6.QtCore import (
-    QAbstractListModel, QEvent, QLocale, QModelIndex, QObject, Property, QProcess, QSocketNotifier, Qt, QTimer, QUrl,
+    QAbstractListModel, QEvent, QModelIndex, QObject, Property, QProcess, QSocketNotifier, Qt, QTimer, QUrl,
     Signal, Slot,
 )
 from PySide6.QtGui import QAccessible, QAccessibleEvent, QFont, QFontMetricsF, QGuiApplication, QKeySequence, QShortcut, QTextLayout, QTextOption
@@ -34,6 +34,7 @@ from application_content import FIELDS
 from collaboration_files import SOCKET_NAME, endpoint
 from standard_folders import LOCATIONS, SIDEBAR_LOCATIONS, standard_folders
 from appearance import Appearance
+from menu_translations import FilesTranslator
 from font_profile import take_files_profile
 from atspi_announcements import announcement_listeners
 from desktop_catalog import normalize_uri
@@ -468,7 +469,7 @@ class Browser(QAbstractListModel):
     def atHome(self):
         return Path(self.current.path) == Path.home()
 
-    @Property(str, notify=pathChanged)
+    @Property(str, notify=changed)
     def locationLabel(self):
         return self.location_label(self.current.path)
 
@@ -851,6 +852,17 @@ class Browser(QAbstractListModel):
         if not tab.watching and not tab.loading and not tab.error:
             text += ' · ' + label('Refresh to check for changes')
         return text
+
+    @Slot()
+    def retranslate(self):
+        # Refresh the visible labels without recording a navigation or losing an address edit.
+        self._tab_model.update(self.tab_entries())
+        self.tabsChanged.emit()
+        if self.preview:
+            self.preview.changed.emit()
+        if self.tasks:
+            self.tasks.changed.emit()
+        self.changed.emit()
 
     def publish(self, path=False, tabs=False, *, save=True):
         self.events = self.events[-32:]
@@ -2604,7 +2616,8 @@ class FilesWindows(QObject):
         engine.addImageProvider(browser.views.preview.image_provider, browser.views.preview.provider)
         engine.addImageProvider('file-thumbnails', ThumbnailImages(self.thumbnails))
         context = engine.rootContext()
-        context.setContextProperty('theme', self.appearance)
+        self.appearance.bind_engine(engine)
+        self.appearance.languageChanged.connect(browser.retranslate)
         context.setContextProperty('outputs', self.outputs)
         context.setContextProperty('compositorFitsWindow', self._compositor_fits_windows)
         context.setContextProperty('browser', browser)
@@ -2876,15 +2889,10 @@ def main():
         except (ValueError, UnicodeError):
             parser.error('Invalid initial file selection')
     app = create_application(sys.argv)
-    locale = QLocale.system()
-    if locale.language() == QLocale.Chinese and locale.script() == QLocale.SimplifiedHanScript:
-        from menu_translations import FilesTranslator
-        translator = FilesTranslator(app)
-        app.installTranslator(translator)
     app.setApplicationName('Luma Files')
-    app.setApplicationDisplayName(app.translate('Files', 'Files'))
     app.setDesktopFileName('org.luma.Files')
-    appearance = Appearance(app, verified_fonts=verified_fonts, multiple_engines=True)
+    appearance = Appearance(app, verified_fonts=verified_fonts, multiple_engines=True,
+                            translator=FilesTranslator, display_name=('Files', 'Files'))
     outputs = OutputObserver(app)
     tab_session = None
     mode = os.environ.get('LUMA_MANAGED_FILES_TABS')

@@ -83,6 +83,12 @@ export function bindShortcuts(opener, panel, current, release, focusDesktop) {
     panel.showModal();
     resetMode();
   });
+  // Firefox can leave a focused shortcut partly clipped after its label wraps.
+  panel.addEventListener('focusin', ({target}) => {
+    if (target.matches('.dialog-body :focus-visible')) {
+      target.scrollIntoView({block: 'nearest', inline: 'nearest'});
+    }
+  });
   panel.addEventListener('change', resetMode);
   panel.addEventListener('close', () => {
     if (!panel.open) dismiss();
