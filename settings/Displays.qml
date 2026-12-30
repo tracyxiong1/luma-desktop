@@ -31,13 +31,13 @@ ApplicationWindow {
         Qt.callLater(record)
     }
     Shortcut {
-        sequences: ["Ctrl+[", "Alt+Left", "Back"]
+        sequences: ["Ctrl+[", "Meta+[", "Alt+Left", "Back"]
         enabled: window.canVisit(-1)
         autoRepeat: false
         onActivated: window.visitSection(-1)
     }
     Shortcut {
-        sequences: ["Ctrl+]", "Alt+Right", "Forward"]
+        sequences: ["Ctrl+]", "Meta+]", "Alt+Right", "Forward"]
         enabled: window.canVisit(1)
         autoRepeat: false
         onActivated: window.visitSection(1)
@@ -65,8 +65,8 @@ ApplicationWindow {
     }
     Connections { target: preferences; function onCloseReady() { window.allowClose = true; window.close() } }
     Connections { target: screenReaderSettings; function onChanged() { window.record() } }
-    Shortcut { sequence: "Ctrl+F"; enabled: !sectionsDrawer.visible; onActivated: finder.focusSearch() }
-    Shortcut { sequence: "Ctrl+W"; enabled: !sectionsDrawer.visible; onActivated: window.close() }
+    Shortcut { sequences: ["Ctrl+F", "Meta+F"]; enabled: !sectionsDrawer.visible; onActivated: finder.focusSearch() }
+    Shortcut { sequences: ["Ctrl+W", "Meta+W"]; enabled: !sectionsDrawer.visible; onActivated: window.close() }
 
     // The sidebar is inside a closed drawer on narrow screens. Keep menu
     // availability tied to the service, not the drawer's inherited visibility.
@@ -343,9 +343,10 @@ ApplicationWindow {
             else resumeNavigation = null
         }
     }
-    function openSection(name) {
+    function openSection(name, result = null) {
         resumeNavigation = null
         finder.clearSearch()
+        finder.remember(name, result)
         if (sectionTrail[trailIndex] !== name) {
             sectionTrail = sectionTrail.slice(0, trailIndex + 1).concat(name).slice(-32)
             trailIndex = sectionTrail.length - 1
@@ -355,7 +356,7 @@ ApplicationWindow {
         if (name === "applications") preferences.activate()
     }
     function openSearchResult(entry) {
-        openSection(entry.section)
+        openSection(entry.section, entry)
         if (entry.mimeType) preferences.showType(entry.mimeType, entry.typeQuery)
         Qt.callLater(function() {
             if (section !== entry.section || finder.searching) return
@@ -363,7 +364,9 @@ ApplicationWindow {
             const control = destination && destination.visible && destination.enabled ? destination
                 : (compactWidth ? finder.sectionsButton : entry.navigation)
             control.forceActiveFocus(Qt.TabFocusReason)
-            if (control === destination) revealControl(control)
+            if (control === destination) revealControl(control, true)
+            else if (destination === keyboardPage.layoutControl && keyboardPage.state.busy)
+                keyboardPage.layoutSearchFallback = control
             record()
         })
     }
@@ -522,7 +525,7 @@ ApplicationWindow {
             width: item.width, height: item.height,
             enabled: item.enabled, focused: focused === item, active_focus_on_tab: item.activeFocusOnTab, focus_policy: item.focusPolicy || 0}
     }
-    function revealControl(control) {
+    function revealControl(control, fromSearch = false) {
         const flick = activePage().contentItem
         if (!control || !flick || !flick.contentItem) return
         // Keep the corner name, action and modifier together when they
@@ -538,7 +541,10 @@ ApplicationWindow {
         const point = control.mapToItem(flick.contentItem, 0, 0)
         const inset = Math.min(8, Math.max(0, (flick.height - control.height) / 2))
         let top = flick.contentY
-        if (point.y < top + inset) top = point.y - inset
+        // Leave context on either side of a search hit. Normal Tab navigation
+        // should still move the page by only the minimum required distance.
+        if (fromSearch) top = point.y - (flick.height - control.height) / 2
+        else if (point.y < top + inset) top = point.y - inset
         else if (point.y + control.height > top + flick.height - inset)
             top = point.y + control.height + inset - flick.height
         top = Math.max(flick.originY, Math.min(top,
@@ -765,6 +771,8 @@ ApplicationWindow {
         Accessible.name: text
         Accessible.selected: current
         onClicked: window.openSection(sectionKey)
+        Keys.onReturnPressed: click()
+        Keys.onEnterPressed: click()
         background: Rectangle {
             radius: height / 2
             color: entry.current ? chrome.sidebarHighlight(entry.down ? theme.tokens.colors.accentPressed : theme.tokens.colors.accent)
@@ -774,11 +782,10 @@ ApplicationWindow {
             border.color: entry.accented ? theme.tokens.colors.onAccent : theme.tokens.colors.focus
             border.width: window.active && entry.visualFocus ? 2 : theme.highContrast && entry.current ? 1 : 0
         }
-        contentItem: RowLayout {
-            spacing: 7
+        readonly property Component artwork: Component {
             Rectangle {
-                Layout.preferredWidth: 20
-                Layout.preferredHeight: 20
+                implicitWidth: 20
+                implicitHeight: 20
                 radius: 5
                 gradient: Gradient {
                     GradientStop { position: 0; color: Qt.lighter(entry.tint, 1.24) }
@@ -798,6 +805,10 @@ ApplicationWindow {
                     }
                 }
             }
+        }
+        contentItem: RowLayout {
+            spacing: 7
+            Loader { sourceComponent: entry.artwork }
             Text {
                 Layout.fillWidth: true
                 text: entry.text
@@ -949,7 +960,8 @@ ApplicationWindow {
         }
         blendIntoContent: sectionHeading
         readonly property var selectedPage: window.selectedNavigation()
-        displayCaption: finder.searching ? qsTr("Search Results")
+        displayCaption: finder.showingRecent ? finder.recentTitle
+            : finder.searching ? qsTr("Search Results")
             : selectedPage?.Accessible.name || selectedPage?.text || caption
         sidebarSize: window.compactNavigation ? Qt.size(0, 0) : Qt.size(sidebarSlot.width, sidebarSlot.height)
         implicitHeight: window.height < 180 ? 28 : 40
@@ -1230,7 +1242,7 @@ ApplicationWindow {
                 {title: "Click wallpaper to show desktop", section: "wallpaper", navigation: wallpaperNavigation,
                     destination: wallpaperPage.wallpaperClickControl, keywords: "reveal hide restore windows grouped work 点击壁纸 显示桌面"},
                 {title: "Desktop items", section: "wallpaper", navigation: wallpaperNavigation, destination: wallpaperPage.desktopItems,
-                    keywords: "icons folders files 桌面图标"},
+                    keywords: "show hide icons folders files 显示桌面图标 隐藏桌面图标 显示桌面文件 隐藏桌面文件 显示桌面项目 隐藏桌面项目"},
                 {title: "Sort Desktop Items", section: "wallpaper", navigation: wallpaperNavigation,
                     destination: wallpaperPage.desktopItemOrder,
                     keywords: "icons order name size modified extension 桌面 图标 排序"},
@@ -1243,6 +1255,7 @@ ApplicationWindow {
                 {title: "Reverse scrolling", section: "mouse", navigation: mouseNavigation, destination: mousePage.reverseControl,
                     keywords: "mouse trackpad touchpad pointer scrolling direction natural wheel 鼠标 触控板 滚动 方向 自然滚动"},
                 {title: "Keyboard layout", section: "keyboard", navigation: keyboardNavigation,
+                    destination: keyboardPage.layoutControl,
                     keywords: "input language dvorak qwerty xkb 键盘 布局 键位"},
                 {title: "Keyboard shortcuts", section: "keyboard", navigation: keyboardNavigation,
                     destination: keyboardPage.shortcutControl,
@@ -1722,7 +1735,18 @@ ApplicationWindow {
                     PreferenceToggle {
                         id: dockAutoHideCheck
                         text: qsTr("Automatically hide the Dock")
-                        Accessible.description: qsTr("Move the pointer to the center of the Dock's screen edge or press Super+F6 to show it.")
+                        Accessible.description: qsTr("Toggle with Super+Alt+D. Move the pointer to the center of the Dock's screen edge or press Super+F6 to show it.")
+                        rightPadding: dockToggleHint.visible ? 156 : 58
+                        Luma.ShortcutLabel {
+                            id: dockToggleHint
+                            visible: dockAutoHideCheck.width >= 360
+                            shortcut: "Super+Alt+D"
+                            expandOnHover: true
+                            color: theme.tokens.colors.muted
+                            anchors.verticalCenter: parent.verticalCenter
+                            anchors.right: parent.right
+                            anchors.rightMargin: 58
+                        }
                         checked: theme.dockAutoHide
                         onClicked: theme.chooseDockAutoHide(!theme.dockAutoHide)
                     }
@@ -2219,7 +2243,8 @@ ApplicationWindow {
                     Layout.leftMargin: theme.tokens.space.page; Layout.rightMargin: theme.tokens.space.page
                     wrapMode: Text.WordWrap
                     text: window.displayState.remote && !window.displayState.error && window.displayState.ready
-                        ? qsTr("Managed by your browser. Use the desktop size or Display button in the top toolbar to resize. Fit changes only the preview.")
+                        ? qsTr("To resize, choose “桌面 %1×%2” or “桌面尺寸” under display options in your browser’s top toolbar. Fit only scales the preview.")
+                            .arg(window.displayState.output.width).arg(window.displayState.output.height)
                         : window.displayState.message
                     color: window.displayState.error ? theme.tokens.colors.error : theme.tokens.colors.muted
                     Accessible.role: Accessible.AlertMessage

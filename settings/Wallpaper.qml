@@ -294,12 +294,26 @@ ScrollView {
             PreferenceToggle {
                 id: showItems
                 text: qsTr("Show Desktop Items")
+                Accessible.description: desktopFolderHint.text
                 checkable: true
                 checked: desktopItemsPreference.shown
                 nextCheckState: function() {
                     desktopItemsPreference.setShown(!desktopItemsPreference.shown)
                     return desktopItemsPreference.shown ? Qt.Checked : Qt.Unchecked
                 }
+            }
+            Label {
+                id: desktopFolderHint
+                Layout.fillWidth: true
+                Layout.leftMargin: 14
+                Layout.rightMargin: 14
+                Layout.topMargin: 3
+                Layout.bottomMargin: 8
+                text: qsTr("With icons hidden, choose Go → Desktop from the desktop or Files.")
+                wrapMode: Text.WordWrap
+                color: theme.tokens.colors.muted
+                font.pixelSize: theme.tokens.font.small
+                Accessible.ignored: true
             }
             Rectangle {
                 Layout.fillWidth: true

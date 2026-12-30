@@ -589,7 +589,17 @@ impl Control {
             AfterIo::Idle
         };
         let mut continue_output = false;
+        let dock_toggle = state.system_keys.dock_toggle.take().filter(|owner| {
+            !state.session_locked() && state.shell_identity.current() == Some(*owner)
+        });
         for peer in &mut self.peers {
+            if let Some(owner) = dock_toggle.filter(|owner| peer.shell && owner.peer_id == peer.id)
+            {
+                peer.queue(&json!({
+                    "event":"toggle_dock_auto_hide", "epoch":self.epoch,
+                    "shell_generation":owner.generation,
+                }));
+            }
             for request in peer.read() {
                 if peer.closed {
                     break;

@@ -1103,6 +1103,20 @@ const encodings = {encodingCopyRect:1, pseudoEncodingQualityLevel0:-32};
   now += 1;
   chord.sendControlKey(0x20,'Space');
   assert.deepEqual(sent.splice(0), [['ControlLeft',true],['Space',undefined],['ControlLeft',false],'pull']);
+  now += 32;
+  const dock = ['MetaLeft','AltLeft','KeyD'];
+  chord.sendDockShortcut();
+  const edges = n => [...dock.slice(0,n).map(k => [k,true]), ...dock.slice(0,n).reverse().map(k => [k,false])];
+  assert.deepEqual(sent.splice(0), [...edges(3),'pull']);
+  // A failed send must not strand an earlier modifier or queue a later key.
+  for (let i = 1; i <= 6; ++i) {
+    chord.sendKey = (symbol,code,down) => {
+      sent.push([code,down]);
+      if (sent.length === i) throw Error('interrupted send');
+    };
+    assert.throws(() => chord.sendDockShortcut(), /interrupted send/);
+    assert.deepEqual(sent.splice(0), edges(Math.min(i,3)));
+  }
   now = start;
   rfb = null;
 }

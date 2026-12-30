@@ -203,6 +203,12 @@ def exercise_close_background_workspace(desk, a11y, record, *, keyboard=False):
         key_released()
         assert workspace_ids() == ['1', '2', '3'] and overview()['keyboard_workspace'] is None
         select_workspace('Page_Down', '2')
+        assert a11y.node('Switch to workspace 2', 'push button')['description'] == '1 window'
+        assert a11y.node('Switch to workspace 3', 'push button')['description'] == 'Empty'
+        wait(lambda: any(node.get('name') == 'Window overview. Desktop 2 · 1 window'
+                         and 'showing' in node.get('states', ()) for node in a11y.snapshot()),
+             'keyboard caption announces the target count without a minimized app or document name')
+        record('compact overview distinguishes a minimized root from an empty workspace without naming the app')
         send('key', 'Control_L+Delete')
         key_released()
         assert workspace_ids() == ['1', '2', '3'] and overview()['keyboard_workspace'] == '2'
@@ -497,7 +503,9 @@ def exercise(desk, a11y, record, compact_application=False):
         wait(lambda: (view := model()) and view['scope'] == 'workspace' and not view['selection'],
              'workspace overview opens on the empty destination')
         workspace_one = 'Switch to workspace 1'
-        a11y.node(workspace_one, 'push button')
+        summary = a11y.node(workspace_one, 'push button')['description']
+        assert summary == f"{original['windows']} windows · Thumbnail Probe", summary
+        record('the background workspace names the registered application and counts only root windows', summary=summary)
         a11y.press(workspace_one, 'push button')
         if desk.remote:
             wait(lambda: reply().get('reason') == 'native_accessibility_unavailable',
@@ -1106,7 +1114,8 @@ def main():
     base = ROOT/'.local/verification'/f'overview-actions-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     home, run = base/'home', base/'session'
     home.mkdir(parents=True, mode=0o700)
-    sources = [Path(__file__), *[ROOT/'shell'/name for name in ('OverviewStatus.qml', 'Shell.qml', 'main.py', 'switcher_actions.py')],
+    sources = [Path(__file__), *[ROOT/'shell'/name for name in ('OverviewStatus.qml', 'Shell.qml', 'main.py',
+                                                               'menu_label.py', 'switcher_actions.py')],
                *[ROOT/'scripts'/name for name in ('verify-overview-accessibility.py', 'verify-window-overview.py',
                  'verify-session-profile.py', 'verify-shell-accessibility.py', 'validation_remote.py')],
                ROOT/'tests/clients/atspi_probe.py', *sorted((ROOT/'crates/luma-compositor/src').rglob('*.rs'))]

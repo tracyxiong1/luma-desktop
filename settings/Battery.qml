@@ -52,6 +52,14 @@ ScrollView {
                     font.bold: true
                     font.pixelSize: theme.tokens.font.subtitle
                 }
+                Label {
+                    Layout.fillWidth: true
+                    visible: page.settingsWindow.displayState.remote
+                        && (page.supply.status === "absent" || page.supply.status === "unavailable")
+                    text: qsTr("Check the battery indicator on the device running your browser. This page reports the remote computer’s power status.")
+                    wrapMode: Text.WordWrap
+                    color: theme.tokens.colors.muted
+                }
                 ProgressBar {
                     Layout.fillWidth: true
                     visible: page.supply.status === "ready" && page.supply.percentage >= 0

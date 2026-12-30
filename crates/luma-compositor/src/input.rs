@@ -489,6 +489,8 @@ impl Luma {
         if self.system_keys.drag_lock_pending() {
             self.flush_system_prefix();
         }
+        let wallpaper_menu =
+            self.wallpaper_menu_target(button, pressed, pointer.current_location(), origin);
         let gesture = self
             .shell_input
             .observe(origin, GestureKind::Button, button, pressed);
@@ -574,7 +576,8 @@ impl Luma {
                 "shell popup pointer press"
             );
         }
-        let shell_target = hit.is_some_and(|(window, _)| self.is_shell(window));
+        let shell_target =
+            wallpaper_menu.is_some() || hit.is_some_and(|(window, _)| self.is_shell(window));
         if button_state == ButtonState::Pressed && !shell_target {
             if let Some((window, _)) = self
                 .window_under(pointer.current_location())
@@ -660,7 +663,7 @@ impl Luma {
         } else if pressed && !pointer.is_grabbed() {
             // Resolve before raising anything: a blocked parent click
             // must not become a click in the dialog newly placed above it.
-            let under = self.surface_under(location);
+            let under = wallpaper_menu.or_else(|| self.surface_under(location));
             if let Some((window, _loc)) = self
                 .window_under(pointer.current_location())
                 .map(|(w, l)| (w.clone(), l))
@@ -671,7 +674,7 @@ impl Luma {
                 if !self.is_shell(&window) {
                     self.activate(&window);
                 }
-            } else {
+            } else if !shell_target {
                 self.seat
                     .get_keyboard()
                     .unwrap()
@@ -708,6 +711,7 @@ impl Luma {
                 origin,
                 gesture,
                 shift_f10: false,
+                files_open: false,
                 selection_modifiers,
                 event: crate::shell_input::InputEvent {
                     kind: crate::shell_input::InputKind::Button,

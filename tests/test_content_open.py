@@ -1,4 +1,5 @@
-"""Resolving an application must preserve the chooser's focused row."""
+"""Content source selection, chooser focus and application launch lifetime."""
+import json
 from pathlib import Path
 import sys
 import time
@@ -21,6 +22,55 @@ class Desktop(QObject):
 
 
 class ContentOpenTests(unittest.TestCase):
+    def activation(self, windows, *, kind='sources', **fields):
+        desktop = Desktop()
+        desktop.last_snapshot = dict(state=dict(windows=windows, launch_intents=dict(focus_choice_generation='5')))
+        desktop.cancel_launches = lambda *args: None
+        chooser = ContentOpen(desktop)
+        request = {kind: {}, 'activation': dict(press='7', release='8', **fields)}
+        reports, lookups = [], []
+        chooser.start_lookup = lookups.append
+        chooser.peer_pid = 42
+        chooser.peer = SimpleNamespace(readAll=lambda: (json.dumps(request) + '\n').encode(),
+                                       write=lambda data: reports.append(json.loads(data)),
+                                       disconnectFromServer=lambda: None)
+        chooser.receive(chooser.peer)
+        return desktop, chooser, lookups, reports
+
+    def test_only_the_active_files_window_can_be_nominated_for_a_multi_window_activation(self):
+        first = dict(id=1, pid=42, backend='wayland', role='application', mapped=True,
+                     launch_instance_generation='3', active=False)
+        second = dict(first, id=2, active=True)
+        for kind in ('sources', 'terminal_folder'):
+            for windows in ([first, second], [second, first]):
+                with self.subTest(kind=kind, first=windows[0]['id']):
+                    desktop, chooser, lookups, reports = self.activation(windows, kind=kind)
+                    self.assertEqual(reports, [])
+                    self.assertEqual(lookups, [{kind: {}}])
+                    self.assertEqual(chooser.files_focus_origin, ('2', '5'))
+                    self.assertEqual(chooser.input_source.public(), dict(window='2', instance_generation='3',
+                                                                         pid=42, press='7', release='8'))
+                    desktop.last_snapshot['state']['windows'] = [dict(first, active=True)]
+                    self.assertEqual(chooser.input_source.window, '2')
+
+    def test_ambiguous_foreground_or_caller_supplied_window_never_starts_lookup(self):
+        row = dict(id=1, pid=42, backend='wayland', role='application', mapped=True,
+                   launch_instance_generation='3', active=False)
+        other = dict(row, id=2)
+        active = dict(row, id=3, active=True)
+        for windows, fields in (([row, other], {}), ([active, dict(other, active=True)], {}),
+                                ([row, other, dict(active, pid=43)], {}),
+                                ([row, other, dict(active, launch_instance_generation=None)], {}),
+                                ([row, other, dict(active, mapped=False)], {}),
+                                ([row, other, dict(active, backend='x11')], {}),
+                                ([row, other, dict(active, role='shell')], {}),
+                                ([row, active], {'window': '1'})):
+            with self.subTest(windows=windows, fields=fields):
+                _, chooser, lookups, reports = self.activation(windows, **fields)
+                self.assertFalse(lookups)
+                self.assertIsNone(chooser.input_source)
+                self.assertEqual(reports, [dict(status='closed', message='The original Files window is unavailable.')])
+
     def test_description_changes_the_launch_target_without_replacing_the_list(self):
         desktop = Desktop()
         chooser = ContentOpen(desktop)

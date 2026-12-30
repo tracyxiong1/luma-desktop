@@ -127,10 +127,13 @@ impl Luma {
             return false;
         };
         // Preserve the generic cross-window Ctrl+V path. Only a verified
-        // paste binding can bypass an IME grab or defer Ctrl+Shift+V.
+        // paste binding can bypass an IME grab or defer a modified chord.
+        // Plain Ctrl+V in Luma Terminal is quoted insert.
         if !known_binding
             && (modifiers.shift
+                || modifiers.logo
                 || keyboard.is_grabbed()
+                || focus.wayland_app_matches(|id| id == "org.luma.Terminal")
                 || !matches!(focus, KeyboardFocus::Wayland(_)))
         {
             return false;

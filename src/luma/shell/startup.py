@@ -9,7 +9,19 @@ from PySide6.QtCore import QObject, QSocketNotifier, Slot
 def parse_args(argv=None):
     parser = argparse.ArgumentParser()
     parser.add_argument('--demo', action='store_true')
-    return parser.parse_args(argv)
+    parser.add_argument('document', nargs='?')
+    args = parser.parse_args(argv)
+    if args.document is not None:
+        # Content launches get their own application instance. Never attach
+        # a filename to the Shell, the input probe or a managed draft session.
+        if (not args.demo or not os.environ.get('LUMA_APPLICATION_INSTANCE')
+                or os.environ.get('LUMA_MANAGED_NOTES') or not os.path.isabs(args.document)):
+            parser.error('A document requires a separate Notes instance and one absolute file path.')
+        try:
+            args.document.encode('utf-8')
+        except UnicodeEncodeError:
+            parser.error('Notes requires a UTF-8 file name.')
+    return args
 
 
 def trace_startup(stage, timestamp=None, cpu_ns=None):

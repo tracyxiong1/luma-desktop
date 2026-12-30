@@ -99,7 +99,7 @@ def main():
                 wait(lambda: (s := application.files_state(run)).get('descending') and not s['busy'], 'descending rows')
                 click_row(desk, first, 1, 'Other')
                 desk.send('key', 'Home', 'Down', 'Down', 'shift+End')
-                desk.send('key', '--repeat', '4', 'ctrl+Up')
+                desk.send('key', '--repeat', '4', 'ctrl+k')
                 desk.send('key', 'ctrl+shift+Down')
                 view_state(run, 1, home, hidden=True, sort=1, descending=True, selected=initial_set, focused='.hidden.txt')
                 active = wait(lambda: view if saved_items(view := saved_view(checkpoint, 1, 0)) == initial_set

@@ -16,3 +16,4 @@ ShortcutLabel 1.0 ShortcutLabel.qml
 SubmenuChevron 1.0 SubmenuChevron.qml
 PixelScroll 1.0 PixelScroll.qml
 ActionButton 1.0 ActionButton.qml
+singleton TextCommands 1.0 TextCommands.qml

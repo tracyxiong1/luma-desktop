@@ -450,13 +450,22 @@ def block_fingerprint(fd, size, channel):
     return digest.digest()
 
 
-def copy_inventory(path, channel=None):
+def copy_inventory(path, channel=None, *, merging=False):
     digest = hashlib.sha256()
 
     def visit(current, relative):
         if channel:
             channel.poll()
         entry = os.lstat(current)
+        if merging:
+            if stat.S_ISLNK(entry.st_mode):
+                raise ValueError('Merge is unavailable because a folder contains a symbolic link.')
+            if stat.S_ISREG(entry.st_mode) and entry.st_nlink > 1:
+                raise ValueError('Merge is unavailable because a folder contains a hard-linked file.')
+            if not (stat.S_ISDIR(entry.st_mode) or stat.S_ISREG(entry.st_mode)):
+                raise ValueError('Merge supports only regular files and folders.')
+            if entry.st_uid != os.geteuid():
+                raise ValueError('Merge requires you to own both folders and their contents.')
         digest.update(json.dumps([relative, stat_identity(entry)], ensure_ascii=True).encode() + b'\n')
         if stat.S_ISREG(entry.st_mode):
             return entry.st_size
@@ -482,12 +491,20 @@ def check_copy_inventory(path, expected, message, channel=None):
 
 
 class Task:
+    @classmethod
+    def resume_receipt(cls, value, channel, directory, path):
+        task = object.__new__(cls)
+        task.channel, task.directory, task.path, task.value = channel, directory, path, value
+        task.stage, task.destination_parent_fd, task.last_progress = None, None, 0
+        return task
+
     def __init__(self, request, channel, directory, *, conflict_rules=None, has_remaining=False,
-                 batch_uses_source=None, unlinked=None):
+                 batch_uses_source=None, batch_outputs=(), unlinked=None):
         self.channel,self.directory=channel,directory
         self.conflict_rules = {} if conflict_rules is None else conflict_rules
         self.has_remaining = has_remaining
         self.batch_uses_source = batch_uses_source
+        self.batch_outputs = batch_outputs
         self.unlinked = unlinked
         self.value=dict(version=2,content_fingerprint=CONTENT_FINGERPRINT,id=request['id'],operation=request['operation'],state='preparing',
             source=request.get('source'),destination=request.get('destination'),bytes_done=0,bytes_total=0,created_ns=time.time_ns(),undo_available=False,mutations=[])
@@ -596,7 +613,7 @@ class Task:
         if before_rename is not None:
             try:
                 before_rename()
-            except DestinationOccupied:
+            except (DestinationOccupied, SourceChanged, Cancelled):
                 steps.pop()
                 raise
         if publish_to_destination and not self.destination_parent_matches(target.parent):
@@ -651,11 +668,11 @@ class Task:
         return result
 
     def trash(self, source, field, copy_snapshot=None, *,
-              expected_source=None, expected_contents=None, published_copy=None):
+              expected_source=None, expected_contents=None, published_copy=None, before_rename=None):
         def commit(src, dst):
             return self.mutate(src, dst, dict(action='trash', item=self.value[field]), copy_snapshot,
                                expected_source=expected_source, expected_contents=expected_contents,
-                               published_copy=published_copy)
+                               published_copy=published_copy, before_rename=before_rename)
 
         return to_trash(source, commit, lambda item: self.update(**{field: item}))
 
@@ -795,11 +812,37 @@ class Task:
         else:raise ValueError('This file type cannot be copied yet')
         if identity(source)!=before:raise ValueError('The source changed during the copy; no destination was published')
     def replacement_error(self, source, target, expected):
+        if str(target) in self.batch_outputs:
+            return 'An earlier item in this batch already uses this name.'
         if stat.S_ISDIR(expected['mode']) and Path(source).is_relative_to(target):
             return 'The destination contains the source item and cannot be replaced.'
         if self.batch_uses_source is not None and self.batch_uses_source(target):
             return 'The destination is or contains another source item in this batch and cannot be replaced.'
         return ''
+
+    def merge_offer(self, source, target, conflict):
+        # Check identities (including ctime) before prompting, without reading file contents.
+        # Keep this snapshot private to the worker and scoped to this pair of directories.
+        try:
+            for path in (source, target):
+                reject_mounts(path)
+            if not os.access(target, os.W_OK | os.X_OK):
+                return None, 'Merge needs a writable destination folder.'
+            names, existing = set(os.listdir(source)), os.listdir(target)
+            conflict.update(incoming_count=len(names), existing_count=len(existing))
+            if not names:
+                return None, 'The incoming folder has no items to merge.'
+            if not names.isdisjoint(existing):
+                return None, 'Merge is unavailable because both folders contain an item with the same name.'
+            inventories = tuple(copy_inventory(path, self.channel, merging=True) for path in (source, target))
+            conflict.update(incoming_bytes=inventories[0][0], existing_bytes=inventories[1][0])
+            return inventories, ''
+        except ValueError as error:
+            return None, str(error)
+        except PermissionError:
+            return None, 'Merge needs permission to read both folders.'
+        except RecursionError:
+            return None, 'The folders are nested too deeply to merge.'
 
     def resolve(self, source, target, *, replace_error=None):
         try:
@@ -814,14 +857,24 @@ class Task:
         choice = self.conflict_rules.get(types)
         if choice is None or (choice == 'replace' and replace_error):
             item_id = self.value['id']
-            self.update('waiting_conflict', conflict=dict(path=target, name=Path(target).name,
-                                                           can_apply_remaining=self.has_remaining,
-                                                           can_replace=not replace_error,
-                                                           replace_error=replace_error))
+            conflict = dict(path=target, name=Path(target).name, incoming=stat_identity(original), existing=expected,
+                            can_apply_remaining=self.has_remaining, can_replace=not replace_error,
+                            replace_error=replace_error)
+            merge, merge_error = None, ''
+            if not replace_error and types == (stat.S_IFDIR, stat.S_IFDIR) and self.value['operation'] == 'copy':
+                merge, merge_error = self.merge_offer(source, target, conflict)
+            conflict.update(can_merge=merge is not None, merge_error=merge_error)
+            self.update('waiting_conflict', conflict=conflict)
             answer = self.channel.choice(item_id)
             choice = answer.get('choice')
             if choice == 'replace' and replace_error:
                 raise ValueError(replace_error)
+            if choice == 'merge':
+                if merge is None:
+                    raise ValueError(merge_error or replace_error or 'These items cannot be merged.')
+                self.merge_inventories = {source: merge[0], target: merge[1]}
+                self.value.update(merged=True, content_fingerprint=TRANSFER_FINGERPRINT)
+                return target, expected
             if (self.has_remaining and answer.get('item_id') == item_id
                     and answer.get('apply_remaining') is True and choice in ('keep_both', 'replace', 'skip')):
                 self.conflict_rules[types] = choice
@@ -858,20 +911,59 @@ class Task:
             return stage
         return Path(f'/proc/self/fd/{self.destination_parent_fd}') / stage.name
 
-    def stage_copy(self, source, parent):
-        inventory = copy_inventory(source, self.channel)
-        self.value['bytes_total'] = inventory[0]
+    def copy_stage(self, parent):
         stage = self.make_stage(parent)
         location = self.stage_location(stage)
         # A destination default ACL must not redefine permissions in the payload.
         for name in file_attributes(location):
             os.removexattr(location, name, follow_symlinks=False)
-        payload = location/'payload'
+        return stage, location/'payload'
+
+    def stage_copy(self, source, parent):
+        inventory = copy_inventory(source, self.channel)
+        self.value['bytes_total'] = inventory[0]
+        stage, payload = self.copy_stage(parent)
         self.copy(source, payload, {})
         fingerprints = self.fingerprints(payload, self.channel)
         check_copy_inventory(source, inventory, 'The source changed during the copy; no destination was published',
                              self.channel)
         return stage, inventory, fingerprints
+
+    def check_merge_inputs(self):
+        try:
+            for path, inventory in self.merge_inventories.items():
+                reject_mounts(path)
+                if copy_inventory(path, self.channel, merging=True) != inventory:
+                    raise SourceChanged()
+        except (OSError, ValueError, RecursionError) as error:
+            raise SourceChanged('A folder changed before the merge. Both folders have been kept.') from error
+
+    def stage_merge(self, source, destination, parent):
+        self.check_merge_inputs()
+        backup = self.fingerprints(destination, self.channel)
+        self.value['bytes_total'] = sum(size for size, _ in self.merge_inventories.values())
+        stage, payload = self.copy_stage(parent)
+        payload.mkdir(mode=0o700)
+        # Build the union privately. Never recurse into a same-named directory on the other side.
+        originals = {}
+        for folder in (destination, source):
+            for name in os.listdir(folder):
+                if name in originals:
+                    raise ValueError('Both folders contain an item with the same name. Nothing was merged.')
+                originals[name] = Path(folder) / name
+                self.copy(originals[name], payload / name, {})
+        copy_metadata(destination, payload)
+        sync_directory(payload)
+        # Recheck the private stage too, before the first rename can displace the original.
+        self.merge_inventories[payload.parent] = copy_inventory(payload.parent, self.channel, merging=True)
+        fingerprints = self.fingerprints(payload, self.channel)
+        # The transfer fingerprint ignores filesystem-specific directory allocation sizes.
+        if (set(os.listdir(payload)) != originals.keys()
+                or any(not same_tree(self.fingerprints(payload / name, self.channel),
+                                     self.fingerprints(original, self.channel))
+                       for name, original in originals.items())):
+            raise ValueError('The merged contents could not be verified. Both folders have been kept.')
+        return stage, fingerprints, backup
 
     def retire_transfer_source(self, source, parent, expected, destination, output, fingerprints, *, item=None,
                                result_info=None):
@@ -1107,7 +1199,10 @@ class Task:
         same_device=os.lstat(source).st_dev==opened.st_dev
         copy_snapshot=None
         staged = operation == 'copy' or not same_device
-        if staged:
+        merge_backup = None
+        if self.value.get('merged'):
+            stage, fingerprints, merge_backup = self.stage_merge(source, destination, parent)
+        elif staged:
             if operation=='rename'and not same_device:raise ValueError('Rename requires a destination on the same filesystem')
             stage, copy_snapshot, fingerprints = self.stage_copy(source, parent)
         else:fingerprints=self.fingerprints(source,self.channel)
@@ -1126,7 +1221,10 @@ class Task:
             if identity(destination)!=replacement:raise ValueError('The destination changed while you were choosing')
             if replace_error := self.replacement_error(source, destination, replacement):
                 raise ValueError(replace_error)
-            backup = self.trash(destination, 'replaced', expected_source=replacement)
+            # The destination root's timestamps do not reflect edits deep inside either tree.
+            recheck = self.check_merge_inputs if merge_backup else None
+            backup = self.trash(destination, 'replaced', expected_source=replacement,
+                                expected_contents=merge_backup, before_rename=recheck)
             self.update(replaced=backup)
         try:
             output = self.mutate(stage/'payload' if staged else source, destination,
@@ -1274,7 +1372,15 @@ def latest_undo(tasks):
                  if task['state'] == 'completed' and task.get('undo_available')), None)
 
 
-def undo(request, channel, directory):
+def latest_redo(tasks):
+    # Only the newest receipt carries the current branch. A new file operation
+    # starts with no redo stack, even if older undone receipts are still listed.
+    if tasks and tasks[0]['state'] in ('undone', 'completed') and (stack := tasks[0].get('redo_stack')):
+        return next((t for t in tasks if t['id'] == stack[-1] and t['state'] == 'undone'
+                     and t.get('redo_token')), None)
+
+
+def undo(request, channel, directory, *, redo_stack=None, group=None, check_only=False):
     task_id=request['target_id']
     if str(uuid.UUID(task_id))!=task_id:raise ValueError('Invalid task ID')
     path=directory/(task_id+'.json');value=json.loads(path.read_text())
@@ -1314,10 +1420,22 @@ def undo(request, channel, directory):
             if not same_tree(fingerprints, receipt):
                 raise ValueError(TRASH_ENTRY_CHANGED)
     channel.poll()
-    task=object.__new__(Task)
-    task.channel,task.directory,task.path,task.value=channel,directory,path,value
-    task.stage, task.destination_parent_fd, task.last_progress = None, None, 0
+    if check_only:
+        return
+    redo = {}
+    if (redo_stack is not None and operation in ('copy', 'mkdir', 'rename', 'move', 'trash')
+            and not value.get('source_trash')):
+        parent = identity(Path(output).parent)
+        redo = dict(redo_parent={k: parent[k] for k in ('dev', 'ino')},
+                    redo_token=uuid.uuid4().hex, redo_stack=[*redo_stack, task_id][-HISTORY_PAGE_SIZE:])
+        if group:
+            redo.update(group)
+        if operation == 'trash':
+            from trash_entries import directory_bindings
+            redo['redo_trash_dirs'] = directory_bindings(value['trash'])
+    task = Task.resume_receipt(value, channel, directory, path)
     previous = value.copy()
+    value.pop('redo_stack', None)
     undo_start = len(value['mutations'])
     task.update('undoing', undo_available=False, undo_start=undo_start)
     try:
@@ -1345,7 +1463,7 @@ def undo(request, channel, directory):
                          expected_contents=trash_receipts.get(replaced['path']))
         if task.remove_stage():
             value['stage_removed'] = True
-        task.update('undone')
+        task.update('undone', **redo)
         task.settle_retirement()
     except BaseException as error:
         try:
@@ -1359,6 +1477,133 @@ def undo(request, channel, directory):
                 task.update()
             else:
                 task.update('needs_attention', message=str(error))
+        raise
+    finally:
+        if task.destination_parent_fd is not None:
+            os.close(task.destination_parent_fd)
+
+
+def redo_latest(request, channel, directory):
+    tasks = history(directory)
+    previous = latest_redo(tasks)
+    if (not previous or previous['id'] != request['target_id']
+            or previous['redo_token'] != request.get('redo_token')):
+        raise ValueError('Task history changed. Review the latest result before redoing.')
+    stack = tasks[0]['redo_stack'][:-1]
+    if previous.get('redo_group'):
+        import file_queue
+        file_queue.redo_batch(previous, stack, channel, directory)
+    else:
+        redo_item(previous, stack, channel, directory)
+
+
+def check_redo(previous, channel, directory, *, preflight=False):
+    """Validate both sides before vacating any existing destination."""
+    task_id = previous['id']
+    if str(uuid.UUID(task_id)) != task_id:
+        raise ValueError('Invalid task ID')
+    operation = previous['operation']
+    output = Path(previous['destination'])
+    backup = previous.get('undo_trash')
+    if operation in ('copy', 'mkdir'):
+        # Restore the exact item that Undo put in Trash, never re-copy a
+        # possibly changed original or recreate a directory from its name.
+        source = backup['path']
+    elif operation in ('rename', 'move', 'trash'):
+        source = previous['source']
+    else:
+        raise ValueError('This operation cannot be redone.')
+    steps = previous['mutations'][previous['undo_start']:]
+    replaced = bool(previous.get('replaced'))
+    if (previous.get('source_trash') or len(steps) != 1 + int(replaced)
+            or steps[0]['destination'] != source):
+        raise ValueError('This operation cannot be redone.')
+    try:
+        current = identity(source)
+    except FileNotFoundError as error:
+        raise ValueError('The item to redo is no longer available.') from error
+    # Another Undo/Redo of the same inode may legitimately have updated ctime.
+    # Task.mutate also checks the full saved tree and metadata before publishing.
+    if any(current[k] != v for k, v in steps[0]['result_identity'].items() if k != 'ctime'):
+        raise ValueError('The item changed since Undo. It has been kept.')
+    if backup and (current != backup['identity'] or not trash_info_matches(backup)):
+        raise ValueError(TRASH_ENTRY_CHANGED)
+    if preflight or replaced:
+        algorithm = previous.get('content_fingerprint')
+        if not same_tree(tree_fingerprints(source, channel, algorithm=algorithm), previous):
+            raise ValueError('The item changed since Undo. It has been kept.')
+        parent = identity(output.parent)
+        if any(parent[k] != previous['redo_parent'][k] for k in ('dev', 'ino')):
+            raise ValueError(DESTINATION_FOLDER_CHANGED)
+    restored = None
+    if operation == 'trash':
+        from trash_entries import check_directory_bindings
+        item = dict(previous['trash'], trash_directories=previous['redo_trash_dirs'])
+        check_directory_bindings(item)
+        if exists(item['info']):
+            raise DestinationOccupied('The original Trash slot is occupied; nothing was overwritten.')
+    if replaced:
+        # Only the precise original restored by this Undo may be displaced.
+        # Never offer to replace a new namesake, even with identical bytes.
+        original = steps[1]
+        restored = identity(output) if exists(output) else None
+        expected = original['result_identity']
+        # A preceding Redo can have restored this inode with a new ctime.
+        # Only accept that change when the preceding receipt accounts for it.
+        if (original['destination'] != str(output) or not restored
+                or any(restored[k] != v for k, v in expected.items() if k != 'ctime')
+                or (restored != expected and not any(
+                    row['state'] == 'completed' and row.get('destination') == str(output)
+                    and row.get('output_identity') == restored and 'redo_stack' in row
+                    for row in history(directory)))
+                or not same_tree(tree_fingerprints(output, channel, algorithm=algorithm), original)):
+            raise ValueError('The original changed since Undo. Nothing was replaced.')
+    elif exists(output):
+        raise ValueError('The destination is occupied. Nothing was replaced.')
+    channel.poll()
+    return source, current, restored
+
+
+def redo_item(previous, stack, channel, directory):
+    source, current, restored = check_redo(previous, channel, directory)
+    task_id = previous['id']
+    operation = previous['operation']
+    output = Path(previous['destination'])
+    # Keep the queue item ID. Start a fresh mutation log so recovery can invert
+    # only this attempt, and repeated undo/redo doesn't grow the receipt forever.
+    value = {k: previous[k] for k in ('id', 'version', 'operation', 'created_ns', 'source', 'destination',
+                                    'content_fingerprint', 'fingerprint', 'hardlink_fingerprint',
+                                    'metadata_fingerprint', 'merged', 'batch_id') if k in previous}
+    value.update(mutations=[], undo_available=False, bytes_done=0, bytes_total=0)
+    task = Task.resume_receipt(value, channel, directory, directory / (task_id + '.json'))
+    try:
+        task.open_destination_parent(output.parent, previous['redo_parent'], DESTINATION_FOLDER_CHANGED)
+        task.update('committing')
+        if previous.get('replaced'):
+            original = previous['mutations'][-1]
+            if not task.destination_parent_matches(output.parent):
+                raise ValueError(DESTINATION_FOLDER_CHANGED)
+            archived = task.trash(output, 'replaced', expected_source=restored,
+                                  expected_contents=original)
+            task.update(replaced=archived)
+        if backup := previous.get('undo_trash'):
+            task.restore(backup, output, expected_contents=previous, publish_to_destination=True)
+        elif operation == 'trash':
+            # The old slot must still be free. Reuse its original Trash metadata.
+            item = dict(previous['trash'], trash_directories=previous['redo_trash_dirs'])
+            task.retrash(source, item, expected_source=current, expected_contents=previous)
+            value['trash'] = dict(item, identity=value['mutations'][-1]['result_identity'])
+        else:
+            task.mutate(source, output, expected_source=current, expected_contents=previous,
+                        publish_to_destination=True)
+        task.update('completed', published=operation != 'trash', output_identity=value['mutations'][-1]['result_identity'],
+                    undo_available=True, redo_stack=stack)
+    except BaseException as error:
+        if value['mutations']:
+            task.update('needs_attention', message=task_error_message(error), undo_available=False)
+        elif 'state' in value:
+            task.value = previous
+            task.update()
         raise
     finally:
         if task.destination_parent_fd is not None:
@@ -1479,9 +1724,14 @@ def main():
             from recovery import inspect, apply
             if request['operation']=='inspect_recovery':channel.emit(event='recovery_plan',plan=inspect(request,channel,directory))
             else:apply(request,channel,directory)
-        elif request['operation'] in ('undo', 'undo_latest'):
-            if request['operation'] == 'undo_latest' and latest_undo(history(directory)) != request['target_id']:
+        elif request['operation'] == 'redo_latest':
+            redo_latest(request, channel, directory)
+        elif request['operation'] == 'undo_latest':
+            tasks = history(directory)
+            if latest_undo(tasks) != request['target_id']:
                 raise ValueError('Task history changed. Review the latest result before undoing.')
+            undo(request, channel, directory, redo_stack=tasks[0]['redo_stack'] if latest_redo(tasks) else [])
+        elif request['operation'] == 'undo':
             undo(request, channel, directory)
         elif request['operation'] in ('run_batch','resume_batch','undo_batch'):
             import file_queue

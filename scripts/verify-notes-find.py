@@ -65,10 +65,15 @@ def exercise(desk, note, record, *, bottom_dock):
 
     desk.send('key', 'ctrl+f')
     type_query(term.lower())
+    wait(lambda: find().get('count') == 2 and find().get('current') == 0,
+         'typing counts both literal matches before stepping')
     desk.send('key', 'Return')
     match(body.index(term))
+    wait(lambda: find().get('current') == 1, 'first match number is visible')
     desk.send('key', 'F3')
     match(body.index(term.upper()))
+    wait(lambda: find().get('current') == 2, 'second match number is visible')
+    record('live results count both matches before Return and track the current UTF-16 selection')
     desk.send('key', 'F3')
     match(body.index(term))
     desk.send('key', 'shift+Return')
@@ -85,6 +90,7 @@ def exercise(desk, note, record, *, bottom_dock):
 
     missing = '[never appears in the note]'
     type_query(missing)
+    wait(lambda: find().get('missing') and not find()['count'], 'no-match feedback before Return')
     desk.send('key', 'Return')
     wait(lambda: find().get('missing'), 'a missing literal query reports no matches')
     assert missing not in json.dumps(state())

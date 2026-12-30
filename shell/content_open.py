@@ -152,7 +152,10 @@ class ContentOpen(QObject):
                 activation=request.pop('activation')
                 windows=[row for row in (self.desktop.last_snapshot or{}).get('state',{}).get('windows',[])
                     if row.get('pid')==self.peer_pid and row.get('backend')=='wayland'and row.get('role')=='application'and row.get('launch_instance_generation')and row.get('mapped')]
-                if len(windows) > 1 and 'terminal_folder' in request:
+                # Files can own multiple toplevels in one process. Nominate
+                # only the active one. Core checks the original receipt pair
+                # against that exact surface at preparation and submission.
+                if len(windows) > 1:
                     windows = [row for row in windows if row.get('active')]
                 if len(windows)!=1 or not isinstance(activation,dict)or set(activation)!={'press','release'}:raise ValueError('The original Files window is unavailable.')
                 source=windows[0]

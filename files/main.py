@@ -49,8 +49,10 @@ from tasks import FileTasks
 from file_clipboard import FileClipboard, MAX_FILES
 from favorites import Favorites
 from preview import Preview
+from browse_views import BrowseViews
 from thumbnails import ThumbnailImages, Thumbnails, thumbnail_request
 from open_content import OpenContent
+from folder_search import FolderSearch
 from window_placement_client import WindowPlacement
 from folder_drop import FolderDrop
 import shiboken6
@@ -58,6 +60,7 @@ import shiboken6
 
 MAX_HISTORY_VIEWS = 16
 ICON_SIZES = ('small', 'medium', 'large')
+VIEW_MODES = ('list', 'icons', 'columns', 'gallery')
 # Name fills the space left by Kind, Modified and Size.
 COLUMN_MINIMUMS = (112, 76, 94, 64)
 
@@ -265,7 +268,7 @@ class Browser(QAbstractListModel):
     EntryRole = int(Qt.UserRole) + 1
     SelectionRole = int(Qt.UserRole) + 2
 
-    def __init__(self, initial, *, tools=True, tab_session=None, window_slot=1, file_clipboard=None, reveal=None,
+    def __init__(self, initial, *, tools=True, column=False, tab_session=None, window_slot=1, file_clipboard=None, reveal=None,
                  favorites=None, initial_tab=None, extra_folders=(), folder_sorts=None):
         super().__init__()
         self._announcement_listeners = announcement_listeners(QGuiApplication.instance())
@@ -274,6 +277,8 @@ class Browser(QAbstractListModel):
         self.window = None
         self._tab_session = tab_session
         self._folder_sorts = folder_sorts
+        # Passive columns also compare the directory entry and target identities.
+        self._need_targets = tools or column
         self.placement_warning = ''
         saved = tab_session.windows.get(window_slot) if tab_session else None
         if initial_tab is not None:
@@ -326,8 +331,10 @@ class Browser(QAbstractListModel):
         self._view_checkpoint = QTimer(self, singleShot=True, interval=250)
         self._view_checkpoint.timeout.connect(self.save_tab_state)
         self.preview = Preview(self, file_clipboard) if tools else None
+        self.views = BrowseViews(self) if tools else None
         self.tasks = FileTasks(self, file_clipboard) if tools else None
         self.opener = OpenContent(self) if tools else None
+        self.folder_search = FolderSearch(self) if tools else None
         if tools:
             self.preview.changed.connect(self.record)
             self.preview.settled.connect(self.taskSettled)
@@ -534,10 +541,18 @@ class Browser(QAbstractListModel):
         return self.diagnostics and os.environ.get('LUMA_FILES_SETTLED_SCROLL_LOG') == '1'
 
     @Property(bool, notify=changed)
-    def closingReady(self): return self._closing and not self._readers and (self.tasks is None or not self.tasks.busy) and (self.preview is None or self.preview.quiet)
+    def closingReady(self):
+        return (self._closing and not self._readers and (self.tasks is None or not self.tasks.busy)
+                and (self.preview is None or self.preview.quiet) and (self.views is None or self.views.quiet))
 
     @Property(bool, notify=changed)
     def busy(self): return self.current.loading
+
+    @Property(bool, notify=changed)
+    def refreshing(self):
+        # A reread retains the last directory identity. Entering a new
+        # folder clears it until the first listing has been accepted.
+        return self.current.loading and self.current.directory_identity is not None
 
     @Property(bool, notify=changed)
     def addressPending(self): return self._address_probe is not None
@@ -1427,7 +1442,7 @@ class Browser(QAbstractListModel):
         process.errorOccurred.connect(error)
         request = dict(path=tab.path, initial=self.initial, hidden=tab.hidden,
                        sort=('name', 'size', 'modified', 'kind')[tab.sort], descending=tab.descending,
-                       parent_pid=os.getpid(), breadcrumb_targets=self.tasks is not None,
+                       parent_pid=os.getpid(), breadcrumb_targets=self._need_targets,
                        standard_folders=standard_folders(SIDEBAR_LOCATIONS))
         request.update(self.scanOptions())
         def started():
@@ -2239,7 +2254,11 @@ class Browser(QAbstractListModel):
         if self._closing: return
         self._closing = True
         self._view_checkpoint.stop()
+        if self.folder_search is not None:
+            self.folder_search.close()
         if self.preview is not None:self.preview.shutdown()
+        if self.views is not None:
+            self.views.shutdown()
         if self.opener is not None:self.opener.cancel()
         if self.tasks is not None:self.tasks.shutdown()
         if self.opener is not None:self.opener.cancel()
@@ -2275,6 +2294,7 @@ class Browser(QAbstractListModel):
             favorites=self.favorites, current_favorite=self.currentFavorite,
             read_only=self.current.read_only, watching=self.current.watching, selected=self.selectedRow, selected_rows=self.selectedRows, rows=[self.visible_row(r) for r in self.current.rows],
             places=self.places, worker_pid=self._process.processId() if self._process else None,
+            search_pid=self.folder_search.reader_pid if self.folder_search else None,
             generation=self._generation, events=self.events[-32:], task=self.tasks._task, task_history=self.tasks.history, batches=self.tasks.batches, task_message=self.tasks.message, task_busy=self.tasks.busy, task_worker_pid=self.tasks.process.processId() if self.tasks.process else None, preview=self.preview.snapshot(), open_message=self.opener.message, ui=self.ui), ensure_ascii=True))
         temporary.replace(path)
 
@@ -2377,16 +2397,15 @@ class FilesWindows(QObject):
             pass
         except (ValueError, OSError):
             self._columns_warning = 'Could not read the Files column widths.'
-        self._icon_view = False
+        self._view_mode = 'list'
         self._icon_size = 1
         self._view_warning = ''
         self._icon_size_warning = ''
         try:
             value = read_private_json(self._view_path, 256)
-            if value == {'view': 'icons'}:
-                self._icon_view = True
-            elif value != {'view': 'list'}:
+            if not isinstance(value, dict) or set(value) != {'view'} or value['view'] not in VIEW_MODES:
                 raise ValueError('Unknown Files view preference')
+            self._view_mode = value['view']
         except FileNotFoundError:
             pass
         except (ValueError, OSError):
@@ -2476,7 +2495,11 @@ class FilesWindows(QObject):
 
     @Property(bool, notify=viewChanged)
     def iconView(self):
-        return self._icon_view
+        return self._view_mode == 'icons'
+
+    @Property(str, notify=viewChanged)
+    def viewMode(self):
+        return self._view_mode
 
     @Property(int, notify=windowListChanged)
     def windowCount(self):
@@ -2523,12 +2546,16 @@ class FilesWindows(QObject):
 
     @Slot(bool)
     def setIconView(self, enabled):
-        if enabled == self._icon_view and not self._view_warning:
+        self.setViewMode('icons' if enabled else 'list')
+
+    @Slot(str)
+    def setViewMode(self, mode):
+        if mode not in VIEW_MODES or (mode == self._view_mode and not self._view_warning):
             return
         try:
             self._view_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-            write_private_json(self._view_path, {'view': 'icons' if enabled else 'list'})
-            self._icon_view = enabled
+            write_private_json(self._view_path, {'view': mode})
+            self._view_mode = mode
             self._view_warning = ''
         except OSError:
             self._view_warning = 'Could not save the Files view preference.'
@@ -2562,6 +2589,7 @@ class FilesWindows(QObject):
                           initial_tab=initial_tab, extra_folders=extra_folders)
         engine = QQmlApplicationEngine()
         engine.addImageProvider('preview', browser.preview.provider)
+        engine.addImageProvider(browser.views.preview.image_provider, browser.views.preview.provider)
         engine.addImageProvider('file-thumbnails', ThumbnailImages(self.thumbnails))
         context = engine.rootContext()
         context.setContextProperty('theme', self.appearance)
@@ -2571,7 +2599,10 @@ class FilesWindows(QObject):
         context.setContextProperty('fileTasks', browser.tasks)
         context.setContextProperty('fileClipboard', self.clipboard)
         context.setContextProperty('filePreview', browser.preview)
+        context.setContextProperty('browseViews', browser.views)
+        context.setContextProperty('selectionPreview', browser.views.preview)
         context.setContextProperty('fileOpener', browser.opener)
+        context.setContextProperty('folderSearch', browser.folder_search)
         context.setContextProperty('fileWindows', self)
         context.setContextProperty('fileThumbnails', self.thumbnails)
         if start_in_trash:

@@ -58,16 +58,17 @@ class FileClipboard(QObject):
             raise ValueError('The list of copied locations is too large.')
         self.clipboard.setText(text)
 
-    def reserve_move(self, offer, items):
+    def reserve_move(self, offer, items, operation):
         if self.clipboard.mimeData() is not offer:
             raise ValueError('The clipboard changed. Try pasting again.')
         if not (self.clipboard.ownsClipboard() and isinstance(offer, FileOffer)):
-            # Claim the external cut while the invoking window still has focus.
-            # The queue can consume it without clearing a later owner's offer.
-            desktop_cut = offer.hasFormat(DESKTOP_CUT)
-            offer = FileOffer(uri_payload(items), items, 'move')
-            if desktop_cut:
-                offer.setData(DESKTOP_CUT, desktop_binding(items))
+            # Claim the offer before focus changes. Move Here may be rejected
+            # (e.g. same folder), so never silently turn a copy into a cut.
+            binding = DESKTOP_COPY if operation == 'copy' else DESKTOP_CUT
+            desktop_item = offer.hasFormat(binding)
+            offer = FileOffer(uri_payload(items), items, operation)
+            if desktop_item:
+                offer.setData(binding, desktop_binding(items))
             offer.move_pending = True
             self.clipboard.setMimeData(offer)
         else:

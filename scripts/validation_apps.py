@@ -20,7 +20,7 @@ CODE_APP_IDS = ('code', 'com.microsoft.VSCode')
 
 
 @contextmanager
-def desktop(base, *, scale=1, x11=False, ime=False, cpus=None, extra_env=None, launcher=None):
+def desktop(base, *, scale=1, x11=False, ime=False, cpus=None, extra_env=None, launcher=None, mac_keys=False):
     if not __debug__:
         raise RuntimeError('Application checks require assertions')
     home, run = base/'home', base/'session'
@@ -46,6 +46,10 @@ def desktop(base, *, scale=1, x11=False, ime=False, cpus=None, extra_env=None, l
                 os.sched_setaffinity(0, previous)
         with (ControlClient(live['runtime']) as control, sync_playwright() as driver,
               headless_viewer(driver, 'chromium', (1360, 934), scale) as (page, _)):
+            if mac_keys:
+                # Exercise the viewer's Mac branch. Host interception and a
+                # physical Mac keyboard still need a separate device check.
+                page.add_init_script("Object.defineProperty(navigator, 'platform', {value: 'MacIntel'})")
             try:
                 page.goto((run/'remote-url').read_text().strip())
             except Exception:

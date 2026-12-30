@@ -902,6 +902,7 @@ Rectangle {
         // A modifier delivered through the IME can replace it before the
         // first motion. The compositor decides when to detach a tiled window.
         MouseArea {
+            id: titlePress
             anchors.fill: parent
             acceptedButtons: Qt.LeftButton
             enabled: chrome.targetWindow.visibility === Window.Windowed
@@ -913,6 +914,18 @@ Rectangle {
             property point pressPosition
             property bool withinClick: false
             property bool secondClick: false
+            // After a system move Qt may report the next press at the
+            // same local point, even across an output resize or remap.
+            function resetClick() {
+                withinClick = false
+                secondClick = false
+            }
+            Connections {
+                target: chrome.targetWindow
+                function onWidthChanged() { titlePress.resetClick() }
+                function onHeightChanged() { titlePress.resetClick() }
+                function onVisibilityChanged() { titlePress.resetClick() }
+            }
             onPositionChanged: mouse => {
                 if (withinClick && Math.hypot(mouse.x - pressPosition.x, mouse.y - pressPosition.y) > Qt.styleHints.startDragDistance)
                     withinClick = false

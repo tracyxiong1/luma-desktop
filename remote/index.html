@@ -156,20 +156,22 @@
     </div>
   </form>
 </dialog>
-<dialog id="shortcut-panel" aria-labelledby="shortcut-title">
+<dialog id="shortcut-panel" aria-labelledby="shortcut-title" aria-describedby="shortcut-hint">
   <div class="dialog-heading">
-    <h2 id="shortcut-title">发送给当前远端应用</h2>
+    <h2 id="shortcut-title">发送到远端桌面</h2>
     <form method="dialog"><button autofocus>取消</button></form>
   </div>
   <div class="dialog-body shortcut-actions">
-    <button type="button" data-shortcut="t">新建标签页 <kbd>Ctrl+T</kbd></button>
-    <button type="button" data-shortcut="w">关闭标签页 <kbd>Ctrl+W</kbd></button>
-    <button type="button" data-shortcut="Tab">下一标签页 <kbd>Ctrl+Tab</kbd></button>
-    <button type="button" data-shortcut="shift+Tab">上一标签页 <kbd>Ctrl+Shift+Tab</kbd></button>
-    <button type="button" data-shortcut="shift+t">恢复标签页 <kbd>Ctrl+Shift+T</kbd></button>
-    <button type="button" data-shortcut="l">地址栏 <kbd>Ctrl+L</kbd></button>
-    <button type="button" data-shortcut="f">查找 <kbd>Ctrl+F</kbd></button>
-    <button type="button" data-shortcut="r">刷新 <kbd>Ctrl+R</kbd></button>
+    <p id="shortcut-hint">Ctrl 快捷键以浏览器为例，操作因应用而异。</p>
+    <button type="button" data-shortcut="t"><kbd>Ctrl+T</kbd> 新建标签页</button>
+    <button type="button" data-shortcut="w"><kbd>Ctrl+W</kbd> 关闭标签页或窗口</button>
+    <button type="button" data-shortcut="Tab"><kbd>Ctrl+Tab</kbd> 下一标签页</button>
+    <button type="button" data-shortcut="shift+Tab"><kbd>Ctrl+Shift+Tab</kbd> 上一标签页</button>
+    <button type="button" data-shortcut="shift+t"><kbd>Ctrl+Shift+T</kbd> 恢复标签页</button>
+    <button type="button" data-shortcut="l"><kbd>Ctrl+L</kbd> 聚焦地址栏</button>
+    <button type="button" data-shortcut="f"><kbd>Ctrl+F</kbd> 查找</button>
+    <button type="button" data-shortcut="r"><kbd>Ctrl+R</kbd> 刷新</button>
+    <button type="button" data-shortcut="super+alt+d"><kbd>Super+Alt+D</kbd> 切换 Dock 自动隐藏（⌥⌘D）</button>
   </div>
 </dialog>
 <dialog id="local-text-panel" aria-labelledby="local-text-title">

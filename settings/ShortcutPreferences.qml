@@ -15,25 +15,27 @@ Pane {
             stop_sharing: sharing.diagnostics(), workspace_overview: workspace.diagnostics(),
             application_overview: application.diagnostics(), apply: settingsWindow.box(apply),
             defaults: settingsWindow.box(defaults), reload: settingsWindow.box(reload),
-            message: state.message, conflict: state.conflict, storage: state.storage,
+            message: status.text, conflict: state.conflict, storage: state.storage,
             draft: state.draft, active: state.active, revision: state.revision}
     }
 
-    component BindingChoice: ComboBox {
+    component BindingChoice: PreferenceChoice {
         required property string action
         required property string description
         Layout.fillWidth: true
         Accessible.name: description
+        Accessible.onPressAction: if (enabled) popup.open()
         enabled: root.state.ready && !root.state.pending && !root.state.stale
         model: root.state.keys
         textRole: "label"
         valueRole: "key"
-        currentIndex: indexOfValue(root.state.draft[action] || "")
-        popup.height: Math.min(popup.implicitHeight, 224, root.settingsWindow.height * 0.55)
+        currentIndex: savedIndex(root.state.draft[action] || "")
+        popup.height: boundedPopupHeight(224, root.settingsWindow.height * 0.55)
         onActivated: shortcutSettings.select(action, currentValue)
         function diagnostics() {
             return Object.assign(root.settingsWindow.box(this), {popup: popup.opened,
-                popup_visible: popup.visible, highlight: highlightedIndex})
+                popup_visible: popup.visible, highlight: highlightedIndex,
+                option: highlightedOption(root.settingsWindow)})
         }
     }
 
@@ -70,19 +72,20 @@ Pane {
         Flow {
             Layout.fillWidth: true
             spacing: theme.tokens.space.md
-            Button {
+            PreferenceButton {
                 id: apply
+                highlighted: true
                 text: root.state.storage === "write_failed" ? qsTr("Retry Save") : qsTr("Apply Shortcuts")
                 enabled: root.state.can_apply
                 onClicked: shortcutSettings.apply(root.settingsWindow)
             }
-            Button {
+            PreferenceButton {
                 id: defaults
                 text: qsTr("Restore Defaults")
                 enabled: root.state.can_reset
                 onClicked: shortcutSettings.defaults()
             }
-            Button {
+            PreferenceButton {
                 id: reload
                 text: qsTr("Reload")
                 visible: root.state.stale
@@ -90,10 +93,23 @@ Pane {
             }
         }
         Label {
+            id: status
             Layout.fillWidth: true
             visible: text.length > 0
-            text: root.state.message
-            color: theme.tokens.colors.muted
+            readonly property bool conflict: root.state.conflict && !root.state.stale
+            text: {
+                if (!conflict) return root.state.message
+                const choices = [desktop, lock, sharing, workspace, application]
+                const messages = []
+                for (const key of root.state.keys) {
+                    const owners = choices.filter(choice => root.state.draft[choice.action] === key.key)
+                    if (owners.length > 1)
+                        messages.push(qsTr("%1 share %2. Choose a different key.")
+                            .arg(owners.map(choice => choice.description).join(qsTr(" and "))).arg(key.label))
+                }
+                return messages.join("\n")
+            }
+            color: conflict ? theme.tokens.colors.error : theme.tokens.colors.muted
             wrapMode: Text.WordWrap
         }
         Label {

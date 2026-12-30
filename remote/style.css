@@ -120,8 +120,12 @@ dialog::backdrop { background: rgb(24 29 44 / 55%); }
 .dialog-heading h2 { margin: 0; font-size: 18px; }
 .dialog-body { min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 5px; margin: -5px; }
 .shortcut-actions { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(200px, 100%), 1fr)); gap: 8px; }
-.shortcut-actions button { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 4px; padding: 9px; }
-.shortcut-actions kbd { font: 12px system-ui, sans-serif; }
+#shortcut-hint { grid-column: 1 / -1; margin: 0 0 4px; color: #526079; font-size: 13px; }
+.shortcut-actions button { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap;
+  gap: 4px; padding: 9px; font-size: 13px; color: #526079; }
+.shortcut-actions button:is(:hover, :focus-visible) { border-color: #6c7ee8; background: #f1f5ff; }
+.shortcut-actions kbd { color: #263047; font: 600 14px system-ui, sans-serif; }
+.shortcut-actions [data-shortcut="super+alt+d"] { grid-column: 1 / -1; }
 #fixed-size-form { display: flex; flex-direction: column; min-height: 0; }
 #fixed-size-form .dialog-body { margin-block: 0; padding-block: 2px; }
 #local-text-panel .dialog-body, #clipboard-panel .dialog-body { margin-block: 0; }
@@ -222,6 +226,7 @@ dialog::backdrop { background: rgb(24 29 44 / 55%); }
   #shortcut-title, #clipboard-title { font-size: 15px; }
   #shortcut-panel { max-width: 100%; }
   #shortcut-panel button { padding: 4px 6px; font-size: 12px; line-height: 1.25; }
+  #shortcut-hint, .shortcut-actions kbd { font-size: 12px; }
   #shortcut-panel .shortcut-actions { margin-block: 0; }
   #clipboard-panel button { padding: 2px 4px; font-size: 12px; line-height: 1.25; }
   #clipboard-text { max-height: 30dvh; margin-top: 2px; padding: 4px 6px; }

@@ -306,6 +306,15 @@ def exercise(desk, preference, phase, record):
     for button in (3, 4):
         desk.send('mousemove', *blank(), 'click', button)
         stays_visible('right click and scroll must preserve the desktop scene')
+        if button == 3:
+            # The same coordinate is now covered by the desktop menu. Dismiss
+            # it before exercising scroll and drag on the bare wallpaper.
+            wait(lambda: metrics()['shell_popup_geometry'], 'the desktop menu owns the right click')
+            assert {note_id, settings_id} <= set(metrics()['presented_windows'])
+            desk.send('key', 'Escape')
+            wait(lambda: not metrics()['shell_popup_geometry'] and active(note_id),
+                 'Escape restores the original Notes focus')
+            assert layouts == {identity: geometry(identity) for identity in layouts}
     x, y = press_blank()
     desk.send('mousemove', x + 50, y, 'sleep', .18, 'mousemove', x, y)
     release_blank()

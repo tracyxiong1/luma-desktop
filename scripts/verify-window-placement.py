@@ -59,20 +59,22 @@ def folder_heading(desk):
         return view['tabTargets'][0]['geometry']
 
 
-def drag(desk, frame, dx, dy, *, window=None, resize=False):
+def drag(desk, frame, dx, dy, *, window=None, resize=False, step_delay=.06):
     w = window if window is not None else current(desk)
     scale = desk.state()['outputs'][0]['scale']
     x = round((w['x'] - w['geometry_offset']['x'] + frame['x'] + frame['width']/2)*scale)
     y = round((w['y'] - w['geometry_offset']['y'] + frame['y'] + frame['height']/2)*scale)
+    pressed_at = time.monotonic()
     desk.send('mousemove', x, y, 'mousedown', 1)
     try:
         if resize:
             wait(lambda: desk.control.request('metrics')['pointer_resize_window'] == w['id'],
                  'Files accepts the resize before the first motion')
         for i in range(1, 5):
-            desk.send('sleep', .06, 'mousemove', x+round(dx*scale*i/4), y+round(dy*scale*i/4))
+            desk.send('sleep', step_delay, 'mousemove', x+round(dx*scale*i/4), y+round(dy*scale*i/4))
     finally:
         desk.send('mouseup', 1)
+    return pressed_at
 
 
 def saved(desk, path, predicate):

@@ -45,6 +45,7 @@ from remote_files import FileTransfer
 from remote_origin import https_origin
 from session_bus_services import ServiceFallback
 from session_profile import SessionProfile
+from settings_sections import desktop_actions as settings_desktop_actions
 from stock_ime_runtime import default_runtime as default_ime_runtime
 from terminal_session import default_terminal_backend, install_terminal, verify_vte_terminal
 from application_recovery import ApplicationRecovery
@@ -1550,6 +1551,8 @@ def launch_generation(parser, args, core_recovery=None):
         install_fixture_entry(env["XDG_DATA_HOME"], "org.luma.Notes.desktop", "Luma Notes",
             notes_command,
             visible=True, app_ids=["org.luma.Probe"], keywords=['text editor', '笔记', 'biji'],
+            # Offer Notes in Open With without claiming the user's text default.
+            file_argument=True, explicit_mime_types=['text/plain'],
             icon=ROOT/'ui/icons/notes.png')
         settings_command = ['/usr/bin/env', 'LUMA_SETTINGS_STATE_LOG=' + str(run / 'display-settings.json'),
             'LUMA_WIDGET_MANAGER=' + ('1' if args.with_widget_manager else '0'),
@@ -1562,6 +1565,7 @@ def launch_generation(parser, args, core_recovery=None):
             settings_command.insert(1, 'LUMA_AUDIO_SERVER=' + audio_server)
         install_fixture_entry(env["XDG_DATA_HOME"], "org.luma.Settings.desktop", "System Settings",
             settings_command, visible=True, app_ids=["org.luma.Settings"], keywords=['preferences', '设置', 'shezhi'],
+            desktop_actions=settings_desktop_actions(settings_command),
             icon=ROOT/'ui/icons/settings.png')
         files_command = ['/usr/bin/env', document_access, *[
             key + '=' + qt_base_environment[key]

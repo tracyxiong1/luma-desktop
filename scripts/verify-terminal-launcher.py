@@ -190,6 +190,11 @@ def exercise(desk, cwd, artifact, backend, record, *, direct_viewer=None):
                for line in maps if (mapping := line.split(maxsplit=5)))
     record(f'the locked {backend} terminal runs the original desktop ID, argv and Path on a real PTY',
            window=window['id'], child=state, runtime_sha256=hashlib.sha256(artifact.read_bytes()).hexdigest())
+    if backend == 'vte' and direct_viewer is not None:
+        # A Terminal=true entry must not open another instance of its command,
+        # launch a new interactive shell or inject shortcut letters into stdin.
+        for shortcut in ('Super_L+t', 'Super_L+n', 'Super_L+c', 'Super_L+v'):
+            desk.send('key', shortcut)
     enter('native or remote input')
     wait(lambda: probe(original).get('lines') == ['native or remote input'], 'real input reaches the terminal program')
     if direct_viewer is not None:
@@ -230,7 +235,8 @@ def exercise(desk, cwd, artifact, backend, record, *, direct_viewer=None):
 
     box = wait(listing, 'the actual Files list shows the selected directory')
     desk.click(files, dict(x=box['x']+90, y=box['y']+20, width=20, height=8))
-    desk.send('key', 'ctrl+o')
+    wait(lambda: helpers.read(run/'files-state.json').get('selected_rows') == [0], 'document selected in Files')
+    desk.send('key', 'ctrl+alt+o')
 
     def confirmation():
         view = helpers.read(shell).get('content_open', {})

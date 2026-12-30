@@ -619,14 +619,14 @@ fn output_elements(
     let fullscreen =
         state.foreground_fullscreen_omitting(output, |window| window_scene.omits(window));
     let mut materials = Vec::new();
-    let desktop_popup = state.desktop_items_popup_on(output, fullscreen.as_ref());
+    let desktop_popup = state.desktop_popup_on(output, fullscreen.as_ref());
     if let Some((window, active)) = desktop_popup {
         let root = window.toplevel().unwrap().wl_surface();
         if let Some((popup, offset)) =
             PopupManager::popups_for_surface(root).find(|(popup, _)| popup.wl_surface() == active)
         {
-            // Lift only the active menu above applications. The grid stays
-            // behind them and the same popup is omitted from its normal layer.
+            // Lift only the active menu. The desktop stays behind applications
+            // and the same popup is omitted from its normal layer.
             let location = state.space.element_location(window).unwrap() + offset
                 - popup.geometry().loc
                 - logical.loc;

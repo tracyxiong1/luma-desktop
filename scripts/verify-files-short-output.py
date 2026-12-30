@@ -128,7 +128,7 @@ def exercise(desk, home, result, record):
                             if entry['name'] == 'B-second' and contained(entry['geometry'], ui()['listing'])), None),
                'the final folder row is wholly visible on the short output')
     desk.click(desk.window(FILES), row)
-    desk.send('key', 'Return')
+    desk.send('key', 'ctrl+Down')
     go(home/'B-second')
     record('the short tab picker, keyboard scrolling and a real file row navigate in the original window')
 

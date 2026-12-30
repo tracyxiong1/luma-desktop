@@ -1,6 +1,49 @@
-//! Modifier snapshot for Shell pointer receipts while keyboard delivery is queued.
+//! Modifier projections for browser commands and Shell pointer receipts.
 use super::{KeyState, Keycode, Luma, ModifiersState};
-use smithay::input::keyboard::xkb;
+use smithay::input::keyboard::{xkb, KeysymHandle};
+
+// Linux Chromium treats Super+letter as text. Project a small set of
+// editing shortcuts to Control on the receiving resource, never on the physical
+// seat. Desktop shortcuts (including a working session lock) run first.
+pub(super) fn browser_command(
+    mods: ModifiersState,
+    key: &KeysymHandle<'_>,
+) -> Option<ModifiersState> {
+    let letter = key.raw_latin_sym_or_raw_current_sym()?.key_char()?;
+    if !browser_binding(mods, letter) {
+        return None;
+    }
+    let guard = key.xkb().lock().unwrap();
+    // SAFETY: no keymap reference escapes this XKB borrow.
+    command_mask(mods, unsafe { guard.keymap() })
+}
+
+fn browser_binding(mods: ModifiersState, letter: char) -> bool {
+    mods.logo
+        && !mods.ctrl
+        && !mods.alt
+        && !mods.iso_level3_shift
+        && !mods.iso_level5_shift
+        && match letter {
+            'a' | 'c' | 'x' | 'f' | 'l' => !mods.shift,
+            'z' | 'v' | 'g' => true,
+            _ => false,
+        }
+}
+
+fn command_mask(mut mods: ModifiersState, map: &xkb::Keymap) -> Option<ModifiersState> {
+    let logo = 1u32.checked_shl(map.mod_get_index(xkb::MOD_NAME_LOGO))?;
+    let ctrl = 1u32.checked_shl(map.mod_get_index(xkb::MOD_NAME_CTRL))?;
+    if mods.serialized.depressed & logo == 0
+        || (mods.serialized.locked | mods.serialized.latched) & logo != 0
+    {
+        return None;
+    }
+    mods.serialized.depressed = (mods.serialized.depressed & !logo) | ctrl;
+    mods.ctrl = true;
+    mods.logo = false;
+    Some(mods)
+}
 
 impl Luma {
     pub(crate) fn pointer_modifier_state(&mut self) -> ModifiersState {
@@ -71,6 +114,42 @@ mod tests {
             xkb::KEYMAP_COMPILE_NO_FLAGS,
         )
         .unwrap()
+    }
+
+    #[test]
+    fn only_known_browser_editing_commands_translate_a_physical_logo() {
+        let map = keymap("");
+        let meta = project(
+            &map,
+            ModifiersState::default(),
+            [Keycode::new(133)].into_iter(),
+        );
+        for letter in "acxfglvz".chars() {
+            assert!(browser_binding(meta, letter));
+        }
+        let translated = command_mask(meta, &map).unwrap();
+        assert!(translated.ctrl && !translated.logo);
+        assert_eq!(
+            translated.serialized.depressed,
+            1 << map.mod_get_index(xkb::MOD_NAME_CTRL)
+        );
+        assert!(meta.logo && !meta.ctrl);
+        for letter in "qmrw".chars() {
+            assert!(!browser_binding(meta, letter));
+        }
+        for key in [37, 64, 108] {
+            let chord = project(&map, meta, [133, key].into_iter().map(Keycode::new));
+            assert!(!browser_binding(chord, 'f'));
+        }
+        let shift = ModifiersState {
+            shift: true,
+            ..meta
+        };
+        assert!(browser_binding(shift, 'z'));
+        assert!(!browser_binding(shift, 'l'));
+        let mut latched = meta;
+        latched.serialized.latched = meta.serialized.depressed;
+        assert!(command_mask(latched, &map).is_none());
     }
 
     #[test]

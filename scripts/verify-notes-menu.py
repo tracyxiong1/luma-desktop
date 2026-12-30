@@ -47,12 +47,12 @@ def exercise(desk, first, *, contrast_save=None, chinese=False, reduced=False):
     assert not any(row["enabled"] for row in exported["entries"][1]["children"][-2:])
     shortcuts = [[row.get('shortcut') for row in group['children']] for group in exported['entries']]
     assert shortcuts == [
-        ['Ctrl+N', 'Ctrl+Shift+N', 'Ctrl+O', 'Ctrl+S', 'Ctrl+Shift+S', 'Ctrl+W'],
-        ['Ctrl+Z', 'Ctrl+Shift+Z', 'Ctrl+X', 'Ctrl+C', 'Ctrl+V', 'Ctrl+A', 'Ctrl+F', 'F3', 'Shift+F3'],
+        ['Ctrl+N', 'Ctrl+Shift+N', 'Ctrl+O', 'Ctrl+S', 'Ctrl+Shift+S', 'Ctrl+P', 'Ctrl+W'],
+        ['Ctrl+Z', 'Ctrl+Shift+Z', 'Ctrl+X', 'Ctrl+C', 'Ctrl+V', 'Ctrl+A', 'Ctrl+F', 'Ctrl+H', 'F3', 'Shift+F3'],
         ['Ctrl+=', 'Ctrl+-', 'Ctrl+0'],
     ], shortcuts
     divided = [row['label'] for row in exported['entries'][0]['children'] if row.get('divider_before')]
-    assert divided == (['存储', '关闭窗口'] if chinese else ['Save', 'Close Window']), divided
+    assert divided == (['存储', '打印…', '关闭窗口'] if chinese else ['Save', 'Print…', 'Close Window']), divided
     bar = next(w for w in desk.state()['windows'] if w.get('shell_panel') == 'menu_bar')
 
     def check_close(name, marked, *, hovered=False):
@@ -89,7 +89,9 @@ def exercise(desk, first, *, contrast_save=None, chinese=False, reduced=False):
         wait(lambda: (m := menu())['opened'] and m['title'] == title and m['focused']
              and m['depth'] == 1 and not m['preparing'] and m['selection'] >= 0, 'native '+title+' submenu')
         session = desk.session
-        expected_height = 2 * padding + pitch * len(shortcuts[titles.index(title)])
+        # GtkApplicationMenu caps long menus at 330 px. Ten high-contrast
+        # rows reach this cap, but all ten labels and glyphs must still fit.
+        expected_height = min(330, 2 * padding + pitch * len(shortcuts[titles.index(title)]))
         if contrast_save is not None:
             colors = SESSION.read(ROOT/'ui/tokens.json')['highContrastColors']['dark']
             accent, ring = (bytes.fromhex(colors[key][1:]) for key in ('accent', 'focusContrast'))
@@ -124,7 +126,7 @@ def exercise(desk, first, *, contrast_save=None, chinese=False, reduced=False):
                 if ink(10, 28) < 7 or ink(28, 31) or ink(32, 70) < 12:
                     return None
                 if title == titles[1]:
-                    for index in (7, 8):
+                    for index in (7, 8, 9):
                         cy = box["y"] + padding + pitch//2 + index*pitch
                         patch = frame.crop((box["x"]+12, cy-6, box["x"]+26, cy+6)).convert("L")
                         low, high = patch.getextrema()
@@ -155,8 +157,8 @@ def exercise(desk, first, *, contrast_save=None, chinese=False, reduced=False):
     if chinese:
         ratio = runpy.run_path(str(ROOT/'scripts/verify-dock-menu-palette.py'))['ratio']
         labels = [[row['label'] for row in group['children']] for group in exported['entries']]
-        assert labels == [['新建', '新建窗口', '打开…', '存储', '存储为…', '关闭窗口'],
-                          ['撤销', '重做', '剪切', '拷贝', '粘贴', '全选', '查找…', '查找下一个', '查找上一个'],
+        assert labels == [['新建', '新建窗口', '打开…', '存储', '存储为…', '打印…', '关闭窗口'],
+                          ['撤销', '重做', '剪切', '拷贝', '粘贴', '全选', '查找…', '查找与替换', '查找下一个', '查找上一个'],
                           ['放大', '缩小', '实际大小']], labels
         open_menu(titles[0])
         opening = menu()['opening']
@@ -384,7 +386,7 @@ def exercise(desk, first, *, contrast_save=None, chinese=False, reduced=False):
         desk.send('type', '--clearmodifiers', '--', 'aba')
         NOTES['note_state'](desk.run, note, 'aba', dirty=True)
         open_menu('Edit')
-        desk.send('key', 'End', 'Return')
+        desk.send('key', 'End', 'Up', 'Return')
         wait(lambda: not menu()['opened'] and desk.window(NOTES['APP'])['active']
              and chrome().get('find', {}).get('focused'), 'Find focuses the search field in the active window')
         desk.send('type', '--clearmodifiers', '--', 'a')
@@ -401,6 +403,11 @@ def exercise(desk, first, *, contrast_save=None, chinese=False, reduced=False):
             wait(selected_match, f'Edit selects match at {start} and restores Find focus')
         desk.send('key', 'Escape')
         wait(lambda: not chrome().get('find'), 'Escape restores the editor')
+        open_menu('Edit')
+        desk.send('key', 'End', 'Return')
+        wait(lambda: chrome().get('find', {}).get('replacing'), 'Find and Replace expands the search bar')
+        desk.send('key', 'Escape')
+        wait(lambda: not chrome().get('find'), 'Escape closes both search fields')
         desk.send('key', 'ctrl+f')
         wait(lambda: chrome().get('find', {}).get('focused'), 'Find shortcut still works')
         # Leave no synthetic draft for the following registrar-free login.

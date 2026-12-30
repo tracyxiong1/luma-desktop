@@ -27,7 +27,7 @@ def open_note(desk):
     dialog = wait(lambda: named_window(desk.control, 'Open Note'), 'Open Note dialog')
     NOTES['click_fraction'](desk, dialog, .38, .135)
     if named_window(desk.control, 'Open Note'):
-        NOTES['click_fraction'](desk, dialog, .77, .94)
+        NOTES['click_fraction'](desk, dialog, .90, .94)
     wait(lambda: not named_window(desk.control, 'Open Note'), 'the file picker closes')
 
 

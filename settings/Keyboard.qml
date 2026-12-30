@@ -9,7 +9,11 @@ ScrollView {
     readonly property alias shortcutControl: shortcuts.firstControl
     readonly property var focusControls: [layoutChoice, variantChoice, applyNow, save, retry].concat(shortcuts.focusControls)
     readonly property var state: keyboardSettings.model
-    onVisibleChanged: if (visible) keyboardSettings.refresh()
+    property Item layoutSearchFallback: null
+    onVisibleChanged: {
+        layoutSearchFallback = null
+        if (visible) keyboardSettings.refresh()
+    }
     clip: true
     contentWidth: availableWidth
 
@@ -21,7 +25,9 @@ ScrollView {
             available: state.available, live: state.live, invalid: state.invalid, status: status.text,
             selection: [state.layout, state.variant],
             layout_popup: layoutChoice.popup.opened, layout_highlight: layoutChoice.highlightedIndex,
+            layout_option: layoutChoice.highlightedOption(settingsWindow),
             variant_popup: variantChoice.popup.opened, variant_highlight: variantChoice.highlightedIndex,
+            variant_option: variantChoice.highlightedOption(settingsWindow),
             shortcuts: shortcuts.diagnostics()}
     }
 
@@ -60,43 +66,58 @@ ScrollView {
                 width: parent.width
                 spacing: theme.tokens.space.md
                 Label { text: root.state.live ? qsTr("Layout") : qsTr("Layout for the next session") }
-                ComboBox {
+                PreferenceChoice {
                     id: layoutChoice
                     Layout.fillWidth: true
+                    Layout.minimumWidth: 0
+                    Layout.preferredWidth: 1
                     Accessible.name: root.state.live ? qsTr("Layout") : qsTr("Layout for the next session")
+                    Accessible.onPressAction: if (enabled) popup.open()
                     model: root.state.layouts
                     textRole: "label"
                     valueRole: "value"
-                    currentIndex: indexOfValue(root.state.layout)
+                    currentIndex: savedIndex(root.state.layout)
                     enabled: root.state.ready && !root.state.busy
-                    popup.height: Math.min(popup.implicitHeight, 240, root.settingsWindow.height * 0.6)
+                    onEnabledChanged: {
+                        // Loading the layout catalogue can outlast search navigation.
+                        // Never move focus after the user has moved away.
+                        if (!enabled || !root.layoutSearchFallback) return
+                        if (visible && root.layoutSearchFallback.activeFocus)
+                            forceActiveFocus(Qt.TabFocusReason)
+                        root.layoutSearchFallback = null
+                    }
+                    popup.height: boundedPopupHeight(240, root.settingsWindow.height * 0.6)
                     onActivated: keyboardSettings.selectLayout(currentValue)
                 }
                 Label { text: qsTr("Variant"); visible: variantChoice.visible }
-                ComboBox {
+                PreferenceChoice {
                     id: variantChoice
                     Layout.fillWidth: true
+                    Layout.minimumWidth: 0
+                    Layout.preferredWidth: 1
                     Accessible.name: qsTr("Variant")
+                    Accessible.onPressAction: if (enabled) popup.open()
                     model: root.state.variants
                     textRole: "label"
                     valueRole: "value"
-                    currentIndex: indexOfValue(root.state.variant)
+                    currentIndex: savedIndex(root.state.variant)
                     visible: root.state.variants.length > 1
                     enabled: layoutChoice.enabled
-                    popup.height: Math.min(popup.implicitHeight, 240, root.settingsWindow.height * 0.6)
+                    popup.height: boundedPopupHeight(240, root.settingsWindow.height * 0.6)
                     onActivated: keyboardSettings.selectVariant(currentValue)
                 }
                 Flow {
                     Layout.fillWidth: true
                     spacing: theme.tokens.space.md
-                    Button {
+                    PreferenceButton {
                         id: applyNow
+                        highlighted: true
                         text: root.state.remote ? qsTr("Apply and Reconnect") : qsTr("Apply Now")
                         visible: root.state.live
                         enabled: root.state.can_apply
                         onClicked: keyboardSettings.apply(root.settingsWindow)
                     }
-                    Button {
+                    PreferenceButton {
                         id: save
                         text: qsTr("Save for Next Session")
                         visible: root.state.available
@@ -123,7 +144,7 @@ ScrollView {
             color: theme.tokens.colors.muted
             wrapMode: Text.WordWrap
         }
-        Button {
+        PreferenceButton {
             id: retry
             Layout.leftMargin: theme.tokens.space.page
             text: qsTr("Retry")

@@ -8,9 +8,11 @@ import shiboken6
 
 from launch_actions import LaunchOwner, hexadecimal
 from application_content import FOLDER_HANDLER
+from settings_sections import SETTINGS_ID, SHORTCUTS as SETTINGS_SHORTCUTS
 
 
 ITEM_ID = '_luma_launch_item_identity'
+DESKTOP_FOLDER_KEY = 'desktop-folder:OpenDesktop'
 
 
 class LaunchOwners(QObject):
@@ -40,6 +42,17 @@ class LaunchOwners(QObject):
         trash = self.desktop._dock_trash
         return action == 'ReviewEmptyTrash' and menu and trash.contents == 'full' and not trash.busy
 
+    def settings_shortcut(self, popup, item, desktop_id, action):
+        # Only the popup's exact visible shortcut may launch its fixed page.
+        # Context, ancestry and live action fingerprint are checked below.
+        if (desktop_id != SETTINGS_ID or action not in SETTINGS_SHORTCUTS or popup is None
+                or popup.property('settingsActionItem') != item
+                or item.property('launchOwnerKey') != 'settings:' + action):
+            return False
+        if action == 'OpenSearch':
+            return self.desktop._directory.popup_visible and self.desktop._directory.fileMode
+        return action == 'OpenDisplays' and popup.property('bridge') == self.desktop
+
     def capture(self, popup, item, desktop_id):
         desktop = self.desktop
         if (not isinstance(item, QQuickItem) or not shiboken6.isValid(item)
@@ -58,19 +71,38 @@ class LaunchOwners(QObject):
         if content_payload is not None:entry=desktop._content_open.target
         elif item.property('launchContentRequest'):return None
         desktop_action = item.property('launchDesktopAction') or ''
-        if desktop_action:
-            dock_trash = self.dock_trash_action(popup, item, desktop_id, desktop_action)
-            if (content_payload is not None or entry is None or
-                    not (dock_trash or (popup is not None and self.action_app_matches(popup, desktop_id)))):
+        target_key = item.property('launchOwnerKey')
+        folder_menu = popup is not None and popup.property('desktopFolderMenu') is True
+        if folder_menu or target_key == DESKTOP_FOLDER_KEY:
+            # Never fall through to Go or Dock, even if Files is selected there.
+            if (not folder_menu or popup.property('bridge') != desktop
+                    or popup.property('opened') is not True or popup.property('desktopFolderActionItem') != item
+                    or target_key != DESKTOP_FOLDER_KEY or desktop_id != FOLDER_HANDLER
+                    or desktop_action != 'OpenDesktop' or content_payload is not None or system_action):
                 return None
-            entry = next((action for action in entry.get('actions', [])
-                          if action['desktop_action'] == desktop_action), None)
+            fingerprint, location = desktop._directory.desktop_folder_action()
+            if not location:
+                return None
+            # Only the local owner includes the location. The launcher still
+            # receives the catalog's unmodified OpenDesktop fingerprint.
+            target_key += ':' + location
+            entry = dict(entry_fingerprint=fingerprint)
+        elif desktop_action:
+            dock_trash = self.dock_trash_action(popup, item, desktop_id, desktop_action)
+            shortcut = self.settings_shortcut(popup, item, desktop_id, desktop_action)
+            if (content_payload is not None or entry is None or
+                    not (dock_trash or shortcut or (popup is not None and self.action_app_matches(popup, desktop_id)))):
+                return None
+            if shortcut:
+                entry = dict(entry_fingerprint=desktop._directory.settingsActions.get(desktop_action))
+            else:
+                entry = next((action for action in entry.get('actions', [])
+                              if action['desktop_action'] == desktop_action), None)
         if entry is None or not hexadecimal(entry.get('entry_fingerprint'), 64):
             return None
         fingerprint = entry['entry_fingerprint']
         if item.property('launchFingerprint') != fingerprint:
             return None
-        target_key = item.property('launchOwnerKey')
         if not isinstance(target_key, str) or not target_key:
             return None
         opening = desktop._popups.menu_opening(popup) if popup is not None else None

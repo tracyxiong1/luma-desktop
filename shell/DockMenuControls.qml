@@ -77,9 +77,9 @@ QtObject {
         }
         function invalidateActivation() {
             cancelActivation()
-            // A literal owner key can arrive before the controls binding.
-            // No launch can belong to this delegate until it has a bridge.
-            if (controls) controls.bridge.invalidateLaunchItem(menuLaunch)
+            // A literal owner key can precede both the controls binding
+            // and the bridge supplied by the enclosing window delegate.
+            if (controls?.bridge) controls.bridge.invalidateLaunchItem(menuLaunch)
         }
         function canLaunch() {
             if (menu.pendingLaunch.length || !enabled) return false

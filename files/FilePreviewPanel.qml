@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import "../ui/Luma" as Luma
 
 FileTaskDialog {
     component PreviewButton: Button {
@@ -117,6 +118,13 @@ FileTaskDialog {
     readonly property var findView: filePreview.findView
     readonly property var outlineView: filePreview.outlineView
     readonly property var pdfPageTextView: filePreview.pdfPageTextView
+    // Worker feedback has its own translation context. File contents, names,
+    // page labels and bookmark titles are always displayed verbatim.
+    function statusMessage(message) {
+        return message ? qsTranslate("FilePreviewMessage", message) : ""
+    }
+    readonly property string previewMessage: statusMessage(filePreview.message)
+    readonly property string pageTextMessage: statusMessage(pdfPageTextView?.message)
     readonly property int findScope: filePreview.findScope
     readonly property var match: findOpen && findView.match.page === filePreview.page ? findView.match : null
     onFindScopeChanged: {
@@ -155,9 +163,13 @@ FileTaskDialog {
     }
     modal: false
     focus: true
-    title: "Quick Preview"
+    title: qsTr("Quick Preview")
     closePolicy: Popup.CloseOnPressOutside
     standardButtons: Dialog.Close
+    onAboutToShow: {
+        const button = standardButton(Dialog.Close)
+        if (button) button.text = qsTr("Close")
+    }
     footer: DialogButtonBox {
         background: Item {}
         delegate: PreviewButton {}
@@ -165,8 +177,8 @@ FileTaskDialog {
         PreviewButton {
             id: previewTools
             visible: previewDialog.shortPanel
-            text: previewDialog.outlineOpen ? "Back" : previewDialog.toolsOpen ? "Hide tools" : "Tools"
-            Accessible.name: previewDialog.outlineOpen ? "Back to PDF preview" : text
+            text: previewDialog.outlineOpen ? qsTranslate("Files", "Back") : previewDialog.toolsOpen ? qsTr("Hide tools") : qsTr("Tools")
+            Accessible.name: previewDialog.outlineOpen ? qsTr("Back to PDF preview") : text
             DialogButtonBox.buttonRole: DialogButtonBox.ActionRole
             onClicked: {
                 if (previewDialog.outlineOpen) previewDialog.closeOutline()
@@ -345,14 +357,16 @@ FileTaskDialog {
         Keys.onSpacePressed: filePreview.close()
         Keys.onPressed: event => {
             const modifiers = event.modifiers & ~Qt.KeypadModifier
-            if (previewDialog.canFind && modifiers === Qt.ControlModifier && event.key === Qt.Key_F) {
+            if (previewDialog.canFind && (modifiers === Qt.ControlModifier || modifiers === Qt.MetaModifier)
+                    && event.key === Qt.Key_F) {
                 if (!event.isAutoRepeat)
                     previewDialog.openFind()
                 event.accepted = true
-            } else if (!previewDialog.outlineOpen && previewDialog.findOpen && event.key === Qt.Key_F3
-                       && (modifiers === Qt.NoModifier || modifiers === Qt.ShiftModifier)) {
+            } else if (!previewDialog.outlineOpen && previewDialog.findOpen
+                    && ((event.key === Qt.Key_F3 && (modifiers === Qt.NoModifier || modifiers === Qt.ShiftModifier))
+                        || (event.key === Qt.Key_G && (modifiers & ~Qt.ShiftModifier) === Qt.MetaModifier))) {
                 if (!event.isAutoRepeat)
-                    filePreview.stepMatch(modifiers === Qt.ShiftModifier ? -1 : 1)
+                    filePreview.stepMatch((modifiers & Qt.ShiftModifier) ? -1 : 1)
                 event.accepted = true
             } else if (previewDialog.paged && modifiers === Qt.NoModifier
                     && (event.key === Qt.Key_PageUp || event.key === Qt.Key_PageDown)) {
@@ -441,7 +455,7 @@ FileTaskDialog {
                 Layout.maximumHeight: 28
                 PreviewButton {
                     id: previewPrevious
-                    text: "Previous file"
+                    text: qsTr("Previous file")
                     implicitWidth: 34
                     Accessible.name: text
                     ToolTip.text: text
@@ -453,7 +467,7 @@ FileTaskDialog {
                 }
                 PreviewButton {
                     id: previewNext
-                    text: "Next file"
+                    text: qsTr("Next file")
                     implicitWidth: 34
                     Accessible.name: text
                     ToolTip.text: text
@@ -478,7 +492,7 @@ FileTaskDialog {
                     implicitWidth: 28
                     visible: previewDialog.paged && !filePreview.passwordRequired
                     text: "‹"
-                    Accessible.name: "Previous " + previewDialog.pageFormat + " page"
+                    Accessible.name: qsTr("Previous %1 page").arg(previewDialog.pageFormat)
                     enabled: filePreview.canTurnPage && !browser.busy && filePreview.page > 1
                     onClicked: filePreview.stepPage(-1)
                 }
@@ -487,7 +501,7 @@ FileTaskDialog {
                     Layout.fillWidth: true
                     Layout.preferredWidth: 96
                     Layout.minimumWidth: 0
-                    text: filePreview.details
+                    text: (filePreview.details || "").replace(/ · Limited preview$/, qsTr(" · Limited preview"))
                     elide: Text.ElideRight
                     color: theme.tokens.colors.muted
                 }
@@ -499,7 +513,7 @@ FileTaskDialog {
                     property int viewRevision: filePreview.viewRevision
                     readonly property bool labelMode: filePreview.hasPageLabels
                     readonly property string pageLabel: filePreview.pageLabel
-                    readonly property string labelHelp: "Enter a page label, or # followed by the page number."
+                    readonly property string labelHelp: qsTr("Enter a page label, or # followed by the page number.")
                     property string errorText: ""
                     Layout.preferredWidth: 58
                     Layout.minimumWidth: 44
@@ -507,9 +521,10 @@ FileTaskDialog {
                     horizontalAlignment: TextInput.AlignHCenter
                     selectByMouse: true
                     inputMethodHints: labelMode ? Qt.ImhNoPredictiveText : Qt.ImhDigitsOnly
-                    Accessible.name: previewDialog.pageFormat + " page number"
-                    Accessible.description: errorText || "Page " + filePreview.page + " of " + filePreview.pages + ". "
-                        + (labelMode ? (pageLabel ? "Page label " + pageLabel + ". " : "") + labelHelp : "Press Enter to go to a page.")
+                    Accessible.name: qsTr("%1 page number").arg(previewDialog.pageFormat)
+                    Accessible.description: errorText || qsTr("Page %1 of %2. ").arg(filePreview.page).arg(filePreview.pages)
+                        + (labelMode ? (pageLabel ? qsTr("Page label %1. ").arg(pageLabel) : "") + labelHelp
+                                     : qsTr("Press Enter to go to a page."))
                     ToolTip.visible: labelMode && hovered
                     ToolTip.text: labelHelp
                     function resetPage() {
@@ -550,8 +565,8 @@ FileTaskDialog {
                         const number = labelMode ? value.slice(1) : value
                         const page = Number(number)
                         if (!/^[0-9]+$/.test(number) || page < 1 || page > filePreview.pages) {
-                            showPageError(labelMode ? "Enter a page number from #1 to #" + filePreview.pages + "."
-                                                    : "Enter a page from 1 to " + filePreview.pages + ".")
+                            showPageError(labelMode ? qsTr("Enter a page number from #1 to #%1.").arg(filePreview.pages)
+                                                    : qsTr("Enter a page from 1 to %1.").arg(filePreview.pages))
                             return
                         }
                         if (filePreview.goToPage(page))
@@ -561,7 +576,7 @@ FileTaskDialog {
                         target: filePreview
                         function onPageLabelLookupFinished(success, message) {
                             if (!success)
-                                previewPageNumber.showPageError(message)
+                                previewPageNumber.showPageError(previewDialog.statusMessage(message))
                             else if (previewDialog.hostWindow.active && previewDialog.activeFocus)
                                 previewPageNumber.finishPageJump()
                             else
@@ -571,7 +586,7 @@ FileTaskDialog {
                 }
                 Label {
                     visible: previewPageNumber.visible
-                    text: previewPageNumber.labelMode ? "(" + filePreview.page + "/" + filePreview.pages + ")" : "of " + filePreview.pages
+                    text: previewPageNumber.labelMode ? "(" + filePreview.page + "/" + filePreview.pages + ")" : qsTr("of %1").arg(filePreview.pages)
                     color: theme.tokens.colors.muted
                 }
                 PreviewButton {
@@ -579,20 +594,20 @@ FileTaskDialog {
                     implicitWidth: 28
                     visible: previewPagePrevious.visible
                     text: "›"
-                    Accessible.name: "Next " + previewDialog.pageFormat + " page"
+                    Accessible.name: qsTr("Next %1 page").arg(previewDialog.pageFormat)
                     enabled: filePreview.canTurnPage && !browser.busy && filePreview.page < filePreview.pages
                     onClicked: filePreview.stepPage(1)
                 }
-                PreviewButton { id: previewZoomOut; visible: previewDialog.showZoomTools; enabled: filePreview.canZoom; text: "−"; Accessible.name: "Zoom out"; implicitWidth: 28; onClicked: previewDialog.changeZoom(previewDialog.zoom / 1.5) }
-                PreviewButton { id: previewZoomIn; visible: previewZoomOut.visible; enabled: previewZoomOut.enabled; text: "+"; Accessible.name: "Zoom in"; implicitWidth: 28; onClicked: previewDialog.changeZoom(previewDialog.zoom * 1.5) }
+                PreviewButton { id: previewZoomOut; visible: previewDialog.showZoomTools; enabled: filePreview.canZoom; text: "−"; Accessible.name: qsTr("Zoom out"); implicitWidth: 28; onClicked: previewDialog.changeZoom(previewDialog.zoom / 1.5) }
+                PreviewButton { id: previewZoomIn; visible: previewZoomOut.visible; enabled: previewZoomOut.enabled; text: "+"; Accessible.name: qsTr("Zoom in"); implicitWidth: 28; onClicked: previewDialog.changeZoom(previewDialog.zoom * 1.5) }
                 PreviewButton {
                     id: previewFit
                     visible: previewZoomOut.visible
                     enabled: previewZoomOut.enabled
-                    text: "Fit"
-                    Accessible.name: previewDialog.shortPanel && filePreview.kind === "pdf" ? "Fit PDF width" : text
+                    text: qsTr("Fit")
+                    Accessible.name: previewDialog.shortPanel && filePreview.kind === "pdf" ? qsTr("Fit PDF width") : text
                     ToolTip.visible: hovered && filePreview.kind === "pdf"
-                    ToolTip.text: "Automatic fit"
+                    ToolTip.text: qsTr("Automatic fit")
                     implicitWidth: 36
                     onClicked: previewDialog.fit("auto")
                 }
@@ -602,7 +617,7 @@ FileTaskDialog {
                     enabled: filePreview.canZoom
                     implicitWidth: 30
                     text: "↻"
-                    Accessible.name: "Rotate PDF clockwise"
+                    Accessible.name: qsTr("Rotate PDF clockwise")
                     ToolTip.visible: hovered
                     ToolTip.text: Accessible.name
                     onClicked: previewDialog.pdfRotation = (previewDialog.pdfRotation + 1) % 4
@@ -620,13 +635,13 @@ FileTaskDialog {
                     id: previewPdfFit
                     enabled: filePreview.canZoom
                     implicitWidth: 84
-                    text: previewDialog.fitPdfWidth ? "Fit Page" : "Fit Width"
+                    text: previewDialog.fitPdfWidth ? qsTr("Fit Page") : qsTr("Fit Width")
                     onClicked: previewDialog.fit(previewDialog.fitPdfWidth ? "page" : "width")
                 }
                 PreviewButton {
                     id: previewContents
                     enabled: previewDialog.outlineOpen || (filePreview.pages > 0 && filePreview.status === "ready")
-                    text: "Contents"
+                    text: qsTr("Contents")
                     checkable: true
                     checked: previewDialog.outlineOpen
                     onClicked: previewDialog.toggleOutline()
@@ -635,7 +650,7 @@ FileTaskDialog {
                     id: previewPdfBack
                     implicitWidth: 28
                     text: "←"
-                    Accessible.name: "Previous PDF reading position"
+                    Accessible.name: qsTr("Previous PDF reading position")
                     ToolTip.visible: hovered
                     ToolTip.text: Accessible.name
                     enabled: previewImageScroll.historyReady && previewImageScroll.pageBack.length > 0
@@ -645,7 +660,7 @@ FileTaskDialog {
                     id: previewPdfForward
                     implicitWidth: 28
                     text: "→"
-                    Accessible.name: "Next PDF reading position"
+                    Accessible.name: qsTr("Next PDF reading position")
                     ToolTip.visible: hovered
                     ToolTip.text: Accessible.name
                     enabled: previewImageScroll.historyReady && previewImageScroll.pageForward.length > 0
@@ -657,7 +672,7 @@ FileTaskDialog {
                 Layout.row: 0
                 Layout.column: previewToolbar.stacked ? 1 : (pdfActions.visible && previewToolbar.pdfActionsOnFirstRow ? 3 : 2)
                 Layout.alignment: Qt.AlignRight | Qt.AlignVCenter
-                text: "Retry"
+                text: qsTr("Retry")
                 enabled: !filePreview.busy
                 onClicked: filePreview.retry()
             }
@@ -674,7 +689,7 @@ FileTaskDialog {
                 Layout.fillWidth: true
                 Label {
                     id: previewStatus
-                    readonly property bool hasCopyResult: visible && text.length > 0 && text === filePreview.copyNotice
+                    readonly property bool hasCopyResult: visible && text.length > 0 && text === copyNotice.result
                     Layout.fillWidth: true
                     Layout.preferredHeight: 32
                     Layout.minimumHeight: 32
@@ -684,9 +699,9 @@ FileTaskDialog {
                     maximumLineCount: 2
                     elide: Text.ElideRight
                     text: previewPageNumber.errorText || (previewDialog.pdfPageTextOpen && previewDialog.pdfPageTextView.limited
-                        ? previewDialog.pdfPageTextView.message : "") || (previewDialog.pdfPageTextOpen && previewDialog.pdfPageTextView.recognized
-                        ? "Recognized text" : "") || (filePreview.pageLabelLookupBusy ? "Looking up page label…"
-                        : filePreview.busy ? "Loading preview…" : filePreview.message)
+                        ? previewDialog.pageTextMessage : "") || (previewDialog.pdfPageTextOpen && previewDialog.pdfPageTextView.recognized
+                        ? qsTr("Recognized text") : "") || (filePreview.pageLabelLookupBusy ? qsTr("Looking up page label…")
+                        : filePreview.busy ? qsTr("Loading preview…") : previewDialog.previewMessage)
                     textFormat: Text.PlainText
                     wrapMode: Text.WordWrap
                     color: previewPageNumber.errorText ? theme.tokens.colors.errorStrong : theme.tokens.colors.muted
@@ -711,14 +726,14 @@ FileTaskDialog {
                     id: previewAnimation
                     visible: filePreview.canPlayAnimation
                     enabled: !browser.busy
-                    text: filePreview.animationLoading ? "Cancel" : filePreview.animationPlaying ? "Pause" : "Play"
-                    Accessible.name: text + " animation"
+                    text: filePreview.animationLoading ? qsTranslate("Files", "Cancel") : filePreview.animationPlaying ? qsTr("Pause") : qsTr("Play")
+                    Accessible.name: qsTr("%1 animation").arg(text)
                     onClicked: filePreview.toggleAnimation()
                 }
-                PreviewButton { id: previewCopyImage; text: "Copy Image"; visible: filePreview.kind === "image"; enabled: filePreview.canCopyImage && !browser.busy; onClicked: filePreview.copyImage() }
+                PreviewButton { id: previewCopyImage; text: qsTr("Copy Image"); visible: filePreview.kind === "image"; enabled: filePreview.canCopyImage && !browser.busy; onClicked: filePreview.copyImage() }
                 CheckBox {
                     id: previewWrap
-                    text: "Wrap text"
+                    text: qsTr("Wrap text")
                     checked: true
                     visible: previewDialog.textFind
                     onToggled: if (checked)
@@ -726,7 +741,7 @@ FileTaskDialog {
                 }
                 PreviewButton {
                     id: previewPdfPageText
-                    text: "Page Text"
+                    text: qsTr("Page Text")
                     visible: filePreview.kind === "pdf" && !filePreview.passwordRequired
                     enabled: previewDialog.pdfPageTextOpen || filePreview.status === "ready"
                     checkable: true
@@ -735,7 +750,7 @@ FileTaskDialog {
                 }
                 PreviewButton {
                     id: previewPdfCopyText
-                    text: "Copy Text"
+                    text: qsTr("Copy Text")
                     visible: previewDialog.pdfPageTextOpen && !previewDialog.pdfPageTextView.canRecognize
                     enabled: previewText.length > 0
                     focusPolicy: Qt.TabFocus
@@ -748,7 +763,7 @@ FileTaskDialog {
                 }
                 PreviewButton {
                     id: previewPdfRecognize
-                    text: previewDialog.pdfPageTextView.recognizing ? "Recognizing…" : "Recognize Text"
+                    text: previewDialog.pdfPageTextView.recognizing ? qsTr("Recognizing…") : qsTr("Recognize Text")
                     visible: previewDialog.pdfPageTextOpen && previewDialog.pdfPageTextView.canRecognize
                     enabled: !previewDialog.pdfPageTextView.busy && filePreview.status === "ready"
                     onClicked: {
@@ -760,8 +775,8 @@ FileTaskDialog {
                 }
                 PreviewButton {
                     id: previewFind
-                    text: "Find"
-                    Accessible.name: previewDialog.textFindButtonLabel ? "Find in text" : "Find in PDF"
+                    text: qsTr("Find")
+                    Accessible.name: previewDialog.textFindButtonLabel ? qsTr("Find in text") : qsTr("Find in PDF")
                     visible: previewDialog.canFind && !previewDialog.findOpen
                     onClicked: previewDialog.openFind()
                 }
@@ -776,11 +791,25 @@ FileTaskDialog {
                     TextField {
                         id: findQuery
                         Layout.fillWidth: true
-                        placeholderText: previewDialog.textFindBarLabels ? "Find in text" : "Find in PDF"
-                        Accessible.name: previewDialog.textFindBarLabels ? "Text search" : "PDF search text"
-                        Accessible.description: "Press Enter to search or go to the next match."
+                        placeholderText: previewDialog.textFindBarLabels ? qsTr("Find in text") : qsTr("Find in PDF")
+                        Accessible.name: previewDialog.textFindBarLabels ? qsTr("Text search") : qsTr("PDF search text")
+                        Accessible.description: qsTr("Press Enter to search or go to the next match.")
                         maximumLength: 256
                         selectByMouse: true
+                        Keys.priority: Keys.BeforeItem
+                        Keys.onPressed: event => {
+                            if (!inputMethodComposing && !event.isAutoRepeat && event.key === Qt.Key_G
+                                    && (event.modifiers & ~Qt.ShiftModifier) === Qt.MetaModifier) {
+                                filePreview.stepMatch((event.modifiers & Qt.ShiftModifier) ? -1 : 1)
+                                event.accepted = true
+                            } else if (!inputMethodComposing && !event.isAutoRepeat && event.key === Qt.Key_F
+                                       && event.modifiers === Qt.MetaModifier) {
+                                selectAll()
+                                event.accepted = true
+                            } else {
+                                Luma.TextCommands.handle(findQuery, event)
+                            }
+                        }
                         onTextChanged: if (previewDialog.findOpen) filePreview.clearFind()
                         onAccepted: previewDialog.submitFind()
                     }
@@ -792,18 +821,19 @@ FileTaskDialog {
                         color: theme.tokens.colors.muted
                         text: {
                             const view = previewDialog.findView
-                            if (view.busy) return "Searching PDF…"
-                            if (view.error) return view.error
+                            if (view.busy) return qsTr("Searching PDF…")
+                            if (view.error) return previewDialog.statusMessage(view.error)
                             if (!view.searched) return ""
-                            if (!view.count) return view.limited ? "No matches within the search limit." : "No matches."
-                            return view.index + " of " + view.count + (view.limited ? " matches found within the search limit" : " matches")
+                            if (!view.count) return view.limited ? qsTr("No matches within the search limit.") : qsTr("No matches.")
+                            return (view.limited ? qsTr("%1 of %2 matches found within the search limit")
+                                                 : qsTr("%1 of %2 matches")).arg(view.index).arg(view.count)
                         }
                         onTextChanged: findNotice.replaceResult()
                     }
                     PreviewButton {
                         id: findPrevious
                         text: "‹"
-                        Accessible.name: previewDialog.textFindBarLabels ? "Previous text match" : "Previous PDF match"
+                        Accessible.name: previewDialog.textFindBarLabels ? qsTr("Previous text match") : qsTr("Previous PDF match")
                         implicitWidth: 28
                         enabled: previewDialog.findView.count > 0 && !browser.busy
                         onClicked: filePreview.stepMatch(-1)
@@ -811,7 +841,7 @@ FileTaskDialog {
                     PreviewButton {
                         id: findNext
                         text: "›"
-                        Accessible.name: previewDialog.textFindBarLabels ? "Next text match" : "Next PDF match"
+                        Accessible.name: previewDialog.textFindBarLabels ? qsTr("Next text match") : qsTr("Next PDF match")
                         implicitWidth: 28
                         enabled: findQuery.text.trim() !== "" && !previewDialog.findView.busy
                             && !browser.busy
@@ -819,7 +849,7 @@ FileTaskDialog {
                     }
                     PreviewButton {
                         text: "×"
-                        Accessible.name: previewDialog.textFindBarLabels ? "Close text search" : "Close PDF search"
+                        Accessible.name: previewDialog.textFindBarLabels ? qsTr("Close text search") : qsTr("Close PDF search")
                         implicitWidth: 28
                         onClicked: previewDialog.closeFind()
                     }
@@ -875,7 +905,7 @@ FileTaskDialog {
                 id: copyNotice
                 anchors.fill: parent
                 readonly property bool canAnnounce: previewDialog.hostWindow.active && previewDialog.opened
-                readonly property string result: filePreview.copyNotice
+                readonly property string result: previewDialog.statusMessage(filePreview.copyNotice)
                 property string legacyText: ""
                 property int addressEdits: 0
                 property bool waitingForInput: false
@@ -954,7 +984,7 @@ FileTaskDialog {
                     TextField {
                         id: pdfPassword
                         anchors.fill: parent
-                        placeholderText: previewDialog.shortPanel && filePreview.message ? filePreview.message : "PDF password"
+                        placeholderText: previewDialog.shortPanel && previewDialog.previewMessage ? previewDialog.previewMessage : qsTr("PDF password")
                         // Qt text events can carry the raw edit. Expose only the sibling's mask to AT-SPI.
                         Accessible.ignored: true
                         Accessible.role: Accessible.Pane
@@ -970,9 +1000,9 @@ FileTaskDialog {
                         anchors.fill: parent
                         readonly property string text: "•".repeat(pdfPassword.length)
                         Accessible.role: Accessible.EditableText
-                        Accessible.name: "PDF password"
+                        Accessible.name: qsTr("PDF password")
                         Accessible.labelledBy: previewStatus
-                        Accessible.description: filePreview.message ? "PDF password. " + filePreview.message : ""
+                        Accessible.description: previewDialog.previewMessage ? qsTr("PDF password. %1").arg(previewDialog.previewMessage) : ""
                         Accessible.passwordEdit: true
                         Accessible.focused: pdfPassword.activeFocus
                         Accessible.onPressAction: pdfPassword.forceActiveFocus()
@@ -980,7 +1010,7 @@ FileTaskDialog {
                     }
                 }
                 PreviewButton {
-                    text: "Unlock"
+                    text: qsTr("Unlock")
                     enabled: !pdfPassword.readOnly && pdfPassword.length > 0
                     onClicked: passwordPrompt.submit()
                 }
@@ -1281,7 +1311,7 @@ FileTaskDialog {
                     Accessible.role: Accessible.Graphic
                     Accessible.focusable: true
                     Accessible.name: previewDialog.paged
-                        ? filePreview.name + ", page " + filePreview.page + " of " + filePreview.pages
+                        ? filePreview.name + qsTr(", page %1 of %2").arg(filePreview.page).arg(filePreview.pages)
                         : filePreview.name
                     Repeater {
                         model: previewDialog.match && previewImage.status === Image.Ready
@@ -1313,7 +1343,7 @@ FileTaskDialog {
                             border.color: theme.tokens.colors.focus
                             activeFocusOnTab: true
                             Accessible.role: Accessible.Link
-                            Accessible.name: "Go to PDF page " + modelData.page
+                            Accessible.name: qsTr("Go to PDF page %1").arg(modelData.page)
                             Accessible.focusable: true
                             Accessible.onPressAction: activate()
                             function activate() {
@@ -1405,9 +1435,9 @@ FileTaskDialog {
                     }
                     text: previewDialog.pdfPageTextOpen ? previewDialog.pdfPageTextView.text : filePreview.text
                     placeholderText: previewDialog.showPdfPageText
-                        ? (previewDialog.pdfPageTextView.recognizing ? "Recognizing page text…"
-                            : previewDialog.pdfPageTextView.busy || filePreview.busy ? "Reading page text…"
-                            : previewDialog.pdfPageTextView.message) : ""
+                        ? (previewDialog.pdfPageTextView.recognizing ? qsTr("Recognizing page text…")
+                            : previewDialog.pdfPageTextView.busy || filePreview.busy ? qsTr("Reading page text…")
+                            : previewDialog.pageTextMessage) : ""
                     textFormat: TextEdit.PlainText
                     readOnly: true
                     selectByMouse: true
@@ -1415,10 +1445,10 @@ FileTaskDialog {
                     wrapMode: previewDialog.showPdfPageText || previewWrap.checked ? TextEdit.Wrap : TextEdit.NoWrap
                     font: theme.editorFont
                     color: theme.tokens.colors.text
-                    Accessible.name: previewDialog.showPdfPageText ? "PDF page text" : "File preview text"
+                    Accessible.name: previewDialog.showPdfPageText ? qsTr("PDF page text") : qsTr("File preview text")
                     Accessible.description: previewDialog.showPdfPageText
-                        ? filePreview.name + ", page " + filePreview.page + ". "
-                            + (previewDialog.pdfPageTextView.recognized ? "Recognized text. " : "") + placeholderText
+                        ? filePreview.name + qsTr(", page %1. ").arg(filePreview.page)
+                            + (previewDialog.pdfPageTextView.recognized ? qsTr("Recognized text. ") : "") + placeholderText
                         : filePreview.name
                     Binding { target: previewText; property: "topPadding"; value: 0; when: previewDialog.findReplacesHeading }
                     Binding { target: previewText; property: "bottomPadding"; value: 0; when: previewDialog.findReplacesHeading }
@@ -1446,11 +1476,11 @@ FileTaskDialog {
                     id: pdfOutline
                     anchors.fill: parent
                     clip: true
-                    activeFocusOnTab: visible
+                    activeFocusOnTab: true
                     keyNavigationEnabled: true
                     model: previewDialog.outlineView.entries
                     Accessible.role: Accessible.List
-                    Accessible.name: "PDF contents"
+                    Accessible.name: qsTr("PDF contents")
                     Accessible.description: outlineNotice.text
                     highlightMoveDuration: 0
                     onCountChanged: focusCurrentPage()
@@ -1460,7 +1490,7 @@ FileTaskDialog {
                         height: visible ? 24 : 0
                         visible: pdfOutline.count > 0 && previewDialog.outlineView.limited
                         leftPadding: 8
-                        text: "Showing the first available bookmarks."
+                        text: qsTr("Showing the first available bookmarks.")
                         elide: Text.ElideRight
                     }
                     function focusCurrentPage() {
@@ -1500,7 +1530,7 @@ FileTaskDialog {
                         highlighted: ListView.isCurrentItem
                         activeFocusOnTab: false
                         Accessible.role: Accessible.ListItem
-                        Accessible.name: modelData.title + ", page " + modelData.page
+                        Accessible.name: modelData.title + qsTr(", page %1").arg(modelData.page)
                         Accessible.selectable: true
                         Accessible.selected: highlighted
                         Accessible.onPressAction: pdfOutline.activate(index)
@@ -1528,10 +1558,10 @@ FileTaskDialog {
                     anchors.verticalCenter: parent.verticalCenter
                     leftPadding: 8
                     visible: !pdfOutline.count
-                    text: previewDialog.outlineView.busy ? "Loading contents…"
-                        : previewDialog.outlineView.error || (pdfOutline.count
-                            ? (previewDialog.outlineView.limited ? "Showing the first available bookmarks." : "")
-                            : (previewDialog.outlineView.limited ? "No page bookmarks found within the limit." : "No page bookmarks."))
+                    text: previewDialog.outlineView.busy ? qsTr("Loading contents…")
+                        : previewDialog.statusMessage(previewDialog.outlineView.error) || (pdfOutline.count
+                            ? (previewDialog.outlineView.limited ? qsTr("Showing the first available bookmarks.") : "")
+                            : (previewDialog.outlineView.limited ? qsTr("No page bookmarks found within the limit.") : qsTr("No page bookmarks.")))
                     textFormat: Text.PlainText
                     elide: Text.ElideRight
                 }
@@ -1540,7 +1570,7 @@ FileTaskDialog {
                 anchors.fill: parent
                 visible: previewDialog.shortPanel && !previewDialog.toolsOpen && !filePreview.busy
                          && !filePreview.passwordRequired && filePreview.status !== "ready"
-                text: filePreview.message
+                text: previewDialog.previewMessage
                 textFormat: Text.PlainText
                 wrapMode: Text.WordWrap
                 elide: Text.ElideRight
