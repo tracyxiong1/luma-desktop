@@ -33,3 +33,27 @@ class ChromeSelectionTest(unittest.TestCase):
     def test_selection_offsets_are_still_integer_character_counts(self):
         with self.assertRaises(ValueError):
             sample('Luma Chromium|260|56|0.5|15|0|17.5|17||end')
+
+
+class ChromeFindTest(unittest.TestCase):
+    def test_waits_for_finished_click_and_selection_in_this_tab(self):
+        ready = fixture['find_field_ready']
+        for title in ('Beta|b|INPUT|1|LumaSearch|1|end', 'Beta|b|INPUT|1||1|end',
+                      'Beta|b|INPUT|1|LumaSearch|2|end', 'Beta|b|INPUT|0||2|end',
+                      'Alpha|b|INPUT|1||2|end', 'Beta|bb|INPUT|1||2|end'):
+            self.assertFalse(ready(title, 'Beta', 'b', 2), title)
+        clicked = 'Beta|b|INPUT|1||2|end - Chrome'
+        self.assertTrue(ready(clicked, 'Beta', 'b', 2))
+        self.assertFalse(ready(clicked, 'Beta', 'b', 2, selected=True))
+        self.assertTrue(ready('Beta|b|INPUT|1|b|2|end', 'Beta', 'b', 2, selected=True))
+
+    def test_prior_round_cannot_acknowledge_edit_selection_or_paste(self):
+        rounds = fixture['FIND_ROUNDS']
+        self.assertEqual(len(rounds), 4)
+        for index, (key, match) in enumerate(rounds):
+            self.assertTrue(len(key) == 1 and key.islower())
+            self.assertTrue(match.isascii() and match.isalpha())
+            for old_key, old_match in rounds[:index]:
+                self.assertNotEqual(key, old_key)
+                self.assertNotIn(match.lower(), old_match.lower())
+                self.assertNotIn(old_match.lower(), match.lower())

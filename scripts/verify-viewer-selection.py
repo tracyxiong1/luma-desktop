@@ -306,24 +306,40 @@ def exercise(desk, home, sent, wheel):
     print('Notes receives each physical period once and preserves Shift+Period')
 
 
+# Never acknowledge a new edit with a title left by the preceding tab visit.
+# A repeated search could also succeed by reusing the previous Find result.
+FIND_ROUNDS = (('b', 'LumaSearch'), ('g', 'NovaSearch'), ('j', 'IrisSearch'), ('p', 'MintSearch'))
+
+
+def find_field_ready(title, tab, value, visit, *, selected=False):
+    # Focus can precede mouseup, while the previous Find link is still selected.
+    # Wait for this visit's click and the actual selection, even on an autofocus field.
+    selection = value if selected else ''
+    return title.startswith(f'{tab}|{value}|INPUT|1|{selection}|{visit}|')
+
+
 def exercise_find_copy(desk, binary):
     """Copy the result of a rapid native Find over a previously seeded clipboard."""
     tabs = []
+    links = ' '.join(f'<a href="#match">{word}</a>' for _, word in FIND_ROUNDS)
     for name in ('Alpha', 'Beta'):
         target = desk.run / (name + '.html')
         target.write_text("""<!doctype html><meta charset="utf-8">
             <input autofocus style="display:block;width:95%;height:180px">
-            <a href="#match">LumaSearch</a>
+            LINKS
             <script>
             const field = document.querySelector('input');
+            let clicks = 0;
+            field.addEventListener('click', () => { ++clicks; report(); });
+            field.addEventListener('select', report);
             function report() {
                 document.title = ['TAB', field.value, document.activeElement.tagName,
-                                  +document.hasFocus(), getSelection().toString(), 'end'].join('|');
+                                  +document.hasFocus(), getSelection().toString(), clicks, 'end'].join('|');
             }
             for (const e of ['focus','blur','input','selectionchange','pageshow'])
                 addEventListener(e, report, true);
             report();
-            </script>""".replace('TAB', name))
+            </script>""".replace('TAB', name).replace('LINKS', links))
         tabs.append(target.as_uri())
     app = 'org.example.FindCopy.desktop'
     install_fixture_entry(desk.run / 'data', app, 'Find and Copy', [
@@ -338,49 +354,66 @@ def exercise_find_copy(desk, binary):
                      and w['backend'] == 'wayland' and w['visible'] and w['active'] and w['buffer']
                      and w['title'].startswith(('Alpha|', 'Beta|'))), None)
 
-    def check(prefix):
-        return wait(lambda: (w := window()) and w['title'].startswith(prefix) and w,
-                    'Chrome reports ' + prefix, 5)
+    def expect(step, predicate, timeout=5):
+        try:
+            return wait(predicate, 'Chrome Find ' + step, timeout)
+        except AssertionError:
+            # No window titles, selection text or clipboard data in the report.
+            print(f'CI_CHROME find round={attempt} step={step}', flush=True)
+            raise
 
-    def focus(tab, name):
+    def check(step, prefix):
+        return expect(step, lambda: (w := window()) and w['title'].startswith(prefix) and w)
+
+    def select_all(name, value):
+        desk.send('key', 'ctrl+a')
+        expect('select', lambda: (w := window()) and
+               find_field_ready(w['title'], name, value, attempt, selected=True))
+
+    def focus(tab, name, previous):
         desk.send('key', 'ctrl+' + tab)
-        target = check(name + '|')
+        target = check('tab', name + '|')
         point = desk.hit_point(target, dict(x=150, y=190, width=0, height=0))
         desk.send('mousemove', *point, 'click', 1)
-        wait(lambda: (w := window()) and w['title'].startswith(name + '|')
-             and '|INPUT|1|' in w['title'], 'Chrome text field receives focus')
+        expect('focus', lambda: (w := window()) and
+               find_field_ready(w['title'], name, previous, attempt), 15)
+        if previous:
+            select_all(name, previous)
 
-    def copy():
+    def copy(step):
         old = desk.control.request('metrics')['clipboard_generation']
         desk.send('key', 'ctrl+c')
-        wait(lambda: desk.control.request('metrics')['clipboard_generation'] > old,
-             'Copy publishes a fresh clipboard selection', 3)
+        expect(step, lambda: desk.control.request('metrics')['clipboard_generation'] > old, 3)
 
     wait(window, 'Chrome opens the local tabs', 20)
-    for attempt in range(4):
+    completed = []
+    previous_probe = ''
+    for attempt, (probe, word) in enumerate(FIND_ROUNDS, 1):
         marker = 'old' + str(attempt)
-        focus('1', 'Alpha')
-        desk.send('key', 'ctrl+a', 'type', '--clearmodifiers', '--', marker)
-        check('Alpha|' + marker + '|INPUT|1|')
-        desk.send('key', 'ctrl+a')
-        copy()
+        focus('1', 'Alpha', 'a' if completed else '')
+        desk.send('type', '--clearmodifiers', '--', marker)
+        check('seed', 'Alpha|' + marker + '|INPUT|1|')
+        select_all('Alpha', marker)
+        copy('seed-copy')
         desk.send('key', 'a')
-        check('Alpha|a|INPUT|1|')
-        focus('2', 'Beta')
-        desk.send('key', 'ctrl+a', 'key', 'b')
-        check('Beta|b|INPUT|1|')
+        check('replace', 'Alpha|a|INPUT|1|')
+        focus('2', 'Beta', previous_probe)
+        desk.send('key', probe)
+        check('edit', f'Beta|{probe}|INPUT|1|')
         desk.send('key', 'ctrl+f')
-        check('Beta|b|INPUT|0|')
-        desk.send('type', '--clearmodifiers', '--', 'lumasearch', 'key', 'Escape')
-        check('Beta|b|A|1|LumaSearch|')
-        copy()
+        check('open', f'Beta|{probe}|INPUT|0|')
+        desk.send('type', '--clearmodifiers', '--', word.lower(), 'key', 'Escape')
+        check('match', f'Beta|{probe}|A|1|{word}|')
+        copy('copy')
         desk.send('key', 'ctrl+1')
-        check('Alpha|a|INPUT|1|')
+        check('return', 'Alpha|a|INPUT|1|')
         desk.send('key', 'End', 'key', 'ctrl+v')
-        check('Alpha|aLumaSearch|INPUT|1|')
+        check('paste', f'Alpha|a{word}|INPUT|1|')
         desk.send('key', 'ctrl+z')
-        check('Alpha|a|INPUT|1|')
-    print('Four Find results replaced stale clipboard contents across browser tabs')
+        check('undo', 'Alpha|a|INPUT|1|')
+        previous_probe = probe
+        completed.append(attempt)
+    print('CI_FIND', *completed)
 
 
 def chrome_selection_sample(title):

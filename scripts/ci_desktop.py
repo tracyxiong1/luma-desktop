@@ -22,6 +22,9 @@ EDITOR_SAVE = re.compile(
 CHROME_RESULT = re.compile(
     rb'^CI_CHROME (wheel step=[1-7] scroll=(?:match|stale|fractional|other) selection=(?:match|lost|changed))$',
     re.MULTILINE)
+FIND_RESULT = re.compile(
+    rb'^CI_CHROME (find round=[1-4] step=(?:tab|focus|select|seed|seed-copy|replace|edit|open|match|copy|return|paste|undo))$',
+    re.MULTILINE)
 NOTES_RESULT = re.compile(
     rb'^CI_NOTES ((?:burst|focus|copy|end|paste)(?: canvas=[01] editor=[01] sent=[01]{3} copied=[01] end=[01])?'
     rb'|(?:drag|wheel|home|reverse|repeat|rewind|toolbar|refocus) editor=[01] '
@@ -43,8 +46,10 @@ def application_checks():
 
 def application_completed(name, log):
     editor = name.removeprefix('editor-')
-    expected = (b'CI_SHELL_FRAME 2 delayed visible dock stable grid actions' if name == 'shell-frame'
-                else f'CI_EDITOR {editor} text empty marked-empty marked-text'.encode())
+    expected = {
+        'shell-frame': b'CI_SHELL_FRAME 2 delayed visible dock stable grid actions',
+        'chrome-find-2x': b'CI_FIND 1 2 3 4',
+    }.get(name, f'CI_EDITOR {editor} text empty marked-empty marked-text'.encode())
     with log.open('rb') as stream:
         stream.seek(max(0, os.fstat(stream.fileno()).st_size - 1024))
         return stream.read().splitlines()[-1:] == [expected]
@@ -100,7 +105,8 @@ def run_case(name, args, logs):
             status = 'failed' if proc.returncode else 'passed'
         except subprocess.TimeoutExpired:
             status = 'timeout'
-        if (status == 'passed' and script in ('verify-editor-paste.py', 'verify-shell-frame.py')
+        if (status == 'passed' and
+                (script in ('verify-editor-paste.py', 'verify-shell-frame.py') or name == 'chrome-find-2x')
                 and not application_completed(name, Path(log.name))):
             status = 'failed'
         if status == 'passed' and script == 'verify-desktop-handoff.py':
@@ -119,9 +125,10 @@ def run_case(name, args, logs):
             if script == 'verify-desktop-handoff.py' and len(lines) > 1:
                 # Several joins share one state assertion. Include its caller and the scenario.
                 location += ' via ' + ','.join(line.decode() for line in reversed(lines[-3:-1]))
-            if script == 'verify-viewer-selection.py' and (
-                    match := (CHROME_RESULT if name == 'chrome-2x' else NOTES_RESULT).search(tail)):
-                location += ' ' + match[1].decode()
+            if script == 'verify-viewer-selection.py':
+                diagnostic = {'chrome-2x': CHROME_RESULT, 'chrome-find-2x': FIND_RESULT}.get(name, NOTES_RESULT)
+                if match := diagnostic.search(tail):
+                    location += ' ' + match[1].decode()
             if script == 'verify-editor-paste.py' and (match := EDITOR_START.search(tail) or EDITOR_SAVE.search(tail)):
                 location += ' ' + match[1].decode()
     return dict(name=name, seconds=round(time.monotonic() - start, 3), status=status, location=location, **timing)
