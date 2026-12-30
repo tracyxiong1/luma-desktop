@@ -47,6 +47,18 @@ class CollaborationTest(unittest.TestCase):
         self.assertTrue(self.post(GUEST)['delegated'])
         self.assertTrue(self.post(HOST)['reclaim'])
 
+    def test_host_logout_keeps_an_in_progress_return_but_drops_the_reservation(self):
+        self.room.joined('host/tab')
+        self.room.reserve('guest/tab', delegate=True)
+        self.room.closed()
+        self.room.joined('guest/tab')
+        # The host's tab leaves the preview just before the logout arrives.
+        self.post('host/tab', 'stop')
+        self.assertTrue(self.room.retiring())
+        self.assertTrue(self.room.leave_login('host'))
+        self.room.closed()
+        self.assertFalse(self.room.reserved(THIRD))
+
     def begin_help(self, agent=HOST):
         return self.post(agent, 'help', lock=3, window=4, task='Confirm test', reason='decision')['event']
 

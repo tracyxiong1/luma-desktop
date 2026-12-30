@@ -11,6 +11,7 @@
 
 ### 新增
 
+- 远程桌面可以[退出此浏览器的登录](https://github.com/tracyxiong1/luma-desktop/blob/main/docs/guide.md#断开连接和退出登录)。同一浏览器中打开该桌面的标签页会一起退出，其他浏览器的登录和桌面应用不受影响。只想暂时离开时，点「断开连接」即可保留登录。
 - 从源码启动独立远程桌面时，配置锁屏器后可选择[控制者离开后自动锁屏](https://github.com/tracyxiong1/luma-desktop/blob/main/docs/guide.md#控制者离开后自动锁屏)。默认关闭，启用后保留应用和未保存的内容，并为重连和交接留出时间。
 - Devbox 在线安装器会列出缺少的系统依赖，经确认后用 APT 补装，复查通过再继续安装。依赖齐全时无需 sudo。离线安装不会修改系统软件。
 - 从源码启动远程桌面时，可选择[固定访问密码](https://github.com/tracyxiong1/luma-desktop/blob/main/docs/guide.md#固定访问密码)。连接后可查看延迟和流量。获准观看的人和 [Agent](https://github.com/tracyxiong1/luma-desktop/blob/main/docs/collaboration.md#让-agent-标注画面) 可以在画面上指示或绘图，键鼠仍由你控制。

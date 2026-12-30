@@ -146,6 +146,30 @@ class Collaboration:
         else:
             self.reset()
 
+    def leave_login(self, login):
+        """Drop this browser's invitations, preview and any unsupervised delegation."""
+        def leaving(viewer):
+            return bool(viewer and viewer.startswith(login + '/'))
+
+        job = self.assistance
+        if job and (leaving(job.agent) or leaving(job.human)):
+            self.cancel_assistance()
+        offer = self.handoff
+        retire = False
+        if offer and (leaving(offer.recipient) or offer.delegate and leaving(offer.sender)):
+            # A simultaneous 'stop' from the host can already have replaced
+            # the delegation with a retiring return offer. Keep the retirement.
+            retire = self.retiring()
+            self.handoff = None
+        if leaving(self.observer):
+            # A delegate may only act while its host is present. Do not
+            # reserve the desktop for a host that just logged out.
+            retire = retire or self.delegated
+            self.reset()
+        elif leaving(self.controller) or (self.request and leaving(self.request.viewer)):
+            self.revoke()
+        return retire
+
     def expire(self):
         now = self.now()
         if self.assistance and now > self.assistance.expires:
