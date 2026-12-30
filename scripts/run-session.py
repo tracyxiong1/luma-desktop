@@ -25,7 +25,7 @@ from urllib.parse import quote
 from control_client import ControlClient
 from capture_recovery import CaptureRecovery
 from core_recovery import CoreRecovery
-from application_environment import external_environment, proxy_environment
+from application_environment import GTK_THEME_DIR, agent_browser_environment, external_environment, proxy_environment
 from application_model import SessionApplications, install_fixture_entry
 from application_service import ApplicationService, WORKER_PID, WORKER_CAPABILITY
 from application_process import OwnedApplicationProcess
@@ -183,7 +183,7 @@ def configure_gtk_decorations(env, defaults):
         except (OSError, subprocess.SubprocessError) as error:
             print(f'GTK desktop defaults unavailable: {error}', file=sys.stderr)
     env['XDG_DATA_DIRS'] = os.pathsep.join((
-        str(defaults), str(ROOT / 'ui/gtk'), env.get('XDG_DATA_DIRS') or '/usr/local/share:/usr/share'))
+        str(defaults), str(GTK_THEME_DIR), env.get('XDG_DATA_DIRS') or '/usr/local/share:/usr/share'))
 
 
 def private_x11_keyboard_profile(environment, lease, server):
@@ -1858,9 +1858,7 @@ def launch_generation(parser, args, core_recovery=None):
                 # credentials or the authority to issue Core control commands.
                 home = run/'agent-browser-home'
                 home.mkdir(mode=0o700)
-                browser_env = {key: env[key] for key in ('WAYLAND_DISPLAY', 'XDG_RUNTIME_DIR', 'LANG', 'USER')
-                               if key in env}
-                browser_env.update(HOME=str(home), PATH='/usr/local/bin:/usr/bin:/bin', XDG_SESSION_TYPE='wayland')
+                browser_env = agent_browser_environment(env, home, desktop_defaults)
                 browser_process = launch([str(ROOT/'.local/venv/bin/python'), '-B', 'scripts/agent_browser.py',
                                           str(args.agent_browser), str(peer.fileno())],
                                          'agent-browser', browser_env, (peer.fileno(),), umask=0o077)
