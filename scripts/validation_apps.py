@@ -113,6 +113,7 @@ def startup_result(run, desktop_id):
                                     (b'Failed to move to new namespace', 'namespace'),
                                     (b'error while loading shared libraries', 'library'),
                                     (b'Failed to connect to Wayland display', 'display'),
+                                    (b'Unable to find default local file monitor type', 'file-monitor'),
                                     (b'ENAMETOOLONG', 'path-length')):
                 if pattern in output:
                     return reason

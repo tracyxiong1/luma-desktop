@@ -15,7 +15,7 @@ VERIFY = ROOT / '.local/verification'
 # Match a complete diagnostic line. Do not forward exception messages or session data.
 EDITOR_START = re.compile(
     rb'^CI_EDITOR_START (sandbox-helper|sandbox-unavailable|namespace|library|display|path-length|'
-    rb'other-window|no-window|exited|unconfirmed)$', re.MULTILINE)
+    rb'file-monitor|other-window|no-window|exited|unconfirmed)$', re.MULTILINE)
 EDITOR_SAVE = re.compile(
     rb'^CI_EDITOR_SAVE ((?:text|empty|marked-empty|marked-text) (?:paste|replace) (?:modified|readback|clean) '
     rb'(?:missing|unchanged|changed|matched|blank|line-ending|residual|partial|extra))$', re.MULTILINE)

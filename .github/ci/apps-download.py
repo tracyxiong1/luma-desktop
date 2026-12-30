@@ -18,14 +18,14 @@ def browser_download(name, target):
             page.set_default_timeout(60000)
             print(f'Loading official download page for {name}', flush=True)
             if name == 'wps-office':
-                page.goto('https://linux.wps.cn/', wait_until='load')
+                page.goto('https://linux.wps.cn/', wait_until='domcontentloaded')
                 page.locator('#banner_btn').click()
                 button = page.locator('.pop a[onclick*=".deb"]').first
             else:
-                page.goto('https://im.qq.com/linuxqq/index.shtml', wait_until='load')
+                page.goto('https://im.qq.com/linuxqq/index.shtml', wait_until='domcontentloaded')
                 # The x86-64 package formats are shown only while the menu is open.
-                page.locator('.down-btn:visible').first.hover()
-                button = page.locator('.QQDownloadX64 .QQDownloadDeb:visible').first
+                page.get_by_text('X86 版下载', exact=True).filter(visible=True).first.hover()
+                button = page.get_by_text('deb', exact=True).filter(visible=True).first
             button.wait_for(state='visible')
             print(f'Requesting {name} from the Linux package selector', flush=True)
             with page.expect_download(timeout=60000) as download:

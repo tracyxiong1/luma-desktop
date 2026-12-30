@@ -36,6 +36,14 @@ class ApplicationPlanTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 apps.cases(plan, shard)
 
+    def test_office_sessions_have_all_their_editors_even_across_shards(self):
+        for shard in range(4):
+            if any(case.name == 'workflow-libreoffice-1x' for case in apps.cases('full', shard)):
+                self.assertTrue({'libreoffice-writer', 'libreoffice-calc', 'libreoffice-impress'}
+                                .issubset(apps.packages('full', shard)))
+        self.assertIn('libreoffice-writer', apps.packages('quick', 0))
+        self.assertNotIn('libreoffice-impress', apps.packages('quick', 0))
+
     def test_vendor_archives_are_locked_and_belong_to_the_plan(self):
         packages = {item['package'] for item in apps.entries().values()}
         rows = (ROOT / '.github/ci/apps-vendors.txt').read_text().splitlines()
@@ -94,6 +102,16 @@ class ApplicationPlanTests(unittest.TestCase):
             check(limited)
         detail = check(dict(status='failed', stage='untrusted', startup='private-value'), 'failed')
         self.assertEqual(detail, dict(status='failed', location=apps.WINDOWS + ' unknown'))
+
+    def test_diagnosis_excludes_untrusted_titles_and_private_paths(self):
+        tail = ('File "/private/home/secrets/verify-editor-paste.py", line 39, in paste\n'
+                'CI_EDITOR_SAVE marked-empty paste readback unchanged\n'
+                'CI_EDITOR_START no-window https://private\n'
+                'File "/private/home/token", line 3\n')
+        self.assertEqual(apps.diagnosis(apps.EDITOR, tail),
+                         'verify-editor-paste.py:39 marked-empty paste readback unchanged')
+        self.assertEqual(apps.diagnosis(apps.WINDOWS, 'No usable sandbox for private-value'),
+                         'verify-linux-windows.py sandbox-unavailable')
 
     def test_exact_completion_and_metrics(self):
         cases = {c.name: c for i in range(4) for c in apps.cases('full', i)}
@@ -158,6 +176,12 @@ class ApplicationPlanTests(unittest.TestCase):
         self.assertEqual(result['apps-quick'], 'incomplete')
         self.assertNotIn('apps-full-3', result)
         self.assertNotIn('paste-code-2x', result)
+
+    def test_healthy_full_matrix_proves_recovery_after_failed_quick_setup(self):
+        data = {f'shard{n}': json.dumps({f'window-app-{n}': 'passed'}) for n in range(4)}
+        result = follow['applications'](dict(PLAN='full', OUTCOMES=json.dumps(data), APPLICATIONS='success'))
+        self.assertEqual(result['apps-quick'], 'passed')
+        self.assertEqual(result['apps-quick-0'], 'passed')
 
     def test_extra_workflow_is_offline_and_not_required_by_baseline(self):
         runner = (ROOT / '.github/ci/apps-run.sh').read_text()

@@ -36,11 +36,14 @@ export PKG_CONFIG_SYSROOT_DIR="$LUMA_ROOT/.local/xwayland-sysroot"
 export PKG_CONFIG_PATH="$PKG_CONFIG_SYSROOT_DIR/usr/lib/x86_64-linux-gnu/pkgconfig:$PKG_CONFIG_SYSROOT_DIR/usr/share/pkgconfig"
 export PATH="$PKG_CONFIG_SYSROOT_DIR/usr/bin:$PATH"
 export LD_LIBRARY_PATH="$PKG_CONFIG_SYSROOT_DIR/usr/lib/x86_64-linux-gnu:$LD_LIBRARY_PATH"
+# Debian Bison defaults to the build host's absolute /usr/bin/m4.
+# Use the matching tools and skeletons from the verified archive set.
+export M4="$PKG_CONFIG_SYSROOT_DIR/usr/bin/m4"
+export BISON_PKGDATADIR="$PKG_CONFIG_SYSROOT_DIR/usr/share/bison"
 # Xwayland enumerates GLX visuals on every X11 session, before any GL
 # client exists. Keep LLVM out of that process. Direct-rendering clients
 # continue to use their own Mesa drivers, including llvmpipe.
 (
-    export BISON_PKGDATADIR="$PKG_CONFIG_SYSROOT_DIR/usr/share/bison"
     export PYTHONPATH="$PKG_CONFIG_SYSROOT_DIR/usr/lib/python3/dist-packages"
     meson setup --reconfigure --clearcache .local/mesa-build .local/mesa-22.3.6 \
         --prefix="$LUMA_ROOT/.local/xwayland/mesa" --libdir=lib --buildtype=release \

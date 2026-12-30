@@ -163,6 +163,10 @@ def applications(env):
     passed = all(value == 'passed' for value in result.values())
     if env['APPLICATIONS'] == 'success' and passed:
         result['apps-' + plan] = 'passed'
+        if plan == 'full':
+            # Full coverage includes every quick case. A healthy nightly run
+            # also verifies a previously broken quick environment.
+            result['apps-quick'] = result['apps-quick-0'] = 'passed'
     elif passed:
         result['apps-' + plan] = 'incomplete'
     return result

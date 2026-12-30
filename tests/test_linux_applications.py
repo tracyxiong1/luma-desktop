@@ -190,6 +190,8 @@ class LinuxApplications(unittest.TestCase):
             self.assertEqual(status(root), 'exited')
             log.write_bytes(b'SUID sandbox helper binary at private-path')
             self.assertEqual(status(root), 'sandbox-helper')
+            log.write_bytes(b'Gio.IOErrorEnum: Unable to find default local file monitor type at private-path')
+            self.assertEqual(status(root), 'file-monitor')
             self.assertEqual(startup_result(root, 'unrelated.desktop'), 'unconfirmed')
             state.write_text(json.dumps(dict(launches=[launch, launch])))
             self.assertEqual(status(root), 'unconfirmed')

@@ -8,4 +8,9 @@ exec docker run --rm --init --read-only --network=none --shm-size=1g \
     --tmpfs "/home/luma:mode=0700,uid=$(id -u),gid=$(id -g)" \
     -v "$PWD:/luma:ro" --tmpfs "/luma/.local/verification:exec,mode=0700,uid=$(id -u),gid=$(id -g)" \
     -e LIBGL_ALWAYS_SOFTWARE=1 -e PYTHONDONTWRITEBYTECODE=1 luma-apps \
-    timeout -k 5 225 bash -ec 'source scripts/env.sh; export PATH="$PATH:/usr/games"; exec python -B "$@"' apps "$@"
+    timeout -k 5 225 bash -ec '
+        mkdir -m 1777 /tmp/.X11-unix
+        source scripts/env.sh
+        export PATH="$PATH:/usr/games"
+        exec python -B "$@"
+    ' apps "$@"

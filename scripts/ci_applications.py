@@ -72,6 +72,16 @@ def cases(plan, shard):
     return [c for c in all_cases if c.package in group]
 
 
+def packages(plan, shard):
+    selected = cases(plan, shard)
+    required = {case.package for case in selected}
+    # The Files workflow edits a text document, spreadsheet and presentation
+    # in one session, regardless of where their window-only tests run.
+    if any(case.script == WORKFLOW and case.args[0] == 'libreoffice' for case in selected):
+        required.update({'libreoffice-calc', 'libreoffice-impress'})
+    return sorted(required)
+
+
 def window_result(case, row):
     key, = case.args
     spec = entries()[key]
@@ -82,7 +92,7 @@ def window_result(case, row):
         stage = row['stage'] if row['stage'] in stages else 'unknown'
         startup = row.get('startup')
         if startup in ('exited', 'no-window', 'unconfirmed', 'other-window', 'sandbox-helper',
-                       'sandbox-unavailable', 'namespace', 'library', 'display', 'path-length'):
+                       'sandbox-unavailable', 'namespace', 'library', 'display', 'path-length', 'file-monitor'):
             stage += ' ' + startup
         return dict(status='failed', location=WINDOWS + ' ' + stage)
     limited = key == 'chromium' and row['status'] == 'limited' and row.get('external_prompt') is True
@@ -125,10 +135,35 @@ def completion(case, lines):
     raise ValueError('Missing completion marker')
 
 
+def diagnosis(script, tail):
+    # Never forward exception messages, titles, input, session paths or URLs.
+    filenames = [script, 'verify-session-profile.py', 'run-session.py', 'validation_apps.py',
+                 'validation_remote.py', 'validation_office.py']
+    pattern = r'File "[^"\n]*/(' + '|'.join(map(re.escape, filenames)) + r')", line (\d{1,7})'
+    frames = re.findall(pattern, tail)
+    location = ' via '.join(f'{file}:{line}' for file, line in frames[-2:]) or script
+    if script == EDITOR:
+        data = tail.encode()
+        if match := reports.EDITOR_START.search(data) or reports.EDITOR_SAVE.search(data):
+            return location + ' ' + match[1].decode()
+    for pattern, category in [('No usable sandbox', 'sandbox-unavailable'),
+                              ('SUID sandbox helper binary', 'sandbox-helper'),
+                              ('Failed to move to new namespace', 'namespace'),
+                              ('error while loading shared libraries', 'library'),
+                              ('Read-only file system', 'read-only'),
+                              ('No space left on device', 'disk-full'),
+                              ('docker: Error response from daemon', 'container')]:
+        if pattern in tail:
+            return location + ' ' + category
+    return location
+
+
 def run_case(case, private, driver):
     start = time.monotonic()
     prefix = ['bash', driver] if driver else [sys.executable, '-B']
     command = [*prefix, 'scripts/' + case.script, *case.args]
+    if case.script == WINDOWS:
+        command.append('--verbose')
     if case.script == MEASURE:
         command.extend(['--out', f'.local/verification/{private.name}-{case.name}.json'])
     row = dict(name=case.name, status='failed', location=case.script)
@@ -144,14 +179,16 @@ def run_case(case, private, driver):
             try:
                 detail = completion(case, tail.splitlines())
             except (KeyError, IndexError, ValueError, TypeError, AttributeError):
-                lines = re.findall(r'File "[^"\n]*/' + re.escape(case.script) + r'", line (\d{1,7})', tail)
-                if lines:
-                    row.update(location=case.script + ':' + lines[-1])
+                row.update(location=diagnosis(case.script, tail))
+                if driver and proc.returncode == 124:
+                    row.update(status='timeout')
             else:
                 if proc.returncode == 0:
                     row.update(dict(status='passed', location='') | detail)
                 elif detail.get('status') in ('limited', 'failed'):
                     row.update(detail)
+                    if detail['status'] == 'failed':
+                        row['location'] += ' ' + diagnosis(case.script, tail)
     return row | dict(seconds=round(time.monotonic() - start, 3))
 
 
@@ -212,7 +249,7 @@ def main():
     parser.add_argument('--unavailable', type=Path, help='Vendor packages that failed integrity or availability checks')
     args = parser.parse_args()
     if args.mode == 'packages':
-        print(*sorted({c.package for c in cases(args.plan, args.shard)}), sep='\n')
+        print(*packages(args.plan, args.shard), sep='\n')
         return 0
     if not __debug__ or not args.report_dir:
         parser.error('application checks require assertions and a new report directory')
