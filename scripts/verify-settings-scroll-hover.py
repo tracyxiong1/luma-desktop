@@ -130,6 +130,32 @@ def check(window):
         print("scroll without diagnostics", start, view.property("contentY"))
         return
 
+    if args.selection:
+        # At 1× the miniature is cached. Its outer ring must survive the
+        # cache boundary, with no ring left on the previous selection.
+        for name in ("light", "dark", "automatic", "light"):
+            box = ui()[name]
+            QTest.mouseClick(window, Qt.LeftButton, Qt.NoModifier,
+                             QPoint(round(box["x"] + box["width"]/2), round(box["y"] + 42)))
+            QTest.mouseMove(window, QPoint(10, 10))
+            QTest.qWait(150)
+            info = ui()
+            assert info["mode"] == ("auto" if name == "automatic" else name), info["mode"]
+            frame = window.grabWindow()
+            accent = QGuiApplication.palette().highlight().color()
+            for option in ("light", "dark", "automatic"):
+                card = info[option]
+                x = card["x"] + card["width"]/2
+                y = card["y"] + 1
+                # Sample away from corners and outside the miniature itself.
+                for edge in (y, y + 84):
+                    row = [frame.pixelColor((QPointF(x + offset, edge) * window.devicePixelRatio()).toPoint())
+                           for offset in (-32, 0, 32)]
+                    assert all((pixel == accent) == (option == name) for pixel in row), (
+                        name, option, edge, [c.name() for c in row], accent.name())
+            print("appearance selection visible", name, window.devicePixelRatio())
+        return
+
     if args.measure_preview:
         info = ui()
         frame = window.grabWindow()
@@ -197,6 +223,121 @@ def check(window):
     assert base != highlighted and scrolling == base and restored == highlighted
     assert idle != hover and moving == idle and settled == hover
 
+    # Fusion uses palette.dark while dragging. With an opaque sidebar that
+    # can be the exact same colour as the track.
+    if info["high_contrast"]:
+        from PySide6.QtQuick import QQuickItem
+        bars = [bar for bar in window.findChildren(QQuickItem)
+                if bar.isVisible() and bar.inherits("QQuickScrollBar") and bar.height() > bar.width()]
+        bar = min(bars, key=lambda item: item.mapToScene(QPointF()).x())
+        thumb = bar.property("contentItem")
+
+        def center():
+            return thumb.mapToScene(QPointF(thumb.width()/2, thumb.height()/2)).toPoint()
+
+        start = center()
+        end = start + QPoint(0, 15)
+        QTest.mousePress(window, Qt.LeftButton, pos=start)
+        QTest.mouseMove(window, end)
+        QTest.qWait(50)
+        assert bar.property("pressed") and ui()["sidebar_y"] > info["sidebar_y"] + 4
+        ink = sample(center())
+        QTest.mouseRelease(window, Qt.LeftButton, pos=end)
+        print("sidebar thumb pressed", ink, "background", base)
+        assert ink != base, (ink, base)
+
+    # Open a page that has not been laid out yet. A focused control can
+    # still be entirely below the viewport after the first search.
+    def focused(key):
+        current = ui()
+        box, clip = current["wallpaper"][key], current["viewport"]
+        assert current["section"] == "wallpaper" and box["focused"], (key, box)
+        assert window.activeFocusItem().property("visualFocus"), key
+        for axis, extent in (("x", "width"), ("y", "height")):
+            assert clip[axis] <= box[axis] < box[axis] + box[extent] <= clip[axis] + clip[extent], (key, box, clip)
+        return box
+
+    choice = "desktop_item_order_control"
+
+    def search_order():
+        QTest.keyClick(window, Qt.Key_F, Qt.ControlModifier)
+        for letter in "sort desktop items":
+            QTest.keyClick(window, letter)
+        QTest.qWait(100)
+        assert ui()["finder"]["visible"]
+        QTest.keyClick(window, Qt.Key_Return)
+        QTest.qWait(200)
+        focused(choice)
+
+    def scroll_away_and_resize(key, width):
+        focused(key)
+        wheel(QPoint(480, 165), round(ui()["content_y"]))
+        QTest.qWait(350)
+        assert ui()["content_y"] == 0
+        window.resize(width, 240)
+        QTest.qWait(150)
+        info = ui()
+        target, clip = info["wallpaper"][key], info["viewport"]
+        assert target["focused"] and target["y"] >= clip["y"] + clip["height"], target
+        assert info["content_y"] == 0, info["content_y"]
+
+    window.resize(740, 240)
+    QTest.qWait(150)
+    search_order()
+    # A one-pixel resize after scrolling must not recall an offscreen row.
+    # Tab and a fresh search should both resume keyboard navigation.
+    scroll_away_and_resize(choice, 741)
+    QTest.keyClick(window, Qt.Key_Tab)
+    QTest.qWait(100)
+    scroll_away_and_resize("desktop_calendar", 740)
+    search_order()
+    QTest.keyClick(window, Qt.Key_Tab)
+    QTest.qWait(100)
+    focused("desktop_calendar")
+    window.resize(320, 240)
+    QTest.qWait(200)
+    focused("desktop_calendar")
+    QTest.keyClick(window, Qt.Key_Backtab, Qt.ShiftModifier)
+    QTest.qWait(100)
+    box = focused(choice)
+    before = ui()
+    point = QPoint(round(box["x"] + 6), round(box["y"] + box["height"] / 2))
+
+    def choice_colors(left):
+        # Sample the face and the solid area to the left of the chevrons.
+        return sample(left), sample(left + QPoint(round(box["width"]) - 25, 0))
+
+    QTest.mouseMove(window, QPoint(10, 10))
+    idle = choice_colors(point)
+    QTest.mouseMove(window, point)
+    hover = choice_colors(point)
+    wheel(point, 4)
+    track = point + QPoint(0, 4)
+    moving = choice_colors(track)
+    QTest.qWait(350)
+    settled = choice_colors(track)
+    assert ui()["content_y"] == before["content_y"] - 4
+    assert (moving, settled) == (idle, hover), (idle, hover, moving, settled)
+    assert all(a != b for a, b in zip(idle, hover)), (idle, hover)
+    print("choice idle, hover, moving, settled", idle, hover, moving, settled)
+
+    QTest.mouseMove(window, QPoint(10, 10))
+    QTest.keyClick(window, Qt.Key_Space)
+    QTest.qWait(100)
+    popup = ui()["wallpaper"]
+    assert popup["desktop_item_order_popup"] and popup["desktop_item_order_highlighted"] >= 0
+    QTest.keyClick(window, Qt.Key_Down)
+    preview = ui()["wallpaper"]
+    assert preview["desktop_item_order_popup"]
+    assert preview["desktop_item_order_highlighted"] == popup["desktop_item_order_highlighted"] + 1
+    assert preview["desktop_item_order"] == before["wallpaper"]["desktop_item_order"]
+    QTest.keyClick(window, Qt.Key_Escape)
+    QTest.qWait(100)
+    focused(choice)
+    closed = ui()["wallpaper"]
+    assert not closed["desktop_item_order_popup"]
+    assert closed["visible_order"] == closed["desktop_item_order"] == before["wallpaper"]["desktop_item_order"]
+
 
 def show(window, *args, **kwargs):
     window.setProperty("section", "appearance")
@@ -220,6 +361,7 @@ modes.add_argument("--edge-return", action="store_true")
 modes.add_argument("--corners", type=Path, help="check dark Hot Corners at compact widths and save captures")
 modes.add_argument("--without-log", action="store_true",
                    help="check scrolling without building the diagnostics map")
+modes.add_argument("--selection", action="store_true", help="check the visible outline of the selected appearance")
 modes.add_argument("--measure-preview", action="store_true",
                     help="measure software window grabs while scrolling over theme previews")
 args = parser.parse_args()

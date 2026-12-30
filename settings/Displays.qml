@@ -135,6 +135,7 @@ ApplicationWindow {
         implicitHeight: window.height < 300 ? 32 : 112
         padding: 0
         checked: theme.mode === mode
+        hoverEnabled: true
         onClicked: window.chooseAppearance(mode, scheme)
         indicator: null
         topInset: -3
@@ -289,15 +290,17 @@ ApplicationWindow {
                     radius: 9
                     border.color: theme.highContrast ? theme.tokens.colors.text : "#380e1830"
                 }
-                Rectangle {
-                    visible: scheme.checked || scheme.hovered
-                    anchors.fill: parent
-                    anchors.margins: -4
-                    color: "transparent"
-                    radius: 12
-                    border.width: scheme.checked ? 2 : 1
-                    border.color: scheme.checked ? theme.tokens.colors.accent : theme.tokens.colors.muted
-                }
+            }
+            // The cached miniature clips anything outside its bounds at 1×.
+            // Keep the selection and hover ring independent of that layer.
+            Rectangle {
+                visible: preview.visible && (scheme.checked || (scheme.hovered && !window.pageInMotion))
+                anchors.fill: preview
+                anchors.margins: -4
+                color: "transparent"
+                radius: 12
+                border.width: scheme.checked ? 2 : 1
+                border.color: scheme.checked ? theme.tokens.colors.accent : theme.tokens.colors.muted
             }
             Label {
                 anchors.horizontalCenter: parent.horizontalCenter
@@ -555,7 +558,7 @@ ApplicationWindow {
         }
     }
     function revealFocusedControl() {
-        if (section === "recovery" || section === "battery") return
+        if (focusScrolledAway || section === "recovery" || section === "battery") return
         const controls = section === "appearance"
             ? [lightAppearance, darkAppearance, autoAppearance, lightStart, darkStart, saveSchedule, resetSchedule,
                accentChoice, contrastCheck, reduceMotionCheck,
@@ -622,8 +625,29 @@ ApplicationWindow {
         else if (top + item.height > sidebar.contentY + sidebar.height)
             sidebar.contentY = top + item.height - sidebar.height
     }
-    onActiveFocusItemChanged: { record(); Qt.callLater(revealFocusedControl); Qt.callLater(revealSidebarFocus) }
-    onHeightChanged: Qt.callLater(revealFocusedControl)
+    // Resizing should preserve a manual scroll away from the focused row.
+    // Check once at the end of the gesture, before a resize can reflow rows.
+    property bool focusScrolledAway: false
+    onPageInMotionChanged: {
+        if (pageInMotion || !activePage()?.activeFocus || !activeFocusItem) return
+        const view = activePage().contentItem
+        const top = activeFocusItem.mapToItem(view, 0, 0).y
+        focusScrolledAway = top >= view.height || top + activeFocusItem.height <= 0
+    }
+    onActiveFocusItemChanged: {
+        focusScrolledAway = false
+        record()
+        Qt.callLater(revealFocusedControl)
+        Qt.callLater(revealSidebarFocus)
+    }
+    // A newly opened search result can take focus before its page has
+    // a viewport. Narrowing the window can also wrap rows above the focus.
+    Connections {
+        target: window.activePage()
+        enabled: !!target?.activeFocus && !window.pageInMotion
+        function onWidthChanged() { Qt.callLater(window.revealFocusedControl) }
+        function onHeightChanged() { Qt.callLater(window.revealFocusedControl) }
+    }
     function record() {
         if (!displays.diagnosticsEnabled) return
         const outputLines = []
@@ -725,7 +749,7 @@ ApplicationWindow {
     // Keep the first frames free of geometry queries and JSON writes.
     property var scrollingPage: null
     readonly property bool pageInMotion: (scrollingPage !== null && scrollingPage !== sidebar)
-        || !!activePage()?.contentItem?.moving
+        || !!activePage()?.contentItem?.moving || !!activePage()?.ScrollBar.vertical?.pressed
     component PageScroll: Luma.PixelScroll {
         reduceMotion: theme.reduceMotion
         enabled: view.visible && bottom > view.originY
@@ -826,16 +850,20 @@ ApplicationWindow {
         width: 30
         height: 28
         focusPolicy: Qt.NoFocus
+        hoverEnabled: true
         enabled: window.canVisit(direction)
         text: direction < 0 ? qsTr("Back") : qsTr("Forward")
         Accessible.name: text
-        ToolTip.text: text
-        ToolTip.visible: hovered && !pressed && !historyMenu.visible
-        ToolTip.delay: 800
-        background: Rectangle {
-            radius: 14
-            color: historyButton.down ? theme.tokens.colors.selection
-                : historyButton.hovered && historyButton.enabled ? theme.tokens.colors.sidebar : "transparent"
+        Luma.WindowHint {
+            appearance: theme
+            text: historyButton.text
+            visible: window.active && historyButton.enabled && historyButton.hovered
+                && !historyPointer.pressed && !historyButton.down && !historyMenu.visible
+        }
+        background: Luma.ToolbarFeedback {
+            button: historyButton
+            appearance: theme
+            pressed: historyButton.down || historyPointer.containsPress || historyMenu.visible
         }
         contentItem: Item {
             Repeater {
@@ -854,6 +882,7 @@ ApplicationWindow {
         }
         onClicked: window.visitSection(direction)
         MouseArea {
+            id: historyPointer
             anchors.fill: parent
             acceptedButtons: Qt.LeftButton | Qt.RightButton
             property bool holding: false
@@ -944,17 +973,16 @@ ApplicationWindow {
         modalBlocked: sectionsDrawer.visible
         sectionHeading: !window.compactNavigation
         sectionLeadingWidth: historyControls.visible ? historyControls.width + 10 : 0
-        Rectangle {
+        Luma.ToolbarSurface {
             id: historyControls
+            appearance: theme
+            emphasis: chrome.emphasis
             visible: chrome.sectionHeading && chrome.height >= 36
             x: chrome.sidebarSize.width + 24
             anchors.verticalCenter: parent.verticalCenter
             z: 2
             width: 62
             height: 30
-            radius: 15
-            color: theme.tokens.colors.surface
-            border.color: theme.tokens.colors.border
             HistoryButton { id: historyBack; direction: -1; x: 1; y: 1 }
             HistoryButton { id: historyForward; direction: 1; x: 31; y: 1 }
         }
@@ -966,14 +994,11 @@ ApplicationWindow {
         sidebarSize: window.compactNavigation ? Qt.size(0, 0) : Qt.size(sidebarSlot.width, sidebarSlot.height)
         implicitHeight: window.height < 180 ? 28 : 40
     }
-    Drawer {
+    Luma.SidebarDrawer {
         id: sectionsDrawer
-        popupType: Popup.Item
+        reduceMotion: theme.reduceMotion
         width: Math.min(232, window.width - 24)
         height: window.height
-        interactive: false
-        focus: true
-        closePolicy: Popup.CloseOnPressOutside
         onOpened: {
             window.focusResumedNavigation()
             Qt.callLater(window.record)
@@ -1030,7 +1055,7 @@ ApplicationWindow {
                 contentWidth: width
                 contentHeight: Math.max(height, sidebarNavigation.implicitHeight + 2 * sidebarNavigation.anchors.margins)
                 boundsBehavior: Flickable.StopAtBounds
-                ScrollBar.vertical: ScrollBar {}
+                ScrollBar.vertical: ScrollBar { palette.dark: theme.tokens.colors.text }
             }
             ColumnLayout {
                 id: sidebarNavigation
@@ -2255,7 +2280,12 @@ ApplicationWindow {
                     Layout.fillWidth: true
                     Layout.leftMargin: theme.tokens.space.page; Layout.rightMargin: theme.tokens.space.page
                     Item { Layout.fillWidth: true }
-                    BusyIndicator { running: window.displayState.busy; visible: running; implicitWidth: 28; implicitHeight: 28 }
+                    Luma.ActivityIndicator {
+                        busy: window.displayState.busy
+                        reduceMotion: theme.reduceMotion
+                        implicitWidth: 28
+                        implicitHeight: 28
+                    }
                     PreferenceButton {
                         id: resetButton
                         text: qsTr("Reset")

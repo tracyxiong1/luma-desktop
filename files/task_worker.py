@@ -1380,7 +1380,18 @@ def latest_redo(tasks):
                      and t.get('redo_token')), None)
 
 
-def undo(request, channel, directory, *, redo_stack=None, group=None, check_only=False):
+def replacement_identity(receipt, expected, actual, directory, links):
+    if (actual == expected or not actual or not receipt.get('batch_id') or not stat.S_ISREG(expected['mode'])
+            or dict(expected, ctime=actual['ctime']) != actual):
+        return expected
+    if links is None:
+        # A partial batch may have just one completed item left to undo.
+        import file_queue
+        links = file_queue.ReplacementLinks(directory, receipt['batch_id'])
+    return links.current(expected) if links.batch_id == receipt['batch_id'] else expected
+
+
+def undo(request, channel, directory, *, redo_stack=None, group=None, check_only=False, links=None):
     task_id=request['target_id']
     if str(uuid.UUID(task_id))!=task_id:raise ValueError('Invalid task ID')
     path=directory/(task_id+'.json');value=json.loads(path.read_text())
@@ -1412,8 +1423,11 @@ def undo(request, channel, directory, *, redo_stack=None, group=None, check_only
         if not exists(backup) or not trash_info_matches(item):
             raise ValueError(TRASH_ENTRY_CHANGED)
         backup_identities[key] = identity(backup)
-        if backup != output and item.get('identity') and backup_identities[key] != item['identity']:
-            raise ValueError(TRASH_ENTRY_CHANGED)
+        if backup != output and (expected := item.get('identity')):
+            if key == 'replaced':
+                expected = replacement_identity(value, expected, backup_identities[key], directory, links)
+            if backup_identities[key] != expected:
+                raise ValueError(TRASH_ENTRY_CHANGED)
         # The output of a Trash task has already been checked above.
         if backup != output and (receipt := trash_receipts.get(backup)) is not None:
             fingerprints = tree_fingerprints(backup, channel, algorithm=value.get('content_fingerprint'))
@@ -1459,11 +1473,13 @@ def undo(request, channel, directory, *, redo_stack=None, group=None, check_only
         else:
             task.mutate(output, source, expected_source=current, expected_contents=value)
         if replaced := value.get('replaced'):
-            task.restore(replaced, output, expected_source=backup_identities['replaced'],
+            task.restore(dict(replaced, identity=backup_identities['replaced']), output,
                          expected_contents=trash_receipts.get(replaced['path']))
         if task.remove_stage():
             value['stage_removed'] = True
         task.update('undone', **redo)
+        if links is not None:
+            links.record(value)
         task.settle_retirement()
     except BaseException as error:
         try:
@@ -1497,7 +1513,7 @@ def redo_latest(request, channel, directory):
         redo_item(previous, stack, channel, directory)
 
 
-def check_redo(previous, channel, directory, *, preflight=False):
+def check_redo(previous, channel, directory, *, preflight=False, links=None):
     """Validate both sides before vacating any existing destination."""
     task_id = previous['id']
     if str(uuid.UUID(task_id)) != task_id:
@@ -1547,7 +1563,7 @@ def check_redo(previous, channel, directory, *, preflight=False):
         # Never offer to replace a new namesake, even with identical bytes.
         original = steps[1]
         restored = identity(output) if exists(output) else None
-        expected = original['result_identity']
+        expected = replacement_identity(previous, original['result_identity'], restored, directory, links)
         # A preceding Redo can have restored this inode with a new ctime.
         # Only accept that change when the preceding receipt accounts for it.
         if (original['destination'] != str(output) or not restored
@@ -1564,8 +1580,11 @@ def check_redo(previous, channel, directory, *, preflight=False):
     return source, current, restored
 
 
-def redo_item(previous, stack, channel, directory):
-    source, current, restored = check_redo(previous, channel, directory)
+def redo_item(previous, stack, channel, directory, *, links=None):
+    if links is None and previous.get('batch_id') and previous.get('replaced'):
+        import file_queue
+        links = file_queue.ReplacementLinks(directory, previous['batch_id'])
+    source, current, restored = check_redo(previous, channel, directory, links=links)
     task_id = previous['id']
     operation = previous['operation']
     output = Path(previous['destination'])
@@ -1575,6 +1594,9 @@ def redo_item(previous, stack, channel, directory):
                                     'content_fingerprint', 'fingerprint', 'hardlink_fingerprint',
                                     'metadata_fingerprint', 'merged', 'batch_id') if k in previous}
     value.update(mutations=[], undo_available=False, bytes_done=0, bytes_total=0)
+    if links is not None and restored and stat.S_ISREG(restored['mode']) and os.lstat(output).st_nlink > 1:
+        if stamps := links.carry(previous, restored):
+            value['replacement_ctimes'] = stamps
     task = Task.resume_receipt(value, channel, directory, directory / (task_id + '.json'))
     try:
         task.open_destination_parent(output.parent, previous['redo_parent'], DESTINATION_FOLDER_CHANGED)
@@ -1598,6 +1620,8 @@ def redo_item(previous, stack, channel, directory):
                         publish_to_destination=True)
         task.update('completed', published=operation != 'trash', output_identity=value['mutations'][-1]['result_identity'],
                     undo_available=True, redo_stack=stack)
+        if links is not None:
+            links.record(value)
     except BaseException as error:
         if value['mutations']:
             task.update('needs_attention', message=task_error_message(error), undo_available=False)

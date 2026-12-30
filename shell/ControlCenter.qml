@@ -339,31 +339,15 @@ Popup {
                 glyph: "disclosure"
                 ink: theme.tokens.colors.muted
             }
-            Rectangle {
-                id: track
+            Luma.SwitchIndicator {
+                appearance: theme
+                checked: actionRow.checked
+                canAnimate: controls.opened
                 visible: actionRow.radioSwitch
                 anchors.right: parent.right
                 anchors.verticalCenter: parent.verticalCenter
                 width: 34
-                height: 20
-                radius: 10
                 opacity: actionRow.enabled || theme.highContrast ? 1 : 0.55
-                color: actionRow.checked ? theme.tokens.colors.accent : theme.tokens.colors.muted
-                border.width: theme.highContrast ? 1 : 0
-                border.color: theme.tokens.colors.text
-                // Only move on confirmed service state, never on a pending press.
-                Rectangle {
-                    width: 16
-                    height: 16
-                    radius: 8
-                    color: "#ffffff"
-                    y: 2
-                    x: actionRow.checked ? track.width - width - 2 : 2
-                    Behavior on x {
-                        enabled: controls.opened && !theme.reduceMotion && !theme.highContrast
-                        NumberAnimation { duration: theme.tokens.motion.control; easing.type: Easing.OutCubic }
-                    }
-                }
             }
         }
     }
@@ -2626,6 +2610,7 @@ Popup {
                 Label {
                     id: displayTitle
                     text: qsTr("Displays")
+                    Layout.fillWidth: true
                     color: theme.tokens.colors.text
                     font.bold: true
                     Accessible.role: Accessible.Heading
@@ -2634,6 +2619,7 @@ Popup {
                     model: controls.bridge.panelDisplays
                     Label {
                         Layout.columnSpan: controlPage.pairDisplay ? 1 : 2
+                        Layout.minimumWidth: 0
                         font.pixelSize: controlPage.pairDisplay ? theme.tokens.font.small : theme.tokens.font.body
                         required property int index
                         required property var modelData
@@ -2973,7 +2959,7 @@ Popup {
                                 anchors.centerIn: parent
                                 glyph: "notifications"
                                 quiet: true
-                                ink: !quietToggle.checked ? theme.tokens.colors.text
+                                ink: !quietToggle.checked ? (theme.highContrast ? theme.tokens.colors.surface : theme.tokens.colors.text)
                                     : theme.highContrast ? theme.tokens.colors.onAccent : "white"
                             }
                         }

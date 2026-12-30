@@ -1,11 +1,13 @@
 """Compare the first and settled frames of toolbar surfaces and Files icons."""
+import json
 import os
 from pathlib import Path
 
 os.environ.update(QT_QPA_PLATFORM='offscreen', QT_QUICK_BACKEND='software')
 
-from PySide6.QtCore import QUrl
+from PySide6.QtCore import QPoint, Qt, QUrl
 from PySide6.QtGui import QColor, QGuiApplication
+from PySide6.QtQml import QQmlComponent
 from PySide6.QtQuick import QQuickView
 from PySide6.QtTest import QTest
 
@@ -66,11 +68,62 @@ def check_surface(scheme, width):
     view.close()
 
 
+def check_feedback(scheme, contrast):
+    palette = json.loads((FILES.parent/'ui/tokens.json').read_text())
+    colors = palette['highContrastColors' if contrast else 'colors'][scheme]
+    view = QQuickView()
+    view.rootContext().setContextProperty('theme', dict(scheme=scheme, highContrast=contrast,
+                                                       reduceMotion=True, tokens=dict(colors=colors)))
+    source = QUrl.fromLocalFile(str(FILES.parent/'Feedback.qml'))
+    component = QQmlComponent(view.engine())
+    component.setData(b"""
+        import QtQuick
+        import QtQuick.Controls
+        import "ui/Luma" as Luma
+        Rectangle {
+            width: 52; height: 36
+            color: theme.tokens.colors.surface
+            property alias interactive: tool.enabled
+            ToolButton {
+                id: tool
+                anchors.centerIn: parent
+                width: 32; height: 28
+                hoverEnabled: true
+                background: Luma.ToolbarFeedback { button: tool; appearance: theme }
+            }
+        }
+    """, source)
+    assert component.isReady(), component.errors()
+    view.setContent(source, component, component.create())
+    view.show()
+    assert QTest.qWaitForWindowActive(view)
+    point = QPoint(26, 18)
+
+    def sample():
+        return view.grabWindow().pixelColor(point * view.devicePixelRatio()).red()
+
+    QTest.mouseMove(view, QPoint(1, 1))
+    idle = sample()
+    QTest.mouseMove(view, point)
+    hover = sample()
+    QTest.mousePress(view, Qt.LeftButton, pos=point)
+    pressed = sample()
+    QTest.mouseRelease(view, Qt.LeftButton, pos=point)
+    assert sample() == hover
+    assert (idle > hover > pressed if scheme == 'light' else idle < hover < pressed), (idle, hover, pressed)
+    view.rootObject().setProperty('interactive', False)
+    assert sample() == idle
+    view.close()
+
+
 if __name__ == '__main__':
     app = QGuiApplication([])
     for scheme in ('light', 'dark'):
+        for contrast in (False, True):
+            check_feedback(scheme, contrast)
         for width in (32, 96):
             check_surface(scheme, width)
+    print('Grouped controls show distinct hover and press states without motion')
     print('Light and dark toolbar surfaces match their first frame')
     glyphs = {symbol: check('ToolbarGlyph.qml', 20, symbol=symbol, cutout=QColor('white'))
               for symbol in SYMBOLS}

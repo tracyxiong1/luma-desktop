@@ -23,7 +23,7 @@ notes = NOTES['notes']
 def sources():
     names = ('scripts/verify-notes-print.py', 'scripts/verify-notes-recovery.py', 'scripts/validation_apps.py',
              'shell/Probe.qml', 'shell/NotePrintDialog.qml', 'shell/NoteFileDialog.qml', 'shell/note_print.py',
-             'shell/note_document.py', 'shell/notes_windows.py', 'shell/panel_translations.py')
+             'shell/note_pdf_text.py', 'shell/note_document.py', 'shell/notes_windows.py', 'shell/panel_translations.py')
     return {name: sha256((ROOT/name).read_bytes()).hexdigest() for name in names}
 
 

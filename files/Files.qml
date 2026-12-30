@@ -266,6 +266,8 @@ ApplicationWindow {
         }
     }
     onActiveChanged: {
+        if (active && placesDrawer.resumeOnActivation && !placesDrawer.visible)
+            Qt.callLater(placesDrawer.restoreBrowsing)
         if (active && startInTrash) {
             Qt.callLater(function() {
                 if (!root.active || !root.startInTrash) return
@@ -283,6 +285,7 @@ ApplicationWindow {
             navigationHistory.close()
             iconSizeControl.popup.close()
             actionsMenu.close()
+            if (placesDrawer.opened) placesDrawer.resumeOnActivation = true
             placesDrawer.close()
             filePreview.cancelCopy()
             filePreview.pauseAnimation()
@@ -562,25 +565,9 @@ ApplicationWindow {
         visible: chrome.unified && !theme.highContrast
         anchors.verticalCenter: parent.verticalCenter
     }
-    component ToolbarFeedback: Rectangle {
-        required property ToolButton button
-        id: symbolBackground
-        readonly property bool capsule: chrome.headerTabs && !theme.highContrast
-        readonly property bool dark: theme.scheme === "dark"
-        radius: capsule ? height / 2 : 7
-        // Animate the wash independently of the keyboard focus ring.
-        readonly property color wash: dark ? "white" : "#172135"
-        property real strength: button.down ? (dark ? 0.23 : 0.17)
-            : button.hovered ? (dark ? 0.13 : 0.09) : 0
-        color: capsule ? Qt.rgba(wash.r, wash.g, wash.b, strength)
-            : button.down ? theme.tokens.colors.sidebar
-            : button.hovered ? theme.tokens.colors.surface : "transparent"
-        Behavior on strength {
-            enabled: symbolBackground.capsule && !theme.reduceMotion && !button.down
-            NumberAnimation { duration: 85; easing.type: Easing.OutQuad }
-        }
-        border.width: button.visualFocus ? 2 : 0
-        border.color: theme.tokens.colors.focus
+    component ToolbarFeedback: Luma.ToolbarFeedback {
+        appearance: theme
+        grouped: chrome.headerTabs && !theme.highContrast
     }
     component ToolbarSymbol: ToolButton {
         id: control
@@ -3449,14 +3436,22 @@ ApplicationWindow {
             onTriggered: favoriteOrderMenu.move(1)
         }
     }
-    Drawer {
+    Luma.SidebarDrawer {
         id: placesDrawer
-        popupType: Popup.Item
+        reduceMotion: theme.reduceMotion
         width: Math.min(232, root.width - 24)
         height: root.height
-        interactive: false
-        focus: true
-        closePolicy: Popup.CloseOnPressOutside
+        property bool resumeOnActivation: false
+        function restoreBrowsing() {
+            if (!root.active || visible) return
+            const returning = resumeOnActivation
+            resumeOnActivation = false
+            // When the drawer closed while inactive, Qt may leave focus on
+            // the window root. A click that focused any child takes priority.
+            if (returning && root.activeFocusItem?.parent) return
+            if (!actionsMenu.visible && !root.previewVisible && !root.chromeBlocked)
+                root.focusFiles()
+        }
         Shortcut {
             sequence: "Escape"
             enabled: placesDrawer.opened && placesDrawer.activeFocus && !favoriteOrderMenu.visible && !favoriteList.dragKey
@@ -3476,6 +3471,7 @@ ApplicationWindow {
             onActivated: root.locate(true)
         }
         onOpened: {
+            resumeOnActivation = false
             if (favoriteToggle.enabled) favoriteToggle.forceActiveFocus(Qt.TabFocusReason)
             else if (!places.focusLocation(0, 1)) places.forceActiveFocus(Qt.TabFocusReason)
         }
@@ -3483,10 +3479,7 @@ ApplicationWindow {
             if (favoriteOrderMenu.visible) favoriteOrderMenu.close()
             favoriteList.cancelReorder()
             if (root.finishPopupLocate(placesDrawer)) return
-            Qt.callLater(function() {
-                if (root.active && !placesDrawer.visible && !actionsMenu.visible && !root.previewVisible && !root.chromeBlocked)
-                    root.focusFiles()
-            })
+            Qt.callLater(placesDrawer.restoreBrowsing)
         }
         Connections {
             target: browser
@@ -3591,12 +3584,13 @@ ApplicationWindow {
                     function dismiss() {
                         browser.cancelAddress()
                         resetDraft()
-                        listing.forceActiveFocus()
                         chrome.pathOpen = false
+                        root.focusFiles()
                     }
                     onSubmitted: {
-                        listing.forceActiveFocus()
                         chrome.pathOpen = false
+                        // A resolved path can close the search as navigation completes.
+                        Qt.callLater(root.focusFiles)
                     }
                     Connections {
                         target: browser
@@ -6082,20 +6076,36 @@ ApplicationWindow {
                         else revealCurrent()
                         event.accepted = true
                     }
+                    // Preserve a visible current item through reflow without undoing a manual scroll.
+                    function keepCurrentVisible(previousExtent, reflow = false) {
+                        if (!currentItem || moving) return
+                        const offset = gallery ? contentX : contentY
+                        const start = gallery ? currentItem.x : currentItem.y
+                        const end = start + (gallery ? currentItem.width : currentItem.height)
+                        if (start < offset || end > offset + previousExtent) return
+                        if (!reflow && end <= offset + (gallery ? width : height)) return
+                        const index = currentIndex
+                        const generation = browser.generation
+                        Qt.callLater(function() {
+                            if (currentIndex === index && browser.generation === generation
+                                    && (gallery ? contentX : contentY) === offset && !moving)
+                                revealCurrent()
+                        })
+                    }
                     property real previousViewportHeight: 0
+                    property real previousViewportWidth: 0
                     onHeightChanged: {
                         const before = previousViewportHeight
                         previousViewportHeight = height
-                        if (gallery || !currentItem || moving || height >= before) return
-                        const offset = contentY
-                        const bottom = currentItem.y + currentItem.height
-                        if (currentItem.y < offset || bottom > offset + before || bottom <= offset + height) return
-                        const index = currentIndex
-                        Qt.callLater(function() {
-                            if (currentIndex === index && contentY === offset && !moving)
-                                positionViewAtIndex(index, GridView.Contain)
-                        })
+                        if (!gallery && height < before) keepCurrentVisible(before)
                     }
+                    onWidthChanged: {
+                        const before = previousViewportWidth
+                        previousViewportWidth = width
+                        if (gallery && width < before) keepCurrentVisible(before)
+                    }
+                    // Detailed and compact lists can exchange row heights without a smaller viewport.
+                    onCellHeightChanged: if (listView) keepCurrentVisible(height, true)
                     Luma.NameJump {
                         id: nameJump
                         available: root.active && listing.activeFocus && !root.chromeBlocked
@@ -6925,7 +6935,11 @@ ApplicationWindow {
                                 width: Math.min(breadcrumbs.width, Math.ceil(crumbMeasure.advanceWidth)
                                     + leftPadding + rightPadding + crumbLabel.leftPadding)
                                 PlaceSymbol {
+                                    // The software renderer can repaint a changed Shape outside
+                                    // its Flickable's clip when the palette changes.
                                     visible: crumbButton.crumbEntry.depth > 0
+                                        && crumbButton.x + x + width > breadcrumbs.contentX
+                                        && crumbButton.x + x < breadcrumbs.contentX + breadcrumbs.width
                                     anchors.left: parent.left
                                     anchors.leftMargin: crumbButton.showPlace ? 0 : -4
                                     anchors.verticalCenter: parent.verticalCenter

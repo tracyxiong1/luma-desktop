@@ -1,4 +1,5 @@
 """Keyboard entry, navigation and cancellation in the Notes save window."""
+import json
 from pathlib import Path
 import subprocess
 import sys
@@ -11,6 +12,7 @@ class NoteSavePanelTest(unittest.TestCase):
     def test_save_and_save_as(self):
         with tempfile.TemporaryDirectory() as home:
             env = dict(HOME=home, XDG_RUNTIME_DIR=home, QT_QPA_PLATFORM='offscreen',
+                       LUMA_IME_STATE_LOG=str(Path(home)/'.ime.json'),
                        QT_QUICK_BACKEND='software', QML_DISABLE_DISK_CACHE='1', PYTHONOPTIMIZE='0')
             subprocess.run([sys.executable, '-B', __file__, '--probe'], env=env, timeout=25, check=True)
 
@@ -30,6 +32,10 @@ def probe():
         while not predicate():
             assert time.monotonic() < deadline
             QTest.qWait(10)
+
+    def projection(slot=1):
+        path = Path.home()/('.ime.json' if slot == 1 else f'.ime-{slot}.json')
+        return json.loads(path.read_text())['note']
 
     def visible_item(parent, name):
         if parent.isVisible():
@@ -87,6 +93,7 @@ def probe():
         disclosure = picker.findChild(QQuickItem, 'noteSaveDisclosure')
         wait(lambda: name.hasActiveFocus() and name.property('selectedText') == 'Untitled')
         check_primary('noteSaveSubmit')
+        assert projection()['target'] == 'save' and projection()['result'] is None
         assert picker.property('expanded') is False
         documents = Path(next(p['path'] for p in note.places if p['icon'] == 'Documents'))
         documents.mkdir()
@@ -108,6 +115,8 @@ def probe():
         wait(lambda: not picker.isVisible())
         assert note.path == path and path.read_text() == 'a' and not note.dirty
         activate_parent()
+        assert projection()['target'] == 'editor'
+        assert projection()['result'] == dict(id=1, status='success', code='saved')
         QTest.keyClick(window, Qt.Key_B)
         assert note.editor_text == 'ab'
         QTest.keyClick(window, Qt.Key_Z, Qt.ControlModifier)
@@ -116,6 +125,7 @@ def probe():
         QTest.keyClick(window, Qt.Key_O, Qt.MetaModifier)
         assert QTest.qWaitForWindowActive(picker)
         check_primary('noteOpenSubmit')
+        assert projection()['target'] == 'open'
         QTest.keyClick(picker, Qt.Key_Escape)
         wait(lambda: not picker.isVisible())
         activate_parent()
@@ -224,10 +234,12 @@ def probe():
         QTest.keyClick(picker, Qt.Key_Return)
         wait(lambda: name.hasActiveFocus() and picker.property('error'))
         assert other.dirty and copy.read_text() == 'edited elsewhere'
+        assert projection(2)['result'] == dict(id=1, status='error', code='save_conflict')
         replace()
         QTest.keyClick(picker, Qt.Key_Return)
         wait(lambda: not picker.isVisible())
         assert not other.dirty and other.path == copy and copy.read_text() == 'b'
+        assert projection(2)['result'] == dict(id=2, status='success', code='saved')
         assert path.read_text() == 'a'
 
         # Opening a document in a different folder does not reset Save As.

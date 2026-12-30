@@ -1454,12 +1454,12 @@ FileTaskDialog {
                     Binding { target: previewText; property: "bottomPadding"; value: 0; when: previewDialog.findReplacesHeading }
                 }
             }
-            BusyIndicator {
+            Luma.ActivityIndicator {
                 anchors.centerIn: parent
                 width: Math.min(implicitWidth, parent.width)
                 height: Math.min(implicitHeight, parent.height)
-                running: filePreview.busy
-                visible: running
+                busy: filePreview.busy
+                reduceMotion: theme.reduceMotion
             }
             Rectangle {
                 anchors.fill: parent

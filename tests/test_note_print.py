@@ -5,7 +5,6 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
-import unicodedata
 import unittest
 from unittest.mock import patch
 
@@ -193,7 +192,7 @@ def pdf_probe():
                     assert finder.get_next() == (timing.index(phrase), len(phrase))
         assert QGuiApplication.font() == application_font
         assert QGuiApplication.font().isFeatureSet(contextual) == application_font.isFeatureSet(contextual)
-        rows = [f'H{n:03d} 备忘录，打印预览 Hello, World！' for n in range(110)]
+        rows = [f'H{n:03d} 备忘录，打印预览。中文测试，方案日期。Hello, 8:15！' for n in range(110)]
         text = '\n'.join(rows)
         assert extract(text, paper, compare=True) == rows
         expected = exported_pages()
@@ -220,19 +219,54 @@ def pdf_probe():
 
     assert extract('') == []
     assert extract('<b>Test</b>') == ['<b>Test</b>']
-    # Some Qt font subsets map shared CJK glyphs to their Kangxi radicals.
-    # Keep exact search and compatibility equivalence distinct.
-    text = '备忘录，打印预览。中文测试'
-    actual, = extract(text, compare=True)
-    assert actual.startswith('备忘录，打印预览。')
-    assert unicodedata.normalize('NFKC', actual) == unicodedata.normalize('NFKC', text)
+    text = '备忘录，打印预览。中文测试，方案日期。〈角〉① 鼻⿐'
+    assert extract(text, compare=True) == [text]
     with pdfium.PdfDocument(note.pdf_bytes()) as pdf, closing(pdf[0]) as page, closing(page.get_textpage()) as content:
-        with closing(content.search('备忘录')) as finder:
-            assert finder.get_next() == (0, 3)
-        with closing(content.search('中文测试')) as finder:
-            exact = finder.get_next()
-            assert bool(exact) == ('中文测试' in actual)
-    print(f'PDFium exact search 备忘录=yes 中文测试={bool(exact)} extracted={actual!r} NFKC-equivalent=yes')
+        for phrase in ('备忘录', '中文测试', '方案日期'):
+            with closing(content.search(phrase)) as finder:
+                assert finder.get_next() == (text.index(phrase), len(phrase))
+
+    # A supplementary character occupies two Qt positions. An unexported
+    # page with an ambiguous radical must not contaminate the current page.
+    result = note.prepare('⽂📎\n' + '\n' * 120 + '中文测试', 'A4')
+    assert result['pages'] >= 3
+    assert note.selectOutput(0)
+    first, = exported_pages()
+    assert first.startswith('⽂') and '文' not in first
+    for index, expected in ((1, ''), (result['pages'] - 1, '中文测试')):
+        assert note.selectOutput(index)
+        page, = exported_pages()
+        assert page.strip() == expected
+
+    import note_print
+    from note_pdf_text import restore_cjk_text
+
+    def compare_bytes(text):
+        assert 'pages' in note.prepare(text, 'A4')
+        original = []
+
+        def capture(data, document, pages):
+            original.append(data)
+            return restore_cjk_text(data, document, pages)
+
+        with patch.object(note_print, 'restore_cjk_text', capture):
+            fixed = note.pdf_bytes()
+        raw, = original
+        return raw, fixed
+
+    # A literal radical, a shared ambiguous glyph and a compact range
+    # cannot be replaced by an individual ordinary character.
+    for sample in ('⽂', '⽂文', '一丨丶丿乙亅二亠人儿入八冂冖冫几'):
+        raw, fixed = compare_bytes(sample)
+        assert fixed == raw
+    raw, fixed = compare_bytes('中文')
+    assert raw != fixed and fixed == raw.replace(b'<2F42>', b'<6587>')
+    for old, new in ((b'/Identity-H', b'/Identity-V'), (b'xref\n0 ', b'xref\n1 '),
+                     (b'/Length ', b'/LengtH '), (b'beginbfrange', b'beginbfchar '),
+                     (b'<0001> <0002> [', b'<0001> <0003> [')):
+        unknown = raw.replace(old, new)
+        assert unknown != raw
+        assert restore_cjk_text(unknown, note._document, note._pages) == unknown
 
 
 def probe(scenario):

@@ -781,8 +781,91 @@ def run(request,channel,directory):
             report_progress(force=True)
 
 
+class ReplacementLinks:
+    """Follow exact same-batch Trash renames of a shared original, including partial Undo."""
+    def __init__(self, directory, batch_id):
+        self.directory = directory
+        self.batch_id = valid_id(batch_id)
+        self.changes = None
+        self.results = set()
+
+    @staticmethod
+    def transitions(receipt):
+        output, backup = receipt['destination'], receipt['replaced']
+
+        def applied(step, action):
+            paths = (output, backup['path']) if action == 'trash' else (backup['path'], output)
+            info = step.get('trash_info', {})
+            item = info.get('item', {})
+            return (step.get('state') == 'applied' and info.get('action') == action
+                    and (step['source'], step['destination']) == paths
+                    and item.get('path') == backup['path'] and item.get('info') == backup['info']
+                    and stat.S_ISREG(step['identity']['mode'])
+                    and dict(step['identity'], ctime=step['result_identity']['ctime']) == step['result_identity'])
+
+        inverses = {s.get('action_id'): s for s in receipt.get('recovery_mutations', ())}
+        for i, step in enumerate(receipt['mutations']):
+            action = step.get('trash_info', {}).get('action')
+            if action not in ('trash', 'restore') or not applied(step, action):
+                continue
+            before, after = step['identity'], step['result_identity']
+            # Recovery reverses an interrupted Undo or Redo. Require its exact
+            # inverse, including the same item, both paths and the post-move identity.
+            inverse = inverses.get(f'inverse-{i}')
+            if inverse:
+                reverse = 'restore' if action == 'trash' else 'trash'
+                if not applied(inverse, reverse) or inverse['identity'] != after:
+                    continue
+                yield after, inverse['result_identity']
+            elif receipt['state'] == 'recovered':
+                continue
+            yield before, after
+            if action == 'trash':
+                for stamp in receipt.get('replacement_ctimes', ()):
+                    if type(stamp) is int and stamp <= before['ctime']:
+                        yield dict(before, ctime=stamp), after
+
+    def record(self, receipt):
+        if (self.changes is None or receipt.get('batch_id') != self.batch_id
+                or receipt.get('state') not in ('completed', 'undone', 'recovered') or not receipt.get('replaced')):
+            return
+        for before, after in self.transitions(receipt):
+            self.results.add(tuple(sorted(after.items())))
+            if before['ctime'] < after['ctime']:
+                self.changes[tuple(sorted(before.items()))] = after
+
+    def load(self):
+        # Most batches contain no linked replacements. Read the journal only
+        # on demand, then extend the chain after each successful move.
+        if self.changes is None:
+            self.changes = {}
+            with connect(self.directory) as db:
+                for row in db.execute('SELECT id FROM items WHERE batch=?', (self.batch_id,)):
+                    receipt = item_receipt(self.directory, row['id'])
+                    if receipt.get('id') == row['id']:
+                        self.record(receipt)
+
+    def carry(self, previous, restored):
+        # Redo replaces this receipt. Keep only verified links from recorded
+        # results that could still be needed by a sibling after a partial Redo.
+        self.load()
+        return sorted({before['ctime'] for before, _ in self.transitions(previous)
+                       if tuple(sorted(before.items())) in self.results and self.current(before) == restored})
+
+    def current(self, expected):
+        self.load()
+        seen = []
+        while (key := tuple(sorted(expected.items()))) in self.changes:
+            seen.append(key)
+            expected = self.changes[key]
+        for key in seen:
+            self.changes[key] = expected
+        return expected
+
+
 def undo_batch(request, channel, directory):
     batch_id = valid_id(request['target_id'])
+    links = ReplacementLinks(directory, batch_id)
     with connect(directory) as db:
         with transaction(db):
             tracked = db.execute('SELECT id,state FROM items WHERE batch=? '
@@ -805,7 +888,7 @@ def undo_batch(request, channel, directory):
             if w.latest_redo(tasks):
                 stack = tasks[0]['redo_stack']
             for item in items:
-                w.undo(dict(target_id=item['id']), channel, directory, check_only=True)
+                w.undo(dict(target_id=item['id']), channel, directory, check_only=True, links=links)
 
         group_id = uuid.uuid4().hex
         # A cross-volume retirement cannot be replayed. Never present a
@@ -818,7 +901,7 @@ def undo_batch(request, channel, directory):
             try:
                 channel.poll()
                 group = dict(batch_id=batch_id, redo_group=group_id, redo_count=undone + 1)
-                w.undo(dict(target_id=item['id']), channel, directory, redo_stack=stack, group=group)
+                w.undo(dict(target_id=item['id']), channel, directory, redo_stack=stack, group=group, links=links)
             except w.Cancelled:
                 problem = 'Undo cancelled.'
             except Exception as error:
@@ -844,6 +927,7 @@ def undo_batch(request, channel, directory):
 def redo_batch(first, stack, channel, directory):
     """Replay just this Undo, in the original order, under the worker lock."""
     batch_id = valid_id(first['batch_id'])
+    links = ReplacementLinks(directory, batch_id)
     with connect(directory) as db:
         rows = db.execute('SELECT id,position,state FROM items WHERE batch=? ORDER BY position',
                           (batch_id,)).fetchall()
@@ -856,7 +940,7 @@ def redo_batch(first, stack, channel, directory):
             if (receipt.get('state') != 'undone' or receipt.get('id') != row['id']
                     or receipt.get('batch_id') != batch_id):
                 raise ValueError('Task history changed. Review the latest result before redoing.')
-            w.check_redo(receipt, channel, directory, preflight=True)
+            w.check_redo(receipt, channel, directory, preflight=True, links=links)
             items.append(row)
         if not items or items[0]['id'] != first['id'] or len(items) != first['redo_count']:
             raise ValueError('Task history changed. Review the latest result before redoing.')
@@ -871,7 +955,7 @@ def redo_batch(first, stack, channel, directory):
                 if (receipt.get('id') != item['id'] or receipt.get('state') != 'undone'
                         or receipt.get('redo_group') != first['redo_group'] or receipt.get('batch_id') != batch_id):
                     raise ValueError('Task history changed. Review the latest result before redoing.')
-                w.redo_item(receipt, remaining, channel, directory)
+                w.redo_item(receipt, remaining, channel, directory, links=links)
             except w.Cancelled:
                 problem = 'Redo cancelled.'
             except Exception as error:

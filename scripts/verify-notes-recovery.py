@@ -26,7 +26,7 @@ def sources():
     values = application.sources()
     for name in ('scripts/verify-notes-recovery.py', 'shell/main.py', 'shell/Probe.qml', 'shell/NoteFileDialog.qml',
                  'shell/NoteSaveLocation.qml', 'shell/note_document.py', 'shell/notes_windows.py',
-                 'shell/NotePrintDialog.qml', 'shell/note_print.py'):
+                 'shell/NotePrintDialog.qml', 'shell/note_print.py', 'shell/note_pdf_text.py'):
         values[name] = hashlib.sha256((ROOT/name).read_bytes()).hexdigest()
     return values
 

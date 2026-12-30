@@ -115,10 +115,21 @@ def probe(scenario):
         assert 'pages' in note.prepare(text, paper)
         return note.pdf_bytes()
 
+    def legacy_export(text, paper='A4'):
+        # Retain real Qt subsets from before Notes repaired the text map.
+        with patch.object(note_print, 'restore_cjk_text', lambda data, *_: data):
+            return export(text, paper)
+
     if scenario == 'matches':
-        matches_probe(export, preview_worker)
+        current = export('中文测试，方案日期。\nMy 中文 Test 8:15\n中文测试')
+        assert '中文测试，方案日期' in preview_worker.read_pdf_page_text(current, 0, None)['text']
+        with patch.object(preview_worker, 'read_pdf_text_layer', side_effect=AssertionError('unneeded fallback')):
+            hits = preview_worker.find_pdf(current, '中文测试')['hits']
+            assert len(hits) == 2 and all(hit['boxes'] for hit in hits)
+            assert not preview_worker.find_pdf(current, '中⽂测试')['hits']
+        matches_probe(legacy_export, preview_worker)
     else:
-        scope_probe(export, preview_worker, note_print, load_pdfium().raw)
+        scope_probe(legacy_export, preview_worker, note_print, load_pdfium().raw)
     assert not app.allWindows()
 
 

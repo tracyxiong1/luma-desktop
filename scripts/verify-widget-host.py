@@ -26,7 +26,7 @@ from widget_host import DEFAULT_WIDGETS, MAX_FRAME, MAX_MANIFEST, SNAPSHOT_NAME,
 
 ROOT = Path(__file__).resolve().parents[1]
 HELPERS = runpy.run_path(str(ROOT/'scripts/verify-session-profile.py'))
-PANEL = (244, 246, 250)
+PANEL = tuple(bytes.fromhex(HELPERS['read'](ROOT/'ui/tokens.json')['colors']['light']['panel'][1:]))
 SAMPLE_X = (130, 258)
 
 
@@ -237,7 +237,17 @@ def remote(desk, client, expected, record):
     calendar = wait(visible_calendar, 'existing calendar is visible')
     widget_y = round(calendar['y'] + calendar['height'] + 8 + 32)
     image = painted(desk, 'custom-calendar', widget_y)
-    assert image.getpixel((130, 74)) == PANEL
+    # The calendar floats on a tinted gradient. Only the widgets below it use
+    # an opaque panel colour. Check the empty inset and actual day marker.
+    left, top = round(calendar['x']) + 8, round(calendar['y'])
+    upper = image.getpixel((left, top + 24))
+    lower = image.getpixel((left, top + round(calendar['height']) - 24))
+    assert min(lower) > 200 and upper[0] - lower[0] > 5, (upper, lower)
+    today = calendar['today']
+    x, y = round(today['x']), round(today['y'])
+    marker = tuple(bytes.fromhex(calendar['highlight'][1:]))
+    pixels = image.crop((x, y, x + round(today['width']), y + round(today['height'])))
+    assert sum(pixel == marker for pixel in pixels.get_flattened_data()) > 100, (today, marker)
     reference = filled((outputs[1]['physical_width'], outputs[1]['physical_height']))
     assert near(image.getpixel((800+130, widget_y)), reference.getpixel((130, widget_y)))
     painted(desk, 'custom-second-row', widget_y+56)
@@ -258,7 +268,7 @@ def main():
     base = Path(tempfile.mkdtemp(prefix='widget-host-', dir=directory))
     paths = [Path(__file__), ROOT/'scripts/run-session.py', ROOT/'scripts/widget_host.py',
              ROOT/'shell/main.py', ROOT/'shell/WallpaperWindow.qml', ROOT/'shell/DesktopWidgets.qml',
-             ROOT/'shell/desktop_widgets.py', ROOT/'ui/tokens.json', ROOT/'scripts/validation_wallpaper.py',
+             ROOT/'shell/desktop_widgets.py', ROOT/'shell/DesktopCalendar.qml', ROOT/'ui/tokens.json', ROOT/'scripts/validation_wallpaper.py',
              ROOT/'ui/Luma/WallpaperImage.qml', ASSET]
     result = dict(passed=False, checks=[], source_sha256={
         str(path.relative_to(ROOT)): hashlib.sha256(path.read_bytes()).hexdigest() for path in paths})

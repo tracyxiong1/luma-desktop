@@ -4,6 +4,8 @@ import QtQuick.Controls
 ComboBox {
     id: choice
     property bool pointerNavigation: true
+    readonly property bool showHover: enabled && hovered && !down && !Window.window?.pageInMotion
+    hoverEnabled: true
     // indexOfValue can run before ComboBox has populated its delegate
     // model. Resolve the saved value directly on the first binding pass.
     function savedIndex(value) {
@@ -101,10 +103,12 @@ ComboBox {
     }
     background: Rectangle {
         radius: 7
-        color: choice.down ? theme.tokens.colors.selection : theme.tokens.colors.surface
+        color: choice.down ? theme.tokens.colors.selection
+            : choice.showHover ? theme.tokens.colors.header : theme.tokens.colors.surface
         border.width: choice.visualFocus ? 2 : 1
         border.color: choice.visualFocus ? theme.tokens.colors.focus
-            : theme.highContrast ? theme.tokens.colors.text : Qt.alpha(theme.tokens.colors.text, 0.17)
+            : theme.highContrast ? theme.tokens.colors.text
+            : choice.showHover ? theme.tokens.colors.muted : Qt.alpha(theme.tokens.colors.text, 0.17)
     }
     indicator: Rectangle {
         x: choice.width - width - 4
@@ -112,8 +116,12 @@ ComboBox {
         width: 18
         height: 18
         radius: 5
-        color: !choice.enabled ? theme.tokens.colors.muted
-            : choice.down ? theme.tokens.colors.accentPressed : theme.tokens.colors.accent
+        color: {
+            const colors = theme.tokens.colors
+            if (!choice.enabled) return colors.muted
+            if (choice.down) return colors.accentPressed
+            return choice.showHover ? Qt.tint(colors.accent, Qt.alpha(colors.onAccent, 0.10)) : colors.accent
+        }
         Repeater {
             model: 4
             Rectangle {
