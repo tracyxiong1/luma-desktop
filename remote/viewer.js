@@ -19,6 +19,7 @@ import { RemoteFiles } from '/files.js';
 import { bindShortcuts, sendChord } from '/shortcuts.js';
 import { normalizeTransferCapabilities } from '/transfer-capabilities.js';
 import { browserLogout, loginRequest } from '/logout.js';
+import { QuickClipboard, clipboardShortcut } from '/quick-clipboard.js';
 import { arrangeToolbar } from '/toolbar.js';
 import { Collaboration } from '/collaboration.js';
 import {
@@ -1972,9 +1973,31 @@ class ClearRFB extends RFB {
     if (this._mouseMoveTimer !== null) clearTimeout(this._mouseMoveTimer);
     this._mouseMoveTimer = null;
   }
+  // Both canvases reserve the same local commands. Only the primary
+  // window owns the toolbar and may request browser clipboard access.
+  localCanvasCommand(event) {
+    const operation = clipboardMax && connected && clipboardShortcut(event);
+    const toolbar = event.code === 'KeyP' && event.ctrlKey && event.altKey &&
+      event.shiftKey && !event.metaKey && !event.getModifierState('AltGraph');
+    if (!toolbar && (!operation || !quickClipboard.allowed(operation))) return false;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    viewerKeys.takeLocal(event.code);
+    if (event.target !== this._canvas || event.repeat) return true;
+    if (toolbar) {
+      if (displayTools.popover) displayTools.showPopover();
+      fit.focus();
+    } else if (!this.touchInputInProgress && !(this._mouseButtonMask & heldMouseMask) &&
+        !Object.keys(this._keyboard._keyDownList).some(code => !modifierFlags.has(code))) {
+      quickClipboard.start(operation);
+    }
+    return true;
+  }
+
   // Both canvases must inspect the original event before preventing the
   // browser default. Keep noVNC's key ledger for physical release and blur.
   normalizeCanvasKey(event) {
+    if (event.type === 'keydown' && this.localCanvasCommand(event)) return true;
     if (isMac() && macOptionCommand(event, this._keyboard, viewerKeys.commandKeys)) {
       event.preventDefault();
       event.stopImmediatePropagation();
@@ -2297,6 +2320,7 @@ let outputTimer = null;
 let outputAbort = null;
 let connectAbort = null;
 let linkAbort = null;
+let quickClipboardCapability = null;
 let clipboardMax = 0;
 let clipboardCanSend = false;
 let clipboardCanReceive = false;
@@ -2311,6 +2335,7 @@ const viewerKeys = new ViewerKeyGuard();
 const dismissShortcuts = bindShortcuts(shortcutOpen, shortcutPanel,
   () => connected && rfb && lease ? { client: rfb, lease } : null, release, focusDesktop);
 const textInput = new TextInputPanel(release, () => rfb?.focus(), () => rfb?.health.check());
+const quickClipboard = new QuickClipboard(textInput, () => ++clipboardSequence, focusDesktop);
 const collaboration = new Collaboration(() => rfb, state, () => disconnectViewer(true));
 // The local JSON-lines client may draw on this viewer's live board only.
 export function annotate(command) {
@@ -2484,6 +2509,7 @@ function state(name, text, canCancelConnect = false) {
   updateSecondaryControls();
   clipboardOpen.disabled = !connected || !clipboardMax;
   textInput.update(activeLease, textInputCapability, connected);
+  quickClipboard.update(connected ? rfb : null, activeLease, quickClipboardCapability);
   if (clipboardEdit && clipboardEdit.lease !== activeLease) clearClipboardPanel();
   else if (clipboardPanel.open) updateClipboardButtons();
   desktop.inert = !connected;
@@ -2802,6 +2828,7 @@ async function connect(recovering = false) {
     textInputCapability = session.text_input;
     clipboardCanSend = session.clipboard?.send === true;
     clipboardCanReceive = session.clipboard?.receive === true;
+    quickClipboardCapability = session.clipboard;
     clipboardMax = session.clipboard?.max_bytes || 0;
     clipboardHtmlSend = session.clipboard?.html_send === true;
     clipboardHtmlReceive = session.clipboard?.html_receive === true &&
@@ -2892,16 +2919,7 @@ async function connect(recovering = false) {
     client._canvas.setAttribute('aria-label', '远端桌面，按 Ctrl+Alt+Shift+P 进入本机工具栏');
     client._canvas.setAttribute('aria-keyshortcuts', 'Control+Alt+Shift+P');
     const handleCanvasKey = event => {
-      if (rfb !== client || !client.inputConnected() || client.normalizeCanvasKey(event)) return;
-      if (event.type !== 'keydown') return;
-      if (event.code !== 'KeyP' ||
-          !event.ctrlKey || !event.altKey || !event.shiftKey || event.metaKey || event.getModifierState('AltGraph')) return;
-      event.preventDefault();
-      event.stopImmediatePropagation();
-      if (!event.repeat) {
-        if (displayTools.popover) displayTools.showPopover();
-        fit.focus();
-      }
+      if (rfb === client && client.inputConnected()) client.normalizeCanvasKey(event);
     };
     client._canvas.addEventListener('keyup', handleCanvasKey, true);
     client._canvas.addEventListener('keydown', handleCanvasKey, true);
