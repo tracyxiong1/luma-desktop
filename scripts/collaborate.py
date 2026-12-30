@@ -1,9 +1,11 @@
 """Inspect one authorized desktop. All input goes through the ordinary browser viewer."""
+import hashlib
 import json
 import math
 import os
 from pathlib import Path
 import re
+import secrets
 import shutil
 import stat
 import sys
@@ -11,6 +13,10 @@ import tempfile
 import time
 from urllib.parse import parse_qs, urlsplit
 
+import collaboration_commands as commands
+import agent_resources as resources
+import collaboration_files
+import collaboration_notes
 from collaboration_desktop import Targets, desktop
 from collaboration_wait import Unavailable, conditions, outcome, request_result
 from control_client import ControlClient
@@ -110,17 +116,38 @@ class Viewer:
         self.page = self.identity = self.entry = self.lease = None
         self.generation = 0
         self.targets = Targets()
+        self.scene = commands.Scene()
+        self.viewer = self.assistance = None
+        self.lock_generation = None
+        self.worker = None
+        self.may_have_delegates = False
 
     def close(self):
         if self.page:
+            if self.assistance:
+                try:
+                    self.post('/collaboration', dict(viewer=self.viewer, lease=self.lease,
+                              action='cancel_help', event=self.assistance))
+                except Unavailable:
+                    pass
+            if self.worker:
+                try:
+                    self.post('/agent', dict(worker=self.worker, browser=dict(action='worker.release')))
+                except Unavailable:
+                    pass
+                self.worker = None
             page, self.page = self.page, None
             self.lease = None
+            self.viewer = self.assistance = None
+            self.may_have_delegates = False
+            self.targets.invalidate()
             page.context.close()
 
     def socket(self, ws):
         url = urlsplit(ws.url)
         if url.path == '/websocket':
             self.lease = parse_qs(url.query).get('lease', [None])[0]
+            self.viewer = parse_qs(url.query).get('viewer', [None])[0]
             self.generation += 1
 
     def resolve(self):
@@ -156,6 +183,21 @@ class Viewer:
         self.page.wait_for_function('states => states.includes(document.body.dataset.state)',
                                     arg=list(states), timeout=18000)
 
+    def post(self, path, body):
+        # Keep the HttpOnly session cookie inside the authenticated viewer.
+        try:
+            result = self.page.evaluate("""async ([path, body]) => {
+                const response = await fetch(path, {method: 'POST', cache: 'no-store',
+                    headers: {'Content-Type':'application/json'}, body: JSON.stringify(body),
+                    signal: AbortSignal.timeout(18000)});
+                return response.json();
+            }""", [path, body])
+        except Exception:
+            raise Unavailable('check_result') from None
+        if not isinstance(result, dict):
+            raise Unavailable('check_result')
+        return result
+
     def view(self, session=None):
         view = self.page.evaluate("""actions => {
             const visible = id => {
@@ -189,7 +231,8 @@ class Viewer:
         if view['state'] != 'connected' or not self.lease:
             raise Unavailable('no_control')
         with ControlClient(session['runtime']) as client:
-            state = client.state()['state']
+            snapshot = client.state()
+            state = snapshot['state']
             metrics = client.request('metrics')
             if metrics['session_lock'] != 'unlocked':
                 raise Unavailable('locked')
@@ -203,12 +246,25 @@ class Viewer:
             raise Unavailable('resizing')
         directory = Path(session.get('run_directory', self.directory))
         model, visible, active, rects = desktop(directory, state, metrics)
+        self.active = active
         model['controls'] = controls(directory, visible, active, rects)
+        if self.may_have_delegates and session.get('agent_browser'):
+            # Keyboard shortcuts and coordinates cannot be scoped to a single
+            # browser context. The coordinator can still revoke or ask for help.
+            grants = self.post('/agent', dict(lease=self.lease, browser=dict(action='workers.list')))
+            self.may_have_delegates = grants.get('input_reserved') is not False
+            if self.may_have_delegates:
+                model.update(input_reserved=True, controls={})
         # App projections can involve asynchronous IPC. Do not publish a
         # snapshot if the controller was revoked while collecting it.
-        if active and not status(session, self.lease)['input']:
+        if not status(session, self.lease)['input']:
             raise Unavailable('no_control')
         model['target'] = self.targets.bind(self.generation, state, metrics, model)
+        self.lock_generation = metrics.get('session_lock_generation')
+        if session['remote'].get('window_intents') and 'session_lock_generation' in metrics:
+            model['scene'] = self.scene.bind(snapshot, metrics, model)
+        model['text_input'] = session.get('ime_status') == 'running'
+        model['commands'] = list(commands.commands(model))
         self.dock = next((w['id'] for w in visible if w.get('shell_panel') == 'dock'), None)
         self.pointer = metrics.get('pointer_window')
         return model
@@ -226,16 +282,20 @@ class Viewer:
         while True:
             current = self.observe()
             result = outcome(condition, current, before)
-            # The first frame after a focus change can still contain the old
-            # button layout. Require a stable target for a nonzero state wait.
-            if timeout and result == 'observed' and previous != current['target']:
-                previous = current['target']
+            # A Notes save can report success while the dialog is still
+            # returning focus to its parent. Files batch receipts, however,
+            # must be collected immediately before the next job replaces them.
+            app = current['app']
+            settle = result in ('observed', 'needs_decision') or (
+                result in ('success', 'failed') and app.get('kind') == 'notes')
+            identity = (result, current['target'], (app.get('result') or {}).get('id') if result != 'observed' else None)
+            if timeout and settle and previous != identity:
+                previous = identity
                 result = None
             elif not result:
                 previous = None
             if result or time.monotonic() >= deadline:
                 if before is not None and result in ('success', 'failed'):
-                    app = current['app']
                     receipt = request_result(app, before['app'])
                     if receipt is not app.get('result'):
                         # Only change this reply. A fresh inspect reports the latest submission.
@@ -245,6 +305,7 @@ class Viewer:
             time.sleep(min(.075, max(0, deadline - time.monotonic())))
 
     def capture(self, session, view):
+        generation = self.generation
         if view['state'] == 'watching' and view.get('frame'):
             element = self.page.locator('#shared-frame')
         elif view['state'] == 'connected':
@@ -253,7 +314,9 @@ class Viewer:
         else:
             raise Unavailable('no_frame')
         image = element.screenshot(timeout=2200, scale='css')
-        if self.view()['state'] != view['state'] or status(session)['locked'] or not element.is_visible():
+        current = self.view(session)
+        if (self.generation != generation or current['state'] != view['state'] or current['locked']
+                or not element.is_visible() or not current.get('input' if view['state'] == 'connected' else 'frame')):
             raise Unavailable('no_frame')
         fd, path = tempfile.mkstemp(prefix='collaboration-', suffix='.png', dir=self.directory)
         with os.fdopen(fd, 'wb') as stream:
@@ -305,6 +368,10 @@ class Viewer:
             # A resumed task must not silently append its document to a search field.
             if inspected['mode'] in ('overview', 'switcher'):
                 raise Unavailable('focus_changed')
+            if app.get('kind') == 'launcher' and app.get('focus') != 'search':
+                raise Unavailable('text_unavailable')
+            if app.get('kind') == 'notes' and app.get('focus') == 'replace':
+                raise Unavailable('text_unavailable')
             window = inspected['window'] or {}
             if inspected['mode'] == 'popup' and window.get('app_id') == 'org.luma.Shell' and not app:
                 raise Unavailable('text_unavailable')
@@ -369,38 +436,224 @@ class Viewer:
                 page.mouse.move(px, py)
                 page.mouse.wheel(0, delta)
 
-    def execute(self, request):
-        action = request.get('action')
-        if action == 'disconnect':
-            self.close()
-            return dict(state='disconnected', input=False)
-        session, changed = self.resolve()
-        view = self.view(session)
-        if changed:
-            view['entry_changed'] = True
-            if action != 'status':
-                return dict(view, error='entry_changed')
+    def pause(self, request, session, view):
+        if (not self.viewer or not session['remote'].get('assistance') or
+                set(request) != {'action', 'target', 'task', 'reason'}):
+            raise Unavailable('invalid_assistance')
+        observed = self.inspect(session, view)
+        if request['target'] != observed['target']:
+            raise Unavailable('inspect_again')
+        result = self.post('/collaboration', dict(viewer=self.viewer, lease=self.lease, action='help',
+                           reason=request['reason'], task=request['task'], lock=self.lock_generation,
+                           window=(observed['window'] or {}).get('id')))
+        if result.get('error') or result.get('stage') != 'requested' or not result.get('event'):
+            raise Unavailable(result.get('error', 'assistance_unavailable'))
+        self.assistance = result['event']
+        self.targets.invalidate()
+        return dict(state='needs_human', input=False, **{k: result[k] for k in ('event', 'reason', 'task', 'window')})
+
+    def read_document(self, request, session, inspected):
+        action = request['action']
+        if set(request) != {'action', 'target'} or request['target'] != inspected['target']:
+            raise Unavailable('inspect_again')
+        if not session.get('agent_documents') or action not in commands.document_actions(inspected):
+            raise Unavailable('action_unavailable')
+        directory = Path(session.get('run_directory', self.directory))
+        if action == 'notes.read':
+            app, _ = collaboration_notes.context(directory, self.active, read=True)
+            data = app.pop('content', None)
+        else:
+            app = collaboration_files.context(directory, self.active, listing=True)
+            data = app.pop('listing', None)
+        if not data or app != inspected['app']:
+            raise Unavailable('not_ready')
+        after = self.observe()
+        if inspected['target'] != after['target'] or app != after['app']:
+            raise Unavailable('inspect_again')
+        return dict(input=True, target=after['target'], app=app, untrusted=True, **data)
+
+    def replace_entry(self, session, request, before):
+        text = request.get('text')
+        if (not isinstance(text, str) or not text or len(text.encode()) > 2048
+                or any(ord(c) < 32 for c in text)):
+            raise Unavailable('invalid_text')
+        if request['focus'] == 'destination' and ('/' in text or text in ('.', '..')):
+            raise Unavailable('invalid_name')
+        digest = hashlib.sha256(text.encode()).hexdigest()
+        directory = Path(session.get('run_directory', self.directory))
+        timeout = request.get('timeout_ms', 5000) / 1000
+
+        def verify(selection):
+            deadline = time.monotonic() + timeout
+            while True:
+                current = self.observe()
+                app = current['app']
+                if (current['window'] != before['window'] or app.get('kind') != 'files'
+                        or any(app.get(k) != before['app'].get(k) for k in
+                               ('slot', 'tab', 'path', 'focus', 'modal', 'selection_revision'))
+                        or selection and current['target'] != before['target']):
+                    raise Unavailable('inspect_again')
+                live = collaboration_files.context(directory, self.active, entry=True)
+                field = live.pop('entry', {})
+                if live == app and (field.get('selected') if selection else field.get('digest') == digest):
+                    return current
+                if time.monotonic() >= deadline:
+                    raise Unavailable('check_result')
+                time.sleep(.04)
+
+        self.send(dict(action='key', key='Control+a', focus=request['focus'], target=before['target']), before)
+        verify(True)
+        self.send(request, before)
+        try:
+            current = verify(False)
+            return dict(current, input=True, state='connected', outcome='observed', sent=True)
+        except Unavailable as error:
+            return dict(input=False, error=str(error), sent=True, outcome='unknown')
+
+    def browser_action(self, request, session, view):
+        action = request['action']
+        if not session.get('agent_browser'):
+            raise Unavailable('browser_disabled')
+        starting = action == 'worker.request'
+        if starting and (self.worker or view['state'] != 'busy' or view.get('number') or view.get('locked')):
+            raise Unavailable('passive_viewer_required')
+        worker = secrets.token_hex(32) if starting else self.worker
+        resources.validate(request, worker)
+        if not worker and not view['input']:
+            raise Unavailable('no_control')
+        body = dict(worker=worker) if worker else dict(lease=self.lease)
+        if action == 'worker.allow':
+            self.may_have_delegates = True
+            self.targets.invalidate()
+        result = self.post('/agent', dict(body, browser=request))
+        if not result.get('error'):
+            if starting:
+                self.worker = worker
+            elif action == 'worker.release':
+                self.worker = None
+        return dict(result, input=bool(not worker and view['input']))
+
+    def paused(self, request, session, view):
+        event, action = self.assistance, request['action']
+        pending = dict(state='needs_human', input=False, event=event, actions=['resume', 'cancel_help', 'disconnect'])
+        if action == 'capabilities':
+            return dict(pending, version=1, capabilities={'resume': ['event'], 'cancel_help': ['event'],
+                                                          'disconnect': [], 'status': [], 'capabilities': []})
         if action == 'status':
-            return view
-        if action == 'capture':
-            return dict(view, path=self.capture(session, view))
-        if action == 'wait':
-            return self.wait_until(request, conditions(request))
-        if action == 'inspect' or action in INPUT:
-            inspected = self.inspect(session, view)
-            if action == 'inspect':
-                return dict(view, **inspected, input=True)
-            condition = conditions(request, inspected)
-            self.send(request, inspected)
-            # An opaque app can change fields/tabs without changing its window.
-            if inspected['app'].get('kind') not in ('notes', 'files'):
-                self.targets.invalidate()
+            return pending
+        if action not in ('resume', 'cancel_help'):
+            raise Unavailable('human_in_control')
+        if request.get('event') != event or set(request) != {'action', 'event'}:
+            raise Unavailable('assistance_changed')
+        result = self.post('/collaboration', dict(viewer=self.viewer, lease=self.lease, action=action, event=event))
+        if action == 'cancel_help' or view['locked'] or result.get('locked') or result.get('error'):
+            if result.get('cancelled'):
+                self.assistance = None
+            self.close()
+            if result.get('cancelled'):
+                return dict(state='disconnected', input=False, cancelled=True)
+            raise Unavailable('assistance_ended')
+        if result.get('waiting') == event or result.get('role') in ('yielding', 'paused'):
+            return pending
+        if result.get('resume') != event or not result.get('reserved') or not result.get('delegated'):
+            self.close()
+            raise Unavailable('assistance_ended')
+        if result.get('role') != 'available' or 'connect' not in view['actions']:
+            return pending
+        # The server checks this offer again during the upgrade. A stale
+        # reservation must never become a normal connection to an idle seat.
+        previous = self.generation
+        self.page.locator('#reconnect').evaluate('(button, event) => button.dataset.resume = event', event)
+        self.page.locator('#reconnect').click()
+        self.wait_for('connected', 'busy', 'failed', 'blocked', 'unauthorized')
+        if self.generation == previous or not self.view(session)['input']:
+            self.close()
+            raise Unavailable('assistance_ended')
+        lock = self.lock_generation
+        current = self.observe()
+        if self.lock_generation != lock:
+            self.close()
+            raise Unavailable('assistance_ended')
+        self.assistance = None
+        return dict(current, state='connected', input=True, resumed=True, event=event)
+
+    def passive_capabilities(self, request, session, view):
+        if set(request) != {'action'}:
+            raise Unavailable('invalid_request')
+        if not self.worker:
+            available = commands.viewer_commands(view)
+            if (session.get('agent_browser') and view['state'] == 'busy'
+                    and not view.get('locked') and not view.get('number')):
+                available['worker.request'] = ['label']
+            return dict(view, version=1, capabilities=available)
+
+        available = {'worker.status': [], 'worker.release': [], 'status': [], 'disconnect': [], 'capabilities': []}
+        grant = self.browser_action(dict(action='worker.status'), session, view)
+        if grant.get('tab') and not grant.get('paused'):
+            allowed = resources.READS | (resources.WRITES if grant.get('access') == 'write' else set())
+            available.update({k: v for k, v in resources.TABS.items() if k in allowed})
+            available['worker.pause'] = ['reason']
+        return dict(state='worker', input=False, version=1, actions=['disconnect'], capabilities=available)
+
+    def describe(self, request, session, view, inspected):
+        description = commands.describe(request, inspected)
+        if request['action'] != 'capabilities':
+            return description
+        available = description['capabilities']
+        if 'window' not in request:
+            available.update(commands.viewer_commands(view))
+            if session.get('agent_browser'):
+                available.update(resources.TABS, **resources.OWNER)
+        if description['foreground']:
+            if session['remote'].get('assistance') and not view.get('request') and 'stop-sharing' not in view['actions']:
+                available['needs_human'] = ['target', 'task', 'reason']
+            if session.get('agent_documents'):
+                available.update({k: ['target'] for k in commands.document_actions(inspected)})
+        return description
+
+    def desktop_action(self, request, session, view):
+        action = request['action']
+        inspected = self.inspect(session, view)
+        if action == 'inspect':
+            return dict(view, **inspected, input=True)
+        if action in ('notes.read', 'files.list'):
+            return self.read_document(request, session, inspected)
+        if action in commands.QUERIES:
+            return self.describe(request, session, view, inspected)
+        if inspected.get('input_reserved'):
+            raise Unavailable('resource_busy')
+        if action in commands.WINDOWS:
+            return self.scene.perform(self, request, inspected)
+        if action not in INPUT:
+            if request.get('target') != inspected['target']:
+                raise Unavailable('inspect_again')
+            command = commands.commands(inspected).get(action)
+            if not command:
+                raise Unavailable('action_unavailable')
+            desktop_id = request.get('desktop_id')
+            request = command.translate(request, inspected)
+        condition = conditions(request, inspected)
+        if action == 'app.launch' and any(a.get('desktop_id') == desktop_id and
+                (inspected['window'] or {}).get('id') in a['window_ids'] for a in inspected['applications']):
+            # Clicking an already active Dock icon may minimize its window.
+            return self.wait_until(request, condition)
+        if action in ('files.name', 'files.address'):
             if condition:
-                try:
-                    return self.wait_until(request, condition, inspected)
-                except Unavailable as error:
-                    return dict(error=str(error), input=False, sent=True, outcome='unknown')
-            return dict(self.view(session), sent=True, outcome='sent')
+                raise Unavailable('invalid_condition')
+            return self.replace_entry(session, request, inspected)
+        self.send(request, inspected)
+        # An opaque app can change fields/tabs without changing its window.
+        if inspected['app'].get('kind') not in ('notes', 'files'):
+            self.targets.invalidate()
+        if condition:
+            try:
+                return self.wait_until(request, condition, inspected)
+            except Unavailable as error:
+                return dict(error=str(error), input=False, sent=True, outcome='unknown')
+        return dict(self.view(session), sent=True, outcome='sent')
+
+    def viewer_action(self, request, session, view):
+        action = request['action']
         if action not in ACTIONS or action not in view['actions']:
             raise Unavailable('action_unavailable')
         if action == 'connect' and view['locked']:
@@ -419,6 +672,38 @@ class Viewer:
         else:
             self.page.locator(selector).wait_for(state='hidden')
         return self.view(session)
+
+    def execute(self, request):
+        action = request.get('action')
+        if action == 'disconnect':
+            self.close()
+            return dict(state='disconnected', input=False)
+        session, changed = self.resolve()
+        view = self.view(session)
+        if changed:
+            view['entry_changed'] = True
+            if action != 'status':
+                return dict(view, error='entry_changed')
+        if self.assistance:
+            return self.paused(request, session, view)
+        if action == 'status':
+            return dict(state='worker', actions=['disconnect'], input=False) if self.worker else view
+        if action.startswith(('browser.', 'worker.', 'workers.')):
+            return self.browser_action(request, session, view)
+        if action == 'capabilities' and (self.worker or not view.get('input')):
+            return self.passive_capabilities(request, session, view)
+        if self.worker:
+            raise Unavailable('scope_denied')
+        if action == 'needs_human':
+            return self.pause(request, session, view)
+        if action == 'capture':
+            return dict(view, path=self.capture(session, view))
+        if action == 'wait':
+            return self.wait_until(request, conditions(request))
+        if (action == 'inspect' or action in INPUT or action in commands.QUERIES or action in commands.WINDOWS
+                or action.startswith(('notes.', 'files.', 'launcher.', 'app.'))):
+            return self.desktop_action(request, session, view)
+        return self.viewer_action(request, session, view)
 
 
 def respond(result):
@@ -459,10 +744,13 @@ def main():
         respond(status(session))
         return
     from playwright.sync_api import sync_playwright
-    with tempfile.TemporaryDirectory(prefix='luma-viewer-') as home, sync_playwright() as driver:
+    # Chromium creates Unix sockets below TMPDIR. A worktree's temporary
+    # directory can already exceed sockaddr_un.sun_path before Chromium starts.
+    with tempfile.TemporaryDirectory(prefix='luma-viewer-', dir='/tmp') as home:
+        os.environ['TMPDIR'] = home
         path = os.environ.get('LUMA_TEST_CHROMIUM') or shutil.which('chromium') or shutil.which('google-chrome')
         env = dict(os.environ, HOME=home, XDG_CONFIG_HOME=home+'/config', XDG_CACHE_HOME=home+'/cache')
-        with driver.chromium.launch(executable_path=path, env=env) as browser:
+        with sync_playwright() as driver, driver.chromium.launch(executable_path=path, env=env) as browser:
             serve(Viewer(directory, browser))
 
 

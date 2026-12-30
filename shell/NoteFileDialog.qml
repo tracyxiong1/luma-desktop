@@ -20,6 +20,9 @@ ApplicationWindow {
     readonly property bool browsing: !saving || expanded
     readonly property bool small: width < 430 || height < 165 || (browsing && height < 330)
     readonly property bool promptOpen: confirm.visible || newFolder.visible || where.popup.visible
+    // Only the field identity crosses the collaboration boundary, never the suggested name.
+    readonly property string saveTarget: confirm.visible ? "save_replace"
+        : !promptOpen && fileName.activeFocus ? "save_name" : "save"
     // An unmapped transient can still share shortcuts with its parent.
     readonly property bool canNavigate: visible && !promptOpen
     readonly property var favorites: document ? document.places : []

@@ -278,7 +278,7 @@ signal.pause()
         path, = (self.work.work/'reports').glob('*.json')
         item = json.loads(path.read_text())
         self.assertEqual(item['status'], 'passed')
-        self.assertEqual(item['checks'], ['desktop-handoff', 'codex-collaboration'])
+        self.assertEqual(item['checks'], ['desktop-handoff', 'codex-collaboration', 'agent-desktop'])
         self.assertNotIn('current_check', item)
 
     def test_application_checks_keep_separate_logs_and_require_all_paste_results(self):
@@ -309,7 +309,8 @@ signal.pause()
         cases = list(dev.cases('all', self.base))
         self.assertEqual([name for name, _ in cases], ['desktop-startup', 'headless-remote',
                          'viewer-selection', 'launch-proxy', 'launch-token', 'chromium-paste-menu',
-                         'desktop-handoff', 'codex-collaboration'])
+                         'desktop-handoff', 'codex-collaboration', 'agent-desktop'])
+        self.assertEqual(cases[-1][1], ['--hosted'])
         self.assertEqual(cases[4][1], ['--remote-input', '--headless', '--profile', 'release'])
         self.assertIn('--shortcut-smoke', cases[5][1])
         self.assertIn('--scale', cases[2][1])
@@ -329,6 +330,21 @@ signal.pause()
                 (root.parent/f'{name}.log').unlink()
             script.write_text(f'print({marker.decode()!r})')
             dev.check(root, name, [], ())
+
+    def test_agent_desktop_uses_the_same_final_marker_as_hosted_ci(self):
+        root = self.base/'verification'/'source'
+        (root/'.local/venv/bin').mkdir(parents=True)
+        (root/'.local/venv/bin/python').symlink_to(sys.executable)
+        (root/'scripts').mkdir()
+        script = root/'scripts/verify-agent-desktop.py'
+        marker = 'CI_AGENT_DESKTOP sessions windows handoff browser grants hosted'
+        for line in (marker.removesuffix(' grants hosted'), marker + ' extra'):
+            script.write_text(f'print({line!r})')
+            with self.assertRaisesRegex(RuntimeError, 'no complete application result'):
+                dev.check(root, 'agent-desktop', ['--hosted'], ())
+            (root.parent/'agent-desktop.log').unlink()
+        script.write_text(f'print({marker!r})')
+        dev.check(root, 'agent-desktop', ['--hosted'], ())
 
     def test_lock_change_invalidates_runtime_and_donor_failure_never_publishes(self):
         with patch.object(dev_runtime, 'SDK_INPUTS', ('shell/Desktop.qml',)):

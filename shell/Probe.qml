@@ -45,7 +45,7 @@ ApplicationWindow {
     // Update the interaction target even when the parent stops rendering.
     readonly property string noteTarget: !documentMode || !probe.diagnostics || !visible ? ""
         : printWindow.active ? ""
-        : fileDialog.visible ? (fileDialog.saving ? "save" : "open")
+        : fileDialog.visible ? (fileDialog.saving ? fileDialog.saveTarget : "open")
         : !active ? "" : discardDialog.visible ? "discard" : comparison.visible ? "compare"
         : noteActions.visible || chrome.menuVisible ? "menu"
         : findQuery.activeFocus ? "find" : editor.activeFocus && !editor.readOnly ? "editor" : "other"

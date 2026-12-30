@@ -155,6 +155,29 @@ def exercise(base, run, session, control, driver, send, commands, check, *, ime)
         NOTES['note_state'](run, note, expected, dirty=True)
         capture()
         human.screenshot(path=base/'codex-watching.png', scale='css')
+        if session['remote'].get('assistance'):
+            request = send('needs_human', target=send('inspect')['target'], reason='decision', task='Review the test note')
+            event = request['event']
+            expect(human.locator('#assist-request')).to_be_visible(timeout=12000)
+            expect(human.locator('#join-context')).to_contain_text('Review the test note')
+            human.locator('#assist-request').click()
+            human_returns()
+            expect(human.locator('#finish-help')).to_be_visible(timeout=10000)
+            human.keyboard.press('Control+f')
+            assert send('capture')['error'] == 'human_in_control'
+            assert send('inspect')['error'] == 'human_in_control'
+            assert send('resume', event=event)['input'] is False
+            human.locator('#finish-help').click()
+            resumed = wait(lambda: r if (r := send('resume', event=event)).get('resumed') else None,
+                           'return explicitly to the same task', timeout=18)
+            assert resumed['input'] and resumed['target'] != target
+            assert send('key', target=target, key='Enter')['error'] == 'inspect_again'
+            found = send('wait', until={'app': 'notes', 'focus': 'find'})
+            assert found['outcome'] == 'observed'
+            assert send('key', target=found['target'], key='Escape', wait={'focus': 'editor'})['outcome'] == 'observed'
+            available('return')
+            expect(human.locator('#shared-frame')).to_be_visible(timeout=15000)
+            check('The original host assists privately and explicitly returns a changed focus to the same task')
         assert send('return')['state'] in ('busy', 'available')
         human_returns()
         NOTES['note_state'](run, note, expected, dirty=True)

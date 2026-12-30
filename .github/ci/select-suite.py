@@ -35,6 +35,7 @@ DESKTOP_CHECKS = {
     'scripts/check_source.py',
     'scripts/ci_desktop.py',
     'scripts/releasectl.py',
+    'scripts/verify-agent-desktop.py',
     'scripts/verify-codex-collaboration.py',
     'scripts/verify-desktop-handoff.py',
     'scripts/verify-desktop-startup.py',

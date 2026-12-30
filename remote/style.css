@@ -521,8 +521,15 @@ header #shared-tools button:not([hidden]) { background: #ffeed4; color: #874109;
 @media (max-width: 420px) {
   body:has(#shared-tools:not([hidden])) .fullscreen-control { display: none; }
 }
-#join-context { margin: 6px 0 0; color: #526079; font-size: 13px; }
+#join-context { margin: 6px 0 0; color: #526079; font-size: 13px; overflow-wrap: anywhere; }
 #join-context:empty { display: none; }
+#assistance-tools:not([hidden]) {
+  display: flex; flex: none; align-items: center; justify-content: center; flex-wrap: wrap;
+  padding: 6px 10px; gap: 6px 14px; background: #fff1d6; color: #703800; font-size: 13px;
+}
+#assistance-tools p { margin: 0; }
+#assistance-tools button { min-height: 44px; }
+#finish-help, #assist-request { background: #244fbc; color: white; }
 .collaboration-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; justify-content: center; }
 .collaboration-actions:has(button:not([hidden])) { pointer-events: auto; }
 .collaboration-actions :is(#request-watch, #allow-request, #return-control, #reclaim-control) {

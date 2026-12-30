@@ -2616,7 +2616,7 @@ window.addEventListener('online', resumePreview);
 
 function connectionLost(client, connectionLease, reason, details) {
   if (rfb !== client) return;
-  const delegated = collaboration.delegated;
+  const delegated = collaboration.delegated || Boolean(collaboration.assistance);
   if (client?.fullFrameReady) slowRecovery = client.hdScrollQuality === SLOW_SCROLL_QUALITY;
   outputGeneration++;
   outputAbort?.abort();
@@ -2642,6 +2642,8 @@ function cancelLinkValidation() {
 }
 
 async function connect(recovering = false) {
+  const resumeEvent = reconnect.dataset.resume;
+  delete reconnect.dataset.resume;
   clearTimeout(recoveryTimer);
   if (!recovering) {
     slowRecovery = false;
@@ -2792,6 +2794,7 @@ async function connect(recovering = false) {
     lease = connectionLease;
     outputSequence = 0;
     const parameters = new URLSearchParams({lease});
+    if (resumeEvent) parameters.set('resume', resumeEvent);
     if (collaboration.supported) parameters.set('viewer', collaboration.viewer);
     if (session.transport.browser.receipt_window_bytes) parameters.set('receipt', '1');
     if (interactive) parameters.set('interactive', '1');
@@ -3880,7 +3883,8 @@ window.addEventListener('pageshow', event => {
 });
 
 async function connectFromLink(event) {
-  const token = new URLSearchParams(location.hash.slice(1)).get('token');
+  const fragment = new URLSearchParams(location.hash.slice(1));
+  const token = fragment.get('token');
   if (token === null) {
     if (!event) await connect();
     return;
@@ -3901,6 +3905,7 @@ async function connectFromLink(event) {
   if (linkAbort !== controller) return;
   linkAbort = null;
   if (response?.ok) {
+    collaboration.ticket = fragment.get('assist') || null;
     await connect();
     return;
   }

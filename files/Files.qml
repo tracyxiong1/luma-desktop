@@ -98,6 +98,9 @@ ApplicationWindow {
         : tabs.focusedTab !== null ? "tab" : collaborationModal || (activeFocusItem ? "control" : "none")
     readonly property string collaborationNameError: !operationDialog.visible || operationDialog.validDestination
         ? "" : operationDialog.validName ? "unchanged" : "invalid_name"
+    // F2 initially selects only the stem. A full-name replacement verifies
+    // Ctrl+A without changing the default selection for interactive users.
+    readonly property var collaborationEntry: destination.activeFocus ? destination : address.activeFocus ? address : null
     readonly property bool canSearch: active && !chromeBlocked && !root.previewVisible
         && !listing.Drag.active && !fileDrop.containsDrag && !tabs.Drag.active && !marquee.armed
     readonly property bool canChangeView: canSearch && !folderSearch.active

@@ -34,6 +34,7 @@ export class Collaboration {
       'request-watch': 'watch', 'request-control': 'control', 'withdraw-request': 'withdraw',
       'allow-request': 'allow', 'decline-request': 'decline', 'stop-sharing': 'stop',
       'stop-watching': 'stop', 'reclaim-control': 'reclaim', 'return-control': 'return',
+      'assist-request': 'assist', 'finish-help': 'finish', 'cancel-help': 'cancel_help',
     })) {
       element(id).addEventListener('click', event => {
         if (!event.isTrusted || !this.mode || event.currentTarget.hidden || this.deciding) return;
@@ -59,6 +60,8 @@ export class Collaboration {
     this.deciding = this.sharing = false;
     if ((mode === 'peer' && state !== 'available') || state === 'disconnected') this.delegated = false;
     this.request = this.pending = this.stream = this.published = this.copy = null;
+    this.assistance = null;
+    element('assistance-tools').hidden = element('assist-request').hidden = true;
     this.notice = '';
     this.join.hidden = this.owner.hidden = this.stage.hidden = element('shared-tools').hidden = true;
     element('status').removeAttribute('title');
@@ -110,6 +113,7 @@ export class Collaboration {
       const response = await fetch('/collaboration', {
         method: 'POST', headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({viewer: this.viewer, lease: this.lease, request: this.request,
+          ticket: this.ticket, event: this.assistance?.event,
           hidden: document.hidden, received: this.received, action: preview ? 'frame' : action, ...preview}),
         signal: AbortSignal.any([this.abort.signal, AbortSignal.timeout(3500)]),
       });
@@ -150,7 +154,11 @@ export class Collaboration {
     if ((result.role === 'paused' && !result.locked) || result.role === 'waiting') return;
     const focused = document.activeElement;
     const inPanel = this.owner.contains(focused) || element('shared-tools').contains(focused);
-    this.sharing = result.sharing === true;
+    this.assistance = result.assistance;
+    const assisting = this.assistance?.stage === 'assisting';
+    element('assistance-tools').hidden = !assisting;
+    if (assisting) this.ticket = null;
+    this.sharing = result.sharing === true && !this.assistance;
     this.delegated = result.delegated === true;
     this.stream = result.stream;
     this.request = result.request;
@@ -185,6 +193,8 @@ export class Collaboration {
     const paused = result.role === 'paused';
     const blocked = result.role === 'blocked';
     const state = watching ? 'watching' : ready ? 'available' : blocked ? 'blocked' : 'busy';
+    this.assistance = result.assistance;
+    element('assist-request').hidden = !this.assistance;
     let detail = '另一个窗口正在操作';
     if (ready) {
       this.delegated = result.delegated === true;
@@ -214,7 +224,7 @@ export class Collaboration {
     // A new connection cannot complete while an offer is outstanding.
     // Keep the one action which can change that state in the foreground.
     if (state === 'busy') {
-      element('reconnect').hidden = Boolean(result.reserved || pending);
+      element('reconnect').hidden = Boolean(result.reserved || pending || this.assistance);
       message(element('status'), result.reserved ? '交接中' : pending ? '等待同意' :
         result.locked ? '已锁定' : '已占用');
     }
@@ -231,7 +241,13 @@ export class Collaboration {
     let context = canAsk ? '接手后会向对方共享画面，对方可收回控制。' : '';
     if (pending) context = '请求编号 ' + result.number + ' · 正在等待对方同意';
     else if (result.occupied) context = '对方正在与另一个窗口协作。';
-    message(element('join-context'), this.notice || context);
+    if (this.assistance) {
+      const {reason, task, window} = this.assistance;
+      const purpose = {login: '登录', decision: '做出选择', approval: '批准操作', other: '处理问题'}[reason];
+      context = 'Agent 请求你' + purpose + (window ? ' · 窗口 #' + window : '') +
+        '。任务说明「' + task + '」。接手后 Agent 无法观看，请核实内容后操作。';
+    }
+    message(element('join-context'), this.assistance ? context : this.notice || context);
     if ((this.join.contains(focused) || focused === element('reconnect')) && !focused.getClientRects().length) {
       const next = this.join.querySelector('button:not([hidden])');
       (this.join.hidden || !next ? element('reconnect') : next).focus({ preventScroll: true });

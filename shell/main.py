@@ -3402,10 +3402,13 @@ class Probe(QObject):
             if self.notes is None:
                 snapshot.update(text=self.text, preedit=self.preedit_text)
             else:
+                target, _, field = self.note_target.partition('_')
                 snapshot['note'] = dict(slot=self.window_slot, name=self.notes.name, dirty=self.notes.dirty,
                                         reopened=self.notes.reopened, pending=self.notes.pendingDraft,
-                                        message=self.notes.message, target=self.note_target,
+                                        message=self.notes.message, target=target,
                                         result=self.notes.save_result)
+                if target == 'save' and field:
+                    snapshot['note']['dialog_focus'] = field
                 if os.environ.get('LUMA_VERIFY_NOTE_DIGEST') == '1':
                     snapshot['note']['text_sha256'] = hashlib.sha256(self.text.encode('utf-8')).hexdigest()
             temporary.write_text(json.dumps(snapshot, ensure_ascii=False))

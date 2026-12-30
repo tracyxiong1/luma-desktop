@@ -45,7 +45,8 @@ class ScopeTest(unittest.TestCase):
         for path in ('.github/workflows/ci.yml', '.github/rulesets/main.json', 'scripts/check-ci.sh',
                      'scripts/check-desktop-release.sh', 'scripts/verify-remote-release-bundle.py',
                      'scripts/ci_desktop.py', 'scripts/verify-viewer-selection.py',
-                     'scripts/verify-desktop-handoff.py', 'scripts/verify-codex-collaboration.py'):
+                     'scripts/verify-desktop-handoff.py', 'scripts/verify-codex-collaboration.py',
+                     'scripts/verify-agent-desktop.py'):
             self.assertEqual(select('push', MAIN, [path]), 'full')
             self.assertEqual(select('pull_request', 'refs/pull/42/merge', [path]), 'full')
 

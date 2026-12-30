@@ -43,7 +43,8 @@ class RecheckTests(unittest.TestCase):
         self.assertEqual(self.run_suite('collaboration'), 0)
         result = desktop.outcomes(self.root, 'smoke', SHA)
         self.assertEqual(result['notes-2x'], 'intermittent')
-        self.assertEqual(len(result), 8)
+        self.assertEqual(result['agent-desktop'], 'passed')
+        self.assertEqual(len(result), 9)
         with self.assertRaises(ValueError):
             desktop.verify_reports(self.root, 'smoke', SHA)
         for suite, failures in (('smoke', 1), ('recheck-smoke', 0)):
@@ -81,7 +82,7 @@ class RecheckTests(unittest.TestCase):
     def test_same_commit_different_run_cannot_pass(self):
         self.run_suite('collaboration')
         with patch.dict(os.environ, GITHUB_RUN_ID='42'), self.assertRaises(ValueError):
-            desktop.read_report(self.root / 'collaboration', SHA, ['desktop-handoff', 'codex-collaboration'])
+            desktop.read_report(self.root / 'collaboration', SHA, ['desktop-handoff', 'codex-collaboration', 'agent-desktop'])
 
 
 class TrackerTests(unittest.TestCase):

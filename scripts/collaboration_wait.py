@@ -109,6 +109,9 @@ def receipt_outcome(expected, app, window, prior, origin):
         return 'observed' if window.get('parent') == origin['id'] else None
     if window.get('id') != origin['id'] and window.get('id') != origin.get('parent'):
         return None
+    if (expected and app.get('modal') == 'save' and app.get('focus') == 'replace'
+            and prior.get('focus') != 'replace'):
+        return 'needs_decision'
     pending = (prior.get('operation') or {}).get('id')
     deciding = prior.get('modal') == 'conflict'
     result = request_result(app, prior) or {}

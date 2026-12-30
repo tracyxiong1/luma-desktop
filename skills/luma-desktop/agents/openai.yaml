@@ -1,0 +1,4 @@
+interface:
+  display_name: "Luma Desktop"
+  short_description: "Manage authorized Luma desktops and hand control back to people"
+  default_prompt: "Use $luma-desktop to inspect the selected Luma session, confirm control and verify the requested desktop task."

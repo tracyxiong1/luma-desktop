@@ -64,6 +64,18 @@ class CollaborationClientTests(unittest.TestCase):
         with patch.object(collaborate, 'read_model', return_value=model):
             self.assertEqual(collaborate.controls(ROOT, [dock], None), dict(launcher=[110, 315]))
 
+    def test_capture_is_discarded_if_the_grant_expires_during_render(self):
+        with TemporaryDirectory() as directory:
+            viewer = collaborate.Viewer(Path(directory), Mock())
+            viewer.page = Mock()
+            viewer.inspect = Mock()
+            viewer.page.locator.return_value.screenshot.return_value = b'private'
+            for state, flag in (('watching', 'frame'), ('connected', 'input')):
+                viewer.view = Mock(return_value=dict(state=state, locked=False, **{flag: False}))
+                with self.assertRaisesRegex(collaborate.Unavailable, 'no_frame'):
+                    viewer.capture({}, dict(state=state, **{flag: True}))
+            self.assertEqual(list(Path(directory).iterdir()), [])
+
 
 class DesktopContextTests(unittest.TestCase):
     def setUp(self):
@@ -378,6 +390,26 @@ class DesktopContextTests(unittest.TestCase):
         reply = viewer.execute(dict(action='key', key='Control+v', target=model['target']))
         self.assertEqual(reply, dict(error='no_control', input=False, outcome='unknown', sent=True))
         viewer.send.assert_called_once()
+
+    def test_notes_overwrite_requires_a_new_target_and_decision(self):
+        name = self.observe(kind='notes', slot=1, focus='name', modal='save', dirty=True)
+        replace = self.observe(kind='notes', slot=1, focus='replace', modal='save', dirty=True)
+        self.assertNotEqual(name['target'], replace['target'])
+        self.assertEqual(collaborate.outcome(dict(result='new'), replace, name), 'needs_decision')
+        self.assertIsNone(collaborate.outcome(dict(result='new'), replace, replace))
+        with self.assertRaisesRegex(collaborate.Unavailable, 'text_unavailable'):
+            collaborate.Viewer(ROOT, Mock()).send(dict(action='type', target=replace['target'], text='x'), replace)
+
+    def test_notes_first_save_waits_for_parent_focus_after_the_receipt_arrives(self):
+        viewer = collaborate.Viewer(ROOT, Mock())
+        before = self.observe(kind='notes', slot=1, modal='save', dirty=True)
+        saved = self.observe(kind='notes', slot=1, modal=None, dirty=False, result=dict(id=1, status='success'))
+        viewer.observe = Mock(side_effect=[dict(saved, target='changing'), saved, saved])
+        with patch.object(collaborate.time, 'sleep'):
+            reply = viewer.wait_until({}, dict(result='new', dirty=False), before)
+        self.assertEqual(reply['outcome'], 'success')
+        self.assertEqual(reply['target'], saved['target'])
+        self.assertEqual(viewer.observe.call_count, 3)
 
     def test_wait_for_missing_modal_is_not_satisfied_by_an_unknown_application(self):
         viewer = collaborate.Viewer(ROOT, Mock())
