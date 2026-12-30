@@ -71,7 +71,6 @@ class PasswordLogin:
         self.lock = threading.Lock()
         self.failures = 0
         self.retry_at = 0
-        self.cookie = secrets.token_urlsafe(32)
 
     def changed(self):
         now = self.clock()
