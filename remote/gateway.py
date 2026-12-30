@@ -38,7 +38,7 @@ from collaboration import Collaboration
 from assistance import ACTIONS as ASSISTANCE_ACTIONS, Attention
 from browser_bridge import BrowserBridge
 from browser_logins import BrowserLogins
-from input_owner import CLIPBOARD_MAX_BYTES, TEXT_INPUT_MAX_BYTES, InputOwner, OwnerError
+from input_owner import TEXT_INPUT_MAX_BYTES, InputOwner, OwnerError
 from remote_audio import (AUDIO_FORMAT, AUDIO_PROFILES, VOICE_AUDIO_FORMAT, MICROPHONE_FORMAT, MICROPHONE_FRAME_BYTES,
                           AudioRuntime, AudioUnavailable, read_frame)
 from remote_files import (CAPABILITY, MAX_BATCH_BYTES, MAX_DIRECTORY_MANIFEST_BYTES, MAX_FILE_BYTES,
@@ -46,16 +46,15 @@ from remote_files import (CAPABILITY, MAX_BATCH_BYTES, MAX_DIRECTORY_MANIFEST_BY
                           blocks, check_name, check_offer, check_upload_offer, read_directory_manifest, revision)
 from remote_origin import https_origin
 from remote_password import PasswordLogin
+from transfer_options import add_transfer_options
+from transfer_permissions import FILE_ARCHIVES, FILE_ROUTES, FILE_UPLOADS, TransferPermissions
 from transport import BoundedWebSocket, BROWSER_LIMITS, DeliveryTrace, Expired, LIMITS, proxy
 from remote_video import MAX_OFFER, RemoteVideo, TurnRelay
 
-FILE_UPLOADS = ('/files/upload', '/files/upload/resume', '/files/upload-directory')
-FILE_ARCHIVES = ('/files/archive', '/files/archive-directory')
-FILE_ROUTES = (*FILE_UPLOADS, *FILE_ARCHIVES, '/files/upload/progress', '/files/list', '/files/download', '/files/reveal')
 MICROPHONE_LOCK_CLOSE_GRACE = .35
 MICROPHONE_TRACE_LIMIT = 512
 VIEWER_ASSETS = ('/viewer.js', '/logout.js', '/toolbar.js', '/collaboration.js', '/canvas-damage.js', '/connection-health.js',
-                 '/wheel-input.js', '/audio.js', '/files.js', '/quality.js', '/annotations.js',
+                 '/wheel-input.js', '/audio.js', '/files.js', '/transfer-capabilities.js', '/quality.js', '/annotations.js',
                  '/touchpad.js', '/touchpad-pointer.js',
                  '/text-input.js', '/video.js', '/microphone.js', '/microphone-processor.js', '/style.css')
 LOGIN_WALLPAPER = '/blue-hour.jpg'
@@ -368,18 +367,17 @@ class Handler(ProxyRequestHandler):
                         state['previous_connection'] = (connection is not None and previous_digest ==
                             hashlib.sha256(connection.browser_lease.encode('ascii')).hexdigest())
                     state['follow_window'] = self.server.follow_window
-                    state['clipboard'] = {'max_bytes': CLIPBOARD_MAX_BYTES, 'html_send': True,
-                                          'html_receive': True} if self.server.clipboard else None
-                    if self.server.clipboard_image:
-                        state['clipboard']['png_max_bytes'] = PNG_MAX_BYTES
+                    grants = self.server.transfers
+                    state['clipboard'] = grants.clipboard_capability(self.server.clipboard_image)
                     state['audio'] = AUDIO_FORMAT if self.server.audio else None
                     state['audio_voice'] = VOICE_AUDIO_FORMAT if self.server.audio else None
                     state['audio_handoff'] = self.server.audio is not None
                     if self.server.video:
                         state['video'] = self.server.video.capability
                     state['microphone'] = MICROPHONE_FORMAT if self.server.microphone else None
-                    state['files'] = CAPABILITY if self.server.files else None
-                    state['file_reveal'] = self.server.reveal is not None
+                    state['files'] = grants.file_capability() if self.server.files else None
+                    state['file_reveal'] = (state['files'] is not None and grants.upload
+                                            and self.server.reveal is not None)
                     state['text_input'] = {'max_bytes': TEXT_INPUT_MAX_BYTES} if self.server.ime else None
                     browser = BROWSER_LIMITS
                     # Stock X11 capture also uses control input but lacks
@@ -454,9 +452,9 @@ class Handler(ProxyRequestHandler):
         agent = self.path == '/agent'
         if (files or clipboard or audio or text_input or video or collaboration or agent) and not self.current_login():
             return self.json_response(403, {'error': 'authentication'}, close=True)
-        if files and self.server.files is None:
+        if files and (self.server.files is None or not self.server.transfers.allows_file(self.path)):
             return self.json_response(403, {'error': 'files_disabled'}, close=True)
-        if clipboard and not self.server.clipboard:
+        if clipboard and not self.server.transfers.clipboard:
             return self.json_response(403, {'error': 'clipboard_disabled'}, close=True)
         if image:
             if not self.server.clipboard_image:
@@ -525,10 +523,15 @@ class Handler(ProxyRequestHandler):
             # /session distinguishes browser closure from a completed fence.
             return self.json_response(202, {'disconnecting': True, **self.server.input_owner.status()})
         if clipboard:
+            operation = data.get('operation')
+            if operation not in ('send', 'receive'):
+                return self.json_response(400, {'error': 'clipboard_operation'})
+            if not self.server.transfers.allows_clipboard(operation):
+                return self.json_response(403, {'error': 'clipboard_disabled'})
             try:
                 connection = self.lease_connection(data.get('lease'))
                 result = self.server.input_owner.clipboard(connection.lease, data.get('sequence'),
-                                                           data.get('operation'), data.get('text'), data.get('html'),
+                                                           operation, data.get('text'), data.get('html'),
                                                            data.get('include_html', False))
             except OwnerError as error:
                 return self.json_response(error.status, {'error': error.reason})
@@ -691,6 +694,8 @@ class Handler(ProxyRequestHandler):
                 or not 0 < int(sequence) < 2**53 or not re.fullmatch(r'[0-9]{1,10}', length)
                 or self.headers.get('Transfer-Encoding') or self.headers.get('Content-Encoding')):
             return self.json_response(400, {'error': 'request'}, close=True)
+        if not self.server.transfers.allows_clipboard(operation):
+            return self.json_response(403, {'error': 'clipboard_disabled'}, close=True)
         size = int(length)
         if operation == 'send':
             if not 45 <= size <= PNG_MAX_BYTES:
@@ -1443,10 +1448,9 @@ def main():
     parser.add_argument('--https-origin', type=https_origin)
     parser.add_argument('--follow-window', action='store_true')
     parser.add_argument('--ime', action='store_true')
-    parser.add_argument('--clipboard', action='store_true')
+    add_transfer_options(parser)
     parser.add_argument('--audio', action='store_true')
     parser.add_argument('--microphone', action='store_true')
-    parser.add_argument('--files', action='store_true')
     parser.add_argument('--reveal-fd', type=int)
     parser.add_argument('--agent-browser-fd', type=int)
     parser.add_argument('--video-address')
@@ -1503,8 +1507,8 @@ def main():
     server.follow_window = args.follow_window
     server.interactive_preview = args.interactive_preview and args.view_only_capture
     server.ime = args.ime
-    server.clipboard = args.clipboard
-    server.clipboard_image = args.clipboard and (Path(server.runtime) / 'clipboard-png.sock').is_socket()
+    server.transfers = grants = TransferPermissions.from_args(args)
+    server.clipboard_image = grants.clipboard and (Path(server.runtime) / 'clipboard-png.sock').is_socket()
     server.clipboard_image_lock = threading.Lock()
     server.audio = AudioRuntime(server.runtime) if args.audio else None
     server.audio_condition = threading.Condition()
@@ -1512,7 +1516,7 @@ def main():
     server.audio_replacing = False
     server.microphone = AudioRuntime(server.runtime) if args.microphone else None
     server.microphone_lock = threading.Lock()
-    server.files = FileTransfer(args.run / 'remote-files') if args.files else None
+    server.files = FileTransfer(args.run / 'remote-files') if grants.files else None
     server.reveal = socket.socket(fileno=args.reveal_fd) if args.reveal_fd is not None else None
     if server.reveal:
         server.reveal.setblocking(False)

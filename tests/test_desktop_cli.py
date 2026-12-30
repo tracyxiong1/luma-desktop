@@ -40,6 +40,15 @@ class DesktopCommand(unittest.TestCase):
         self.assertEqual(argv[-3:], ['--with-remote-clipboard', '--with-remote-files', '--with-remote-audio'])
         self.assertNotIn('--with-remote-microphone', argv)
 
+    def test_transfer_directions_do_not_enable_the_bidirectional_options(self):
+        for bundle in ([], ['--installed-bundle', 'store', 'example']):
+            for options in (['--file-upload', '--clipboard-receive'], ['--file-download', '--clipboard-send']):
+                with self.subTest(bundle=bundle, options=options), patch.object(cli.os, 'execv') as execute:
+                    cli.main(['desktop', *bundle, *options])
+                    argv = execute.call_args.args[1]
+                    self.assertCountEqual([arg for arg in argv if arg.startswith('--with-remote-')],
+                                          ['--with-remote-' + flag[2:] for flag in options])
+
     def test_low_bandwidth_is_optional_for_source_and_bundle(self):
         for options in ([], ['--installed-bundle', 'store', 'example']):
             with self.subTest(options=options), patch.object(cli.os, 'execv') as execute:

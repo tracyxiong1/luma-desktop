@@ -144,7 +144,7 @@ def exercise(desk, browser, playwright, commands, fixture_binary, record, *, che
     desk.ready()
     expect(desk.button).to_be_enabled()
     assert page.request.get(desk.base+'/session').json()['clipboard'] == {
-        'max_bytes':3072, 'html_send':True, 'html_receive':True, 'png_max_bytes':4194304
+        'max_bytes':3072, 'send':True, 'receive':True, 'html_send':True, 'html_receive':True, 'png_max_bytes':4194304
     }
     anonymous = playwright.request.new_context()
     try:
@@ -816,6 +816,7 @@ def main():
         'dependencies/smithay/source.json',
         'remote/gateway.py',
         'remote/input_owner.py',
+        'remote/transfer_permissions.py',
         'remote/viewer.js',
     )
     result = dict(checks=[], passed=False, source_sha256={

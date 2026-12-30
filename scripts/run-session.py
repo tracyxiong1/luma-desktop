@@ -25,7 +25,7 @@ from urllib.parse import quote
 from control_client import ControlClient
 from capture_recovery import CaptureRecovery
 from core_recovery import CoreRecovery
-from application_environment import external_environment, proxy_environment
+from application_environment import GTK_THEME_DIR, agent_browser_environment, external_environment, proxy_environment
 from application_model import SessionApplications, install_fixture_entry
 from application_service import ApplicationService, WORKER_PID, WORKER_CAPABILITY
 from application_process import OwnedApplicationProcess
@@ -53,6 +53,7 @@ from appmenu_supervision import AppMenuSupervisor
 from document_recovery import DocumentRecovery
 from notification_service import NotificationBroker
 from portal_supervision import PortalNameOwner, PortalProcess, protect_document_database
+from transfer_options import add_transfer_options, transfer_flags
 from widget_host import DEFAULT_WIDGETS, WidgetHost, load_widgets
 from xwayland_supervision import XwaylandSupervisor
 
@@ -183,7 +184,7 @@ def configure_gtk_decorations(env, defaults):
         except (OSError, subprocess.SubprocessError) as error:
             print(f'GTK desktop defaults unavailable: {error}', file=sys.stderr)
     env['XDG_DATA_DIRS'] = os.pathsep.join((
-        str(defaults), str(ROOT / 'ui/gtk'), env.get('XDG_DATA_DIRS') or '/usr/local/share:/usr/share'))
+        str(defaults), str(GTK_THEME_DIR), env.get('XDG_DATA_DIRS') or '/usr/local/share:/usr/share'))
 
 
 def private_x11_keyboard_profile(environment, lease, server):
@@ -447,14 +448,11 @@ def session_options():
     remote_size.add_argument("--remote-fixed-size", dest="remote_follow_window", action="store_false",
                              help="use a fixed desktop size by default in the remote viewer")
     parser.set_defaults(remote_follow_window=None)
-    parser.add_argument("--with-remote-clipboard", action="store_true",
-                        help="allow manual text clipboard transfer with the active browser")
+    add_transfer_options(parser, session=True)
     parser.add_argument("--with-remote-audio", action="store_true",
                         help="route desktop sound to the active browser from a private audio server")
     parser.add_argument("--with-remote-microphone", action="store_true",
                         help="expose a private microphone source for opt-in browser capture")
-    parser.add_argument("--with-remote-files", action="store_true",
-                        help="enable browser exchange with the session's Remote Inbox and Outbox")
     parser.add_argument("--remote-video-address",
                         help="enable direct video on an explicitly selected local private IPv4 address")
     parser.add_argument("--remote-video-client-address",
@@ -638,12 +636,11 @@ def launch_generation(parser, args, core_recovery=None):
             parser.error('Invalid or missing private access password. Run ./luma password set first')
     if args.remote_https_origin and not args.with_remote:
         parser.error("--remote-https-origin requires --with-remote")
-    if args.with_remote_clipboard and not args.with_remote:
-        parser.error("--with-remote-clipboard requires --with-remote")
+    transfers = transfer_flags(args)
+    if transfers and not args.with_remote:
+        parser.error(f"{transfer_flags(args, session=True)[0]} requires --with-remote or --direct-desktop")
     if (args.with_remote_audio or args.with_remote_microphone) and (not args.with_remote or args.audio_socket):
         parser.error("remote audio and microphone require --with-remote and own their audio server")
-    if args.with_remote_files and not args.with_remote:
-        parser.error("--with-remote-files requires --with-remote")
     if args.remote_video_address and not args.with_remote:
         parser.error("--remote-video-address requires --with-remote")
     if args.remote_video_client_address is not None and not args.remote_video_address:
@@ -1067,7 +1064,7 @@ def launch_generation(parser, args, core_recovery=None):
     signal.signal(signal.SIGRTMIN + 3, request_locker_retry)
     try:
         check_stop()
-        if args.with_remote_files:
+        if args.files or args.file_upload or args.file_download:
             remote_files = FileTransfer(run / 'remote-files')
             remote_files.prepare()
             env['LUMA_REMOTE_FILE_ROOT'] = str(remote_files.path)
@@ -1271,7 +1268,7 @@ def launch_generation(parser, args, core_recovery=None):
             compositor_env['LUMA_XWAYLAND_XIM'] = '1'
         if args.with_screen_keyboard:
             compositor_env['LUMA_SCREEN_KEYBOARD'] = '1'
-        if args.with_remote_clipboard:
+        if args.clipboard or args.clipboard_send or args.clipboard_receive:
             compositor_env['LUMA_REMOTE_CLIPBOARD'] = '1'
         if args.session_locker is not None:
             compositor_env['LUMA_SESSION_LOCKER'] = str(args.session_locker)
@@ -1712,12 +1709,12 @@ def launch_generation(parser, args, core_recovery=None):
                      if args.restore_documents else None)
         if args.with_portal:
             portal_worker, portal_launcher = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
-        if remote_files:
+        if args.files or args.file_upload:
             reveal_worker, reveal_gateway = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
         application_service = ApplicationService(application_model, runtime, run, app_env,
             with_ime=args.with_ime, qt5_plugins=qt5_plugins,
             bootstrap_capability=worker_capability, recovery=recovery,
-            file_reveals=(reveal_worker, tuple(files_command)) if remote_files else None,
+            file_reveals=(reveal_worker, tuple(files_command)) if reveal_worker else None,
             files_fonts=(tuple(files_command), verified_fonts) if verified_fonts is not None else None,
             document_recovery=documents, portal_socket=portal_worker,
             usage_state=env['XDG_STATE_HOME'] if args.with_usage_time else None,
@@ -1858,9 +1855,7 @@ def launch_generation(parser, args, core_recovery=None):
                 # credentials or the authority to issue Core control commands.
                 home = run/'agent-browser-home'
                 home.mkdir(mode=0o700)
-                browser_env = {key: env[key] for key in ('WAYLAND_DISPLAY', 'XDG_RUNTIME_DIR', 'LANG', 'USER')
-                               if key in env}
-                browser_env.update(HOME=str(home), PATH='/usr/local/bin:/usr/bin:/bin', XDG_SESSION_TYPE='wayland')
+                browser_env = agent_browser_environment(env, home, desktop_defaults)
                 browser_process = launch([str(ROOT/'.local/venv/bin/python'), '-B', 'scripts/agent_browser.py',
                                           str(args.agent_browser), str(peer.fileno())],
                                          'agent-browser', browser_env, (peer.fileno(),), umask=0o077)
@@ -1966,15 +1961,15 @@ def launch_generation(parser, args, core_recovery=None):
                               *(['--ime'] if args.with_ime else []),
                               *(['--audio'] if args.with_remote_audio else []),
                               *(['--microphone'] if args.with_remote_microphone else []),
-                              *(['--files', '--reveal-fd', str(reveal_gateway.fileno())] if reveal_gateway else []),
+                              *transfers,
+                              *(['--reveal-fd', str(reveal_gateway.fileno())] if reveal_gateway else []),
                               *(['--agent-browser-fd', str(browser_gateway.fileno())] if browser_gateway else []),
                               *(['--video-address', args.remote_video_address, '--video-window', host_window,
                                  '--video-runtime', os.environ.get('LUMA_WEBRTC_RUNTIME', str(ROOT / '.local/webrtc'))]
                                 if args.remote_video_address else []),
                               *(['--video-client-address', args.remote_video_client_address]
                                 if args.remote_video_client_address is not None else []),
-                              *(['--video-turn-config', str(args.remote_video_turn_config)] if args.remote_video_turn_config else []),
-                              *(['--clipboard'] if args.with_remote_clipboard else [])],
+                              *(['--video-turn-config', str(args.remote_video_turn_config)] if args.remote_video_turn_config else [])],
                              f'remote-gateway-{remote_generation}',
                              dict(remote_environment, LUMA_REMOTE_RECONNECT_TOKEN=gateway_token)
                              if gateway_token else remote_environment,
