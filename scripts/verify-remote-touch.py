@@ -427,7 +427,14 @@ def exercise(desk, browser, uri, args, result, record):
                 page.wait_for_timeout(50)
                 touch.send('touchMove', (origin[0]+direction*88, origin[1]))
                 wait(lambda: gtk(source)['file_drags_started'] == before+1, 'the real GTK file drag starts')
+                # GTK records drag-begin before the X11 selection owner is
+                # published. Keep moving on the source before crossing.
+                if source == X11:
+                    page.wait_for_timeout(100)
+                    touch.send('touchMove', (origin[0]+direction*110, origin[1]))
                 touch.send('touchMove', destination)
+                wait(lambda: metrics()['pointer_window'] == identities[target],
+                     'the seat reaches the drop target before the final motion')
                 page.wait_for_timeout(75)
                 touch.send('touchMove', (destination[0]+2, destination[1]))
                 wait(lambda: gtk(target)['file_drop_active'] and gtk(source)['file_drag_accepted'],
