@@ -58,6 +58,7 @@ MICROPHONE_TRACE_LIMIT = 512
 VIEWER_ASSETS = ('/viewer.js', '/i18n.js', '/logout.js', '/toolbar.js', '/collaboration.js', '/canvas-damage.js', '/connection-health.js',
                  '/quick-clipboard.js',
                  '/wheel-input.js', '/audio.js', '/files.js', '/transfer-capabilities.js', '/quality.js', '/annotations.js',
+                 '/touchpad.js', '/touchpad-pointer.js',
                  '/idle.js', '/text-input.js', '/shortcuts.js', '/video.js', '/microphone.js', '/microphone-processor.js', '/style.css')
 LOGIN_WALLPAPER = '/blue-hour.jpg'
 
@@ -710,6 +711,10 @@ class Handler(ProxyRequestHandler):
             with self.server.state_lock:
                 result = room.transitioning(viewer)
             return self.json_response(200, result)
+        # Only the live owner needs a lock boundary for pending relative
+        # gestures. Reuse the collaboration poll and its lease-checked RPC.
+        touchpad = (connection.viewer == viewer and data.get('touchpad') is True
+                    and action in ('status', 'frame'))
         if action == 'annotations':
             # Sleep without the room lock. Recheck the output and owner after
             # waking, just as for a preview; never deliver through a handoff.
@@ -719,7 +724,7 @@ class Handler(ProxyRequestHandler):
                 waiter.wait(1.5)
         output = None
         unavailable = None
-        if needs_output:
+        if needs_output or touchpad:
             try:
                 output = owner.video_state(connection.lease, foreground=True)
             except OwnerError as error:
@@ -739,6 +744,8 @@ class Handler(ProxyRequestHandler):
                 result = dict(role='paused', locked=unavailable == 'video_locked')
             else:
                 result = room.update(viewer, action, data, output)
+                if touchpad:
+                    result['lock_generation'] = output[0]
                 if (connection.idle and connection.viewer == viewer and not room.handoff and
                         (action in ('allow', 'decline') and result.get('role') == 'owner' and not result.get('expired')
                          or action in ('annotate', 'clear-annotations') and result.get('accepted'))):
