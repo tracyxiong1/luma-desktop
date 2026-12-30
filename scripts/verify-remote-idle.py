@@ -51,6 +51,16 @@ def check_landscape(desk):
     expect(page.locator('#shortcut-panel')).to_be_hidden()
     expect(page.locator('#idle-continue')).to_be_hidden(timeout=2000)
 
+    open_tool('#shortcut-open')
+    page.locator('#shortcut-keys').check(timeout=1500)
+    page.locator('#shortcut-letters summary').click(timeout=1500)
+    digit = page.locator('#shortcut-letters [data-key="9"]')
+    reachable(digit)
+    reachable(page.locator('#idle-continue'))
+    digit.click(timeout=1500)
+    wait(lambda: (desk.run/'input.txt').read_text() == 'beforeafter9', 'last keypad digit received once')
+    expect(page.locator('#idle-continue')).to_be_hidden(timeout=2000)
+
     open_tool('#logout')
     reachable(page.locator('#logout-confirm'))
     reachable(page.locator('#logout-cancel'))
