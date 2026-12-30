@@ -185,13 +185,22 @@ def exercise(browser, run, live, control, commands, enabled, check):
     type_in_note(first, 'f', 'abcdef')
     check('Reconnect shows the locker and only a fixture unlock resumes the original unsaved note')
 
+    def held():
+        metrics = control.request('metrics')
+        return metrics['keyboard_modifiers']['ctrl'], metrics['pointer_buttons_pressed']
+
     (commands/'locked').unlink()
+    first.mouse.move(200, 350)
+    first.keyboard.down('Control')
+    first.mouse.down()
+    wait(lambda: held() == (True, 1), 'control key and pointer button held')
     first.close()
     fenced()
+    assert held() == (False, 0)
     wait(lambda: (commands/'locked').exists() and control.request('metrics')['session_lock'] == 'locked',
          'lock again after closing the tab', timeout=10)
     assert control.request('metrics')['session_lock_generation'] == generation + 2
-    check('Closing the new controller tab locks the session again')
+    check('Closing the controller tab releases held input and locks the session again')
 
 
 def main():
