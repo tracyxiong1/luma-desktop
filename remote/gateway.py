@@ -54,7 +54,8 @@ FILE_ROUTES = (*FILE_UPLOADS, *FILE_ARCHIVES, '/files/upload/progress', '/files/
 MICROPHONE_LOCK_CLOSE_GRACE = .35
 MICROPHONE_TRACE_LIMIT = 512
 VIEWER_ASSETS = ('/viewer.js', '/toolbar.js', '/collaboration.js', '/canvas-damage.js', '/connection-health.js',
-                 '/wheel-input.js', '/audio.js', '/files.js', '/quality.js', '/annotations.js',
+                 '/touchpad.js', '/touchpad-pointer.js', '/wheel-input.js',
+                 '/audio.js', '/files.js', '/quality.js', '/annotations.js',
                  '/text-input.js', '/video.js', '/microphone.js', '/microphone-processor.js', '/style.css')
 LOGIN_WALLPAPER = '/blue-hour.jpg'
 
@@ -579,6 +580,10 @@ class Handler(ProxyRequestHandler):
             with self.server.state_lock:
                 result = room.transitioning(viewer)
             return self.json_response(200, result)
+        # Only the live owner needs a lock boundary for pending relative
+        # gestures. Reuse the collaboration poll and its lease-checked RPC.
+        touchpad = (connection.viewer == viewer and data.get('touchpad') is True
+                    and action in ('status', 'frame'))
         if action == 'annotations':
             # Sleep without the room lock. Recheck the output and owner after
             # waking, just as for a preview; never deliver through a handoff.
@@ -588,7 +593,7 @@ class Handler(ProxyRequestHandler):
                 waiter.wait(1.5)
         output = None
         unavailable = None
-        if needs_output:
+        if needs_output or touchpad:
             try:
                 output = owner.video_state(connection.lease, foreground=True)
             except OwnerError as error:
@@ -606,6 +611,8 @@ class Handler(ProxyRequestHandler):
                 result = dict(role='paused', locked=unavailable == 'video_locked')
             else:
                 result = room.update(viewer, action, data, output)
+                if touchpad:
+                    result['lock_generation'] = output[0]
                 if self.server.browser and (room.assistance or room.handoff):
                     self.server.browser.invalidate()
             self.server.attention(room.assistance)

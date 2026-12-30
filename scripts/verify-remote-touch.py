@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Drive trusted Chromium touch cancellation through an authenticated desktop."""
+"""Drive trusted Chromium touchscreen and touchpad events through an authenticated desktop."""
 import argparse
 from contextlib import ExitStack
 import hashlib
 import json
 from pathlib import Path
 import runpy
+import shlex
 import tempfile
 import traceback
 from urllib.parse import urlsplit
@@ -142,6 +143,30 @@ def exercise(desk, browser, uri, args, result, record):
         return (round(box['x']+(window['x']-offset['x']+x+width/2)*output['scale']*box['width']/pixels[0]),
                 round(box['y']+(window['y']-offset['y']+y+height/2)*output['scale']*box['height']/pixels[1]))
 
+    def set_touchpad(enabled):
+        if not pad.is_visible():
+            page.locator('#display-options').click()
+        pad.set_checked(enabled)
+        if pad.evaluate('el => el === document.activeElement'):
+            page.keyboard.press('Escape')
+        wait(lambda: page.evaluate('document.activeElement.tagName') == 'CANVAS', 'touchpad returns focus')
+        cursor.wait_for(state='visible' if enabled else 'hidden')
+
+    def aim_mouse(x, y):
+        canvas = page.locator('canvas')
+        box = canvas.bounding_box()
+        width, height = canvas.evaluate('c => [c.width, c.height]')
+        expected = [(x-box['x'])*width/box['width'], (y-box['y'])*height/box['height']]
+        start = len(packets)
+        page.mouse.move(x, y)
+
+        def arrived():
+            page.evaluate('document.visibilityState')
+            return any(p.get('pointer') == 0 and
+                       all(abs(a-b) <= 2 for a, b in zip(p['position'], expected)) for p in packets[start:])
+
+        wait(arrived, 'the physical mouse reaches the intended remote position before touching')
+
     def keys(*events):
         if events == ('keydown', 'Super_L', 'key', 'F6', 'keyup', 'Super_L'):
             page.keyboard.press('Meta+F6')
@@ -162,11 +187,15 @@ def exercise(desk, browser, uri, args, result, record):
     browser.focus()
     touch = Touch(page)
     page.locator('canvas').focus()
-    identities = {title: desk.window(title)['id'] for title in (WAYLAND, X11)}
+    titles = (WAYLAND,) if args.case == 'tap' else (WAYLAND, X11)
+    identities = {title: desk.window(title)['id'] for title in titles}
     lease = desk.owner()['browser_lease']
     result['old_lease'] = lease
     result['browser'] = browser.browser.version
+    pad = page.locator('#touchpad')
+    cursor = page.locator('#touchpad-cursor')
     try:
+        assert not pad.is_checked() and not cursor.is_visible()
         if args.case != 'drag':
             desk.focus_window(WAYLAND)
             target = point(WAYLAND, 'dialog_button')
@@ -286,17 +315,114 @@ def exercise(desk, browser, uri, args, result, record):
             desk.ready()
             assert desk.owner()['browser_lease'] == lease
 
+            page.set_viewport_size({'width': 390, 'height': 844})
+            wait(lambda: page.locator('canvas').bounding_box()['width'] <= 390, 'the preview fits at 390px')
+            set_touchpad(True)
+            box = page.locator('canvas').bounding_box()
+            finger = (round(box['x'] + 48), round(box['y'] + box['height']/2))
+            offset = len(packets)
+            touch.send('touchStart', finger)
+            page.wait_for_timeout(450)
+            touch.send('touchMove', (finger[0]+40, finger[1]))
+            wait(lambda: metrics()['pointer_buttons_pressed'] == 1, 'touchpad holds the left button')
+            page.locator('#fit').focus()
+            wait(lambda: metrics()['pointer_buttons_pressed'] == 0, 'canvas blur releases the drag')
+            touch.send('touchEnd')
+            page.evaluate('document.visibilityState')
+            buttons = [p for p in packets[offset:] if 'pointer' in p]
+            assert buttons[-1]['pointer'] == 0 and buttons[-2]['pointer'] == 1, buttons
+            assert buttons[-1]['position'] == buttons[-2]['position'], buttons
+            page.locator('canvas').focus()
+            record('touchpad blur releases at the drag endpoint before any physical mouse movement')
+
+            x, y = point(WAYLAND, 'dialog_button')
+            aim_mouse(x, y-30)
+            offset = len(packets)
+            touch.send('touchStart', finger)
+            touch.send('touchMove', (finger[0], finger[1]+30))
+            touch.send('touchEnd')
+            cursor.wait_for(state='visible')
+            ring = cursor.bounding_box()
+            assert abs(ring['x']+ring['width']/2-x) <= 2 and abs(ring['y']+ring['height']/2-y) <= 2, ring
+            assert not any(p.get('pointer') for p in packets[offset:])
+            touch.send('touchStart', finger)
+            touch.send('touchEnd')
+            wait(lambda: gtk(WAYLAND)['dialog_open'], 'tap clicks the GTK button under the cursor')
+            page.keyboard.press('Escape')
+            wait(lambda: not gtk(WAYLAND)['dialog_open'], 'Escape closes the dialog after the touchpad tap')
+            assert [p['pointer'] for p in packets[offset:] if p.get('pointer')] == [1]
+            record('a relative swipe and tap click GTK once away from the finger at 390px', canvas=box)
+
+            pair = (finger, (finger[0]+42, finger[1]))
+            aim_mouse(*point(WAYLAND, 'entry'))
+            assert not cursor.is_visible()
+            offset = len(packets)
+            touch.send('touchStart', *pair)
+            touch.send('touchEnd')
+            wait(lambda: desk.window(WAYLAND)['popup_count'] == 1, 'GTK entry context menu opens')
+            page.keyboard.press('Escape')
+            wait(lambda: not desk.window(WAYLAND)['popup_count'], 'GTK context menu closes')
+            assert [p['pointer'] for p in packets[offset:] if p.get('pointer')] == [4]
+            aim_mouse(*point(WAYLAND, 'combo'))
+            assert gtk(WAYLAND)['selection'] == 'First'
+            offset = len(packets)
+            touch.send('touchStart', *pair)
+            touch.send('touchMove', *((x, y-50) for x, y in pair))
+            touch.send('touchEnd')
+            wait(lambda: gtk(WAYLAND)['selection'] == 'Second', 'two fingers scroll the GTK combo one step')
+            assert cursor.is_visible()
+            assert [p['pointer'] for p in packets[offset:] if p.get('pointer')] == [16]
+            record('two-finger tap opens the GTK context menu and two-finger scroll changes the combo once')
+            fit = page.locator('#fit')
+            fit.uncheck()
+            wait(lambda: 0 < cursor.bounding_box()['x'] < 390, 'native preview keeps the cursor in view')
+            fit.check()
+            page.locator('canvas').focus()
+            commands = run.parent/'locker-events'
+            touch.send('touchStart', finger)
+            page.keyboard.press('Meta+l')
+            wait(lambda: metrics()['session_lock'] == 'locked', 'the fixture locks the desktop')
+            cursor.wait_for(state='hidden')
+            (commands/'draw').touch()
+            wait(lambda: (commands/'keyboard').exists(), 'the locker has keyboard focus')
+            page.keyboard.press('a')
+            page.keyboard.press('Enter')
+            wait(lambda: metrics()['session_lock'] == 'unlocked', 'the fixture unlocks')
+            cursor.wait_for(state='visible')
+            offset = len(packets)
+            touch.send('touchMove', (finger[0]+60, finger[1]))
+            touch.send('touchEnd')
+            page.evaluate('document.visibilityState')
+            assert not any('pointer' in p for p in packets[offset:]), packets[offset:]
+            assert metrics()['pointer_buttons_pressed'] == 0
+            record('a contact held through lock and unlock cannot start a new drag')
+            touch.send('touchStart', finger)
+            set_touchpad(False)
+            offset = len(packets)
+            touch.send('touchMove', (finger[0]+75, finger[1]))
+            touch.send('touchEnd')
+            page.evaluate('document.visibilityState')
+            assert not any(p.get('pointer') for p in packets[offset:]), packets[offset:]
+            assert metrics()['pointer_buttons_pressed'] == 0
+            record('switching back to direct touch discards the contact until lift')
+            page.set_viewport_size(viewport)
+            desk.ready()
+
         if args.case != 'tap':
             tile(WAYLAND, 'left')
             tile(X11, 'right')
 
-            def start(source, target):
+            def start(source, target, relative):
                 desk.focus_window(source)
                 before = gtk(source)['file_drags_started']
                 origin = point(source, 'file_drag_source')
                 destination = point(target, 'file_drop_target')
                 direction = 1 if source == WAYLAND else -1
+                if relative:
+                    aim_mouse(*origin)
                 touch.send('touchStart', origin)
+                if relative:
+                    page.wait_for_timeout(450)  # Hold before moving to start a touchpad drag.
                 touch.send('touchMove', (origin[0]+direction*58, origin[1]))
                 page.wait_for_timeout(50)
                 touch.send('touchMove', (origin[0]+direction*88, origin[1]))
@@ -323,7 +449,7 @@ def exercise(desk, browser, uri, args, result, record):
                 # remains in the accepted drop target on the opposite side.
                 page.mouse.move(*point(source, 'file_drag_source'))
                 page.mouse.wheel(0, 120)
-                page.wait_for_function("window.mouseDuringTouch.includes('wheel')")
+                wait(lambda: 'wheel' in page.evaluate('window.mouseDuringTouch'), 'mouse wheel during touch')
                 page.mouse.down()
                 page.mouse.up()
                 page.wait_for_function('window.mouseDuringTouch.length === 3')
@@ -334,10 +460,13 @@ def exercise(desk, browser, uri, args, result, record):
                 assert gtk(target)['file_drop_active'] and metrics()['pointer_buttons_pressed'] == 1
                 record(f'mouse input leaves the accepted {source} touch drag in its original drop target', events=events)
 
-            for source, target in ((WAYLAND, X11), (X11, WAYLAND)):
+            for source, target, relative in ((WAYLAND, X11, False), (X11, WAYLAND, False), (WAYLAND, X11, True)):
+                if relative:
+                    set_touchpad(True)
+                mode = 'touchpad' if relative else 'touchscreen'
                 initial = gtk(source)
                 drops = gtk(target)['file_drops']
-                start(source, target)
+                start(source, target, relative)
                 offset = len(packets)
                 touch.send('touchCancel')
                 wait(lambda: gtk(source)['file_drags_finished'] > initial['file_drags_finished']
@@ -350,9 +479,9 @@ def exercise(desk, browser, uri, args, result, record):
                 marker = next(i for i, p in enumerate(cancellation) if p.get('key') == 0xffd3 and p['pressed'])
                 release = next(i for i, p in enumerate(cancellation) if p.get('pointer') == 0)
                 assert marker < release
-                record(f'{source} touch cancellation withdraws the received offer before release', frames=cancellation)
+                record(f'{source} {mode} cancellation withdraws the received offer before release', frames=cancellation)
 
-                start(source, target)
+                start(source, target, relative)
                 if source == WAYLAND:
                     offset = len(packets)
                     page.keyboard.down('Control')
@@ -375,7 +504,7 @@ def exercise(desk, browser, uri, args, result, record):
                 wait(lambda: gtk(target)['file_drops'] == drops+1 and metrics()['pointer_buttons_pressed'] == 0,
                      'fresh completed touch drag really drops the file')
                 assert gtk(target)['file_drop_data'].strip() == uri
-                record(f'{source} can complete a fresh touch drag to the other backend')
+                record(f'{source} can complete a fresh {mode} drag to the other backend')
 
             desk.focus_window(WAYLAND)
             page.mouse.click(*point(WAYLAND, 'dialog_button'))
@@ -421,7 +550,17 @@ def main():
     try:
         launcher = None
         product, bundle = ROOT, None
-        flags = ['--with-gtk', '--with-x11']
+        flags = ['--with-gtk']
+        if args.case != 'tap':
+            flags.append('--with-x11')
+        if args.case != 'drag':
+            commands = base/'locker-events'
+            commands.mkdir(mode=0o700)
+            binary, _ = FIXTURES['LOCK']['build_fixture'](base)
+            locker = base/'locker'
+            locker.write_text('#!/bin/sh\nexec '+shlex.join([str(binary), str(commands)])+'\n')
+            locker.chmod(0o700)
+            flags += ['--session-locker', str(locker)]
         if args.profile:
             flags += ['--profile', args.profile]
         if args.installed_bundle:

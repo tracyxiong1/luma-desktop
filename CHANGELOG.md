@@ -11,6 +11,7 @@
 
 ### 新增
 
+- 远程桌面新增可选的触控板模式。单指滑动移动光标，轻点左击，按住再滑动可拖拽。双指轻点右击，上下滑动可滚动。默认仍可直接触摸目标。
 - Devbox 在线安装器会列出缺少的系统依赖，经确认后用 APT 补装，复查通过再继续安装。依赖齐全时无需 sudo。离线安装不会修改系统软件。
 - 从源码启动远程桌面时，可选择[固定访问密码](https://github.com/tracyxiong1/luma-desktop/blob/main/docs/guide.md#固定访问密码)。连接后可查看延迟和流量。获准观看的人和 [Agent](https://github.com/tracyxiong1/luma-desktop/blob/main/docs/collaboration.md#让-agent-标注画面) 可以在画面上指示或绘图，键鼠仍由你控制。
 - 从源码运行时，可为不同 Agent 启动独立桌面，从一个管理页查看、接手和交还。随仓库提供的 Skill 支持按窗口操作、笔记和文件处理，以及为独立浏览器任务授权。详见 [Agent 桌面](https://github.com/tracyxiong1/luma-desktop/blob/main/docs/agent-desktop.md)。
