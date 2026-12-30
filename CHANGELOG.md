@@ -7,14 +7,23 @@
 验证公开安装包后，用 ./luma release sync 归档版本并更新安装链接。
 -->
 
-## [Unreleased](https://github.com/tracyxiong1/luma-desktop/compare/v0.1.0-beta.1...main)
+## [Unreleased](https://github.com/tracyxiong1/luma-desktop/compare/v0.1.0-beta.2...main)
 
 ### 新增
 
 - 远程桌面支持单独上传或下载最大 128 MiB 的文件。连接中断后可在原页面继续传输。批量传输和文件夹内每个文件仍限 32 MiB。
-- 远程桌面可以[退出此浏览器的登录](https://github.com/tracyxiong1/luma-desktop/blob/main/docs/guide.md#断开连接和退出登录)。同一浏览器中打开该桌面的标签页会一起退出，其他浏览器的登录和桌面应用不受影响。只想暂时离开时，点「断开连接」即可保留登录。
 - 启动远程桌面时，可以[分别允许上传、下载、发送或读取剪贴板](https://github.com/tracyxiong1/luma-desktop/blob/main/docs/guide.md#文件与剪贴板传输权限)。默认仍关闭传输，`--files` 和 `--clipboard` 继续开启双向传输。
 - 从源码启动远程桌面时，可设置[空闲自动断开](https://github.com/tracyxiong1/luma-desktop/blob/main/docs/guide.md#空闲自动断开)。倒计时期间可点「继续使用」。超时会结束控制与共享，手动重连后可继续使用原来的应用。默认关闭。
+
+### 修复
+
+- 新启动的 [Agent 桌面](https://github.com/tracyxiong1/luma-desktop/blob/main/docs/agent-desktop.md)中，托管的 Chrome 和 Chromium 窗口左上角恢复了红、黄、绿三个按钮，可关闭、最小化和最大化窗口。
+
+## [v0.1.0-beta.2](https://github.com/tracyxiong1/luma-desktop/releases/tag/v0.1.0-beta.2) - 2026-12-30
+
+### 新增
+
+- 远程桌面可以[退出此浏览器的登录](https://github.com/tracyxiong1/luma-desktop/blob/main/docs/guide.md#断开连接和退出登录)。同一浏览器中打开该桌面的标签页会一起退出，其他浏览器的登录和桌面应用不受影响。只想暂时离开时，点「断开连接」即可保留登录。
 - Devbox 在线安装器会列出缺少的系统依赖，经确认后用 APT 补装，复查通过再继续安装。依赖齐全时无需 sudo。离线安装不会修改系统软件。
 - 从源码启动远程桌面时，可选择[固定访问密码](https://github.com/tracyxiong1/luma-desktop/blob/main/docs/guide.md#固定访问密码)。连接后可查看延迟和流量。获准观看的人和 [Agent](https://github.com/tracyxiong1/luma-desktop/blob/main/docs/collaboration.md#让-agent-标注画面) 可以在画面上指示或绘图，键鼠仍由你控制。
 - 从源码运行时，可为不同 Agent 启动独立桌面，从一个管理页查看、接手和交还。随仓库提供的 Skill 支持按窗口操作、笔记和文件处理，以及为独立浏览器任务授权。详见 [Agent 桌面](https://github.com/tracyxiong1/luma-desktop/blob/main/docs/agent-desktop.md)。
@@ -24,7 +33,6 @@
 
 ### 修复
 
-- 新启动的 [Agent 桌面](https://github.com/tracyxiong1/luma-desktop/blob/main/docs/agent-desktop.md)中，托管的 Chrome 和 Chromium 窗口左上角恢复了红、黄、绿三个按钮，可关闭、最小化和最大化窗口。
 - 慢速网络下，安装器下载单个文件的时限从 20 分钟延长到 2 小时。连接中断或连续 120 秒低于 1 KiB/s 时，最多重试 3 次。
 - 在小屏幕上用启动器搜索应用时，列表会标出按回车将打开的项目。点搜索框内的 × 可以清空关键词并继续输入。通知中心移除最后一条匹配结果后，也可以接着输入。
 - 在系统设置里从搜索跳到选项或用 Tab 切换时，窗口会滚到当前控件。缩窄文件列表或画廊时，正在浏览的选中项会留在视野内。手动滚开后，调整窗口不会把页面拉回。
