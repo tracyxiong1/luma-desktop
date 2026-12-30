@@ -14,6 +14,7 @@ import { RemoteVideo } from '/video.js';
 import { RemoteAudio } from '/audio.js';
 import { RemoteMicrophone } from '/microphone.js';
 import { RemoteFiles } from '/files.js';
+import { browserLogout, loginRequest } from '/logout.js';
 import { arrangeToolbar } from '/toolbar.js';
 import { Collaboration } from '/collaboration.js';
 import {
@@ -2334,6 +2335,19 @@ const passwordForm = document.querySelector('#password-form');
 const passwordField = document.querySelector('#access-password');
 const passwordFeedback = document.querySelector('#password-feedback');
 const revealPassword = document.querySelector('#reveal-password');
+const logout = browserLogout(() => {
+  collaboration.leave();
+  disconnectViewer(false);
+  lease = null;
+}, password => {
+  lastConnection = null;
+  collaboration.ticket = null;
+  fileCapability = fileSource = null;
+  reconnect.disabled = true;
+  state(password ? 'password' : 'signed-out', password ? '已退出登录' : '已退出登录。请重新打开私有链接登录。');
+  if (password) passwordField.focus();
+  else document.querySelector('#connection-detail').focus();
+});
 let waitForConsent = previewOptions.get('join') === '1';
 
 function loadSessionOptions(key) {
@@ -2407,14 +2421,15 @@ function updatePanButton() {
 function state(name, text, canCancelConnect = false) {
   responseNotice.textContent = '';
   document.body.dataset.state = name;
-  document.body.classList.toggle('entry-view', ['password', 'busy', 'available'].includes(name));
+  logout.place(name);
+  document.body.classList.toggle('entry-view', ['password', 'busy', 'available', 'signed-out'].includes(name));
   const shortStatus = { password: '等待登录', connected: '我在操作', resizing: '调整中', busy: '已占用', available: '可接手',
     watching: '仅观看', disconnected: '已断开', retrying: '重连中', failed: '连接失败', blocked: '已暂停',
     lost: '已中断', unauthorized: '链接失效', draining: '交接中', validating: '验证中', connecting: '连接中' };
   status.textContent = interactive || name === 'watching' ? shortStatus[name] ?? text : text;
   const panel = document.querySelector('#connection-panel');
   document.querySelector('#handoff-context').hidden = name !== 'available';
-  panel.hidden = name === 'connected' || (!interactive && !['busy', 'available', 'watching', 'resizing', 'blocked', 'password'].includes(name));
+  panel.hidden = name === 'connected' || (!interactive && !['busy', 'available', 'watching', 'resizing', 'blocked', 'password', 'signed-out'].includes(name));
   passwordForm.hidden = name !== 'password';
   if (passwordForm.hidden) {
     passwordField.value = '';
@@ -2472,7 +2487,7 @@ function state(name, text, canCancelConnect = false) {
     if (activeLease && reconnect.parentElement !== toolbar) toolbar.append(reconnect);
     if (!activeLease && reconnect.parentElement === toolbar) disconnect.before(reconnect);
   }
-  reconnect.hidden = Boolean(interactive && activeLease) || name === 'watching' || name === 'password';
+  reconnect.hidden = Boolean(interactive && activeLease) || ['watching', 'password', 'signed-out'].includes(name);
   showQuality(Boolean(activeLease));
   disconnect.hidden = disconnect.disabled;
   secondaryDisplay.disabled = !connected || secondaryDisplay.hidden;
@@ -2720,6 +2735,7 @@ async function connect(recovering = false) {
       session = await response.json();
       sessionUnavailable = false;
       if (!current()) return;
+      if (!logout.accept(session)) return;
       document.body.dataset.inputState = session.input_state || 'unavailable';
       busyElsewhere = session.busy && session.previous_connection !== true;
       // The gateway may precede the first Shell. Never delay a handoff,
@@ -3888,6 +3904,11 @@ for (const type of ['keydown', 'keyup', 'pointermove', 'pointerdown', 'pointerup
   }, true);
 }
 window.addEventListener('pagehide', () => {
+  if (['password', 'signed-out'].includes(document.body.dataset.state)) {
+    cancelLinkValidation();
+    passwordField.value = '';
+    return;
+  }
   collaboration.leave();
   clearTimeout(recoveryTimer);
   recoverable = false;
@@ -3905,7 +3926,7 @@ window.addEventListener('pagehide', () => {
   void retireLease(lease);
 }, true);
 window.addEventListener('pageshow', event => {
-  if (event.persisted) offerReconnect();
+  if (event.persisted && document.body.dataset.state === 'disconnected') offerReconnect();
 });
 
 function showPassword(visible) {
@@ -3941,7 +3962,7 @@ passwordForm.addEventListener('submit', async event => {
   passwordField.value = '';
   let response;
   try {
-    response = await fetch('/session', {method: 'POST', headers: {'Content-Type': 'application/json'},
+    response = await loginRequest('/session', {method: 'POST', headers: {'Content-Type': 'application/json'},
       body, signal: AbortSignal.any([controller.signal, AbortSignal.timeout(8000)])});
   } catch { /* Report transport failure without echoing the request. */ }
   submit.disabled = passwordField.disabled = revealPassword.disabled = false;
@@ -3971,7 +3992,7 @@ async function connectFromLink(event) {
   linkAbort = controller;
   let response;
   try {
-    response = await fetch('/session', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+    response = await loginRequest('/session', { method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ token }), signal: AbortSignal.any([controller.signal, AbortSignal.timeout(3000)]) });
   } catch { /* Handle a failed or cancelled validation without touching the live connection. */ }
   if (linkAbort !== controller) return;
