@@ -158,14 +158,14 @@ def publish(suite, sha, results, report):
     return int(bool(failed))
 
 
-def read_report(directory, sha, expected):
+def read_report(directory, sha, expected, *, statuses=('passed', 'failed', 'timeout')):
     report = json.loads((directory / 'report.json').read_text())
     rows = report['results']
     if (report['suite'] != directory.name or report['commit'] != sha
             or report['run'] != os.getenv('GITHUB_RUN_ID') or report['attempt'] != os.getenv('GITHUB_RUN_ATTEMPT')
             or not expected or len(set(expected)) != len(expected)
             or [row['name'] for row in rows] != expected
-            or any(row['status'] not in ('passed', 'failed', 'timeout') for row in rows)
+            or any(row['status'] not in statuses for row in rows)
             or report['failures'] != sum(row['status'] != 'passed' for row in rows)):
         raise ValueError(f'Invalid or incomplete {directory.name} report for {sha[:12]}')
     return {row['name']: row['status'] for row in rows}

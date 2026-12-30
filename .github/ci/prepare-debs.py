@@ -61,9 +61,15 @@ def prepare(lock, cache, *, packages=None, unpack=None):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('mode', choices=['unit', 'qt', 'desktop'])
+    parser.add_argument('mode', choices=['unit', 'qt', 'desktop', 'applications'])
     mode = parser.parse_args().mode
-    if mode == 'qt':
+    if mode == 'applications':
+        prepare('xwayland-build', 'xwayland-debs')
+        prepare('ime-backports', 'fcitx-backports-debs')
+        prepare('fcitx5/xim-build', 'fcitx-backports-debs')
+        prepare('compat', 'compat-debs', unpack='compat',
+                packages={'fcitx5-frontend-gtk4', 'fcitx5-frontend-qt5', 'libfcitx5-qt1', 'libfcitx5gclient2'})
+    elif mode == 'qt':
         prepare('native', 'debs')
         prepare('qt-build', 'qt-build-debs')
         prepare('qt-gui-build', 'qt-gui-build-debs')

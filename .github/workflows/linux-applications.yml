@@ -1,0 +1,168 @@
+name: Linux applications
+
+on:
+  schedule:
+    - cron: '37 19 * * *' # 03:37 Asia/Shanghai, independent of the required checks
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'crates/luma-compositor/**'
+      - 'shell/**'
+      - 'ime/**'
+      - 'remote/**'
+      - 'scripts/**'
+      - 'dependencies/**'
+      - 'tests/fixtures/linux-windows.csv'
+      - '.github/ci/**'
+      - '.github/workflows/linux-applications.yml'
+  # Exercise the runner itself on changes to this test infrastructure only.
+  pull_request:
+    paths:
+      - '.github/workflows/linux-applications.yml'
+      - '.github/ci/apps*'
+      - 'scripts/ci_applications.py'
+      - 'scripts/linux_applications.py'
+      - 'tests/fixtures/linux-windows.csv'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: apps-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'push' }}
+
+env:
+  PLAN: ${{ github.event_name == 'push' && 'quick' || 'full' }}
+  PYTHONDONTWRITEBYTECODE: '1'
+
+jobs:
+  applications:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(github.event_name == 'push' && '[0]' || '[0,1,2,3]') }}
+    env:
+      SHARD: ${{ matrix.shard }}
+    # Every matrix member emits only its own nonempty output.
+    outputs:
+      shard0: ${{ steps.verify.outputs.shard0 }}
+      shard1: ${{ steps.verify.outputs.shard1 }}
+      shard2: ${{ steps.verify.outputs.shard2 }}
+      shard3: ${{ steps.verify.outputs.shard3 }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Restore sealed Qt runtime
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        id: qt
+        with:
+          path: .local/qt-wayland
+          key: qt-bookworm-${{ hashFiles('dependencies/qt*', 'dependencies/qt-wayland/**', 'dependencies/native-packages.*', 'dependencies/build-tools.txt', 'protocols/luma-shell-input-v1.xml', 'shell/requirements.txt', 'shell/*.cpp', 'shell/gui_notify.map', 'scripts/*qt*.sh', 'scripts/build-gui-notify.sh', 'scripts/qt_runtime.py', '.github/ci/build-qt.sh') }}
+      - name: Build pinned Qt Gui and Wayland client on Debian 12
+        if: steps.qt.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p .local/qt-wayland
+          docker run --rm -v "$PWD:/source:ro" -v "$PWD/.local/qt-wayland:/out" \
+            debian:bookworm bash /source/.github/ci/build-qt.sh
+      - name: Save only the sealed runtime
+        if: steps.qt.outputs.cache-hit != 'true'
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: .local/qt-wayland
+          key: ${{ steps.qt.outputs.cache-primary-key }}
+      - name: Cache pinned font archives
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: .local/downloads/fonts
+          key: fonts-v1-${{ hashFiles('dependencies/fonts/source.json') }}
+      - name: Cache Bookworm release dependencies
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: |
+            .local/cargo/registry/index
+            .local/cargo/registry/cache
+            target/release
+            !target/release/**/luma*
+            !target/release/**/libluma*
+          key: cargo-bookworm-${{ runner.arch }}-apps-v1-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', 'Cargo.toml', 'crates/*/Cargo.toml', 'dependencies/smithay*/**', 'dependencies/winit/**', 'scripts/bootstrap-smithay.py') }}
+      - name: Cache isolated XWayland and software renderer
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: .local/xwayland
+          key: xwayland-bookworm-${{ runner.arch }}-${{ hashFiles('dependencies/xwayland*', 'dependencies/build-tools.txt', 'dependencies/native-packages.*', 'scripts/bootstrap-xwayland.sh', '.github/ci/apps.Dockerfile') }}
+      - name: Download the pinned vendor packages and prepare Debian 12
+        run: |
+          set -euo pipefail
+          image="$RUNNER_TEMP/image"
+          mkdir "$image"
+          cp dependencies/ime-host-packages.tsv "$image"
+          python3 scripts/ci_applications.py packages "$PLAN" "$SHARD" > "$RUNNER_TEMP/packages"
+          python3 -m venv "$RUNNER_TEMP/downloads"
+          if grep -Eq '^(wps-office|linuxqq)$' "$RUNNER_TEMP/packages"; then
+            "$RUNNER_TEMP/downloads/bin/pip" install --only-binary=:all: -r dependencies/remote-test-requirements.txt
+          fi
+          timeout 15m "$RUNNER_TEMP/downloads/bin/python" .github/ci/apps-download.py "$image" < "$RUNNER_TEMP/packages"
+          docker build -f .github/ci/apps.Dockerfile --build-arg UID="$(id -u)" --build-arg GID="$(id -g)" -t luma-apps "$image"
+      - name: Build the release desktop, XWayland and Fcitx for this revision
+        id: build
+        run: |
+          set -euo pipefail
+          channel=$(python3 -c "import tomllib; print(tomllib.load(open('rust-toolchain.toml','rb'))['toolchain']['channel'])")
+          export RUSTUP_HOME="$RUNNER_TEMP/app-rustup"
+          rustup toolchain install "$channel" --profile minimal --no-self-update
+          rust=$(rustc +"$channel" --print sysroot)
+          # Playwright's Docker profile lets Chromium create its own sandbox.
+          curl -fsSL --proto '=https' --retry 3 --max-time 60 \
+            https://raw.githubusercontent.com/microsoft/playwright/v1.64.1/utils/docker/seccomp_profile.json \
+            -o "$RUNNER_TEMP/playwright-seccomp.json"
+          echo "cc3e61cabda6bbc1e53e54d27ba4d55a9d3be829b6dd1a596f4a7b31b1cc7849  $RUNNER_TEMP/playwright-seccomp.json" | sha256sum --check --strict
+          docker run --rm --init -v "$PWD:/luma" -v "$rust:/opt/rust:ro" \
+            -e CARGO_INCREMENTAL=0 -e PYTHONDONTWRITEBYTECODE=1 luma-apps bash .github/ci/apps-build.sh
+      - name: Exercise applications offline and repeat only failed cases in fresh containers
+        run: |
+          python3 scripts/ci_applications.py run "$PLAN" "$SHARD" --report-dir "$RUNNER_TEMP/results" \
+            --driver .github/ci/apps-run.sh --unavailable "$RUNNER_TEMP/image/unavailable"
+      - name: Verify exact first and repeat coverage against this run
+        id: verify
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: python3 scripts/ci_applications.py verify "$PLAN" "$SHARD" --report-dir "$RUNNER_TEMP/results"
+      - name: Publish allowlisted results only
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: applications-${{ matrix.shard }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/results/*/report.json
+            ${{ runner.temp }}/results/*/junit.xml
+          if-no-files-found: error
+          retention-days: 7
+
+  application-follow-up:
+    needs: applications
+    if: >-
+      ${{ !cancelled() && github.repository == 'tracyxiong1/luma-desktop' &&
+          github.ref == 'refs/heads/main' && github.run_attempt == 1 &&
+          (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') &&
+          needs.applications.result != 'cancelled' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    concurrency: application-follow-up
+    permissions:
+      contents: read
+      actions: read
+      issues: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Reconcile only applications observed in this run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DOMAIN: applications
+          APPLICATIONS: ${{ needs.applications.result }}
+          OUTCOMES: ${{ toJSON(needs.applications.outputs) }}
+        run: python3 -I .github/ci/follow-up.py

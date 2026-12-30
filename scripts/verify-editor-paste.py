@@ -4,13 +4,13 @@ import argparse
 from pathlib import Path
 import tempfile
 
+from linux_applications import EDITORS
 from selection_fixture import SelectionFixture, build_client
 from validation import wait
 from validation_apps import CODE_APP_IDS, ROOT, code_command, desktop, executable, launch, startup_result
 from validation_dock import activate_window
 
 
-EDITORS = ('mousepad', 'featherpad', 'code', 'gedit', 'gnome-text-editor', 'geany', 'kate', 'xfwrite')
 MIME = 'text/plain;charset=utf-8'
 # Finish with a distinct nonempty transfer. A guard which swallowed all
 # protected pastes, or reused the first payload, must fail the readback.

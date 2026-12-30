@@ -8,9 +8,8 @@ mkdir -p .local/downloads .local/xwayland-debs .local/xwayland-sysroot
 cp -a .local/sysroot/. .local/xwayland-sysroot/
 (
     cd .local/xwayland-debs
-    mapfile -t xwayland_packages < "$LUMA_ROOT/dependencies/xwayland-build-packages.txt"
-    apt-get download "${xwayland_packages[@]}"
-    sha256sum --check "$LUMA_ROOT/dependencies/xwayland-build-packages.sha256"
+    source "$LUMA_ROOT/scripts/terminal-package-cache.sh"
+    restore_terminal_debs "$LUMA_ROOT/dependencies/xwayland-build-packages"
     while read -r checksum package; do
         dpkg-deb -x "$package" ../xwayland-sysroot
     done < "$LUMA_ROOT/dependencies/xwayland-build-packages.sha256"
