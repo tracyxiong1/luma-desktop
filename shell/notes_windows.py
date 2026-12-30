@@ -188,7 +188,7 @@ class NotesWindows(QObject):
         engine = QQmlApplicationEngine()
         engine.addImageProvider('note-print', notes.printPreview.provider())
         context = engine.rootContext()
-        context.setContextProperty('theme', self.appearance)
+        self.appearance.bind_engine(engine)
         context.setContextProperty('noteDocument', notes)
         context.setContextProperty('notesWindows', self)
         context.setContextProperty('noteOutputs', self.outputs)

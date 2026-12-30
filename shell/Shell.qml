@@ -747,8 +747,8 @@ ApplicationWindow {
         return -1
     }
     readonly property var selectedEntry: selectedIndex >= 0 ? switcherState.entries[selectedIndex] : ({})
-    readonly property string switcherHint: selectedEntry.minimized ? "Minimized · restore on switch"
-        : switcherState.keyboard ? "Release Super · Esc cancels" : "Enter to switch · Esc cancels"
+    readonly property string switcherHint: selectedEntry.minimized ? qsTr("Minimized · restore on switch")
+        : switcherState.keyboard ? qsTr("Release Super · Esc cancels") : qsTr("Enter to switch · Esc cancels")
     Luma.MotionValue {
         id: switcherProgress
         duration: theme.tokens.motion.switcher
@@ -2147,7 +2147,7 @@ ApplicationWindow {
                     ? shellWindow.switcherIcons[shellWindow.selectedIndex] ?? ({}) : ({})
                 readonly property bool showPreview: !!previewIcon.name && !hovered && !down && !visualFocus
                 Accessible.name: shellWindow.switcherState.active ? qsTranslate("Dock", "Cancel window switcher") : qsTranslate("Dock", "Applications")
-                Accessible.description: shellWindow.switcherState.active ? "Return to the desktop without switching" : "Find and launch applications"
+                Accessible.description: shellWindow.switcherState.active ? qsTr("Return to the desktop without switching") : qsTr("Find and launch applications")
                 padding: 0
                 background: Rectangle {
                     radius: shellWindow.dockMetric(theme.tokens.radius.panel)
@@ -2280,7 +2280,7 @@ ApplicationWindow {
                     onLauncherRadiusChanged: desktop.setPopupRadius("launcher", launcherRadius, previewGrid)
                     onPreviewGridChanged: if (launcherRadius) desktop.setPopupRadius("launcher", launcherRadius, previewGrid)
                     bridge: desktop
-                    title: workspacePage ? (alternatePage ? "Window" : "Desktops") : showingActions
+                    title: workspacePage ? (alternatePage ? qsTr("Window") : qsTr("Desktops")) : showingActions
                         ? desktop.directory.actionAppName || qsTr("Application actions")
                         : desktop.directory.contentSearch ? qsTr("Search File Contents")
                         : desktop.directory.fileMode ? qsTr("Search Files")
@@ -2977,8 +2977,8 @@ ApplicationWindow {
                         actionError = pendingAction.length ? "" : failureMessage()
                     }
                     function failureMessage() {
-                        return desktop.directory.fileMode ? "Could not select this file. Try again."
-                            : desktop.directory.systemMode ? "Desktop action could not be applied." : "Could not open this application."
+                        return desktop.directory.fileMode ? qsTr("Could not select this file. Try again.")
+                            : desktop.directory.systemMode ? qsTr("Desktop action could not be applied.") : qsTr("Could not open this application.")
                     }
                     function launchFailureMessage(reason) {
                         switch (reason) {
@@ -3213,7 +3213,7 @@ ApplicationWindow {
                                     border.color: directoryClose.visualFocus ? theme.tokens.colors.focus : theme.tokens.colors.border
                                 }
                                 Accessible.name: desktop.directory.fileMode ? qsTr("Close file search") : qsTr("Close applications")
-                                Accessible.description: "Return to the previous application"
+                                Accessible.description: qsTr("Return to the previous application")
                                 onClicked: applicationDirectory.close()
                                 Keys.onTabPressed: {
                                     if (applicationDirectory.showingActions) actionBack.forceActiveFocus()
@@ -3402,16 +3402,16 @@ ApplicationWindow {
                                         }
                                     }
                                 }
-                                Accessible.name: applicationDirectory.automationMode ? "Edit automation instructions"
+                                Accessible.name: applicationDirectory.automationMode ? qsTr("Edit automation instructions")
                                     : desktop.directory.fileMode ? applicationDirectory.fileSearchName
                                     : desktop.directory.systemMode ? qsTr("Search desktop actions") : qsTr("Search applications")
                                 Accessible.description: applicationDirectory.automationMode
                                     ? (applicationDirectory.browsingHistory
-                                        ? "Type instructions to review a new plan. Tab to browse saved plans."
+                                        ? qsTr("Type instructions to review a new plan. Tab to browse saved plans.")
                                         : applicationDirectory.shortPlanLayout && planPreview.visible
-                                        ? "Edit the instructions to update the preview. Use Page Up and Page Down to scroll the steps."
-                                        : "Edit the instructions to update the preview. Clear the instructions after the two greater-than signs to see saved plans.")
-                                    : "Type two greater-than signs for automation, one for desktop actions, one question mark for filenames, or two for document text."
+                                        ? qsTr("Edit the instructions to update the preview. Use Page Up and Page Down to scroll the steps.")
+                                        : qsTr("Edit the instructions to update the preview. Clear the instructions after the two greater-than signs to see saved plans."))
+                                    : qsTr("Type two greater-than signs for automation, one for desktop actions, one question mark for filenames, or two for document text.")
                                 readonly property bool emptyResults: applicationDirectory.opened && !applicationDirectory.automationMode && !calculation.visible
                                     && !desktop.directory.fileMode && !applicationDirectory.showingActions
                                     && (desktop.directory.systemMode ? desktop.ready : desktop.directory.ready)
@@ -3608,7 +3608,7 @@ ApplicationWindow {
                                 primary: true
                                 visible: applicationDirectory.automation.status === "draft"
                                 enabled: desktop.ready && applicationDirectory.automation.canReview
-                                text: "Review plan"
+                                text: qsTr("Review plan")
                                 Layout.preferredHeight: applicationDirectory.shortPlanLayout ? 24 : implicitHeight
                                 topPadding: applicationDirectory.shortPlanLayout ? theme.tokens.space.xxs : padding
                                 bottomPadding: topPadding
@@ -3625,8 +3625,8 @@ ApplicationWindow {
                                 id: cancelPlan
                                 appearance: theme
                                 visible: applicationDirectory.automation.status === "ready"
-                                text: applicationDirectory.shortPlanLayout ? "Cancel remaining" : "Cancel remaining steps"
-                                Accessible.name: "Cancel remaining steps"
+                                text: applicationDirectory.shortPlanLayout ? qsTr("Cancel remaining") : qsTr("Cancel remaining steps")
+                                Accessible.name: qsTr("Cancel remaining steps")
                                 Layout.preferredHeight: applicationDirectory.shortPlanLayout ? 24 : implicitHeight
                                 topPadding: applicationDirectory.shortPlanLayout ? theme.tokens.space.xxs : padding
                                 bottomPadding: topPadding
@@ -3810,11 +3810,11 @@ ApplicationWindow {
                                 : applicationDirectory.viewMenu ? qsTranslate("TopPanel", "View")
                                 : applicationDirectory.goMenu ? qsTr("Go") : applicationDirectory.filesMenu ? qsTr("File")
                                 : applicationDirectory.systemMenu ? qsTr("Desktop Actions")
-                                : desktop.directory.contentSearch ? "Document text results"
-                                : desktop.directory.fileMode ? "Filename results"
+                                : desktop.directory.contentSearch ? qsTr("Document text results")
+                                : desktop.directory.fileMode ? qsTr("Filename results")
                                 : applicationDirectory.showingActions
                                 ? (desktop.directory.actionAppName ? qsTr("Actions for %1").arg(desktop.directory.actionAppName)
-                                    : qsTr("Application actions")) : "Application results"
+                                    : qsTr("Application actions")) : qsTr("Application results")
                             Accessible.description: desktop.directory.fileMode ? applicationDirectory.fileNotice : catalogStatus.text
                             ScrollBar.vertical: ScrollBar { policy: resultList.interactive ? ScrollBar.AsNeeded : ScrollBar.AlwaysOff }
                             onHeightChanged: Qt.callLater(revealFocusedResult)
@@ -4055,7 +4055,7 @@ ApplicationWindow {
                                     ? qsTranslate("DesktopCommand", "Trash") : applicationDirectory.systemMenu
                                     ? qsTranslate("DesktopCommand", catalogInfo.name) : catalogInfo.name
                                 Accessible.name: fileResult && detailText ? displayName + ", in " + detailText : displayName
-                                Accessible.description: fileResult ? "Open With" : actionDescription + (menuShortcut ? " " + menuShortcut : "")
+                                Accessible.description: fileResult ? qsTr("Open With") : actionDescription + (menuShortcut ? " " + menuShortcut : "")
                                 Accessible.focusable: enabled
                                 Accessible.focused: activeFocus
                                 Accessible.selectable: true
@@ -4599,7 +4599,7 @@ ApplicationWindow {
                                     font.pixelSize: theme.tokens.font.small
                                     Accessible.focusable: false
                                     Accessible.name: applicationDirectory.automationMode ? applicationDirectory.automation.summary
-                                        : desktop.directory.fileMode ? "File search status" : text
+                                        : desktop.directory.fileMode ? qsTr("File search status") : text
                                     Accessible.ignored: desktop.directory.fileMode
                                     onTextChanged: {
                                         if (!desktop.directory.fileMode && applicationDirectory.visible && catalogStatus.text
@@ -7056,7 +7056,7 @@ ApplicationWindow {
                                     function onWindowActionFinished(actionId, accepted, reason) {
                                         if (windowsMenu.pendingAction !== actionId) return
                                         windowsMenu.pendingAction = ""
-                                        windowsMenu.actionError = accepted ? "" : "Could not complete this window action."
+                                        windowsMenu.actionError = accepted ? "" : qsTr("Could not complete this window action.")
                                         // Desktop closes only after accepted and a second
                                         // exact popup/item/opening lifetime validation.
                                     }
@@ -7317,7 +7317,7 @@ ApplicationWindow {
                                                         activationKey = key
                                                         activationHandle = desktop.beginWindowActivation(windowsMenu,
                                                             windowItem, windowTarget, desktop.captureInput())
-                                                        windowsMenu.actionError = activationHandle.length ? "" : "Could not activate this window."
+                                                        windowsMenu.actionError = activationHandle.length ? "" : qsTr("Could not activate this window.")
                                                     }
                                                     function finishActivation() {
                                                         const receipt = desktop.captureInput()
@@ -7327,7 +7327,7 @@ ApplicationWindow {
                                                         activationKey = 0
                                                         windowsMenu.pendingAction = desktop.completeWindowActivation(windowsMenu,
                                                             windowItem, windowTarget, handle, receipt)
-                                                        windowsMenu.actionError = windowsMenu.pendingAction.length ? "" : "Could not activate this window."
+                                                        windowsMenu.actionError = windowsMenu.pendingAction.length ? "" : qsTr("Could not activate this window.")
                                                     }
                                                     onPressed: {
                                                         forceActiveFocus(Qt.MouseFocusReason)
@@ -7352,7 +7352,7 @@ ApplicationWindow {
                                                         if (!windowsMenu.pendingAction.length) {
                                                             windowsMenu.pendingAction = desktop.activateWindowAccessible(
                                                                 windowsMenu, windowItem, windowTarget)
-                                                            windowsMenu.actionError = windowsMenu.pendingAction.length ? "" : "Could not activate this window."
+                                                            windowsMenu.actionError = windowsMenu.pendingAction.length ? "" : qsTr("Could not activate this window.")
                                                         }
                                                     }
                                                     Keys.priority: Keys.BeforeItem
@@ -8180,8 +8180,8 @@ ApplicationWindow {
                         readonly property int currentPosition: shellWindow.selectedIndex + 1
                         readonly property int entryCount: shellWindow.switcherState.entries.length
                         readonly property string workspaceName: desktop.switcherWorkspace
-                        readonly property string modeLabel: windowMode ? "Windows" : "Applications"
-                        readonly property string sidebarHeading: workspaceName || (windowMode ? "Windows" : "Apps")
+                        readonly property string modeLabel: windowMode ? qsTr("Windows") : qsTr("Applications")
+                        readonly property string sidebarHeading: workspaceName || (windowMode ? qsTr("Windows") : qsTr("Apps"))
                         readonly property string hints: (shellWindow.switcherState.truncated ? " · Recent subset" : "")
                             + (shellWindow.compactSwitcher ? " · " + shellWindow.switcherHint : "")
                         readonly property string detail: modeLabel + " · " + currentPosition + " / " + entryCount + hints
@@ -8225,7 +8225,7 @@ ApplicationWindow {
                         font.pixelSize: shellWindow.dockMetric(theme.tokens.font.subtitle)
                         font.bold: true
                         color: theme.tokens.colors.text
-                        text: shellWindow.selectedEntry.name || "No window available"
+                        text: shellWindow.selectedEntry.name || qsTr("No window available")
                         textFormat: Text.PlainText
                         Accessible.name: text
                         Accessible.description: switcherScope.destinationDetail
@@ -8274,7 +8274,7 @@ ApplicationWindow {
                     text: "‹"
                     font.pixelSize: shellWindow.dockMetric(theme.tokens.font.title)
                     enabled: shellWindow.switcherState.entries.length > 1
-                    Accessible.name: "Previous switcher item"
+                    Accessible.name: qsTr("Previous switcher item")
                     PreviewGesture { id: previousGesture; operation: "cycle"; reverse: true }
                     Accessible.onPressAction: previousGesture.accessible()
                     onPressed: previousGesture.begin()
@@ -8289,7 +8289,7 @@ ApplicationWindow {
                     text: "›"
                     font.pixelSize: shellWindow.dockMetric(theme.tokens.font.title)
                     enabled: shellWindow.switcherState.entries.length > 1
-                    Accessible.name: "Next switcher item"
+                    Accessible.name: qsTr("Next switcher item")
                     PreviewGesture { id: nextGesture; operation: "cycle" }
                     Accessible.onPressAction: nextGesture.accessible()
                     onPressed: nextGesture.begin()
@@ -8302,12 +8302,12 @@ ApplicationWindow {
                 SwitcherButton {
                     id: switchConfirm
                     Layout.preferredWidth: shellWindow.dockMetric(shellWindow.shortSidebar ? 32 : 58)
-                    text: "Switch"
+                    text: qsTr("Switch")
                     font.pixelSize: shellWindow.dockMetric(shellWindow.shortSidebar
                         ? theme.tokens.font.micro : theme.tokens.font.small)
                     enabled: shellWindow.selectedIndex >= 0
                     highlighted: true
-                    Accessible.name: "Activate selected switcher item"
+                    Accessible.name: qsTr("Activate selected switcher item")
                     Accessible.description: switcherScope.workspaceName.length
                         ? qsTr("%1, %2").arg(shellWindow.selectedEntry.name).arg(switcherScope.workspaceName)
                         : shellWindow.selectedEntry.name || ""
@@ -8340,7 +8340,7 @@ ApplicationWindow {
                     id: switchCancel
                     text: "×"
                     font.pixelSize: shellWindow.dockMetric(theme.tokens.font.heading)
-                    Accessible.name: "Cancel window switcher"
+                    Accessible.name: qsTr("Cancel window switcher")
                     PreviewGesture { id: cancelGesture; operation: "cancel" }
                     Accessible.onPressAction: cancelGesture.accessible()
                     onPressed: cancelGesture.begin()

@@ -173,7 +173,7 @@ ApplicationWindow {
                         Label {
                             Layout.fillWidth: true
                             visible: root.compact && text.length > 0
-                            text: assistant.message
+                            text: qsTr(assistant.message)
                             textFormat: Text.PlainText
                             wrapMode: Text.WordWrap
                             color: theme.tokens.colors.muted
@@ -195,7 +195,7 @@ ApplicationWindow {
                                 }
                                 Label {
                                     Layout.fillWidth: true
-                                    text: item.source ? item.source.kind : ""
+                                    text: item.source ? qsTr(item.source.kind) : ""
                                     color: theme.tokens.colors.muted
                                 }
                                 RowLayout {
@@ -264,7 +264,7 @@ ApplicationWindow {
             Label {
                 Layout.fillWidth: true
                 visible: text.length > 0
-                text: assistant.message || (assistant.sources.length ? "" : qsTr("Add a source to find matching passages offline."))
+                text: qsTr(assistant.message) || (assistant.sources.length ? "" : qsTr("Add a source to find matching passages offline."))
                 textFormat: Text.PlainText
                 wrapMode: Text.WordWrap
                 color: theme.tokens.colors.muted

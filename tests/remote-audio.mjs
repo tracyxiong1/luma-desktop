@@ -1,9 +1,7 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import test from 'node:test';
+import { RemoteAudio } from '../remote/audio.js';
 
-const source = readFileSync(new URL('../remote/audio.js', import.meta.url));
-const { RemoteAudio } = await import(`data:text/javascript;base64,${source.toString('base64')}`);
 const stereo = {rate:48000, frame_samples:960, channels:2};
 const bytes = stereo.frame_samples * stereo.channels * 2;
 const quiet = new Uint8Array(bytes);

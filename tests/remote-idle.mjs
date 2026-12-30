@@ -1,9 +1,8 @@
 import assert from 'node:assert/strict';
-import {readFileSync} from 'node:fs';
 import test from 'node:test';
 
-const source = readFileSync(new URL('../remote/idle.js', import.meta.url));
-const {IdleWarning} = await import('data:text/javascript;base64,' + source.toString('base64'));
+import { IdleWarning } from '../remote/idle.js';
+import { locale } from '../remote/i18n.js';
 
 function viewer(t) {
   const original = {document: globalThis.document, performance, fetch, setTimeout, clearTimeout};
@@ -57,7 +56,7 @@ test('only Continue can renew the lease, normal input can move the warning windo
   v.answer(5000);
   await v.tick();
   assert.equal(v.panel.hidden, false);
-  assert.equal(v.countdown.textContent, '5 秒');
+  assert.equal(v.countdown.textContent, locale === 'en' ? '5 s' : '5 秒');
   v.button.dispatchEvent(new Event('click')); // Untrusted.
   v.answer(24000);
   await v.tick();

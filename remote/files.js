@@ -1,27 +1,29 @@
+import { locale, t } from './i18n.js';
+
 const messages = {
-  file_name: '文件名不可传输，请在本机或远端重命名。',
-  file_size: '文件超过单次传输上限。',
-  file_exists: '收件箱已有同名文件，原件已保留。',
-  file_reveal_failed: '无法定位，文件可能已移动。请在远端文件管理器中查看收件箱。',
-  inbox_full: '远端收件箱已满，请移出文件后重试。',
-  file_changed: '远端文件已变化，请刷新列表后重试。',
-  file_offset: '无法从上次的位置继续，请重新下载。',
-  file_upload_offset: '上传位置已变化，请重试。',
-  file_upload_identity: '上传记录已变化，请重试。',
-  file_timeout: '文件传输超时，可以重试。',
-  files_locked: '桌面已锁定，解锁后再传输。',
-  files_busy: '上一项传输正在结束，请稍后重试。',
-  archive_limits: '请选择限额内的文件。',
-  archive_changed: '归档内容已变化，请重新选择文件。',
-  archive_names: 'ZIP 中的文件名冲突或包含不兼容字符，请在远端重命名。',
-  archive_mount: '文件夹包含其他挂载位置，请将所需文件复制到发件箱后重试。',
-  directory_structure: '文件夹层级无效，请重新选择一个文件夹。',
+  file_name: t('文件名不可传输，请在本机或远端重命名。'),
+  file_size: t('文件超过单次传输上限。'),
+  file_exists: t('收件箱已有同名文件，原件已保留。'),
+  file_reveal_failed: t('无法定位，文件可能已移动。请在远端文件管理器中查看收件箱。'),
+  inbox_full: t('远端收件箱已满，请移出文件后重试。'),
+  file_changed: t('远端文件已变化，请刷新列表后重试。'),
+  file_offset: t('无法从上次的位置继续，请重新下载。'),
+  file_upload_offset: t('上传位置已变化，请重试。'),
+  file_upload_identity: t('上传记录已变化，请重试。'),
+  file_timeout: t('文件传输超时，可以重试。'),
+  files_locked: t('桌面已锁定，解锁后再传输。'),
+  files_busy: t('上一项传输正在结束，请稍后重试。'),
+  archive_limits: t('请选择限额内的文件。'),
+  archive_changed: t('归档内容已变化，请重新选择文件。'),
+  archive_names: t('ZIP 中的文件名冲突或包含不兼容字符，请在远端重命名。'),
+  archive_mount: t('文件夹包含其他挂载位置，请将所需文件复制到发件箱后重试。'),
+  directory_structure: t('文件夹层级无效，请重新选择一个文件夹。'),
 };
-const DEFAULT_ERROR = '文件暂时无法传输，可以重试。';
+const DEFAULT_ERROR = t('文件暂时无法传输，可以重试。');
 const TRANSFER_PAUSED = new DOMException('Transfer paused', 'AbortError');
 const FILE_SLOT_GRACE_MS = 3000;
 const CONTINUE_UPLOAD = new Set(['file_name', 'file_size', 'file_exists']);
-const progressNumber = new Intl.NumberFormat('zh-CN', {maximumFractionDigits: 2});
+const progressNumber = new Intl.NumberFormat(locale, {maximumFractionDigits: 2});
 
 function fileError(code) {
   const error = new Error(messages[code] ?? DEFAULT_ERROR);
@@ -42,7 +44,7 @@ function validName(name) {
 }
 
 export function copyName(name, folder) {
-  name = Array.from(name.trim()).filter(c => !unsupported.test(c)).join('').replace(/^\.+/, '').trim() || '副本';
+  name = Array.from(name.trim()).filter(c => !unsupported.test(c)).join('').replace(/^\.+/, '').trim() || t('副本');
   const dot = folder ? -1 : name.lastIndexOf('.');
   const extension = dot > 0 && encoding.encode(name.slice(dot)).length < 220;
   const base = extension ? name.slice(0, dot) : name;
@@ -57,7 +59,7 @@ export function copyName(name, folder) {
     if (remaining < 0) break;
     stem += c;
   }
-  return (stem.trim() || '副本') + ending;
+  return (stem.trim() || t('副本')) + ending;
 }
 
 // Keep a single mutable block even when a fetch returns thousands of tiny
@@ -194,13 +196,13 @@ export class RemoteFiles {
       if (!this.panel.open) return;
       if (!valid) {
         const row = document.createElement('li');
-        row.textContent = oversized ? messages.archive_limits : '请只拖入普通文件。传输目录请使用「选择文件夹」。';
+        row.textContent = oversized ? messages.archive_limits : t('请只拖入普通文件。传输目录请使用「选择文件夹」。');
         this.results.append(row);
         return;
       }
       this.input.files = data.files;
       this.pickFiles();
-      for (const file of this.queue) this.uploadResult(file, '等待确认上传');
+      for (const file of this.queue) this.uploadResult(file, t('等待确认上传'));
     });
     this.backgroundButton.addEventListener('click', () => {
       if (!this.transferActive || !this.panel.open) return;
@@ -327,7 +329,7 @@ export class RemoteFiles {
     if (this.retry) {
       for (const file of this.queue) {
         const code = this.conflicts.get(file);
-        this.uploadResult(file, messages[code] ?? '等待继续上传。', code);
+        this.uploadResult(file, messages[code] ?? t('等待继续上传。'), code);
       }
     } else {
       this.queue = [];
@@ -344,34 +346,37 @@ export class RemoteFiles {
     this.uploadSection.hidden = this.results.hidden = !this.capability?.upload;
     this.downloadSection.hidden = !this.capability?.download;
     this.button.disabled = !enabled;
-    this.button.title = this.capability ? '打开远程文件传输' : '此会话未启用文件传输';
+    this.button.title = this.capability ? t('打开远程文件传输') : t('此会话未启用文件传输');
     this.backgroundButton.hidden = this.pauseButton.hidden = !this.transferActive;
     const pending = this.partial?.received > 0 && this.partial.received < this.partial.buffer.byteLength;
     this.resumeButton.disabled = this.resumeButton.hidden = !download || busy || !pending;
     this.resumeButton.title = pending ? this.partial.name : '';
     this.backgroundLabel.hidden = !this.backgrounded;
-    const transferLabel = this.downloadWaiting ? '等待画面' : '传输中';
-    this.backgroundLabel.textContent = this.backgrounded ? (busy ? transferLabel : '查看结果') : '';
+    const transferLabel = this.downloadWaiting ? t('等待画面') : t('传输中');
+    this.backgroundLabel.textContent = this.backgrounded ? (busy ? transferLabel : t('查看结果')) : '';
     const announcement = this.backgrounded ?
-      (busy && !this.downloadWaiting ? '文件正在后台传输。' : this.status.textContent) : '';
+      (busy && !this.downloadWaiting ? t('文件正在后台传输。') : this.status.textContent) : '';
     if (this.backgroundStatus.textContent !== announcement) this.backgroundStatus.textContent = announcement;
     this.input.disabled = !upload || busy;
     const allowFolder = upload && Boolean(this.capability.directory_entries);
     this.folderInput.disabled = !allowFolder || busy || !('webkitdirectory' in this.folderInput);
     this.folderUpload.disabled = !allowFolder || busy || !this.folder || this.folderConflict || Boolean(this.folderError(this.folder));
-    const folderAction = this.folderAttempt ? '继续上传文件夹' : '上传文件夹';
-    this.folderUpload.textContent = this.folder ? `${folderAction}「${this.folder.name}」` : folderAction;
+    const folderAction = this.folderAttempt ? t('继续上传文件夹') : t('上传文件夹');
+    this.folderUpload.textContent = this.folder
+      ? t('{action}「{name}」', {action: folderAction, name: this.folder.name}) : folderAction;
     this.folderUpload.title = this.folder?.name ?? '';
     this.folderDrop.setAttribute('aria-disabled', String(!allowFolder || busy));
     const uploadError = this.capability && this.limitError(this.queue, 'size');
     const selected = Array.from(this.selected.values());
     const downloadError = this.capability && this.limitError(selected, 'bytes');
     const remaining = this.queue.length - this.conflicts.size;
-    this.chosen.textContent = this.queue.length === 1 ? this.queue[0].name : this.queue.length ? `已选 ${this.queue.length} 个` : '';
+    this.chosen.textContent = this.queue.length === 1 ? this.queue[0].name :
+      this.queue.length ? t('已选 {count} 个', {count: this.queue.length}) : '';
     this.chosen.title = this.chosen.textContent;
     this.upload.disabled = !upload || busy || !remaining || Boolean(uploadError);
-    this.upload.textContent = !remaining && this.conflicts.size ? '请先改名' : this.retry ? `重试剩余 ${remaining} 个文件` :
-      this.queue.length > 1 ? `上传 ${this.queue.length} 个文件` : '上传';
+    this.upload.textContent = !remaining && this.conflicts.size ? t('请先改名') :
+      this.retry ? t('重试剩余 {count} 个文件', {count: remaining}) :
+      this.queue.length > 1 ? t('上传 {count} 个文件', {count: this.queue.length}) : t('上传');
     for (const row of [this.results, this.folderResult]) {
       for (const control of row.querySelectorAll('input, button')) {
         control.disabled = !upload || busy || Boolean(this.displayTransition) ||
@@ -381,7 +386,7 @@ export class RemoteFiles {
     this.refresh.disabled = !download || busy;
     this.searchInput.disabled = this.searchSubmit.disabled = this.searchClear.disabled = !download || busy;
     this.archive.disabled = !download || busy || selected.length < 2 || Boolean(downloadError);
-    this.archive.textContent = selected.length > 1 ? `下载 ZIP（${selected.length}）` : '下载 ZIP';
+    this.archive.textContent = selected.length > 1 ? t('下载 ZIP（{count}）', {count: selected.length}) : t('下载 ZIP');
     this.renderSelectionSummary();
     for (const button of this.selectionList.querySelectorAll('button')) button.disabled = !download || busy;
     for (const button of this.list.querySelectorAll('button')) button.disabled = !download || busy;
@@ -390,7 +395,10 @@ export class RemoteFiles {
       choice.disabled = !download || busy || (!choice.checked && this.selected.size >= this.capability.max_items);
     }
     this.limit.textContent = this.capability ?
-      `单文件 ${this.capability.max_bytes / 1048576} MiB。每批最多 ${this.capability.batch_files} 个、${this.capability.batch_bytes / 1048576} MiB，批量和文件夹内每个文件限 ${this.memberLimit() / 1048576} MiB。` : '';
+      t('单文件 {size} MiB。每批最多 {count} 个、{total} MiB，批量和文件夹内每个文件限 {member} MiB。', {
+        size: this.capability.max_bytes / 1048576, count: this.capability.batch_files,
+        total: this.capability.batch_bytes / 1048576, member: this.memberLimit() / 1048576,
+      }) : '';
     if (uploadError || downloadError) this.limit.textContent += ' ' + (uploadError || downloadError);
   }
 
@@ -402,7 +410,7 @@ export class RemoteFiles {
     if (files.length === 1 && sizeKey === 'size') {
       return files[0].size > this.capability.max_bytes ? messages.file_size : '';
     }
-    if (files.some(file => file[sizeKey] > this.memberLimit())) return '大文件请单独传输。';
+    if (files.some(file => file[sizeKey] > this.memberLimit())) return t('大文件请单独传输。');
     if (files.length > this.capability.batch_files ||
         files.reduce((total, file) => total + file[sizeKey], 0) > this.capability.batch_bytes) {
       return messages.archive_limits;
@@ -416,7 +424,7 @@ export class RemoteFiles {
     const divisor = total >= 1048576 ? 1048576 : total >= 1024 ? 1024 : 1;
     const unit = divisor === 1048576 ? 'MiB' : divisor === 1024 ? 'KiB' : 'B';
     const amount = `${progressNumber.format(value / divisor)} / ${progressNumber.format(total / divisor)} ${unit}`;
-    const label = direction === 'upload' && value === total ? '等待远端确认保存…' : amount;
+    const label = direction === 'upload' && value === total ? t('等待远端确认保存…') : amount;
     this.progressBar.max = total;
     this.progressBar.value = value;
     if (this.progressText.textContent !== label) {
@@ -474,7 +482,7 @@ export class RemoteFiles {
       if (this.request === controller && this.pauseCompletion) {
         const confirmed = await this.pauseCompletion;
         if (current()) {
-          if (!confirmed) this.status.textContent = '远端未确认暂停，可以重试。';
+          if (!confirmed) this.status.textContent = t('远端未确认暂停，可以重试。');
           this.fileSlotRetryUntil = performance.now() + FILE_SLOT_GRACE_MS;
         }
       }
@@ -502,10 +510,10 @@ export class RemoteFiles {
   }
 
   errorText(error) {
-    if (error === TRANSFER_PAUSED) return '传输已暂停，可以继续。';
+    if (error === TRANSFER_PAUSED) return t('传输已暂停，可以继续。');
     if (error.name === 'TimeoutError') return messages.file_timeout;
     return error instanceof TypeError || error.name === 'AbortError' ?
-      '连接中断或文件已变化，可以重试。' : error.message;
+      t('连接中断或文件已变化，可以重试。') : error.message;
   }
 
   folderError({name, entries}) {
@@ -513,7 +521,7 @@ export class RemoteFiles {
     if (entries.length >= limits.directory_entries) return messages.archive_limits;
     let total = 0;
     for (const {path, file} of entries) {
-      if (path.some(part => !validName(part))) return '文件夹内有不支持的名称，请在本机改名后重新选择。';
+      if (path.some(part => !validName(part))) return t('文件夹内有不支持的名称，请在本机改名后重新选择。');
       if (path.length + (file ? 0 : 1) > limits.directory_depth ||
           encoding.encode([name, ...path].join('/')).length > limits.directory_path_bytes) return messages.archive_limits;
       if (file) {
@@ -565,7 +573,7 @@ export class RemoteFiles {
   }
 
   async readFolder(root) {
-    await this.perform('upload', '正在读取文件夹…', async ({current}) => {
+    await this.perform('upload', t('正在读取文件夹…'), async ({current}) => {
       this.folder = null;
       this.folderAttempt = null;
       const entries = [];
@@ -604,7 +612,7 @@ export class RemoteFiles {
     if (!folder || !this.capability?.directory_entries || this.folderError(folder)) return;
     const bytes = folder.entries.reduce((total, {file}) => total + (file?.size ?? 0), this.capability.directory_manifest_bytes);
     const retry = this.folderAttempt !== null;
-    await this.perform('upload', retry ? '正在续传文件夹…' : '正在上传文件夹…', async io => {
+    await this.perform('upload', retry ? t('正在续传文件夹…') : t('正在上传文件夹…'), async io => {
       if (!retry) {
         const entries = folder.entries.map(({path, file}) => ({path, size: file?.size ?? null}));
         const encoded = new TextEncoder().encode(JSON.stringify({name: folder.name, entries}));
@@ -634,7 +642,7 @@ export class RemoteFiles {
       this.folder = null;
       this.folderAttempt = null;
       this.folderInput.value = '';
-      this.status.textContent = '文件夹已存入远端收件箱。';
+      this.status.textContent = t('文件夹已存入远端收件箱。');
       this.folderResult.textContent = folder.name;
       this.revealAction(this.folderResult, folder.name);
     }, {bytes, transfer: true});
@@ -648,7 +656,7 @@ export class RemoteFiles {
     const {offset, complete} = progress;
     if (!Number.isSafeInteger(offset) || offset < 0 || offset > body.size ||
         typeof complete !== 'boolean' || (complete && offset !== body.size)) {
-      throw new Error('无法确认上传进度，请重试。');
+      throw new Error(t('无法确认上传进度，请重试。'));
     }
     if (!complete) {
       const headers = {'Content-Type': 'application/octet-stream', 'X-Luma-Lease': lease,
@@ -683,7 +691,7 @@ export class RemoteFiles {
       this.pauseUpload = pause;
       try {
         const saved = await (await post('/files/upload/resume', {headers, body: body.slice(offset)})).json();
-        if (saved?.complete !== true || saved.offset !== body.size) throw new Error('上传未完成，可以继续。');
+        if (saved?.complete !== true || saved.offset !== body.size) throw new Error(t('上传未完成，可以继续。'));
       } finally {
         if (this.pauseUpload === pause) this.pauseUpload = null;
         clearTimeout(timer);
@@ -702,14 +710,14 @@ export class RemoteFiles {
     const pending = files.indexOf(this.uploadAttempt?.file);
     if (pending > 0) files.unshift(files.splice(pending, 1)[0]);
     const bytes = files.reduce((total, file) => total + file.size, 0);
-    await this.perform('upload', '正在上传…', async io => {
+    await this.perform('upload', t('正在上传…'), async io => {
       const {current, signal} = io;
       let completed = 0;
       let latest = '';
       for (let i = 0; i < files.length && current(); i++) {
         const file = files[i];
         this.transferProgress.hidden = true;
-        this.status.textContent = `正在上传 ${i + 1} / ${files.length}…`;
+        this.status.textContent = t('正在上传 {index} / {total}…', {index: i + 1, total: files.length});
         try {
           signal.throwIfAborted();
           const resuming = this.uploadAttempt?.file === file;
@@ -718,15 +726,15 @@ export class RemoteFiles {
           if (!await this.uploadBlob(file.name, file, ticket, resuming, io)) return;
           this.uploadAttempt = null;
           this.queue = this.queue.filter(item => item !== file);
-          latest = '已存入远端收件箱。';
-          this.uploadResult(file, '已上传', 'saved');
+          latest = t('已存入远端收件箱。');
+          this.uploadResult(file, t('已上传'), 'saved');
           completed++;
         } catch (failure) {
           if (!current()) return;
           const error = signal.aborted ? signal.reason : failure;
           latest = this.errorText(error);
           if (error.code === 'file_exists' || error.code === 'file_name') this.conflicts.set(file, error.code);
-          this.uploadResult(file, files.length === 1 && this.conflicts.has(file) ? '请修改上传名称' : latest, error.code);
+          this.uploadResult(file, files.length === 1 && this.conflicts.has(file) ? t('请修改上传名称') : latest, error.code);
           if (error.code === 'file_upload_identity' || CONTINUE_UPLOAD.has(error.code)) this.uploadAttempt = null;
           if (!CONTINUE_UPLOAD.has(error.code)) break;
         }
@@ -734,9 +742,10 @@ export class RemoteFiles {
       if (current()) {
         this.input.value = '';
         this.retry = Boolean(this.queue.length);
-        const stopped = signal.reason === TRANSFER_PAUSED && this.retry ? '传输已暂停。' : '';
+        const stopped = signal.reason === TRANSFER_PAUSED && this.retry ? t('传输已暂停。') : '';
         this.status.textContent = files.length === 1 ? latest :
-          `${stopped}已上传 ${completed} 个，剩余 ${this.queue.length} 个。`;
+          [stopped, t('已上传 {done} 个，剩余 {left} 个。', {done: completed, left: this.queue.length})]
+            .filter(Boolean).join(' ');
       }
     }, {bytes, transfer: true});
   }
@@ -745,17 +754,17 @@ export class RemoteFiles {
     const form = document.createElement('form');
     form.className = 'rename-upload';
     const field = document.createElement('input');
-    field.setAttribute('aria-label', '新名称 ' + file.name);
+    field.setAttribute('aria-label', t('新名称 {name}', {name: file.name}));
     field.value = copyName(file.name, folder);
     field.required = true;
     const submit = document.createElement('button');
-    submit.textContent = '改名上传';
+    submit.textContent = t('改名上传');
     form.addEventListener('submit', event => {
       event.preventDefault();
       if (this.request || submit.disabled) return;
       const name = field.value.trim();
       if (name === file.name || !validName(name)) {
-        this.status.textContent = '请使用不同的新名称，不含路径，最多 240 字节。';
+        this.status.textContent = t('请使用不同的新名称，不含路径，最多 240 字节。');
         field.focus();
         return;
       }
@@ -776,7 +785,7 @@ export class RemoteFiles {
         this.queue[this.queue.indexOf(file)] = renamed;
         this.resultRows.delete(file);
         this.resultRows.set(renamed, row);
-        row.textContent = name + ' · 等待上传';
+        row.textContent = t('{name} · 等待上传', {name});
         void this.send();
       }
     });
@@ -788,14 +797,14 @@ export class RemoteFiles {
     if (!this.capability.reveal) return;
     const button = document.createElement('button');
     button.type = 'button';
-    button.textContent = '在远端定位';
-    button.setAttribute('aria-label', '在远端定位 ' + name);
-    button.addEventListener('click', () => this.perform('upload', '正在打开收件箱…', async ({json, current}) => {
+    button.textContent = t('在远端定位');
+    button.setAttribute('aria-label', t('在远端定位 {name}', {name}));
+    button.addEventListener('click', () => this.perform('upload', t('正在打开收件箱…'), async ({json, current}) => {
       await json('/files/reveal', {name});
       if (!current()) return;
       this.panel.close();
       this.focusDesktop();
-      this.revealNotice.textContent = '已切换到远端收件箱。';
+      this.revealNotice.textContent = t('已切换到远端收件箱。');
       clearTimeout(this.revealTimer);
       this.revealTimer = setTimeout(() => { this.revealNotice.textContent = ''; }, 4200);
     }));
@@ -815,7 +824,7 @@ export class RemoteFiles {
   }
 
   renderSelectionSummary() {
-    const text = `已选 ${this.selected.size} 项`;
+    const text = t('已选 {count} 项', {count: this.selected.size});
     if (this.selectionSummary.textContent !== text) this.selectionSummary.textContent = text;
     this.selectionReview.hidden = !this.selected.size && !this.selectionReview.open;
   }
@@ -838,8 +847,8 @@ export class RemoteFiles {
       name.textContent = file.name;
       const remove = document.createElement('button');
       remove.type = 'button';
-      remove.textContent = '取消选择';
-      remove.setAttribute('aria-label', `取消选择 ${file.name}`);
+      remove.textContent = t('取消选择');
+      remove.setAttribute('aria-label', t('取消选择 {name}', {name: file.name}));
       remove.addEventListener('click', () => {
         const restoreFocus = document.activeElement === remove;
         this.setSelected(file, false);
@@ -855,7 +864,7 @@ export class RemoteFiles {
   }
 
   async load(query = this.query) {
-    await this.perform('download', '正在读取远端发件箱…', async ({json, current}) => {
+    await this.perform('download', t('正在读取远端发件箱…'), async ({json, current}) => {
       const previousSelection = this.partial?.archive ?? Array.from(this.selected.values());
       const tracked = previousSelection.map(file => file.name);
       const partialItem = this.partial?.directory ?? this.partial?.file;
@@ -889,14 +898,14 @@ export class RemoteFiles {
         const choice = document.createElement('input');
         choice.type = 'checkbox';
         choice.dataset.name = file.name;
-        choice.setAttribute('aria-label', `选择 ${file.name}`);
+        choice.setAttribute('aria-label', t('选择 {name}', {name: file.name}));
         choice.addEventListener('change', () => this.setSelected(file, choice.checked));
         const button = document.createElement('button');
         button.textContent = file.name;
-        button.title = `下载 ${file.name}`;
+        button.title = t('下载 {name}', {name: file.name});
         button.addEventListener('click', () => void this.receive(file));
         const size = document.createElement('span');
-        size.textContent = `${file.bytes.toLocaleString()} B`;
+        size.textContent = `${file.bytes.toLocaleString(locale)} B`;
         item.append(choice, button, size);
         return item;
       });
@@ -905,18 +914,18 @@ export class RemoteFiles {
         const button = document.createElement('button');
         button.type = 'button';
         button.textContent = folder.name;
-        button.setAttribute('aria-label', `下载文件夹 ${folder.name}`);
+        button.setAttribute('aria-label', t('下载文件夹 {name}', {name: folder.name}));
         button.addEventListener('click', () => void this.receiveFolder(folder));
         const kind = document.createElement('span');
-        kind.textContent = '文件夹 · ZIP';
+        kind.textContent = t('文件夹 · ZIP');
         item.append(button, kind);
         return item;
       });
       this.list.replaceChildren(...folderRows, ...fileRows);
       this.renderSelectedFiles();
-      const listing = truncated ? '仅显示部分文件，请缩小搜索范围或整理远端发件箱。' :
-        files.length || directories.length ? '' : query ? '没有匹配的文件或文件夹。' : '远端发件箱没有可下载的文件。';
-      const selectionNotice = removed ? `已取消选择 ${removed} 项（文件已变更或不再可用）。` : '';
+      const listing = truncated ? t('仅显示部分文件，请缩小搜索范围或整理远端发件箱。') :
+        files.length || directories.length ? '' : query ? t('没有匹配的文件或文件夹。') : t('远端发件箱没有可下载的文件。');
+      const selectionNotice = removed ? t('已取消选择 {count} 项（文件已变更或不再可用）。', {count: removed}) : '';
       this.status.textContent = [
         listing, archiveChanged ? messages.archive_changed : this.resumeMessage(), selectionNotice,
       ].filter(Boolean).join(' ');
@@ -926,14 +935,16 @@ export class RemoteFiles {
   resumeMessage() {
     const partial = this.partial;
     if (!partial?.received) return '';
-    return `已保留 ${partial.received.toLocaleString()} 字节，可继续下载「${partial.name}」。`;
+    return t('已保留 {bytes} 字节，可继续下载「{name}」。', {
+      bytes: partial.received.toLocaleString(locale), name: partial.name,
+    });
   }
 
   async receive(file) {
     if (!this.capability || !Number.isSafeInteger(file.bytes) || file.bytes < 0 ||
         file.bytes > this.capability.max_bytes) return;
     const resume = sameEntry(file, this.partial?.file) && this.partial.received > 0;
-    await this.perform('download', resume ? '正在续传…' : '正在下载…', async ({json, current, signal}) => {
+    await this.perform('download', resume ? t('正在续传…') : t('正在下载…'), async ({json, current, signal}) => {
       if (!resume) this.partial = null;
       await this.download({file, name: file.name, type: 'application/octet-stream'},
         (offset, signal) => json('/files/download', {name: file.name, revision: file.revision, offset}, signal),
@@ -957,7 +968,7 @@ export class RemoteFiles {
   }
 
   async receiveZip(plan, path, offer, resume) {
-    await this.perform('download', resume ? '正在续传 ZIP…' : '正在打包和下载…', async ({json, current, signal}) => {
+    await this.perform('download', resume ? t('正在续传 ZIP…') : t('正在打包和下载…'), async ({json, current, signal}) => {
       if (!resume) this.partial = null;
       await this.download({...plan, type: 'application/zip'},
         (offset, signal) => json(path, {...offer, offset, archive_revision: this.partial?.revision}, signal),
@@ -967,7 +978,7 @@ export class RemoteFiles {
 
   async waitForDisplay(current, signal) {
     const previous = this.status.textContent;
-    this.status.textContent = '等待桌面画面，下载将自动继续…';
+    this.status.textContent = t('等待桌面画面，下载将自动继续…');
     this.downloadWaiting = true;
     this.render();
     try {
@@ -1045,18 +1056,18 @@ export class RemoteFiles {
         response.headers.get('Content-Type') !== plan.type ||
         response.headers.get('X-Luma-Download-Offset') !== String(offset)) {
       this.partial = null;
-      throw new Error('下载响应的位置、长度或版本有误，请重新下载。');
+      throw new Error(t('下载响应的位置、长度或版本有误，请重新下载。'));
     }
     signal.throwIfAborted();
     if (!response.body?.getReader) {
       // Older browsers can still hand a small, uninterrupted response to the download manager.
       if (offset || size > LEGACY_DOWNLOAD_BYTES) {
-        throw new Error('大文件或续传需要支持流式下载的浏览器，请更新浏览器。');
+        throw new Error(t('大文件或续传需要支持流式下载的浏览器，请更新浏览器。'));
       }
       const blob = await response.blob();
       if (!current()) return;
       signal.throwIfAborted();
-      if (blob.size !== size) throw new Error('下载未完成。');
+      if (blob.size !== size) throw new Error(t('下载未完成。'));
       return this.save(blob, plan.name);
     }
     const download = this.partial ??= {...plan, revision, generation, buffer: new DownloadBuffer(size), received: 0};
@@ -1070,14 +1081,14 @@ export class RemoteFiles {
         if (done) break;
         if (value.byteLength > size - download.received) {
           this.partial = null;
-          throw new Error('下载响应超过文件长度，请重新下载。');
+          throw new Error(t('下载响应超过文件长度，请重新下载。'));
         }
         try {
           download.buffer.append(value);
         } catch {
           // A failed Blob allocation may have committed only part of this chunk.
           this.partial = null;
-          throw new Error('浏览器无法暂存文件，请释放空间后重新下载。');
+          throw new Error(t('浏览器无法暂存文件，请释放空间后重新下载。'));
         }
         download.received += value.byteLength;
         this.showProgress(download.received, size, 'download');
@@ -1085,10 +1096,10 @@ export class RemoteFiles {
     } finally {
       reader.releaseLock();
     }
-    if (download.received !== size) throw new Error('下载未完成。');
+    if (download.received !== size) throw new Error(t('下载未完成。'));
     const blob = download.buffer.finish(plan.type);
     this.partial = null;
-    if (blob.size !== size) throw new Error('下载未完成。');
+    if (blob.size !== size) throw new Error(t('下载未完成。'));
     this.save(blob, plan.name);
   }
 
@@ -1099,6 +1110,6 @@ export class RemoteFiles {
     link.download = name;
     link.click();
     setTimeout(() => URL.revokeObjectURL(href), 1000);
-    this.status.textContent = '文件已交给浏览器保存。';
+    this.status.textContent = t('文件已交给浏览器保存。');
   }
 }

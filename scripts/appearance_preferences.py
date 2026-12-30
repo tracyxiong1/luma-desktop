@@ -8,6 +8,7 @@ import time
 
 TOKENS_PATH = Path(__file__).resolve().parents[1] / 'ui/tokens.json'
 MODES = ('light', 'dark', 'auto')
+UI_LANGUAGES = ('system', 'en', 'zh-CN')
 DOCK_SIZES = ('small', 'medium', 'large')
 DOCK_POSITIONS = ('bottom', 'left', 'right')
 MENU_BAR_AUTO_HIDE_MODES = ('always', 'desktop', 'fullscreen', 'never')
@@ -76,6 +77,7 @@ class Preferences:
     desktop_item_order: str = 'name'
     dock_recent_apps: bool = False
     dock_indicators: bool = True
+    language: str = 'system'
 
     def effective_scheme(self, wall_time):
         if self.mode != 'auto':
@@ -89,6 +91,8 @@ class Preferences:
 
     def document(self):
         value = dict(version=1, scheme=self.mode, reduce_motion=self.reduce_motion)
+        if self.language != Preferences.language:
+            value['language'] = self.language
         if self.high_contrast:
             value['high_contrast'] = True
         if self.translucent_menu_bar:
@@ -166,6 +170,7 @@ def parse_preference(preference, source):
     if not isinstance(preference, dict):
         raise ValueError('Invalid appearance preference')
     scheme = preference.get('scheme')
+    language = preference.get('language', Preferences.language)
     reduced = preference.get('reduce_motion', False)
     contrast = preference.get('high_contrast', False)
     translucent_menu_bar = preference.get('translucent_menu_bar', False)
@@ -191,7 +196,8 @@ def parse_preference(preference, source):
     dark_at = preference.get('dark_at', Preferences.dark_at)
     accent = preference.get('accent', Preferences.accent)
     if (preference.get('version') != 1 or not isinstance(scheme, str)
-            or scheme not in MODES or type(reduced) is not bool or type(contrast) is not bool
+            or scheme not in MODES or language not in UI_LANGUAGES
+            or type(reduced) is not bool or type(contrast) is not bool
             or type(translucent_menu_bar) is not bool or type(translucent_dock) is not bool
             or type(translucent_popups) is not bool or type(application_blur) is not bool
             or type(dock_auto_hide) is not bool or dock_size not in DOCK_SIZES
@@ -213,4 +219,5 @@ def parse_preference(preference, source):
                        dock_size, dock_position, dock_magnification, menu_bar_auto_hide,
                        read_hot_corners(preference.get('hot_corners', {})), wallpaper_click, title_bar_double_click,
                        tile_margins, tile_by_dragging, fill_by_dragging, tile_with_alt, dock_separate_minimized,
-                       desktop_item_order, dock_recent_apps=dock_recent_apps, dock_indicators=dock_indicators)
+                       desktop_item_order, dock_recent_apps=dock_recent_apps, dock_indicators=dock_indicators,
+                       language=language)

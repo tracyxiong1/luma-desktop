@@ -1190,7 +1190,7 @@ Window {
             readonly property bool reportingStartup: startup.count > 0
             visible: panel.width >= 480 && reportingStartup
             Layout.maximumWidth: reportingStartup ? Math.min(240, Math.floor(panel.width * 0.26)) : implicitWidth
-            text: !reportingStartup ? "Desktop " + panel.bridge.menuInfo.desktop
+            text: !reportingStartup ? qsTr("Desktop %1").arg(panel.bridge.menuInfo.desktop)
                 : startup.count > 1 ? qsTr("Starting %1 apps…").arg(startup.count)
                 : startup.name ? qsTr("Starting %1…").arg(startup.name) : qsTr("Starting an app…")
             elide: Text.ElideRight

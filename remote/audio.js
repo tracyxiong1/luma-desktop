@@ -1,3 +1,5 @@
+import { t } from './i18n.js';
+
 const START_DELAY = 0.06;
 const MAX_SCHEDULED = 0.18;
 const DELIVERY_WINDOW_MS = 1000;
@@ -26,7 +28,7 @@ export class RemoteAudio {
       this.renderVoice();
     });
     button.addEventListener('click', () => {
-      if (this.playback) this.stop('声音已停止。');
+      if (this.playback) this.stop(t('声音已停止。'));
       else if (this.lease && this.format) void this.start();
     });
   }
@@ -49,16 +51,16 @@ export class RemoteAudio {
     this.voice.dataset.mode = automatic ? 'automatic' : 'manual';
     this.voice.parentElement.hidden = !this.voiceFormat;
     this.voice.parentElement.title = automatic && this.voice.checked
-      ? '已根据连接速度启用语音省流。播放前可取消勾选。' : this.voiceDescription;
+      ? t('已根据连接速度启用语音省流。播放前可取消勾选。') : this.voiceDescription;
     this.voice.disabled = this.button.disabled || !this.voiceFormat || Boolean(this.playback);
   }
 
   render(message = '', retry = false) {
     this.button.disabled = !this.lease || !this.format;
     this.renderVoice();
-    this.button.textContent = this.playback ? '停止声音' : retry ? '重试声音' : '播放声音';
+    this.button.textContent = this.playback ? t('停止声音') : retry ? t('重试声音') : t('播放声音');
     this.button.setAttribute('aria-pressed', String(Boolean(this.playback)));
-    this.button.title = message || (this.format ? '播放远端桌面声音' : '此会话未启用声音或浏览器不支持播放');
+    this.button.title = message || (this.format ? t('播放远端桌面声音') : t('此会话未启用声音或浏览器不支持播放'));
     this.status.textContent = message;
   }
 
@@ -103,27 +105,27 @@ export class RemoteAudio {
       playback.output.connect(playback.context.destination);
     } catch {
       void playback.context?.close().catch(() => {});
-      this.render('浏览器无法启动声音，请重试。', true);
+      this.render(t('浏览器无法启动声音，请重试。'), true);
       return;
     }
     this.playback = playback;
     try {
-      this.connecting(playback, '正在连接声音…');
+      this.connecting(playback, t('正在连接声音…'));
       await playback.context.resume();
       const response = await this.openStream(playback, lease, voice, false);
       clearTimeout(playback.timer);
       const switched = await this.stream(playback, lease, voice, response);
       if (switched) await this.stream(playback, lease, this.voiceFormat, switched);
-      if (this.playback === playback) this.stop('远端声音已停止，可手动重试。', true);
+      if (this.playback === playback) this.stop(t('远端声音已停止，可手动重试。'), true);
     } catch {
-      if (this.playback === playback) this.stop('声音暂时不可用，请重试。', true);
+      if (this.playback === playback) this.stop(t('声音暂时不可用，请重试。'), true);
     }
   }
 
   connecting(playback, message) {
     this.render(message);
     playback.timer = setTimeout(() => {
-      if (this.playback === playback) this.stop('声音连接超时，请重试。', true);
+      if (this.playback === playback) this.stop(t('声音连接超时，请重试。'), true);
     }, 3500);
   }
 
@@ -133,11 +135,11 @@ export class RemoteAudio {
     else stereo.abort();
     playback.controller = new AbortController();
     this.preferVoice = true;
-    this.connecting(playback, '连接变慢，正在切换语音省流…');
+    this.connecting(playback, t('连接变慢，正在切换语音省流…'));
     try {
       return await this.openStream(playback, lease, this.voiceFormat, true);
     } catch {
-      if (this.playback === playback) this.stop('声音暂时不可用，请重试。', true);
+      if (this.playback === playback) this.stop(t('声音暂时不可用，请重试。'), true);
       return null;
     } finally {
       clearTimeout(playback.timer);
@@ -165,7 +167,7 @@ export class RemoteAudio {
         continue;
       }
       this.stop(error === 'audio_locked' ?
-        '桌面已锁定，解锁后可开启声音。' : '声音暂时不可用，请重试。', true);
+        t('桌面已锁定，解锁后可开启声音。') : t('声音暂时不可用，请重试。'), true);
       return null;
     }
     return null;
@@ -176,7 +178,7 @@ export class RemoteAudio {
     if (!response.body || response.headers.get('Content-Type') !== 'application/octet-stream') {
       throw new Error('Invalid audio stream');
     }
-    this.render(voice ? '正在播放远端桌面声音（语音省流）。' : '正在播放远端桌面声音。');
+    this.render(voice ? t('正在播放远端桌面声音（语音省流）。') : t('正在播放远端桌面声音。'));
     const {rate, channels, frame_samples: samples} = voice || this.format;
     const reader = response.body.getReader();
     const frame = new Uint8Array(samples * channels * 2);

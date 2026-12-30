@@ -53,10 +53,10 @@ ScrollView {
 
     Dialogs.FileDialog {
         id: chooser
-        title: "Choose Widget Manifest"
+        title: qsTr("Choose Widget Manifest")
         parentWindow: root.settingsWindow
         currentFolder: widgetSettings.home
-        nameFilters: ["Widget manifests (*.json)"]
+        nameFilters: [qsTr("Widget manifests (*.json)")]
         onAccepted: widgetSettings.importManifest(selectedFile)
     }
 
@@ -66,7 +66,7 @@ ScrollView {
         Item { Layout.preferredHeight: theme.tokens.space.xs }
         Label {
             Layout.leftMargin: theme.tokens.space.page
-            text: "Desktop Widgets"
+            text: qsTr("Desktop Widgets")
             visible: settingsWindow.compactNavigation
             Accessible.role: Accessible.Heading
             font.pixelSize: theme.tokens.font.page
@@ -75,13 +75,13 @@ ScrollView {
         Button {
             id: chooseButton
             Layout.leftMargin: theme.tokens.space.page
-            text: "Import Widget…"
+            text: qsTr("Import Widget…")
             onClicked: chooser.open()
         }
         Label {
             visible: installed.count === 0 && !root.details.id
             Layout.leftMargin: theme.tokens.space.page
-            text: "No installed widgets"
+            text: qsTr("No installed widgets")
             color: theme.tokens.colors.muted
         }
         Repeater {
@@ -100,13 +100,13 @@ ScrollView {
                     elide: Text.ElideRight
                 }
                 Label {
-                    text: modelData.enabled ? "Enabled" : "Disabled"
+                    text: modelData.enabled ? qsTr("Enabled") : qsTr("Disabled")
                     color: theme.tokens.colors.muted
                 }
                 Button {
                     id: review
-                    text: "Manage"
-                    Accessible.name: "Manage " + modelData.label
+                    text: qsTr("Manage")
+                    Accessible.name: qsTr("Manage %1").arg(modelData.label)
                     onClicked: widgetSettings.select(modelData.id)
                 }
             }
@@ -138,15 +138,15 @@ ScrollView {
                     elide: Text.ElideRight
                     color: theme.tokens.colors.muted
                 }
-                CheckBox { id: enabledCard; text: "Show on desktop" }
+                CheckBox { id: enabledCard; text: qsTr("Show on desktop") }
                 CheckBox {
                     id: clock
-                    text: "Share local time"
+                    text: qsTr("Share local time")
                     visible: (root.details.requested || []).includes("read_clock")
                 }
                 CheckBox {
                     id: uptime
-                    text: "Share system uptime"
+                    text: qsTr("Share system uptime")
                     visible: (root.details.requested || []).includes("read_uptime")
                 }
                 Flow {
@@ -159,14 +159,14 @@ ScrollView {
                     }
                     Button {
                         id: save
-                        text: root.details.importing ? "Install" : "Save Changes"
+                        text: root.details.importing ? qsTr("Install") : qsTr("Save Changes")
                         onClicked: widgetSettings.save(clock.checked, uptime.checked, enabledCard.checked)
                     }
-                    Button { id: cancel; text: "Cancel"; onClicked: widgetSettings.cancel() }
+                    Button { id: cancel; text: qsTr("Cancel"); onClicked: widgetSettings.cancel() }
                     Button {
                         id: remove
                         visible: !root.details.importing
-                        text: root.confirmRemoval ? "Confirm Remove" : "Remove…"
+                        text: root.confirmRemoval ? qsTr("Confirm Remove") : qsTr("Remove…")
                         onClicked: {
                             if (root.confirmRemoval) widgetSettings.remove()
                             else root.confirmRemoval = true
@@ -180,7 +180,7 @@ ScrollView {
             Layout.leftMargin: theme.tokens.space.page
             Layout.rightMargin: theme.tokens.space.page
             visible: text.length > 0
-            text: widgetSettings.message
+            text: qsTr(widgetSettings.message)
             textFormat: Text.PlainText
             wrapMode: Text.WordWrap
             color: theme.tokens.colors.errorStrong

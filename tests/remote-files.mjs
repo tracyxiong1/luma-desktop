@@ -1,9 +1,7 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import test from 'node:test';
-
-const source = readFileSync(new URL('../remote/files.js', import.meta.url));
-const { RemoteFiles, copyName } = await import(`data:text/javascript;base64,${source.toString('base64')}`);
+import { locale } from '../remote/i18n.js';
+import { RemoteFiles, copyName } from '../remote/files.js';
 
 test('copy suggestions fit the Inbox byte limit and preserve file extensions', () => {
   assert.equal(copyName('folder.v1', true), 'folder.v1 (2)');
@@ -136,7 +134,7 @@ test('a failed Blob allocation cannot leave a partially appended chunk for retry
   t.after(() => { globalThis.Blob = original; });
   globalThis.Blob = class { constructor() { throw new DOMException('full', 'QuotaExceededError'); } };
   await files.receive(file);
-  assert.match(files.status.textContent, /暂存/);
+  assert.match(files.status.textContent, locale === 'en' ? /temporary file/ : /暂存/);
   assert.equal(files.partial, null);
   assert.equal(files.saved, undefined);
 });
@@ -151,7 +149,7 @@ test('without streaming, only small complete downloads use the Blob fallback', a
     }};
   });
   await files.receive({name: 'large', bytes: length});
-  assert.match(files.status.textContent, /流式下载/);
+  assert.match(files.status.textContent, locale === 'en' ? /streaming downloads/ : /流式下载/);
   assert.ok(request.aborted);
   assert.equal(reads, 0);
   length = 3;
@@ -169,7 +167,7 @@ test('a files_locked refusal drops retained downloads and local upload selection
   assert.equal(files.partial, null);
   assert.equal(files.uploadAttempt, null);
   assert.deepEqual(files.queue, []);
-  assert.match(files.status.textContent, /锁定/);
+  assert.match(files.status.textContent, locale === 'en' ? /Unlock the desktop/ : /锁定/);
 });
 
 test('upload-only opening, searching and stale download controls never contact the Outbox', async t => {

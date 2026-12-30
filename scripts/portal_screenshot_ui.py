@@ -190,6 +190,7 @@ def main():
     from PySide6.QtQml import QQmlApplicationEngine
     import shiboken6
     from appearance import Appearance
+    from dialog_translations import DialogTranslator
     from output_observer import OutputObserver
 
     app = QGuiApplication(sys.argv)
@@ -208,10 +209,10 @@ def main():
         def finish(self, choice):
             decision.finish(choice if 0 <= choice < len(request['windows']) else None)
 
-    appearance = Appearance(app)
+    appearance = Appearance(app, translator=DialogTranslator)
     engine = QQmlApplicationEngine()
     context = engine.rootContext()
-    context.setContextProperty('theme', appearance)
+    appearance.bind_engine(engine)
     context.setContextProperty('requestingApplication', request['app_id'])
     context.setContextProperty('forTextRecognition', request.get('purpose') == 'screen-text')
     context.setContextProperty('windowCapture', bool(request.get('window_capture')))

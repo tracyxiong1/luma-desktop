@@ -8,6 +8,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT/'scripts'), str(ROOT/'shell')]
 
 from appearance import Appearance
+from dialog_translations import DialogTranslator
 from PySide6.QtCore import QObject, Property, QUrl, Signal, Slot
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtNetwork import QLocalSocket
@@ -132,14 +133,14 @@ def main():
     reader = ScreenText(app)
     engine = QQmlApplicationEngine()
     engine.rootContext().setContextProperty('reader', reader)
-    engine.rootContext().setContextProperty('theme', Appearance(app))
+    view = 'ContextAssistant' if for_assistant else 'ScreenText'
+    Appearance(app, translator=DialogTranslator, display_name=(view, app.applicationName())).bind_engine(engine)
     assistant = None
     if for_assistant:
         from context_assistant import ContextAssistant
         assistant = ContextAssistant(reader, app)
         engine.rootContext().setContextProperty('assistant', assistant)
-    view = 'ContextAssistant.qml' if for_assistant else 'ScreenText.qml'
-    engine.load(QUrl.fromLocalFile(str(Path(__file__).with_name(view))))
+    engine.load(QUrl.fromLocalFile(str(Path(__file__).with_name(view + '.qml'))))
     if not engine.rootObjects():
         return 1
     try:
