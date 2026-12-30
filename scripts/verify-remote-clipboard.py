@@ -298,15 +298,30 @@ def exercise(desk, browser, playwright, commands, fixture_binary, record, *, che
     incoming = '手动粘贴🙂'
     page.evaluate('text => navigator.clipboard.writeText(text)', incoming)
     before = desk.generation()
+    # Simulate a slow link beyond the original 3.5 s timeout. Keep the
+    # viewer's real abort signal and count every attempted delivery.
+    page.evaluate('''() => {
+        const original = window.fetch;
+        window.quickSends = 0;
+        window.fetch = async (path, options) => {
+            if (path === '/clipboard') {
+                window.quickSends++;
+                await new Promise(resolve => setTimeout(resolve, 4000));
+            }
+            return original(path, options);
+        };
+        window.restoreFetch = () => { window.fetch = original; return window.quickSends; };
+    }''')
     page.keyboard.down('Control')
     page.keyboard.down('Alt')
     page.keyboard.down('Shift')
     page.keyboard.down('KeyV')
-    expect(quick_status).to_contain_text('已发送')
+    expect(quick_status).to_contain_text('已发送', timeout=13000)
     page.keyboard.up('Shift')
     page.keyboard.up('Alt')
     page.keyboard.down('KeyV')  # held repeat after releasing two modifiers
     page.keyboard.up('KeyV')
+    assert page.evaluate('restoreFetch()') == 1
     assert desk.generation() > before and notes() == NATIVE
     expect(canvas).to_be_focused()
     page.keyboard.press('v')

@@ -21,10 +21,11 @@ const errors = {
 };
 
 function size(text, limit) {
-  if (typeof text !== 'string' || !text || text.length > limit ||
+  if (typeof text !== 'string' || !text ||
       /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/.test(text)) throw new Error('invalid');
+  if (text.length > limit) throw new Error('clipboard_text_size');
   const bytes = new TextEncoder().encode(text).length;
-  if (bytes > limit) throw new Error('invalid');
+  if (bytes > limit) throw new Error('clipboard_text_size');
   return bytes;
 }
 
@@ -69,8 +70,10 @@ export class QuickClipboard {
     this.capability = capability;
     this.limit = capability?.max_bytes || 0;
     for (const [operation, button] of Object.entries(this.buttons)) {
-      button.hidden = !this.limit;
-      button.disabled = !this.allowed(operation) || !lease || !client?.inputConnected();
+      const allowed = this.allowed(operation);
+      button.hidden = !allowed;
+      document.querySelector('#clipboard-quick-' + operation + '-hint').hidden = !allowed;
+      button.disabled = !allowed || !lease || !client?.inputConnected();
     }
   }
 
@@ -110,7 +113,8 @@ export class QuickClipboard {
         if (!event.repeat) this.cancel();
       }, { capture: true, signal: controller.signal });
     }
-    const timeout = setTimeout(() => this.cancel(), 15000);
+    // Bound an unanswered browser permission prompt as well as the HTTP request.
+    const timeout = setTimeout(() => this.cancel(), 30000);
     controller.signal.addEventListener('abort', () => clearTimeout(timeout));
     this.notice('正在传输纯文本…');
     try {
@@ -124,7 +128,10 @@ export class QuickClipboard {
         await this.send(edit, current);
       }
     } catch (error) {
-      if (current()) this.notice(errors[error.message] ?? '无法确认传输结果，请核对后再试。');
+      if (current()) {
+        this.notice(error.message === 'clipboard_text_size' ? `文本超出 ${this.limit} 字节限额。` :
+          errors[error.message] ?? '无法确认传输结果，请核对后再试。');
+      }
     } finally {
       if (this.pending === edit) this.pending = null;
       controller.abort();
@@ -168,8 +175,9 @@ export class QuickClipboard {
     const response = await fetch('/clipboard', {
       method: 'POST', headers: {'Content-Type': 'application/json'},
       body: JSON.stringify({lease: edit.lease, sequence: this.nextSequence(), operation, text}),
-      signal: AbortSignal.any([edit.controller.signal, AbortSignal.timeout(3500)]),
+      signal: AbortSignal.any([edit.controller.signal, AbortSignal.timeout(12000)]),
     });
+    if (response.status === 413) throw new Error('clipboard_text_size');
     const result = await response.json();
     if (!response.ok) throw new Error(result.error);
     return result;

@@ -299,7 +299,10 @@
     <img id="clipboard-image" alt="剪贴板图片预览" hidden>
     <p id="clipboard-limit"></p>
     <p id="clipboard-status" role="status"></p>
-    <p id="clipboard-quick-hint">焦点在远端画布时，按住 <kbd>Ctrl+Alt+Shift</kbd>（Mac 用 <kbd>⌘+⌥+Shift</kbd>），再按 <kbd>V</kbd> 粘贴本机纯文本，或按 <kbd>C</kbd> 取回远端已复制的纯文本。</p>
+    <p id="clipboard-quick-hint">画布聚焦时，按住 <kbd>Ctrl+Alt+Shift</kbd>（Mac 用 <kbd>⌘+⌥+Shift</kbd>）。
+      <span id="clipboard-quick-send-hint" hidden>按 <kbd>V</kbd> 粘贴本机纯文本。</span>
+      <span id="clipboard-quick-receive-hint" hidden>按 <kbd>C</kbd> 取回远端已复制的纯文本。</span>
+    </p>
   </div>
   <div class="clipboard-actions">
     <button id="clipboard-send" type="button">发送到远端</button>

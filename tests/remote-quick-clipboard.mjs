@@ -49,6 +49,7 @@ test('direction gates run before browser access, clipboard requests and text inp
     for (const caps of [null, {max_bytes: 3072, send: operation !== 'send', receive: operation !== 'receive'}]) {
       quick.update(client, 'first', caps);
       assert.equal(quick.buttons[operation].disabled, true);
+      assert.equal(quick.buttons[operation].hidden, true);
       assert.equal(quick.allowed(operation), false);
       await quick.start(operation);
     }
@@ -79,15 +80,28 @@ test('browser refusal, invalid text and oversize UTF-8 never submit a payload', 
     clipboard.readText = async () => text;
     await quick.start('send');
   }
+  assert.match(quick.status.textContent, /3072/);
   assert.deepEqual(calls, Array(4).fill(['prepare', 'cancel']).flat());
 });
 
 test('the negotiated clipboard limit can exceed the direct input limit', async t => {
   const {quick, client, clipboard, calls} = setup(t);
-  quick.update(client, 'first', {max_bytes: 8192, send: true, receive: false});
-  clipboard.readText = async () => '🙂'.repeat(2048);
+  quick.update(client, 'first', {max_bytes: 262144, send: true, receive: false});
+  clipboard.readText = async () => '🙂'.repeat(65536);
   await quick.start('send');
   assert.deepEqual(calls, ['prepare', 'send', 'cancel']);
+});
+
+test('server size refusal reports the negotiated limit without retrying or writing locally', async t => {
+  const {quick, calls} = setup(t);
+  delete quick.transfer;
+  t.mock.method(globalThis, 'fetch', async () => {
+    calls.push('receive');
+    return new Response(null, {status: 413});
+  });
+  await quick.start('receive');
+  assert.match(quick.status.textContent, /3072/);
+  assert.deepEqual(calls, ['receive']);
 });
 
 test('line breaks and tabs go through the application paste command for confirmation', async t => {
