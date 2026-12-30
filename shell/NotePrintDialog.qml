@@ -157,25 +157,14 @@ ApplicationWindow {
         }
     }
     component ChoiceButton: PrintButton {
-        id: size
         required property string groupName
-        required property bool selected
         Layout.fillWidth: true
         Layout.minimumWidth: 0
         Layout.preferredWidth: 112
-        highlighted: selected
+        checkable: true
+        autoExclusive: true
         Accessible.role: Accessible.RadioButton
-        Accessible.checkable: true
-        Accessible.checked: highlighted
         Accessible.name: groupName + " · " + text
-        background: Rectangle {
-            radius: panel.appearance.tokens.radius.small
-            border.width: size.highlighted || size.visualFocus ? 2 : 1
-            border.color: size.visualFocus ? panel.colors.focus
-                : size.highlighted ? panel.colors.accent : panel.colors.border
-            color: size.down || size.highlighted ? panel.colors.selection
-                : size.hovered ? panel.colors.header : panel.colors.surface
-        }
     }
 
     ColumnLayout {
@@ -350,16 +339,16 @@ ApplicationWindow {
                     ChoiceButton {
                         objectName: "notePrintA4"
                         groupName: qsTr("Paper size")
-                        selected: panel.paper === "A4"
+                        checked: panel.paper === "A4"
                         text: "A4"
-                        onClicked: if (!selected) panel.prepare("A4")
+                        onClicked: if (panel.paper !== "A4") panel.prepare("A4")
                     }
                     ChoiceButton {
                         objectName: "notePrintLetter"
                         groupName: qsTr("Paper size")
-                        selected: panel.paper === "Letter"
+                        checked: panel.paper === "Letter"
                         text: qsTr("US Letter")
-                        onClicked: if (!selected) panel.prepare("Letter")
+                        onClicked: if (panel.paper !== "Letter") panel.prepare("Letter")
                     }
                 }
                 Label {
@@ -382,14 +371,14 @@ ApplicationWindow {
                     ChoiceButton {
                         objectName: "notePrintAll"
                         groupName: qsTr("Pages")
-                        selected: !panel.singlePage
+                        checked: !panel.singlePage
                         text: qsTr("All pages")
                         onClicked: panel.singlePage = false
                     }
                     ChoiceButton {
                         objectName: "notePrintCurrent"
                         groupName: qsTr("Pages")
-                        selected: panel.singlePage
+                        checked: panel.singlePage
                         text: qsTr("Page %1 only").arg(panel.page + 1)
                         onClicked: panel.singlePage = true
                     }

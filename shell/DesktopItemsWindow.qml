@@ -451,8 +451,9 @@ Window {
                     item.openKeyboardMenu(event)
                     return
                 }
-                if (event.modifiers === Qt.ControlModifier
-                        && (event.key === Qt.Key_Space || event.key === Qt.Key_A)) {
+                const primary = event.modifiers === Qt.ControlModifier || event.modifiers === Qt.MetaModifier
+                if ((primary && event.key === Qt.Key_A)
+                        || (event.modifiers === Qt.ControlModifier && event.key === Qt.Key_Space)) {
                     event.accepted = true
                     if (event.isAutoRepeat || !root.bridge.panelRootFocused(root)) return
                     root.clearNamePrefix()
@@ -464,7 +465,7 @@ Window {
                 if (event.modifiers === Qt.NoModifier
                         && (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space))
                     operation = "open"
-                else if (event.key === Qt.Key_C && event.modifiers === Qt.ControlModifier)
+                else if (event.key === Qt.Key_C && primary)
                     operation = "file"
                 else if (event.key === Qt.Key_X && event.modifiers === Qt.ControlModifier)
                     operation = "cut"

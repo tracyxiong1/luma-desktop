@@ -759,6 +759,14 @@ class Browser(QAbstractListModel):
         tab = self.current
         return 0 <= index < len(tab.rows) and tab.rows[index]['_name'] in tab.selection
 
+    @Slot(result=int)
+    def selectionTarget(self):
+        # Pointer toggles and keyboard-only movement can leave the cursor off the selection.
+        tab = self.current
+        if self.rowSelected(tab.selected_row):
+            return tab.selected_row
+        return next(tab.matching_positions(tab.selection), -1)
+
     def sole_selection(self):
         tab = self.current
         if self._closing or tab.loading or len(tab.selection) != 1:
@@ -2026,6 +2034,7 @@ class Browser(QAbstractListModel):
 
     @Slot()
     def clearSelection(self):
+        self.current.anchor = self.current.selected
         self.set_selection(set())
 
     @Slot(int)

@@ -22,7 +22,7 @@ def probe():
     sys.path.insert(0, str(shell))
     from main import Appearance, OutputObserver, Probe
     from notes_windows import NotesWindows
-    from PySide6.QtCore import Qt, QUrl
+    from PySide6.QtCore import QPoint, Qt, QUrl
     from PySide6.QtQuick import QQuickItem
     from PySide6.QtTest import QSignalSpy, QTest
     from PySide6.QtWidgets import QApplication
@@ -93,6 +93,16 @@ def probe():
         disclosure = picker.findChild(QQuickItem, 'noteSaveDisclosure')
         wait(lambda: name.hasActiveFocus() and name.property('selectedText') == 'Untitled')
         check_primary('noteSaveSubmit')
+        for control in (picker.findChild(QQuickItem, 'noteSaveLocation'), disclosure):
+            QTest.mouseMove(picker, QPoint(4, 4))
+            wait(lambda: not control.property('hovered'))
+            face = control.property('background')
+            idle = face.property('color')
+            QTest.mouseMove(picker, control.mapToScene(control.boundingRect().center()).toPoint())
+            wait(lambda: control.property('hovered'))
+            assert face.property('color') != idle and name.hasActiveFocus()
+            QTest.mouseMove(picker, QPoint(4, 4))
+            wait(lambda: face.property('color') == idle)
         assert projection()['target'] == 'save' and projection()['result'] is None
         assert picker.property('expanded') is False
         documents = Path(next(p['path'] for p in note.places if p['icon'] == 'Documents'))

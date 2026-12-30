@@ -1,10 +1,13 @@
 import QtQuick
 import QtQuick.Controls
+import "../ui/Luma" as Luma
 
 TextField {
     id: field
     property bool sidebar: false
     selectByMouse: true
+    Keys.priority: Keys.BeforeItem
+    Keys.onPressed: event => Luma.TextCommands.handle(field, event)
     leftPadding: 28
     rightPadding: 9
     background: Rectangle {

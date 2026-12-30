@@ -769,7 +769,7 @@ ApplicationWindow {
                 Accessible.name: placeholderText
                 onTextEdited: historyList.positionViewAtBeginning()
                 Keys.onPressed: event => {
-                    if (inputMethodComposing) return
+                    if (inputMethodComposing) return Luma.TextCommands.handle(historyFilter, event)
                     switch (event.key) {
                     case Qt.Key_Down:
                     case Qt.Key_Tab:
@@ -783,7 +783,7 @@ ApplicationWindow {
                     case Qt.Key_Enter:
                         if (!event.isAutoRepeat) navigationHistory.visit(0)
                         break
-                    default: return
+                    default: return Luma.TextCommands.handle(historyFilter, event)
                     }
                     event.accepted = true
                 }
@@ -4382,7 +4382,7 @@ ApplicationWindow {
                         placeholderText: qsTr("Search tabs")
                         Accessible.name: placeholderText
                         Keys.onPressed: event => {
-                            if (inputMethodComposing) return
+                            if (inputMethodComposing) return Luma.TextCommands.handle(tabSearch, event)
                             switch (event.key) {
                             case Qt.Key_Up:
                                 tabMenu.focusEntry(tabMenu.count - 1)
@@ -4398,7 +4398,7 @@ ApplicationWindow {
                             case Qt.Key_Escape:
                                 tabMenu.close()
                                 break
-                            default: return
+                            default: return Luma.TextCommands.handle(tabSearch, event)
                             }
                             event.accepted = true
                         }
@@ -5883,7 +5883,11 @@ ApplicationWindow {
                         }
                     }
                     onContentYChanged: nameClick.stop()
-                    Keys.onShortcutOverride: event => { nameClick.stop(); event.accepted = false }
+                    Keys.onShortcutOverride: event => {
+                        nameClick.stop()
+                        backgroundTap.invalidate()
+                        event.accepted = false
+                    }
                     readonly property string viewMode: fileWindows.viewMode
                     readonly property bool listView: viewMode === "list"
                     readonly property bool columnsView: viewMode === "columns"
@@ -6025,6 +6029,7 @@ ApplicationWindow {
                         positionViewAtIndex(currentIndex, GridView.Contain)
                     }
                     onViewModeChanged: {
+                        backgroundTap.invalidate()
                         if (browser.diagnostics) uiDiagnostics.layoutPending = true
                         cancelFlick()
                         nameClick.stop()
@@ -6095,11 +6100,13 @@ ApplicationWindow {
                     property real previousViewportHeight: 0
                     property real previousViewportWidth: 0
                     onHeightChanged: {
+                        backgroundTap.invalidate()
                         const before = previousViewportHeight
                         previousViewportHeight = height
                         if (!gallery && height < before) keepCurrentVisible(before)
                     }
                     onWidthChanged: {
+                        backgroundTap.invalidate()
                         const before = previousViewportWidth
                         previousViewportWidth = width
                         if (gallery && width < before) keepCurrentVisible(before)
@@ -6198,7 +6205,11 @@ ApplicationWindow {
                         }
                     }
                     ScrollBar.vertical: ScrollBar { id: gridScrollBar; z: 4; visible: !listing.gallery }
-                    ScrollBar.horizontal: ScrollBar { z: 4; visible: listing.gallery }
+                    ScrollBar.horizontal: ScrollBar { id: galleryScrollBar; z: 4; visible: listing.gallery }
+                    // Map Command only for selection. Drag and keyboard shortcuts still see the raw modifiers.
+                    function pointerSelectionModifiers(modifiers) {
+                        return modifiers & Qt.MetaModifier ? modifiers | Qt.ControlModifier : modifiers
+                    }
                     FileGridMarquee {
                         id: marquee
                         parent: listing
@@ -6212,24 +6223,44 @@ ApplicationWindow {
                         gutter: listing.tileGutter
                         generation: browser.generation
                         selectionRevision: browser.selectionRevision
+                        selectionModifiers: listing.pointerSelectionModifiers
                         dragDistance: fileTasks.dragDistance
                         accent: theme.tokens.colors.focus
                         onBackgroundPressed: {
+                            nameClick.stop()
                             listing.keyboardAction = null
                             fileOpener.cancelDefault()
                             nameJump.clear()
                             listing.forceActiveFocus(Qt.MouseFocusReason)
                         }
+                        onBackgroundClicked: browser.clearSelection()
                         onCommitted: (generation, revision, indices, lead, modifiers) =>
                             browser.selectGridRegion(generation, revision, indices, lead, modifiers)
                     }
                     TapHandler {
+                        id: backgroundTap
                         parent: listing
                         acceptedButtons: Qt.LeftButton
-                        onPressedChanged: if (pressed) nameClick.stop()
+                        acceptedModifiers: Qt.NoModifier
+                        function invalidate() { pressGeneration = -1 }
+                        property int pressGeneration: -1
+                        property string pressRevision
+                        onPressedChanged: if (pressed) {
+                            nameClick.stop()
+                            pressGeneration = browser.generation
+                            pressRevision = browser.selectionRevision
+                        }
                         onTapped: point => {
+                            // The icon grid commits clicks and drag selections together on release.
+                            if (fileWindows.iconView || browser.busy || pressGeneration !== browser.generation
+                                    || pressRevision !== browser.selectionRevision) return
+                            const bar = listing.gallery ? galleryScrollBar : gridScrollBar
+                            if (bar.size < 1 && bar.contains(bar.mapFromItem(null, point.scenePosition))) return
                             const p = listing.contentItem.mapFromItem(null, point.scenePosition)
-                            if (listing.indexAt(p.x, p.y) < 0) listing.forceActiveFocus(Qt.MouseFocusReason)
+                            const item = listing.itemAtIndex(listing.indexAt(p.x, p.y))
+                            if (item && item.contains(item.mapFromItem(null, point.scenePosition))) return
+                            listing.forceActiveFocus(Qt.MouseFocusReason)
+                            browser.clearSelection()
                         }
                     }
                     TapHandler {
@@ -6253,7 +6284,7 @@ ApplicationWindow {
                     property var keyboardAction: null
                     function beginKeyboardAction(event, rename) {
                         if (event.isAutoRepeat || !root.listShortcutEnabled || !root.menuAvailable) return
-                        const row = browser.selectedRow
+                        const row = browser.selectionTarget()
                         if (row < 0 || (rename && !renameAction.enabled)) return
                         keyboardAction = {
                             key: event.key, generation: browser.generation, row: row, rename: rename,
@@ -6275,7 +6306,7 @@ ApplicationWindow {
                     Keys.onPressed: event => {
                         if (event.key === Qt.Key_Menu || (event.key === Qt.Key_F10 && event.modifiers === Qt.ShiftModifier)) {
                             if (!event.isAutoRepeat) {
-                                const index = browser.selectedRow
+                                const index = browser.selectionTarget()
                                 const view = index < 0 ? null : listing.itemAtIndex(index)
                                 const point = view ? view.mapToItem(listing, Math.min(28, view.width / 2), view.height / 2)
                                                    : Qt.point(16, 16)
@@ -6330,7 +6361,11 @@ ApplicationWindow {
                         nameJump.clear()
                     }
                     onActiveFocusChanged: {
-                        if (!activeFocus) nameClick.stop()
+                        if (!activeFocus) {
+                            nameClick.stop()
+                            backgroundTap.invalidate()
+                            marquee.cancel()
+                        }
                         if (!activeFocus && keyboardAction) {
                             keyboardAction = null
                             fileOpener.cancelDefault()
@@ -6343,7 +6378,7 @@ ApplicationWindow {
                         if (event.isAutoRepeat) return
                         keyboardAction = null
                         if (!root.listShortcutEnabled || !root.menuAvailable || press.generation !== browser.generation
-                                || press.revision !== browser.selectionRevision || press.row !== browser.selectedRow) {
+                                || press.revision !== browser.selectionRevision || press.row !== browser.selectionTarget()) {
                             fileOpener.cancelDefault()
                             return
                         }
@@ -6466,7 +6501,7 @@ ApplicationWindow {
                                 // A Shift click selects a range on release. A Shift drag
                                 // starts with just the pressed row or the existing selection.
                                 if (!preserveSelection && mouse.modifiers !== Qt.ShiftModifier)
-                                    browser.pick(index,mouse.modifiers)
+                                    browser.pick(index, listing.pointerSelectionModifiers(mouse.modifiers))
                                 listing.forceActiveFocus()
                                 sourceKey = mouse.modifiers === Qt.NoModifier || mouse.modifiers === Qt.ShiftModifier
                                     ? browser.dragSourceKey(index) : ""
@@ -6502,7 +6537,8 @@ ApplicationWindow {
                                 if (!dragAttempted && (preserveSelection || pressModifiers === Qt.ShiftModifier) && containsMouse
                                         && pressGeneration === browser.generation)
                                     browser.pick(index, pressModifiers)
-                                if (!dragAttempted && doubleActivation && containsMouse) {
+                                if (!dragAttempted && doubleActivation && containsMouse && row.entrySelected
+                                        && pressGeneration === browser.generation) {
                                     if (original.length) fileOpener.finishDefault(original,fileOpener.inputReceipt())
                                     else fileOpener.activateFolder(index)
                                 } else {

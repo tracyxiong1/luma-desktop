@@ -1,7 +1,6 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
-import "../ui/Luma" as Luma
 
 ColumnLayout {
     id: root
@@ -203,8 +202,6 @@ ColumnLayout {
             }
             KeyNavigation.tab: list.visible ? list : null
             onAccepted: if (!inputMethodComposing) root.choose(root.matches[list.currentIndex])
-            Keys.priority: Keys.BeforeItem
-            Keys.onPressed: event => Luma.TextCommands.handle(field, event)
             Keys.onDownPressed: event => {
                 event.accepted = !inputMethodComposing && list.count > 0
                 if (event.accepted) root.navigate(1)
@@ -264,10 +261,43 @@ ColumnLayout {
         Layout.leftMargin: theme.tokens.space.page
         Layout.rightMargin: theme.tokens.space.page
         Layout.bottomMargin: theme.tokens.space.sm
-        model: root.matches
-        onModelChanged: {
-            currentIndex = count > 0 ? 0 : -1
-            positionViewAtBeginning()
+        // A change in available settings can rebuild the model while the
+        // user is navigating. Resolve the old result before ListView resets
+        // its index. A new query still starts at the first match.
+        property var incoming: root.matches
+        property string displayedQuery
+        onIncomingChanged: {
+            // An empty query can contain selectable Recent Settings.
+            const previous = displayedQuery === root.query ? model?.[currentIndex] : null
+            const index = previous ? incoming.findIndex(entry =>
+                entry.section === previous.section && entry.title === previous.title) : -1
+            const offset = contentY - originY
+            const row = currentItem
+            const scrolledAway = row && (row.y < contentY || row.y + row.height > contentY + height)
+            displayedQuery = root.query
+            model = incoming
+            if (index >= 0 && currentIndex === index && row && row === currentItem) return
+            currentIndex = index >= 0 ? index : count ? 0 : -1
+            if (index < 0) positionViewAtBeginning()
+            else if (scrolledAway) contentY = originY + Math.max(0, Math.min(offset, contentHeight - height))
+            else positionViewAtIndex(index, ListView.Contain)
+        }
+        // Enter acts on the highlighted row even while the field has focus.
+        // Keep that row in view on resize unless the user scrolled away.
+        property real previousHeight: 0
+        onHeightChanged: {
+            const before = previousHeight
+            previousHeight = height
+            if (!visible || !currentItem || moving || height >= before) return
+            const top = currentItem.y - contentY
+            const bottom = top + currentItem.height
+            if (top < 0 || bottom > before || bottom <= height) return
+            const index = currentIndex
+            const offset = contentY
+            Qt.callLater(function() {
+                if (visible && !moving && currentIndex === index && contentY === offset)
+                    positionViewAtIndex(index, ListView.Contain)
+            })
         }
         clip: true
         activeFocusOnTab: visible

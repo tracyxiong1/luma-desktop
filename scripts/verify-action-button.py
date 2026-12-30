@@ -6,7 +6,7 @@ from pathlib import Path
 
 os.environ.update(QT_QPA_PLATFORM='offscreen', QT_QUICK_BACKEND='software')
 from PySide6.QtCore import QPoint, Qt, QUrl
-from PySide6.QtGui import QGuiApplication
+from PySide6.QtGui import QColor, QGuiApplication
 from PySide6.QtQml import QQmlComponent, QQmlEngine
 from PySide6.QtQuick import QQuickItem, QQuickWindow
 from PySide6.QtQuickControls2 import QQuickStyle
@@ -15,10 +15,11 @@ from PySide6.QtTest import QSignalSpy, QTest
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = b'''import QtQuick
+import QtQuick.Controls
 import "ui/Luma" as Luma
 import "settings" as Settings
 Window {
-    width: 224; height: 92
+    width: 224; height: 130
     property bool pageInMotion: false
     color: theme.tokens.colors.window
     Luma.ActionButton {
@@ -36,6 +37,24 @@ Window {
     Settings.PreferenceButton {
         objectName: "clear"; x: 120; y: 50; width: 96
         text: "Clear"
+    }
+    Luma.ActionButton {
+        objectName: "choice"; x: 8; y: 88; width: 96
+        appearance: theme; text: "A4"
+        checkable: true; autoExclusive: true; checked: true
+    }
+    Luma.ActionButton {
+        objectName: "custom"; x: 120; y: 88; width: 96
+        appearance: theme
+        contentItem: Text { text: "Custom"; color: theme.tokens.colors.muted }
+    }
+    Luma.ActionButton {
+        objectName: "transparent"; visible: false
+        appearance: theme; palette.buttonText: "transparent"
+    }
+    Button {
+        objectName: "native"; visible: false
+        palette.buttonText: theme.tokens.colors.text
     }
 }'''
 
@@ -61,11 +80,13 @@ def exercise(window: QQuickWindow, colors, contrast):
         fill = sample(button)
         if role:
             assert fill.name() == colors[role].lower(), (button.objectName(), role, fill.name())
+        ink = button.property('contentItem').property('color')
         if button.isEnabled():
-            ink = button.property('contentItem').property('color')
             low, high = sorted((luminance(ink), luminance(fill)))
             ratio = (high + .05) / (low + .05)
             assert ratio >= (7 if contrast else 4.5), (button.objectName(), role, ratio)
+        else:
+            assert ink == QColor(colors['disabled']), (button.objectName(), ink)
         return fill
 
     outside = QPoint(1, 1)
@@ -79,6 +100,24 @@ def exercise(window: QQuickWindow, colors, contrast):
         activated = QSignalSpy(button.clicked)
         QTest.keyClick(window, Qt.Key_Space)
         assert activated.count() == 1
+
+    choice = window.findChild(QQuickItem, 'choice')
+    QTest.keyClick(window, Qt.Key_Tab)
+    assert choice.property('visualFocus') and sample(choice, -2).name() == colors['focus'].lower()
+    idle = face(choice, 'selection')
+    point = choice.mapToScene(choice.boundingRect().center()).toPoint()
+    QTest.mouseMove(window, point)
+    hover = face(choice)
+    QTest.mousePress(window, Qt.LeftButton, pos=point)
+    pressed = face(choice)
+    assert hover != idle and pressed != hover and pressed != idle
+    QTest.mouseRelease(window, Qt.LeftButton, pos=point)
+    QTest.mouseMove(window, outside)
+    assert choice.property('checked') and face(choice) == idle
+    choice.setEnabled(False)
+    face(choice, 'panel')
+    choice.setEnabled(True)
+    assert face(choice) == idle
 
     for i, button in enumerate(buttons):
         primary = i % 2 == 0
@@ -130,6 +169,27 @@ def exercise(window: QQuickWindow, colors, contrast):
         assert activated.count() == 1
         assert size == (button.implicitWidth(), button.implicitHeight())
         QTest.mouseMove(window, outside)
+        button.setEnabled(True)
+        assert face(button) == idle
+
+    # Custom labels and style-specific states retain their own colors.
+    custom = window.findChild(QQuickItem, 'custom')
+    transparent = window.findChild(QQuickItem, 'transparent')
+    native = window.findChild(QQuickItem, 'native')
+    secondary = buttons[1]
+    for state in ('flat', 'highlighted'):
+        for button in (secondary, native):
+            button.setProperty(state, True)
+            assert button.property(state)
+        for enabled in (True, False, True):
+            for button in (custom, transparent, secondary, native):
+                button.setEnabled(enabled)
+            assert custom.property('contentItem').property('color') == QColor(colors['muted'])
+            assert transparent.property('contentItem').property('color').alpha() == 0
+            reference = native.property('contentItem').property('color')
+            assert secondary.property('contentItem').property('color') == reference
+        for button in (secondary, native):
+            button.setProperty(state, False)
     window.close()
 
 

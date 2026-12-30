@@ -105,6 +105,36 @@ def exercise(desk, page, home, out, evidence):
     for relative in ('Briefs/Budget.txt', 'Budget.txt'):
         (home/relative).write_text(relative)
     launch_search()
+    query('Notes')
+    key('Meta+a')
+    key('b')
+    wait(lambda: shell()['catalog_query'] == 'b', 'Command+A replaces the entire search')
+    key('Home')
+    key('a')
+    wait(lambda: shell()['catalog_query'] == 'ab', 'Home moves to the first position')
+    key('Shift+End')
+    key('Meta+x')
+    wait(lambda: shell()['catalog_query'] == 'a', 'Command+X cuts only the selected suffix')
+    key('Meta+v')
+    wait(lambda: shell()['catalog_query'] == 'ab', 'Command+V pastes the selected suffix')
+    key('Meta+Backspace')
+    wait(lambda: not shell()['catalog_query'], 'Command+Backspace deletes to the beginning')
+    key('Meta+z')
+    wait(lambda: shell()['catalog_query'] == 'ab', 'Command+Z restores the deleted text')
+    key('Meta+Shift+z')
+    wait(lambda: not shell()['catalog_query'] and launcher_focused(), 'redo keeps search focused')
+    query('abc')
+    key('Home')
+    key('ArrowRight')
+    key('Shift+ArrowRight')
+    for attempt in range(2):
+        if attempt:
+            key('Meta+z')
+            wait(lambda: shell()['catalog_query'] == 'abc', 'undo restores the selected middle letter')
+        key('Meta+Backspace')
+        wait(lambda: shell()['catalog_query'] == 'ac', 'delete only the selection, including after undo')
+    query('')
+    record('Search edits stay in the field and do not insert shortcut letters')
     service = SESSION['read'](desk.run/'application-service-state.json')
     settings_row, = [row for row in service['catalog'] if row['desktop_id'] == SETTINGS+'.desktop']
     public, = [row for row in shell()['application_catalog'] if row['desktop_id'] == SETTINGS+'.desktop']
@@ -259,7 +289,7 @@ def exercise(desk, page, home, out, evidence):
     launch_search()
     query('24*7')
     wait(lambda: ui().get('calculation_copy'), 'calculator returns')
-    key('Control+a')
+    key('Meta+a')
     before = generation()
     key('Meta+c')
     wait(lambda: generation() > before, 'selected expression copied as text')
@@ -323,7 +353,7 @@ def main():
         files = ['scripts/verify-launcher-search-tools.py', 'scripts/run-session.py', 'scripts/settings_sections.py',
                  'shell/Shell.qml', 'shell/main.py', 'shell/launch_owners.py', 'shell/SettingsLaunchButton.qml',
                  'shell/file_search.py', 'shell/panel_translations.py', 'shell/search_calculation.py',
-                 'shell/SearchCalculation.qml', 'settings/main.py', 'settings/Search.qml']
+                 'shell/SearchCalculation.qml', 'ui/Luma/TextCommands.qml', 'settings/main.py', 'settings/Search.qml']
         return {name: hashlib.sha256((ROOT/name).read_bytes()).hexdigest() for name in files}
 
     result = dict(passed=False, checks=[], saved=[], screenshots={}, sources=digests(), chinese=args.chinese)

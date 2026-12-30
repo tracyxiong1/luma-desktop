@@ -267,9 +267,40 @@ def exercise_selection(base, home, desk, fixture, actor, record, *, cut, chinese
                                   if batch['id'] not in previous and batch['operation'] == operation
                                   and batch['counts'] == expected), None), 'the actual group paste settles')
 
+    # The Files window still owns the keyboard. The desktop button event
+    # alone must describe a Command-click, including a second click while held.
+    click_icon(folder)
+    wait(lambda: selected() == [folder.as_uri()], 'the first desktop item is selected')
+    desk.send('keydown', 'Super_L')
+    try:
+        click_icon(raw)
+        wait(lambda: selected() == [folder.as_uri(), raw.as_uri()], 'Command-click adds a nonadjacent icon')
+        click_icon(last)
+        wait(lambda: selected() == [folder.as_uri(), raw.as_uri(), last.as_uri()], 'held Command adds a third icon')
+        click_icon(raw)
+        wait(lambda: selected() == [folder.as_uri(), last.as_uri()], 'Command-click removes an icon')
+    finally:
+        desk.send('keyup', 'Super_L')
+    assert desk.window(FILES)['active']
     enter_grid()
     desk.send('key', 'Home')
     wait(lambda: FOCUSED(desk, folder.name), 'Home selects the first desktop icon')
+    desk.send('keydown', 'Super_L')
+    try:
+        click_icon(raw)
+        wait(lambda: selected() == [folder.as_uri(), raw.as_uri()], 'Command-click with desktop keyboard focus')
+        before_copy = generation()
+        desk.send('key', 'c')
+        wait(lambda: generation() != before_copy, 'Command held across click and copy')
+    finally:
+        desk.send('keyup', 'Super_L')
+    desk.send('key', 'Super_L+a')
+    wait(lambda: selected() == [*uris, last.as_uri()], 'Command+A selects the displayed icons')
+    before_copy = generation()
+    desk.send('key', 'Super_L+c')
+    wait(lambda: generation() != before_copy, 'Command+C publishes the selection')
+    desk.send('key', 'Home')
+    wait(lambda: selected() == [folder.as_uri()], 'plain navigation replaces the group')
     desk.send('key', 'ctrl+End')
     wait(lambda: FOCUSED(desk, last.name) and selected() == [folder.as_uri()],
          'Control navigation moves focus without replacing the selection')
@@ -290,7 +321,7 @@ def exercise_selection(base, home, desk, fixture, actor, record, *, cut, chinese
     wait(lambda: actor.request('retarget', pid=desk.session['shell_pid']), 'the actual desktop accessibility tree')
     actor.node(raw_label, 'push button', selected=True)
     actor.node(folder.name, 'push button', selected=True)
-    record('keyboard and pointer build one real multi-selection and expose it to the accessibility tree')
+    record('Command and Control select items without taking Files focus, and expose the group to accessibility')
 
     previous_generation = generation()
     if cut:
