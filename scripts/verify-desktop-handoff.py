@@ -57,6 +57,8 @@ def exercise(browser, partner, run, live, control, report, base, cycles, *, ime)
             assert not page.locator('#desktop').evaluate('e => e.inert')
         else:
             assert page.locator('#desktop').evaluate('e => e.inert')
+            expect(page.locator('#shortcut-open')).to_be_disabled()
+            expect(page.locator('#shortcut-panel')).to_be_hidden()
 
     def keyboard_action(page, name, *, from_desktop=False):
         target = page.locator('#'+name)
