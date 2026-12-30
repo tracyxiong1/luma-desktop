@@ -86,11 +86,11 @@ scripts/check-desktop-release.sh "$PREVIOUS"
 
 | 命令 | 版本规则 | GitHub 标记 |
 | --- | --- | --- |
-| `beta` | 从已有 `v0.1.0-preview.1` 进入 `v0.1.0-beta.1`。同版本继续递增序号，正式版后默认递增补丁号。可用 `beta --version 0.2.0` 开始更高版本 | Pre-release |
+| `beta` | 同版本从 `-beta.1` 开始递增序号，正式版后默认递增补丁号。可用 `beta --version 0.2.0` 开始更高版本 | Pre-release |
 | `rc` | 从同版本 Beta 进入 `-rc.1`，修复后递增 RC 序号 | Pre-release |
 | `stable` | 仅允许已发布的同版本 RC 去掉后缀。除更新日志、两份 README 和安装指南外，文件必须与 RC 一致 | 正式版，标为 Latest |
 
-新增 Beta 或修复后的 RC 需要更新条目。仅晋级时若 `Unreleased` 为空，工具会生成指向上一版本的说明。已有 `preview.1` 继续保留。
+新增 Beta 或修复后的 RC 需要更新条目。仅晋级时若 `Unreleased` 为空，工具会生成指向上一版本的说明。
 
 ### 发布和验证
 
@@ -114,8 +114,8 @@ scripts/check-desktop-release.sh "$PREVIOUS"
 要在本地重新构建和验证安装包，请用干净的单独 Git 克隆检出对应提交，准备 x86-64 Linux、Docker、Git 和 rustup，确保输出目录尚不存在。构建时会下载锁定的依赖。以下命令只在本地产出文件。
 
 ```sh
-GITHUB_SHA=$(git rev-parse HEAD) GITHUB_REF=refs/tags/v0.1.0-preview.1 \
-  bash .github/ci/package-devbox.sh v0.1.0-preview.1 "$PWD/.local/rebuild"
+GITHUB_SHA=$(git rev-parse HEAD) GITHUB_REF=refs/tags/v0.1.0-beta.1 \
+  bash .github/ci/package-devbox.sh v0.1.0-beta.1 "$PWD/.local/rebuild"
 ```
 
 `.local/rebuild/assets` 包含安装器、启动器、桌面包、对应源文件和 `SHA256SUMS`。依赖清单和许可说明见[第三方组件](../THIRD_PARTY.md#devbox-preview-assets)。

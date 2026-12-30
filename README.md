@@ -6,7 +6,7 @@ Luma is a Linux desktop you can run in an isolated session and access from a bro
 
 ![Luma desktop with the menu bar and Dock](docs/images/desktop.png)
 
-**Developer preview** · Tested on x86-64 Linux with a Debian 12 compatible user space. Use a disposable session and test documents. Remote clicks can lag in Firefox. Physical trackpads, GPU performance and long-running sessions still need testing.
+**Beta** · Tested on x86-64 Linux with a Debian 12 compatible user space. Use a disposable session and test documents. Remote clicks can lag in Firefox. Physical trackpads, GPU performance and long-running sessions still need testing.
 
 ## What you can do
 
@@ -20,7 +20,7 @@ On an x86-64 Debian 12 compatible Devbox with system Python 3.11 and the
 [desktop runtime libraries](.github/ci/devbox-runtime.txt), run this once under your own account.
 
 ```sh
-curl -fsSL https://github.com/tracyxiong1/luma-desktop/releases/download/v0.1.0-preview.1/install.sh | sh
+curl -fsSL https://github.com/tracyxiong1/luma-desktop/releases/download/v0.1.0-beta.1/install.sh | sh
 ```
 
 Start with `~/.local/bin/luma start`. Keep the terminal open and use the private
