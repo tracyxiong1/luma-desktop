@@ -27,7 +27,7 @@ def check(*, stale=False, disconnect=False):
         if stale:
             assert status == 409 and data == {'error': 'stale_connection'}
             return
-        assert status == 200 and data == {'files': []}
+        assert status == 200 and data == {'files': [], 'lock_generation': 1}
         # Model the next handler acquiring the slot as soon as the client
         # receives the list, before the first response writer returns.
         assert store.lock.acquire(blocking=False), 'completed list still blocks the download'

@@ -900,6 +900,7 @@ class Handler(ProxyRequestHandler):
             if self.path == '/files/list':
                 result = store.list_outbox(data.get('query', ''), data.get('tracked'))
                 authorize(force=True)
+                result['lock_generation'] = generation
                 return finish(200, result)
             if self.path == '/files/upload':
                 name, size = self.file_upload_header()
@@ -991,6 +992,7 @@ class Handler(ProxyRequestHandler):
                 self.send_header('Content-Type', content_type)
                 self.send_header('Content-Length', str(size))
                 self.send_header('X-Luma-Download-Offset', str(offset))
+                self.send_header('X-Luma-Lock-Generation', str(generation))
                 if archive:
                     self.send_header('X-Luma-Archive-Revision', revision)
                 self.send_header('Content-Disposition', "attachment; filename*=UTF-8''" + quote(name, safe=''))

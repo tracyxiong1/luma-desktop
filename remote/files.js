@@ -60,6 +60,39 @@ export function copyName(name, folder) {
   return (stem.trim() || '副本') + ending;
 }
 
+// Keep a single mutable block even when a fetch returns thousands of tiny
+// chunks. Completed immutable Blobs can be composed without reading them
+// back into a second file-sized ArrayBuffer. No persistent browser storage.
+const BLOCK_BYTES = 1024 * 1024;
+const LEGACY_DOWNLOAD_BYTES = 32 * BLOCK_BYTES;
+
+class DownloadBuffer {
+  constructor(size) {
+    this.byteLength = size;
+    this.parts = [];
+    this.block = new Uint8Array(Math.min(size, BLOCK_BYTES));
+    this.used = 0;
+  }
+
+  append(bytes) {
+    for (let at = 0; at < bytes.byteLength;) {
+      const count = Math.min(this.block.byteLength - this.used, bytes.byteLength - at);
+      this.block.set(bytes.subarray(at, at + count), this.used);
+      at += count;
+      this.used += count;
+      if (this.used === this.block.byteLength) {
+        this.parts.push(new Blob([this.block]));
+        this.used = 0;
+      }
+    }
+  }
+
+  finish(type) {
+    if (this.used) this.parts.push(new Blob([this.block.subarray(0, this.used)]));
+    return new Blob(this.parts, {type});
+  }
+}
+
 export class RemoteFiles {
   constructor(focusDesktop) {
     this.focusDesktop = focusDesktop;
@@ -348,12 +381,19 @@ export class RemoteFiles {
       choice.disabled = !enabled || busy || (!choice.checked && this.selected.size >= this.capability.max_items);
     }
     this.limit.textContent = this.capability ?
-      `每个文件上限 ${this.capability.max_bytes / 1048576} MiB，每批最多 ${this.capability.batch_files} 个、${this.capability.batch_bytes / 1048576} MiB。` : '';
+      `单文件 ${this.capability.max_bytes / 1048576} MiB。每批最多 ${this.capability.batch_files} 个、${this.capability.batch_bytes / 1048576} MiB，批量和文件夹内每个文件限 ${this.memberLimit() / 1048576} MiB。` : '';
     if (uploadError || downloadError) this.limit.textContent += ' ' + (uploadError || downloadError);
   }
 
+  memberLimit() {
+    return this.capability.member_bytes ?? this.capability.max_bytes;
+  }
+
   limitError(files, sizeKey) {
-    if (files.some(file => file[sizeKey] > this.capability.max_bytes)) return messages.file_size;
+    if (files.length === 1 && sizeKey === 'size') {
+      return files[0].size > this.capability.max_bytes ? messages.file_size : '';
+    }
+    if (files.some(file => file[sizeKey] > this.memberLimit())) return '大文件请单独传输。';
     if (files.length > this.capability.batch_files ||
         files.reduce((total, file) => total + file[sizeKey], 0) > this.capability.batch_bytes) {
       return messages.archive_limits;
@@ -392,6 +432,11 @@ export class RemoteFiles {
         const response = await fetch(path, {method: 'POST', ...options, signal});
         if (response.ok) return response;
         const {error} = await response.json();
+        if (error === 'files_locked' && current()) {
+          this.partial = this.uploadAttempt = this.folder = this.folderAttempt = null;
+          this.clear();
+          this.status.textContent = messages.files_locked;
+        }
         // A paused connection can still be releasing the gateway's file slot.
         if (error !== 'files_busy' || performance.now() >= retryBusyUntil) throw fileError(error);
         await new Promise(resolve => setTimeout(resolve, 100));
@@ -463,7 +508,7 @@ export class RemoteFiles {
       if (path.length + (file ? 0 : 1) > limits.directory_depth ||
           encoding.encode([name, ...path].join('/')).length > limits.directory_path_bytes) return messages.archive_limits;
       if (file) {
-        if (file.size > limits.max_bytes) return messages.file_size;
+        if (file.size > this.memberLimit()) return messages.file_size;
         total += file.size;
         if (total > limits.batch_bytes) return messages.archive_limits;
       }
@@ -807,7 +852,7 @@ export class RemoteFiles {
       const partialItem = this.partial?.directory ?? this.partial?.file;
       if (partialItem && !tracked.includes(partialItem.name)) tracked.push(partialItem.name);
       const response = await json('/files/list', {query, tracked});
-      const {files, directories = [], truncated, tracked: retained = []} = await response.json();
+      const {files, directories = [], truncated, tracked: retained = [], lock_generation} = await response.json();
       if (!current()) return;
       this.query = query;
       this.searchInput.value = query;
@@ -819,7 +864,9 @@ export class RemoteFiles {
       }
       const removed = previousSelection.length - this.selected.size;
       let archiveChanged = false;
-      if (this.partial?.archive) {
+      if (this.partial && this.partial.generation !== (lock_generation?.toString() ?? null)) {
+        this.partial = null;
+      } else if (this.partial?.archive) {
         if (removed) {
           this.partial = null;
           archiveChanged = true;
@@ -949,6 +996,7 @@ export class RemoteFiles {
             resumeDeadline = performance.now() + FILE_SLOT_GRACE_MS;
             continue;
           }
+          attempt.abort();
           // Allow the interrupted HTTP response to release the gateway's file slot.
           if (failure.code !== 'files_busy' || performance.now() >= resumeDeadline || signal.aborted) throw failure;
           await new Promise(resolve => setTimeout(resolve, 100));
@@ -977,30 +1025,51 @@ export class RemoteFiles {
     const length = Number(lengthHeader);
     const size = length + offset;
     const revision = response.headers.get('X-Luma-Archive-Revision');
+    const generation = response.headers.get('X-Luma-Lock-Generation');
     const archive = plan.type === 'application/zip';
     const limit = archive ? this.capability.archive_bytes : plan.file.bytes;
     if (!Number.isSafeInteger(length) || length < 0 || String(length) !== lengthHeader ||
         !Number.isSafeInteger(limit) || size > limit || (!archive && size !== limit) ||
         (archive && !/^[a-f0-9]{64}$/.test(revision)) ||
-        (this.partial && (size !== this.partial.buffer.byteLength || revision !== this.partial.revision)) ||
+        (this.partial && (size !== this.partial.buffer.byteLength || revision !== this.partial.revision ||
+          generation !== this.partial.generation)) ||
         response.headers.get('Content-Type') !== plan.type ||
         response.headers.get('X-Luma-Download-Offset') !== String(offset)) {
       this.partial = null;
       throw new Error('下载响应的位置、长度或版本有误，请重新下载。');
     }
-    const download = this.partial ??= {...plan, revision, buffer: new Uint8Array(size), received: 0};
+    signal.throwIfAborted();
+    if (!response.body?.getReader) {
+      // Older browsers can still hand a small, uninterrupted response to the download manager.
+      if (offset || size > LEGACY_DOWNLOAD_BYTES) {
+        throw new Error('大文件或续传需要支持流式下载的浏览器，请更新浏览器。');
+      }
+      const blob = await response.blob();
+      if (!current()) return;
+      signal.throwIfAborted();
+      if (blob.size !== size) throw new Error('下载未完成。');
+      return this.save(blob, plan.name);
+    }
+    const download = this.partial ??= {...plan, revision, generation, buffer: new DownloadBuffer(size), received: 0};
     this.showProgress(download.received, size, 'download');
     const reader = response.body.getReader();
     try {
       for (;;) {
         const {done, value} = await reader.read();
         if (!current()) return;
+        signal.throwIfAborted();
         if (done) break;
         if (value.byteLength > size - download.received) {
           this.partial = null;
           throw new Error('下载响应超过文件长度，请重新下载。');
         }
-        download.buffer.set(value, download.received);
+        try {
+          download.buffer.append(value);
+        } catch {
+          // A failed Blob allocation may have committed only part of this chunk.
+          this.partial = null;
+          throw new Error('浏览器无法暂存文件，请释放空间后重新下载。');
+        }
         download.received += value.byteLength;
         this.showProgress(download.received, size, 'download');
       }
@@ -1008,8 +1077,9 @@ export class RemoteFiles {
       reader.releaseLock();
     }
     if (download.received !== size) throw new Error('下载未完成。');
-    const blob = new Blob([download.buffer], {type: plan.type});
+    const blob = download.buffer.finish(plan.type);
     this.partial = null;
+    if (blob.size !== size) throw new Error('下载未完成。');
     this.save(blob, plan.name);
   }
 
