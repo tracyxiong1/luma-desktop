@@ -15,7 +15,7 @@ from control_client import ControlClient
 from profile_record import write_private_json
 from session_profile import SessionProfile
 from validation import path_identity, record_bundle_seal, wait
-from validation_dock import activate_window_menu
+from validation_dock import activate_window_menu, window_control_point
 from validation_remote import RemoteInput
 from validation_shell_supervision import note_input, replace_shell
 
@@ -213,8 +213,8 @@ def exercise_compact_menus(desk, record, result, profile, *, recovery=False, lon
     def shell():
         return helpers.read(desk.run/'shell-state.json')
 
-    def surface(role):
-        return next((row for row in desk.state()['windows'] if row.get('shell_panel') == role
+    def surface(role, state=None):
+        return next((row for row in (state or desk.state())['windows'] if row.get('shell_panel') == role
                      and row['visible'] and row['buffer']), None)
 
     def popup():
@@ -236,6 +236,15 @@ def exercise_compact_menus(desk, record, result, profile, *, recovery=False, lon
         return shell().get('switcher_ui', {})
 
     def focus_dock(button):
+        # A popup can disappear from the layout before its grab is released.
+        # Send the entry chord just once, after the previous gesture has ended.
+        def ready():
+            metrics = desk.control.request('metrics')
+            dock = surface('dock')
+            return (dock and not dock['layout_pending'] and not metrics['pointer_grabbed']
+                    and not metrics['keyboard_pressed_count'] and not metrics.get('shell_popup_geometry'))
+
+        wait(ready, 'the previous popup and its input grab have both retired')
         desk.send('key', 'Super_L+F6')
         wait(lambda: dock_ui().get('root_focused') and dock_ui().get('dock_focus') == 'launcher',
              'keyboard navigation starts at the actual Dock')
@@ -250,10 +259,20 @@ def exercise_compact_menus(desk, record, result, profile, *, recovery=False, lon
 
     def open_dock(button, view, *, shortcut=None):
         def current_dock():
-            dock = surface('dock')
-            if not dock or not recovery:
+            state = desk.state()
+            dock = surface('dock', state)
+            if not dock or dock['layout_pending']:
+                return None
+            # Core can retire the popup before Shell has closed the old menu
+            # and published the new desktop. Do not reuse its focus snapshot.
+            ui = shell()
+            previous = ui.get('switcher_ui', {}).get(view)
+            if (not previous or previous['visible'] or previous['native_focused']
+                    or ui['state']['workspaces']['revision'] != state['workspaces']['revision']):
+                return None
+            if not recovery:
                 return dock
-            snapshot = next((row for row in shell()['state']['windows'] if row['id'] == dock['id']), {})
+            snapshot = next((row for row in ui['state']['windows'] if row['id'] == dock['id']), {})
             if dock['x'] > 160 and all(snapshot.get(key) == dock[key] for key in ('x', 'y', 'width', 'height')):
                 return dock
 
@@ -417,20 +436,36 @@ def exercise_compact_menus(desk, record, result, profile, *, recovery=False, lon
                indicator=after, desktop=LONG_DESKTOPS[-1])
         return
 
-    if recovery:
+    def move_dock_right():
         preference = profile/'config/luma/appearance.json'
+        preference.parent.mkdir(parents=True, exist_ok=True)
         write_private_json(preference, dict(version=1, scheme='light', dock_position='right'))
-        wait(lambda: desk.state()['dock_position'] == 'right' and (dock := surface('dock')) and dock['x'] > 160,
-             'the right Dock is presented on the compact primary')
+
+        def presented():
+            # The new origin can arrive with the old horizontal buffer. Don't
+            # record the editor's recovery bounds while its work area moves.
+            state = desk.state()
+            dock = surface('dock', state)
+            width = state['outputs'][0]['width']
+            return (state['dock_position'] == 'right' and dock and not dock['layout_pending']
+                    and width // 2 < dock['x'] < dock['x'] + dock['width'] <= width
+                    and (not recovery or any(row['pid'] == desk.session['demo_pid'] and row['mapped']
+                                             and row['buffer'] and not row['layout_pending']
+                                             for row in state['windows'])))
+
+        wait(presented, 'the right Dock and original editor finish layout on the compact primary')
+
+    if recovery:
+        move_dock_right()
         exercise_dock_menu_recovery(desk, record, result, dock_entries, open_dock, dock_ui, popup)
         return
 
     boxes = result['compact_popup_bounds'] = {}
     open_bar()
     boxes['bar'] = wait(popup, 'the actual top bar popup geometry')
-    desk.send('key', 'Down')
-    wait(lambda: bar_menu()['focused_action'] == 'Show Desktop',
-         'Down moves to the next enabled action in the desktop menu')
+    for name in ('Rename Current Desktop…', 'Show Desktop'):
+        desk.send('key', 'Down')
+        wait(lambda: bar_menu()['focused_action'] == name, f'Down moves to {name} in the desktop menu')
     desk.send('key', 'End')
     wait(lambda: bar_menu()['focused_action'] == 'Switch to Desktop 1',
          'End skips disabled actions to reach the last enabled action')
@@ -445,9 +480,9 @@ def exercise_compact_menus(desk, record, result, profile, *, recovery=False, lon
     for (button, view), shortcut in zip(dock_entries, ('Down', 'shift+F10')):
         open_dock(button, view, shortcut=shortcut)
         boxes[button] = wait(popup, 'the actual Dock popup geometry')
-        desk.send('key', 'Down')
-        wait(lambda: dock_ui()[view]['focused_action'] == 'Show Desktop',
-             'Down navigates each open Dock desktop menu')
+        for name in ('Rename Current Desktop…', 'Show Desktop'):
+            desk.send('key', 'Down')
+            wait(lambda: dock_ui()[view]['focused_action'] == name, f'Down moves to {name} in {view}')
         close_menu()
     assert all(0 <= box['x'] < box['x']+box['width'] <= 320
                and 28 <= box['y'] < box['y']+box['height'] <= dock['y'] for box in boxes.values()), (boxes, dock['y'])
@@ -503,10 +538,31 @@ def exercise_compact_menus(desk, record, result, profile, *, recovery=False, lon
     for button, view in dock_entries:
         previous = count()
         dock = open_dock(button, view)
-        action = wait(lambda: next((row['geometry'] for row in shell()['switcher_ui'][view]['actions']
-                                    if row['name'] == 'New Desktop' and row['visible'] and row['enabled']), None),
-                      'the real creation button is visible in the Dock popup')
-        desk.click(dock, action)
+        opening = dock_ui()[view]['opening']
+        scale = desk.state()['outputs'][0]['scale']
+
+        aimed_at = None
+
+        def creation_hovered():
+            nonlocal aimed_at
+            state = dock_ui()[view]
+            if not state['native_focused'] or state['opening'] != opening:
+                return None
+            row = next((row for row in state['actions']
+                        if row['name'] == 'New Desktop' and row['visible'] and row['enabled']), None)
+            point = window_control_point(row, dock, popup(), scale) if row else None
+            if not point:
+                return None
+            # Popup placement can finish after the button has appeared. Only
+            # move toward this opening's creation row and click exactly once.
+            if point != aimed_at:
+                desk.send('mousemove', *point)
+                aimed_at = point
+                return None
+            return row['hovered']
+
+        wait(creation_hovered, 'the same creation button fits in the popup and is under the pointer')
+        desk.send('click', 1)
         wait(lambda: count() == previous+1 and not shell()['switcher_ui'][view]['visible'],
              'the actual Dock popup creates its workspace and closes')
     record('the bar and both Dock menu entrances each execute the real New Desktop action')
@@ -553,11 +609,7 @@ def exercise_compact_menus(desk, record, result, profile, *, recovery=False, lon
         close_menu()
     record('neither Dock desktop entry creates a workspace when a held confirmation crosses a resize')
 
-    preference = profile/'config/luma/appearance.json'
-    preference.parent.mkdir(parents=True, exist_ok=True)
-    write_private_json(preference, dict(version=1, scheme='light', dock_position='right'))
-    wait(lambda: desk.state()['dock_position'] == 'right' and surface('dock'),
-         'the real Dock moves to the right side')
+    move_dock_right()
     focus_dock('desktops')
     desk.send('key', 'Down')
     wait(lambda: dock_ui().get('dock_focus') == 'top-menus', 'Down still moves between side Dock rows')
@@ -570,19 +622,27 @@ def exercise_compact_menus(desk, record, result, profile, *, recovery=False, lon
     record('the right Dock keeps arrow navigation and both menus open with Shift+F10')
 
     right = result['right_dock_live_resize'] = {}
-    focus_color = json.loads((ROOT/'ui/tokens.json').read_bytes())['colors']['light']['focus']
+    focus_color = json.loads((ROOT/'ui/tokens.json').read_bytes())['colors']['light']['accent']
     focus_rgb = tuple(bytes.fromhex(focus_color.removeprefix('#')))
     for (button, view), (key, code) in zip(dock_entries, (('Return', 28), ('space', 57))):
         resize(1280, 800)
         previous_context = shell().get('dock_popup_layout_context')
         open_dock(button, view, shortcut='shift+F10')
-        wide = wait(popup, 'the open right Dock menu is presented at full width')
-        assert wide['width'] == 360
         original = dock_ui()[view]['opening']
         wait(lambda: dock_ui()[view]['focused_action'] == 'New Desktop', 'New Desktop receives focus')
         if 'dock_popup_layout_context' in shell():
             wait(lambda: (context := shell()['dock_popup_layout_context']) and context != previous_context,
                  'Core acknowledges the layout of the ready Dock popup')
+        # The popup size and its reposition can land in separate frames.
+        # Never use a frame extending past the output as the return anchor.
+        def wide_at_dock():
+            box, dock = popup(), surface('dock')
+            if (box and dock and box['width'] == 360 and box['x'] + box['width'] + 8 == dock['x']
+                    and 28 <= box['y'] < box['y'] + box['height'] <= 800
+                    and dock_ui()[view]['opening'] == original):
+                return box
+
+        wide = wait(wide_at_dock, 'the open right Dock menu fits the output at full width')
         previous = count()
 
         def compact_at_dock():
@@ -592,25 +652,29 @@ def exercise_compact_menus(desk, record, result, profile, *, recovery=False, lon
                 right[button] = dict(popup=box, wide=wide, opening=state['opening'], original_opening=original)
                 return None
             gap = dock['x'] - box['x'] - box['width']
-            action = next((row['geometry'] for row in state['actions']
-                           if row['name'] == 'New Desktop' and row['visible'] and row['enabled']), None)
+            row = next((row for row in state['actions']
+                        if row['name'] == 'New Desktop' and row['visible'] and row['enabled']), None)
+            # A moved popup has its own origin. The Dock-relative snapshot
+            # can still refer to the previous placement during the resize.
+            point = window_control_point(row, dock, box, 1) if row else None
             right[button] = dict(popup=box, dock_gap=gap, wide=wide, opening=state['opening'],
-                                 focused=state['focused_action'], action=action)
+                                 focused=state['focused_action'], action=point)
             if (box['width'] >= wide['width'] or box['x'] < 0 or gap != 8
-                    or not 28 <= box['y'] < box['y'] + box['height'] <= 480):
+                    or not 28 <= box['y'] < box['y'] + box['height'] <= 480
+                    or state['opening'] != original or not state['native_focused']
+                    or state['focused_action'] != 'New Desktop' or not point):
                 return None
-            if (state['opening'] == original and state['native_focused']
-                    and state['focused_action'] == 'New Desktop' and action):
-                x, y = dock['x'] + action['x'], dock['y'] + action['y']
-                if (box['x'] <= x <= box['x'] + box['width'] - action['width']
-                        and box['y'] <= y <= box['y'] + box['height'] - action['height']):
-                    frame = capture(desk.session['display'], desk.session['xauthority'], None, desk.session['host_window'])
-                    point = (round(x + action['width']/2), round(y))
-                    if frame.size == (640, 480) and any(frame.getpixel((point[0], point[1]+offset)) == focus_rgb
-                                                        for offset in (-1, 0, 1)):
-                        if not desk.remote and button == 'desktops':
-                            frame.save(desk.run/'right-dock-desktops.png')
-                        return action
+            frame = capture(desk.session['display'], desk.session['xauthority'], None, desk.session['host_window'])
+            rect = row.get('popup_geometry') or row['geometry']
+            x, y = point
+            dx, dy = int(rect['width']/2), int(rect['height']/2)
+            cols = range(x - dx + 8, x + dx - 8)
+            if frame.size == (640, 480) and cols and all(
+                    sum(frame.getpixel((col, line)) == focus_rgb for col in cols) > len(cols) * .75
+                    for line in (y - dy + 2, y + dy - 3)):
+                if not desk.remote and button == 'desktops':
+                    frame.save(desk.run/'right-dock-desktops.png')
+                return point
 
         def metrics():
             return desk.control.request('metrics')
@@ -643,7 +707,7 @@ def exercise_compact_menus(desk, record, result, profile, *, recovery=False, lon
         if desk.remote:
             desk.send('key', 'KP_Enter')
         else:
-            desk.click(surface('dock'), action)
+            desk.send('mousemove', *action, 'click', 1)
         wait(lambda: count() == previous+1 and not popup(), 'only fresh input creates the next desktop')
         record(f'{button} stays beside the right Dock through resize and accepts fresh input', evidence=right[button])
         if desk.state()['dock_keyboard']['active']:
@@ -726,7 +790,7 @@ def exercise_dock_menu_recovery(desk, record, result, dock_entries, open_dock, d
         record(f'crashing Shell in {button} preserves the workspace and retires the old confirmation before reopening')
 
 
-def menu_height_bounds(height, box, dock, actions, gap):
+def menu_height_bounds(height, box, dock, actions, gap, *, vertical_padding=0):
     """An old, scrolled frame can still paint the last action just after the output grows."""
     overlap = box['x'] < dock['x'] + dock['width'] and dock['x'] < box['x'] + box['width']
     bottom = min(height, dock['y']) if overlap else height
@@ -734,7 +798,8 @@ def menu_height_bounds(height, box, dock, actions, gap):
     # All rows, including scrolled-out actions, report coordinates in the same space.
     rows = [action['geometry'] for action in actions]
     span = max(row['y'] + row['height'] for row in rows) - min(row['y'] for row in rows)
-    return min(span, limit), limit
+    # A clipped viewport can fit the rows while still cutting off padding.
+    return min(span + vertical_padding, limit), limit
 
 
 def exercise_live_resize(desk, record, result, *, held_confirmation=False):
@@ -902,7 +967,8 @@ def exercise_live_resize(desk, record, result, *, held_confirmation=False):
             if not rect or not (box['x'] <= rect['x'] <= box['x'] + box['width'] - rect['width']
                     and box['y'] <= rect['y'] <= box['y'] + box['height'] - rect['height']):
                 return None
-            minimum, limit = menu_height_bounds(height, box, dock, state['actions'], tokens['space']['sm'])
+            minimum, limit = menu_height_bounds(height, box, dock, state['actions'], tokens['space']['sm'],
+                                                vertical_padding=state.get('vertical_padding', 0))
             sample.update(minimum_height=minimum, height_limit=limit)
             if not minimum <= box['height'] <= limit:
                 return None
@@ -1112,6 +1178,33 @@ def exercise_keyboard_pages(desk, record, result):
         desk.send('key', 'End')
         return focused(opening, label)
 
+    desk.send('key', 'Super_L+F2')
+    wait(lambda: panel().get('desktop_focused'), 'keyboard focus starts on Spaces')
+    desk.send('key', 'f')
+    wait(lambda: panel()['native_focused'] and panel()['selected_menu'] == 'file' and not menu()['visible'],
+         'typing selects the desktop File header without opening it')
+    desk.send('key', 'Home', 'w')
+    wait(lambda: panel().get('window_focused'), 'Home clears the prefix before typing Window')
+    for key in ('w', 'x'):
+        desk.send('keydown', 'space')
+        try:
+            wait(lambda: desk.control.request('metrics')['keyboard_pressed_count'] == 1, 'Space reaches the panel')
+            desk.send('key', key)
+        finally:
+            desk.send('keyup', 'space')
+        wait(lambda: desk.control.request('metrics')['keyboard_pressed_count'] == 0, 'the original Space is released')
+        desk.send('key', 'Left')
+        wait(lambda: panel().get('desktop_focused') and not menu()['visible'], 'typing revoked the held header press')
+        desk.send('key', 'Right')
+        wait(lambda: panel().get('window_focused'), 'Window is ready for a new press')
+    desk.send('key', 'space')
+    wait(lambda: menu().get('native_focused') and menu()['page'] == 'window', 'fresh Space opens Window')
+    desk.send('key', 'Escape')
+    wait(lambda: panel().get('window_focused') and not menu()['visible'], 'Escape closes the popup only')
+    desk.send('key', 'Escape')
+    wait(lambda: not panel()['native_focused'], 'Escape releases the menu bar after typing')
+    record('header name navigation follows the visible titles and leaves activation to the user')
+
     compact = (640, 480) if desk.remote else (320, 240)
     resize(*compact)
     for count in range(2, 9):
@@ -1126,6 +1219,10 @@ def exercise_keyboard_pages(desk, record, result):
     end(opening, label)
     safe = still_open_after_release(opening, label, 'Return')
     record('End at the last Desktops action cancels the held Return without closing the desktop', focus=safe)
+    still_open_after_release(opening, label, 'Return', 'c')
+    desk.send('key', 'Home', 'r')
+    focused(opening, 'Rename Current Desktop…')
+    record('typing cancels a held desktop action even on the same row, and reveals an earlier match')
 
     pages = []
     for width, height in (compact, (900, 660)):
@@ -1153,6 +1250,14 @@ def exercise_keyboard_pages(desk, record, result):
     opening = open_menu('window')
     original = menu()['window']
     assert original == str(first['id'])
+    desk.send('key', 'f')
+    focused(opening, 'Fill')
+    desk.send('key', 'f')
+    focused(opening, 'Full Screen')
+    desk.send('key', 'Home', 'c', 'l')
+    focused(opening, 'Close Window')
+    safe = still_open_after_release(opening, 'Minimize', 'Return', 'm', windows=(first['id'], second['id']))
+    record('repeated initials cycle, longer prefixes disambiguate and typing revokes held Close', focus=safe)
     label = 'Close Window'
     last = end(opening, label)
     safe = still_open_after_release(opening, label, 'KP_Enter', windows=(first['id'], second['id']))
@@ -1545,7 +1650,9 @@ def main():
     if not manifest:
         sources.extend([ROOT/'shell/PanelClock.qml', ROOT/'shell/PopupBackdrop.qml',
                         ROOT/'shell/SymbolShape.qml', ROOT/'shell/WorkspaceSymbol.qml', ROOT/'shell/SystemMenuSymbol.qml'])
-    product_sources = {'shell', 'crates'}
+    if (product/'shell/MenuNameJump.qml').is_file():
+        sources.extend([ROOT/'shell/MenuNameJump.qml', ROOT/'ui/Luma/NameJump.qml'])
+    product_sources = {'shell', 'crates', 'ui'}
     source_sha256 = {}
     for path in sources:
         relative = path.relative_to(ROOT)

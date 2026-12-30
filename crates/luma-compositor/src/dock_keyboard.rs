@@ -559,6 +559,17 @@ impl Luma {
             .filter(|saved| self.dock_context_valid(saved) && saved.root_has_focus(focus.as_ref()))
     }
 
+    pub(crate) fn focused_dock_accepts_return(&self, surface: &WlSurface, press: u64) -> bool {
+        self.focused_dock_root().is_some_and(|saved| {
+            saved.kind == ShellEntryTarget::Dock
+                && press > saved.order
+                && saved
+                    .root
+                    .as_ref()
+                    .is_some_and(|root| &root.surface == surface)
+        })
+    }
+
     pub(crate) fn focused_desktop_items(&self) -> Option<&Window> {
         let saved = self
             .focused_dock_root()

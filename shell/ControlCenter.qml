@@ -105,8 +105,10 @@ Popup {
         const item = nativeMenuWindow?.activeFocusItem
         let ancestor = item
         let inDeviceList = false
+        let inAppearance = false
         while (ancestor && ancestor !== activePage) {
             if (ancestor === deviceRows) inDeviceList = true
+            if (ancestor === modePicker || ancestor === motionToggle) inAppearance = true
             ancestor = ancestor.parent
         }
         if (!ancestor) return
@@ -118,6 +120,8 @@ Popup {
             clipboardList.positionViewAtIndex(clipboardList.currentIndex, ListView.Contain)
             clipboardList.forceLayout()
         }
+        // On short screens show the inline error alongside the focused control.
+        if (inAppearance && appearanceError.visible) revealIn(viewport, appearanceError)
         revealIn(viewport, item)
     }
     function revealIn(flick, item) {
@@ -267,6 +271,10 @@ Popup {
         return names[profile] ?? ""
     }
 
+    function rowFeedback(button) {
+        return Qt.alpha(theme.tokens.colors.text, !button.enabled ? 0 : button.down ? 0.12 : button.hovered ? 0.06 : 0)
+    }
+
     component ReceiptButton: Button {
         id: button
         property bool capsule: false
@@ -287,8 +295,9 @@ Popup {
             const press = pressReceipt
             opening = ""
             pressReceipt = ""
+            // A resize can move a row away from a stationary pointer without a move event.
             if (original.length && original === controls.bridge.windowMenuOpening(controls)
-                    && revision === targetRevision)
+                    && revision === targetRevision && contains(Qt.point(pressX, pressY)))
                 submit(false, press)
         }
         Accessible.onPressAction: {
@@ -321,7 +330,7 @@ Popup {
         Accessible.name: text
         background: Rectangle {
             radius: theme.tokens.radius.control
-            color: actionRow.down || actionRow.hovered ? theme.tokens.colors.selection : "transparent"
+            color: controls.rowFeedback(actionRow)
             border.width: actionRow.visualFocus ? 2 : theme.highContrast ? 1 : 0
             border.color: actionRow.visualFocus ? theme.tokens.colors.focus : theme.tokens.colors.border
         }
@@ -342,6 +351,7 @@ Popup {
             Luma.SwitchIndicator {
                 appearance: theme
                 checked: actionRow.checked
+                hovered: actionRow.enabled && actionRow.hovered
                 canAnimate: controls.opened
                 visible: actionRow.radioSwitch
                 anchors.right: parent.right
@@ -2095,7 +2105,7 @@ Popup {
         hoverEnabled: true
         background: Rectangle {
             radius: tileButton.parent.radius
-            color: Qt.alpha(theme.tokens.colors.text, tileButton.down ? 0.12 : tileButton.hovered ? 0.06 : 0)
+            color: controls.rowFeedback(tileButton)
             border.width: tileButton.visualFocus ? 2 : 0
             border.color: theme.tokens.colors.focus
         }
@@ -2228,9 +2238,11 @@ Popup {
         width: viewport.width
         visible: !controls.powerOpen && !controls.clipboardOpen && !controls.bluetoothOpen && !controls.networksOpen
             && !controls.savedNetworksOpen
-        RowLayout {
+        GridLayout {
             Layout.columnSpan: controlPage.columns
             Layout.fillWidth: true
+            columns: width >= controlTitle.implicitWidth + modePicker.implicitWidth + columnSpacing ? 2 : 1
+            rowSpacing: theme.tokens.space.xs
             Label {
                 id: controlTitle
                 Layout.fillWidth: true
@@ -2242,7 +2254,8 @@ Popup {
                 Accessible.role: Accessible.Heading
             }
             Rectangle {
-                visible: controlPage.width >= 240
+                id: modePicker
+                Layout.fillWidth: parent.columns === 1
                 implicitWidth: 106
                 implicitHeight: 30
                 radius: 15
@@ -2251,14 +2264,18 @@ Popup {
                 border.color: theme.tokens.colors.border
                 Row {
                     anchors.centerIn: parent
+                    width: parent.width - 4
                     Repeater {
                         id: modes
                         model: ["light", "dark", "auto"]
-                        delegate: ToolButton {
+                        delegate: CheckBox {
                             id: option
                             required property string modelData
-                            readonly property bool current: theme.mode === modelData
-                            width: 34
+                            // Reflect only saved changes, including on first open and after failed writes.
+                            checked: theme.mode === modelData
+                            nextCheckState: function() { return checkState }
+                            indicator: null
+                            width: parent.width / modes.count
                             height: 26
                             padding: 0
                             hoverEnabled: true
@@ -2266,8 +2283,6 @@ Popup {
                                 : modelData === "dark" ? qsTr("Dark appearance") : qsTr("Automatic appearance")
                             Accessible.name: text
                             Accessible.role: Accessible.RadioButton
-                            Accessible.checkable: true
-                            Accessible.checked: current
                             property bool hintAllowed: false
                             onHoveredChanged: hintAllowed = hovered
                             onDownChanged: if (down) hintAllowed = false
@@ -2289,15 +2304,21 @@ Popup {
                             Keys.onLeftPressed: move(-1)
                             Keys.onRightPressed: move(1)
                             onClicked: {
-                                forceActiveFocus(Qt.MouseFocusReason)
+                                if (!contains(Qt.point(pressX, pressY))) return
+                                if (!activeFocus) forceActiveFocus(Qt.MouseFocusReason)
                                 selectMode()
                             }
                             background: Rectangle {
                                 radius: height / 2
-                                color: option.current ? theme.tokens.colors.accent
-                                    : option.hovered ? theme.tokens.colors.surface : "transparent"
+                                color: {
+                                    const colors = theme.tokens.colors
+                                    if (option.down) return option.checked ? colors.accentPressed : colors.selection
+                                    if (!option.checked) return option.hovered ? colors.surface : "transparent"
+                                    return option.hovered ? Qt.tint(colors.accent, Qt.alpha(colors.onAccent, 0.1))
+                                        : colors.accent
+                                }
                                 border.width: option.visualFocus ? 2 : 0
-                                border.color: option.current ? theme.tokens.colors.onAccent : theme.tokens.colors.focus
+                                border.color: option.checked ? theme.tokens.colors.onAccent : theme.tokens.colors.focus
                             }
                             contentItem: Item {
                                 Shapes.Shape {
@@ -2305,7 +2326,7 @@ Popup {
                                     width: 18
                                     height: 18
                                     Shapes.ShapePath {
-                                        readonly property color ink: option.current
+                                        readonly property color ink: option.checked
                                             ? theme.tokens.colors.onAccent : theme.tokens.colors.text
                                         strokeColor: ink
                                         strokeWidth: 1.5
@@ -2327,17 +2348,7 @@ Popup {
                 }
             }
         }
-        RadioAction {
-            Layout.columnSpan: controlPage.columns
-            text: qsTr("Reduce motion")
-            radioSwitch: true
-            checked: theme.reduceMotion
-            targetRevision: checked ? "reduced" : "standard"
-            Accessible.role: Accessible.CheckBox
-            Accessible.checkable: true
-            Accessible.checked: checked
-            onSubmit: appearanceError.visible = !theme.chooseReducedMotion(!checked)
-        }
+        // Keep failures beside either focused control when the header wraps.
         Label {
             id: appearanceError
             Layout.columnSpan: controlPage.columns
@@ -2347,6 +2358,18 @@ Popup {
             color: theme.tokens.colors.error
             wrapMode: Text.Wrap
             Accessible.role: Accessible.AlertMessage
+        }
+        RadioAction {
+            id: motionToggle
+            Layout.columnSpan: controlPage.columns
+            text: qsTr("Reduce motion")
+            radioSwitch: true
+            checked: theme.reduceMotion
+            targetRevision: checked ? "reduced" : "standard"
+            Accessible.role: Accessible.CheckBox
+            Accessible.checkable: true
+            Accessible.checked: checked
+            onSubmit: appearanceError.visible = !theme.chooseReducedMotion(!checked)
         }
         ReceiptButton {
             id: stopSharingButton
@@ -2585,7 +2608,7 @@ Popup {
                 Accessible.name: text
                 background: Rectangle {
                     radius: displayGroup.radius
-                    color: Qt.alpha(theme.tokens.colors.text, displayButton.down ? 0.12 : displayButton.hovered ? 0.06 : 0)
+                    color: controls.rowFeedback(displayButton)
                     border.width: displayButton.visualFocus ? 2 : 0
                     border.color: theme.tokens.colors.focus
                 }
@@ -2943,7 +2966,7 @@ Popup {
                         controls, checked ? "resume" : "quiet", "", "", accessible)
                     background: Rectangle {
                         radius: height / 2
-                        color: quietToggle.hovered || quietToggle.down ? theme.tokens.colors.selection : "transparent"
+                        color: controls.rowFeedback(quietToggle)
                         border.width: quietToggle.visualFocus ? 2 : 0
                         border.color: theme.tokens.colors.focus
                     }
@@ -2984,7 +3007,7 @@ Popup {
                                 color: theme.tokens.colors.muted
                                 elide: Text.ElideRight
                                 onTextChanged: if (controls.opened && controlPage.visible)
-                                    Accessible.announce(quietToggle.text + " " + text, Accessible.Polite)
+                                    Accessible.announce(quietToggle.text + " " + quietDescription.text, Accessible.Polite)
                             }
                         }
                     }
@@ -3026,8 +3049,7 @@ Popup {
                 Rectangle {
                     anchors.fill: parent
                     radius: parent.radius
-                    color: clipboardButton.down || clipboardButton.hovered
-                        ? theme.tokens.colors.selection : "transparent"
+                    color: controls.rowFeedback(clipboardButton)
                     border.width: clipboardButton.visualFocus ? 2 : 0
                     border.color: theme.tokens.colors.focus
                 }
