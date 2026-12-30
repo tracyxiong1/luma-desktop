@@ -645,6 +645,29 @@ def exercise(view, browser, record, use_system_ime):
     assert view.generation()==clipboard_generation and not view.errors, view.errors
     record('retirement clears the browser draft and the new lease preserves the original editor')
 
+    if not use_system_ime:
+        page.context.grant_permissions(['clipboard-read', 'clipboard-write'], origin=view.base)
+        pasted = '快捷粘贴🙂'
+        page.evaluate('text => navigator.clipboard.writeText(text)', pasted)
+        canvas = page.locator('canvas')
+        canvas.focus()
+        page.keyboard.press('Control+End')
+        operations = []
+
+        def track_input(request):
+            if request.url.endswith('/text-input') and request.method == 'POST':
+                operations.append(request.post_data_json['operation'])
+
+        page.on('request', track_input)
+        page.keyboard.press('Meta+Alt+Shift+KeyV')
+        expect(page.locator('#clipboard-quick-status')).to_contain_text('已插入')
+        expect(canvas).to_be_focused()
+        read(qt_log, expected + pasted)
+        page.remove_listener('request', track_input)
+        assert operations == ['prepare', 'commit'] and view.generation() == clipboard_generation
+        assert not view.errors
+        record('quick paste commits once to the focused Notes field and leaves the remote clipboard intact')
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -660,6 +683,8 @@ def main():
     if args.desktop_browser:
         target = args.desktop_browser.resolve(strict=True)
         target_args = ('--chromium-executable', str(target))
+    if args.cdp:
+        target_args += ('--with-remote-clipboard',)
     product, launcher, manifest = ROOT, None, None
     if args.installed_bundle:
         store, name = args.installed_bundle
@@ -677,8 +702,8 @@ def main():
     identities = [path_identity(path) for path in ref]
     harness = ('scripts/verify-browser-local-ime.py','scripts/browser_fixture.py','scripts/validation.py',
                'scripts/validation_dock.py','scripts/verify-remote-input-integration.py')
-    sources = ('remote/text-input.js','remote/index.html','remote/style.css','remote/viewer.js','remote/connection-health.js',
-               'remote/gateway.py','remote/input_owner.py',
+    sources = ('remote/quick-clipboard.js','remote/text-input.js','remote/index.html','remote/style.css',
+               'remote/viewer.js','remote/connection-health.js','remote/gateway.py','remote/input_owner.py',
                'crates/luma-compositor/src/remote_text_input.rs','crates/luma-compositor/src/handlers/text_input.rs')
     result = dict(passed=False, checks=[], sources={
         **{file: hashlib.sha256((ROOT/file).read_bytes()).hexdigest() for file in harness},

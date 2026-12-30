@@ -45,14 +45,51 @@ def permissions(files, incoming, png):
     assert PNG['png_api'](files, 51, data=None if incoming else png.read_bytes()) == denied
 
 
+def quick_controls(page, incoming):
+    # A forbidden chord must not even ask for browser permission, fetch
+    # remote text or prepare a direct insertion.
+    page.evaluate("""() => {
+        const clip = navigator.clipboard;
+        const {readText, writeText} = clip;
+        let calls = 0;
+        clip.readText = clip.writeText = async () => { calls++; };
+        window.restoreClipboard = () => { Object.assign(clip, {readText, writeText}); return calls; };
+    }""")
+    requests = []
+
+    def track(request):
+        if urlsplit(request.url).path in ('/clipboard', '/text-input'):
+            requests.append(request.method)
+
+    page.on('request', track)
+    page.locator('#desktop canvas').focus()
+    denied = 'KeyC' if incoming else 'KeyV'
+    for modifier in ('Control', 'Meta'):
+        page.keyboard.press(f'{modifier}+Alt+Shift+{denied}')
+    assert page.evaluate('restoreClipboard()') == 0
+    expect(page.locator('#clipboard-quick-status')).to_be_empty()
+    allowed = page.locator('#clipboard-quick-' + ('send' if incoming else 'receive'))
+    blocked = page.locator('#clipboard-quick-' + ('receive' if incoming else 'send'))
+    if not allowed.is_visible():
+        page.locator('#more-options').click()
+    allowed.scroll_into_view_if_needed()
+    expect(allowed).to_be_in_viewport()
+    expect(allowed).to_be_enabled()
+    expect(blocked).to_be_hidden()
+    page.remove_listener('request', track)
+    assert not requests
+
+
 def narrow_panels(files, clip, incoming):
     page = files.page
     original = page.viewport_size
     page.set_viewport_size(dict(width=390, height=844))
+    quick_controls(page, incoming)
     for viewer, controls in (
         (files, {'files-upload': incoming, 'files-folder-upload': incoming, 'files-folder-drop': incoming,
                  'files-search': not incoming, 'files-archive': not incoming, 'files-refresh': not incoming}),
-        (clip, {'clipboard-send': incoming, 'clipboard-copy': not incoming,
+        (clip, {'clipboard-quick-send-hint': incoming, 'clipboard-quick-receive-hint': not incoming,
+                'clipboard-send': incoming, 'clipboard-copy': not incoming,
                 'clipboard-receive': not incoming, 'clipboard-receive-image': not incoming}),
     ):
         if not viewer.button.is_visible():
@@ -158,7 +195,7 @@ def ownership(files, commands, incoming, former):
         watcher.locator('#request-watch').click()
         page.locator('#allow-request').click()
         expect(watcher.locator('#shared-frame')).to_be_visible(timeout=15000)
-        for button in ('#clipboard-open', '#files-open'):
+        for button in ('#clipboard-open', '#files-open', '#clipboard-quick-send', '#clipboard-quick-receive'):
             expect(watcher.locator(button)).to_be_disabled()
         for path, data in ((route, {}), ('/clipboard', payload)):
             response = watcher.request.post(files.base+path, headers={'Origin': files.base}, data=data)
