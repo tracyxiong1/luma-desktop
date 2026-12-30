@@ -36,6 +36,7 @@
 
 - 在 GitHub 托管运行器上用 Docker 构建 Debian 12 环境。将同一份文件系统导出到本组临时目录，再断网解包经校验的厂商软件。安装包来源见 [Debian 清单](../.github/ci/debian-archives.txt)和[厂商地址及 SHA-256](../.github/ci/apps-vendors.txt)。不运行厂商安装脚本，不上传应用、镜像或用户目录。
 - 每次用 [Bubblewrap](https://github.com/containers/bubblewrap) 创建独立的用户、网络和进程命名空间。应用以普通用户运行，只读挂载系统和代码，清空外部环境变量。保留 Chromium 和 WebKit 自身的沙箱。每组先检查隔离、进程监控、XWayland、输入法和 Chromium 查看器。启动失败时整组标记为未完成，避免把公共环境故障重复记到每个应用上。
+- 下载前先验证嵌套沙箱。如果 [Ubuntu 24.04 的用户命名空间限制](https://documentation.ubuntu.com/release-notes/24.04/#unprivileged-user-namespace-restrictions)阻止启动，仅在临时托管机上为专用的 Bubblewrap 可执行文件加载带 `userns` 权限的 AppArmor 配置，随后重新验证。保留系统的全局限制和原有 Bubblewrap 配置。
 - 首启许可和账号登录只验证到提示窗口。托管运行器使用 [WPS Linux 国际版](https://www.wps.com/office/linux/) 12.1.2.29182，测试文字、表格、演示和 PDF 的首启窗口。国内个人版和国际版的许可界面可能不同。需要同意条款或使用账号的文档编辑、消息和云同步必须在有授权的隔离环境另行验证，CI 不代为同意，不接入真实账号。
 - 失败项在全新的隔离环境复测一次。安装包缺失或校验失败记为 `unavailable`，Chromium 的密钥环抢焦点记为 `limited`，两者都不计通过。在 Actions 查看 `applications-*` 附件，包含首次与复测的 JSON 和 JUnit，保留 7 天。外部版本变更先核对来源和版本，再通过 PR 更新摘要。
 
