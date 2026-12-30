@@ -79,6 +79,8 @@ def desktop(directory, state, metrics):
             # Only the compositor knows the current grab and text context.
             # Never expose the opening ID or search text to the client.
             app = dict(kind='launcher', focus='search')
+        elif mode == 'popup' and metrics.get('launcher_popup'):
+            app = dict(kind='launcher', focus='popup')
     else:
         app, rects = application(directory, active)
         if app.get('modal'):
@@ -87,7 +89,8 @@ def desktop(directory, state, metrics):
         visible = []  # No Dock controls behind a sheet. The adapter may offer sheet buttons.
     applications = [fields(a, 'id', 'desktop_id', 'name', 'window_ids', 'active', 'minimized')
                     for a in state['applications']]
-    windows = [window_row(w) for w in state['windows']
+    windows = [dict(window_row(w), **fields(w, 'can_close', 'can_minimize', 'can_maximize', 'can_unmaximize',
+                                             'layout_pending', 'tile', 'restoring')) for w in state['windows']
                if w['role'] == 'application' and (w['mapped'] or w['minimized'])]
     output = state['outputs'][0]
     model = dict(size=[output['width'], output['height']], mode=mode, window=window_row(active),
@@ -118,10 +121,10 @@ class Targets:
         app = model['app']
         # Ignore changing text, result messages, caret position and background
         # applications. A changed input context, including an overlay, expires the reference.
-        binding = (generation, state['outputs'][0]['configuration_id'], model['size'],
+        binding = (generation, metrics.get('session_lock_generation'), state['outputs'][0]['configuration_id'], model['size'],
                    model['workspace'], state['workspaces'].get('overview_revision'),
-                   model['mode'], model.get('overview'), model.get('switcher'), model['window'],
-                   metrics.get('launcher_search'),
+                   model['mode'], model.get('overview'), model.get('switcher'), model['window'], model.get('input_reserved'),
+                   metrics.get('launcher_search'), metrics.get('launcher_popup'),
                    metrics.get('ime_gate', {}).get('required_grab_generation'),
                    fields(app, 'kind', 'slot', 'document', 'focus', 'modal', 'path', 'selection',
                           'selection_count', 'selection_revision', 'selected_row', 'selected_name',

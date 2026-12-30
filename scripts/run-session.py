@@ -381,6 +381,10 @@ def session_options():
                         help="add this Chromium executable to Launcher with a private browser profile")
     parser.add_argument("--collaboration-browser", action="store_true",
                         help="enable AT-SPI tab and focus inspection for the remote session browser")
+    parser.add_argument("--agent-browser", type=Path, metavar="PATH",
+                        help="opt in to a separate managed browser for authorized collaboration")
+    parser.add_argument('--agent-documents', action='store_true',
+                        help='enable bounded text and file list reads for the current controller')
     parser.add_argument("--with-xwayland", action="store_true", help="enable X11 applications without starting a probe")
     parser.add_argument("--with-x11", action="store_true", help="enable XWayland and open the GTK X11 test client")
     qt_menus = parser.add_mutually_exclusive_group()
@@ -505,6 +509,13 @@ def main():
         parser.error("--desktop-preview cannot be combined with --session-profile")
     if args.collaboration_browser and (not args.with_remote or args.chromium_executable is None):
         parser.error("--collaboration-browser requires a remote desktop and --chromium-executable")
+    if args.agent_documents and not args.with_remote:
+        parser.error('--agent-documents requires a remote desktop')
+    if args.agent_browser:
+        args.agent_browser = args.agent_browser.expanduser().resolve()
+        if (not args.with_remote or not args.agent_browser.is_file()
+                or not os.access(args.agent_browser, os.X_OK) or not (ROOT/'.local/venv/bin/python').is_file()):
+            parser.error("--agent-browser requires a remote desktop, Playwright and an executable Chromium")
     if args.chromium_executable is not None:
         try:
             browser = args.chromium_executable.expanduser().resolve(strict=True)
@@ -776,7 +787,10 @@ def launch_generation(parser, args, core_recovery=None):
     run.mkdir(parents=True, exist_ok=False, mode=0o700)
     # AF_UNIX paths are limited to 108 bytes on Linux; deep workspaces cannot
     # safely contain the Wayland socket. mkdtemp creates a private 0700 directory.
-    runtime = Path(tempfile.mkdtemp(prefix=f"luma-{os.getuid()}-"))
+    temporary = tempfile.gettempdir()
+    if len(os.fsencode(temporary)) > 48:
+        temporary = '/tmp'
+    runtime = Path(tempfile.mkdtemp(prefix=f"luma-{os.getuid()}-", dir=temporary))
     xdg_runtime = runtime
     if args.with_flatpak_document_portal:
         from portal_documents import flatpak_runtime
@@ -904,6 +918,7 @@ def launch_generation(parser, args, core_recovery=None):
     cast_portal = None
     portal_worker = portal_launcher = None
     reveal_worker = reveal_gateway = None
+    browser_gateway = browser_process = None
     permission_owner = None
     core_unresponsive = False
     operator_stop = False
@@ -1525,7 +1540,8 @@ def launch_generation(parser, args, core_recovery=None):
         application_model = SessionApplications(data_home=env["XDG_DATA_HOME"], environment=env)
         # Pin our built-in client explicitly. Arbitrary desktop entries must
         # retain their own Qt/PySide libraries and need no project bootstrap.
-        notes_command = ['/usr/bin/env', *[
+        document_access = 'LUMA_AGENT_DOCUMENTS=' + ('1' if args.agent_documents else '0')
+        notes_command = ['/usr/bin/env', document_access, *[
             key + '=' + qt_base_environment[key]
             for key in ('LD_LIBRARY_PATH', 'LUMA_QT_GUI_LIBRARY', 'LUMA_QT_GUI_LIBRARY_SHA256',
                         'LUMA_QT_XDG_SHELL_PLUGIN', 'LUMA_QT_XDG_SHELL_PLUGIN_SHA256')
@@ -1547,7 +1563,7 @@ def launch_generation(parser, args, core_recovery=None):
         install_fixture_entry(env["XDG_DATA_HOME"], "org.luma.Settings.desktop", "System Settings",
             settings_command, visible=True, app_ids=["org.luma.Settings"], keywords=['preferences', '设置', 'shezhi'],
             icon=ROOT/'ui/icons/settings.png')
-        files_command = ['/usr/bin/env', *[
+        files_command = ['/usr/bin/env', document_access, *[
             key + '=' + qt_base_environment[key]
             for key in ('LD_LIBRARY_PATH', 'LUMA_QT_GUI_LIBRARY', 'LUMA_QT_GUI_LIBRARY_SHA256',
                         'LUMA_QT_XDG_SHELL_PLUGIN', 'LUMA_QT_XDG_SHELL_PLUGIN_SHA256', 'LUMA_GUI_NOTIFY_SHA256')
@@ -1816,6 +1832,23 @@ def launch_generation(parser, args, core_recovery=None):
                            if component is not None and component.status != 'running'), 'running')
             return dict(portal_status=status, **portal_permission.state(), **portal_backend.state(),
                         **portal_frontend.state(), **documents)
+        if args.agent_browser:
+            browser_gateway, peer = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+            with peer:
+                # Never inherit the user's browser profile, desktop bus, session
+                # credentials or the authority to issue Core control commands.
+                home = run/'agent-browser-home'
+                home.mkdir(mode=0o700)
+                browser_env = {key: env[key] for key in ('WAYLAND_DISPLAY', 'XDG_RUNTIME_DIR', 'LANG', 'USER')
+                               if key in env}
+                browser_env.update(HOME=str(home), PATH='/usr/local/bin:/usr/bin:/bin', XDG_SESSION_TYPE='wayland')
+                browser_process = launch([str(ROOT/'.local/venv/bin/python'), '-B', 'scripts/agent_browser.py',
+                                          str(args.agent_browser), str(peer.fileno())],
+                                         'agent-browser', browser_env, (peer.fileno(),), umask=0o077)
+                browser_gateway.settimeout(10)
+                if browser_gateway.recv(16) != b'ready':
+                    raise RuntimeError('Managed browser service unavailable')
+                browser_gateway.settimeout(None)
         remote_generation = 0
         exporter_generation = 0
         remote_layout_poll = 0
@@ -1914,6 +1947,7 @@ def launch_generation(parser, args, core_recovery=None):
                               *(['--audio'] if args.with_remote_audio else []),
                               *(['--microphone'] if args.with_remote_microphone else []),
                               *(['--files', '--reveal-fd', str(reveal_gateway.fileno())] if reveal_gateway else []),
+                              *(['--agent-browser-fd', str(browser_gateway.fileno())] if browser_gateway else []),
                               *(['--video-address', args.remote_video_address, '--video-window', host_window,
                                  '--video-runtime', os.environ.get('LUMA_WEBRTC_RUNTIME', str(ROOT / '.local/webrtc'))]
                                 if args.remote_video_address else []),
@@ -1924,7 +1958,7 @@ def launch_generation(parser, args, core_recovery=None):
                              f'remote-gateway-{remote_generation}',
                              dict(remote_environment, LUMA_REMOTE_RECONNECT_TOKEN=gateway_token)
                              if gateway_token else remote_environment,
-                             (reveal_gateway.fileno(),) if reveal_gateway else ())
+                             tuple(s.fileno() for s in (reveal_gateway, browser_gateway) if s))
             gateway_pids.add(gateway.pid)
             if frame_supervisor is not None:
                 lifetime = os.pidfd_open(gateway.pid)
@@ -2190,6 +2224,8 @@ def launch_generation(parser, args, core_recovery=None):
         manifest = {"session_pid": os.getpid(), "display": env.get("DISPLAY"),
                     "host_backend": host_backend,
                     "collaboration_browser": args.collaboration_browser,
+                    "agent_browser": browser_process is not None,
+                    "agent_documents": args.agent_documents,
                     "session_status": "running", "session_failure": None,
                     "session_profile": str(session_profile.path) if session_profile else None,
                     "usage_time_pid": usage_process.pid if usage_process else None,
@@ -2276,6 +2312,12 @@ def launch_generation(parser, args, core_recovery=None):
             if files_cache is not None and files_cache.poll() is not None:
                 children.remove(files_cache)
                 files_cache = None
+            if browser_process is not None and browser_process.poll() is not None:
+                manifest['agent_browser'] = False
+                browser_process = None
+                browser_gateway.close()
+                browser_gateway = None
+                save_manifest()
             response = watchdog_reply(core_health)
             if response == b'S':
                 manifest['session_stop_reason'] = 'emergency_shortcut'
@@ -2725,6 +2767,8 @@ def launch_generation(parser, args, core_recovery=None):
             portal_worker.close()
         if reveal_gateway is not None:
             reveal_gateway.close()
+        if browser_gateway is not None:
+            browser_gateway.close()
         if reveal_worker is not None and application_model_worker is None:
             reveal_worker.close()
         if permission_owner is not None:

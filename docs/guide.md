@@ -407,6 +407,8 @@ ssh -N -L "127.0.0.1:18080:127.0.0.1:${REMOTE_PORT}" "$SSH_HOST"
 |`--screen-keyboard`|在 Dock 旁显示屏幕键盘按钮，展开后可向当前应用输入。|
 |`--widgets`|在桌面显示本地时间和系统运行时长。|
 |`--usage-time`|在系统设置中提供本地使用时间管理。新配置默认不记录，已保存的配置沿用原选择。|
+|`--agent-documents`|允许协作主控读取前台 Notes 正文和 Files 当前行附近的目录项。|
+|`--agent-browser PATH`|用指定 Chromium 提供独立的[浏览器任务与限时授权](agent-desktop.md)。|
 
 带宽有限或高分屏滚动不流畅时，用 `./luma desktop --low-bandwidth` 启动。首次连接按最低可用缩放显示，文字可能稍模糊。随时勾选「高清」可恢复高清显示，无需重启。已有安装包需支持该参数，旧版本可在连接后手动取消勾选。
 

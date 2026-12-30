@@ -1,7 +1,11 @@
-"""Project an active Notes window's public state, never its editor or search text."""
+"""Project active Notes metadata, with an explicit opt-in for reading the editor."""
 import json
 import math
 from pathlib import Path
+
+from collaboration_files import receive
+
+SOCKET_NAME = 'notes-context.sock'
 
 
 def _rects(active, chrome, modal, pending):
@@ -36,7 +40,7 @@ def _rects(active, chrome, modal, pending):
     return controls
 
 
-def context(directory, active):
+def context(directory, active, *, read=False):
     """Match the current launch and exactly one active Qt root, or publish nothing."""
     if (not active or active.get('app_id') != 'org.luma.Probe' or not active.get('pid')
             or not active.get('active') or not active.get('launch_instance_generation')):
@@ -53,7 +57,14 @@ def context(directory, active):
             return {}, {}
         models = (json.loads(path.read_bytes()) for path in folder.glob('ime*.json') if not path.is_symlink())
         model, = [value for value in models if value['note'].get('target')]
-        return _project(active, model['note'], model['chrome'])
+        app, controls = _project(active, model['note'], model['chrome'])
+        if read and app.get('focus') == 'editor':
+            note = receive(folder, SOCKET_NAME, active['pid'])
+            if (note['slot'] == app['slot'] and note['name'] == app['document'] and note['dirty'] == app['dirty']
+                    and note['width'] == active['width'] and note['height'] == active['height']
+                    and isinstance(note['text'], str) and len(note['text']) <= 8192):
+                app['content'] = dict(text=note['text'], truncated=note['truncated'] is True)
+        return app, controls
     except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
         # A window can be switching, resizing, closing or running an older Notes build.
         return {}, {}

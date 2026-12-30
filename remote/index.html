@@ -93,11 +93,19 @@
     <span id="fullscreen-status" class="viewer-notice" role="status"></span>
   </div>
 </header>
+<aside id="assistance-tools" aria-label="人工协助" hidden>
+  <p role="status">协助中 · Agent 无法观看。请关闭敏感内容后再交还。</p>
+  <div>
+    <button id="cancel-help" type="button">保留控制</button>
+    <button id="finish-help" type="button">交还 Agent</button>
+  </div>
+</aside>
 <section id="connection-panel" hidden aria-labelledby="connection-detail">
   <p id="connection-detail"></p>
   <div id="join-actions" hidden>
     <p id="join-context" role="status"></p>
     <div class="collaboration-actions">
+      <button id="assist-request" type="button" hidden>接手协助</button>
       <button id="request-watch" type="button" hidden>请求观看</button>
       <button id="request-control" type="button" hidden>请求接手</button>
       <button id="withdraw-request" type="button" hidden>取消请求</button>

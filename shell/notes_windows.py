@@ -1,9 +1,14 @@
 """Notes windows, with independent document checkpoints when a profile is active."""
+import json
+import os
+from pathlib import Path
 import re
+import socket
 import sys
 import uuid
 
-from PySide6.QtCore import QObject, Property, QTimer, QUrl, Signal, Slot
+from PySide6.QtCore import QObject, Property, QSocketNotifier, QTimer, QUrl, Signal, Slot
+from PySide6.QtGui import QGuiApplication
 from PySide6.QtQml import QQmlApplicationEngine
 import shiboken6
 
@@ -88,6 +93,9 @@ class NotesWindows(QObject):
         self.error = ''
         self.placement = None
         self.placement_error = ''
+        self.context_socket = None
+        if os.environ.get('LUMA_AGENT_DOCUMENTS') == '1' and os.environ.get('LUMA_APPLICATION_STATE_DIR'):
+            self.listen_for_context(Path(os.environ['LUMA_APPLICATION_STATE_DIR']))
         if state_home is None:
             return
         try:
@@ -191,7 +199,45 @@ class NotesWindows(QObject):
         self.closing.discard(slot)
         self.changed.emit()
 
+    def listen_for_context(self, directory):
+        from collaboration_files import endpoint
+        from collaboration_notes import SOCKET_NAME
+        listener = socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET | socket.SOCK_NONBLOCK)
+        try:
+            with endpoint(directory, SOCKET_NAME) as address:
+                listener.bind(address)
+                listener.listen(4)
+        except OSError:
+            listener.close()
+            return
+        self.context_path = directory/SOCKET_NAME
+        self.context_socket = listener
+        self.notifier = QSocketNotifier(listener.fileno(), QSocketNotifier.Type.Read, self)
+        self.notifier.activated.connect(self.send_context)
+
+    def send_context(self):
+        try:
+            peer, _ = self.context_socket.accept()
+            with peer:
+                peer.setblocking(False)
+                for slot, (engine, probe, notes) in self.opened.items():
+                    if slot in self.closing or probe.note_target != 'editor' or not probe.focused:
+                        continue
+                    window = engine.rootObjects()[0]
+                    if not window.isVisible() or window is not QGuiApplication.focusWindow():
+                        continue
+                    result = dict(width=window.width(), height=window.height(), slot=slot, name=notes.name,
+                                  dirty=notes.dirty, text=probe.text[:8192], truncated=len(probe.text) > 8192)
+                    peer.send(json.dumps(result, ensure_ascii=False).encode())
+                    break
+        except (OSError, UnicodeError):
+            pass
+
     def dispose(self):
+        if self.context_socket:
+            self.notifier.setEnabled(False)
+            self.context_socket.close()
+            self.context_path.unlink(missing_ok=True)
         for slot in tuple(self.opened):
             self.release(slot)
         if self.placement:

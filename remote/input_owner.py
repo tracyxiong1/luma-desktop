@@ -371,6 +371,21 @@ class InputOwner:
             if reply.get('status') != 'accepted':
                 raise OwnerError(reply.get('reason', 'remote_seat_input_rejected'), 409)
 
+    def unlocked_generation(self):
+        with self._serial() as deadline:
+            reply = self._rpc('metrics', deadline)
+            if reply.get('status') == 'accepted' and reply.get('session_lock') == 'unlocked':
+                return reply.get('session_lock_generation')
+            return None
+
+    def window_action(self, lease, intent):
+        with self._serial() as deadline:
+            self._active(lease)
+            reply = self._rpc('remote_window_action', deadline, **lease.command_fields(), intent=intent)
+            self._active(lease)
+            if reply.get('status') != 'accepted':
+                raise OwnerError(reply.get('reason', 'target_unavailable'), 409)
+
     def configure_output(self, lease, sequence, width, height, scale):
         return self._change_output(lease, sequence, 'configure_output', width=width, height=height, scale=scale)
 

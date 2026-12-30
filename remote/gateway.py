@@ -35,6 +35,8 @@ from websockify.websocketproxy import LibProxyServer, ProxyRequestHandler
 from websockify.websocket import WebSocketWantReadError, WebSocketWantWriteError
 from clipboard_png import MAX_BYTES as PNG_MAX_BYTES, check_png, clipboard_buffer, load_png, store_png
 from collaboration import Collaboration
+from assistance import ACTIONS as ASSISTANCE_ACTIONS, Attention
+from browser_bridge import BrowserBridge
 from input_owner import CLIPBOARD_MAX_BYTES, TEXT_INPUT_MAX_BYTES, InputOwner, OwnerError
 from remote_audio import (AUDIO_FORMAT, AUDIO_PROFILES, VOICE_AUDIO_FORMAT, MICROPHONE_FORMAT, MICROPHONE_FRAME_BYTES,
                           AudioRuntime, AudioUnavailable, read_frame)
@@ -112,6 +114,7 @@ class GatewayServer(LibProxyServer):
         super().service_actions()
         with self.state_lock:
             self.room.expire()
+            self.attention(self.room.assistance)
             retire = self.connection if self.room.retiring() else None
         if retire is not None and not retire.stop.is_set():
             stop_connection(self, retire)
@@ -386,7 +389,8 @@ class Handler(ProxyRequestHandler):
         video = self.path in ('/video/prepare', '/video/offer', '/video/stop', '/video/watch')
         text_input = self.path == '/text-input'
         collaboration = self.path == '/collaboration'
-        if (files or clipboard or audio or text_input or video or collaboration) and not self.authenticated():
+        agent = self.path == '/agent'
+        if (files or clipboard or audio or text_input or video or collaboration or agent) and not self.authenticated():
             return self.json_response(403, {'error': 'authentication'}, close=True)
         if files and self.server.files is None:
             return self.json_response(403, {'error': 'files_disabled'}, close=True)
@@ -408,7 +412,7 @@ class Handler(ProxyRequestHandler):
             size = int(self.headers.get('Content-Length', '0'))
         except ValueError:
             return self.json_response(400, {'error': 'request'}, close=True)
-        limit = (360000 if collaboration else MAX_OFFER + 2048 if self.path == '/video/offer' else
+        limit = (360000 if collaboration else 12288 if agent else MAX_OFFER + 2048 if self.path == '/video/offer' else
                  MAX_OUTBOX_LIST_REQUEST if self.path == '/files/list' else
                  20480 if clipboard or text_input or self.path == '/files/archive' else 2048)
         if self.headers.get('Transfer-Encoding') or not 0 < size <= limit:
@@ -421,6 +425,8 @@ class Handler(ProxyRequestHandler):
             return self.json_response(400, {'error': 'request'})
         if collaboration:
             return self.collaborate(data)
+        if agent:
+            return self.agent_operation(data)
         if self.path == '/session':
             token = data.get('token', '')
             if not isinstance(token, str) or not token.isascii() or not hmac.compare_digest(token, self.server.secret):
@@ -499,11 +505,29 @@ class Handler(ProxyRequestHandler):
             return self.json_response(202, {'configuration_id': reply['configuration_id']})
         self.json_response(403, {'error': 'authentication'})
 
+    def agent_operation(self, data):
+        try:
+            if 'browser' in data:
+                if not self.server.browser:
+                    raise OwnerError('browser_disabled', 403)
+                return self.json_response(200, self.server.browser.request(self.server, data))
+            connection = self.lease_connection(data.get('lease'))
+            with self.server.state_lock:
+                room = self.server.room
+                if room.handoff or room.assistance or room.controller != connection.viewer or connection.stop.is_set():
+                    raise OwnerError('stale_connection', 409)
+            if set(data) != {'lease', 'intent'} or not isinstance(data['intent'], dict):
+                raise OwnerError('invalid_request', 400)
+            self.server.input_owner.window_action(connection.lease, data['intent'])
+            return self.json_response(202, dict(sent=True))
+        except OwnerError as error:
+            return self.json_response(error.status, dict(error=error.reason))
+
     def collaborate(self, data):
         viewer, action = data.get('viewer'), data.get('action')
         if (not isinstance(viewer, str) or not re.fullmatch(r'[0-9a-f]{32}', viewer)
                 or action not in ('status', 'control', 'watch', 'allow', 'decline', 'frame',
-                                  'reclaim', 'return', 'withdraw', 'stop')):
+                                  'reclaim', 'return', 'withdraw', 'stop', *ASSISTANCE_ACTIONS)):
             return self.json_response(400, {'error': 'request'})
         if action == 'frame':
             image = data.get('image')
@@ -521,15 +545,17 @@ class Handler(ProxyRequestHandler):
             status = owner.refresh()
             with self.server.state_lock:
                 ready = (self.server.connection is None and status['input_ready'] and status['input_state'] == 'fenced')
-                result = (room.idle(viewer, ready, action) if self.server.connection is None
-                          else dict(role='waiting'))
+                result = (room.idle(viewer, ready, action, data.get('event')) if self.server.connection is None
+                          else room.transitioning(viewer))
                 if status['input_state'] in ('blocked', 'unavailable'):
                     result = dict(role='blocked')
             return self.json_response(200, result)
         if connection.viewer == viewer and connection.browser_lease != data.get('lease'):
             return self.json_response(409, {'error': 'stale_connection'})
         if not connection.lease or connection.stop.is_set():
-            return self.json_response(200, dict(role='waiting'))
+            with self.server.state_lock:
+                result = room.transitioning(viewer)
+            return self.json_response(200, result)
         output = None
         unavailable = None
         if needs_output:
@@ -539,7 +565,7 @@ class Handler(ProxyRequestHandler):
                 unavailable = error.reason
         with self.server.state_lock:
             if connection is not self.server.connection or connection.stop.is_set():
-                result = dict(role='waiting')
+                result = room.transitioning(viewer)
             elif unavailable or (not output and room.needs_output(action)):
                 # Never publish a previous layout or carry consent through
                 # a lock. Output RPCs run outside the gateway state lock.
@@ -550,6 +576,9 @@ class Handler(ProxyRequestHandler):
                 result = dict(role='paused', locked=unavailable == 'video_locked')
             else:
                 result = room.update(viewer, action, data, output)
+                if self.server.browser and (room.assistance or room.handoff):
+                    self.server.browser.invalidate()
+            self.server.attention(room.assistance)
             retire = connection is self.server.connection and room.retiring()
         if retire and not connection.stop.is_set():
             stop_connection(self.server, connection)
@@ -1264,8 +1293,17 @@ class Handler(ProxyRequestHandler):
                                     capture_frame_required=readiness['remote_input'].get('capture_frame_required') is True,
                                     interactive=params.get('interactive') == ['1'])
             self.connection_context = connection
+            resume = params.get('resume', [None])[0]
+            lock = None
+            if resume is not None:
+                if not re.fullmatch(r'[0-9a-f]{32}', resume):
+                    return self.send_error(400)
+                try:
+                    lock = self.server.input_owner.unlocked_generation()
+                except OwnerError:
+                    return self.send_error(409)
             with self.server.state_lock:
-                reserved = self.server.room.reserved(viewer)
+                reserved = not self.server.room.may_join(viewer, resume, lock)
                 if not reserved:
                     self.server.room.joined(viewer)
                     self.server.connection = connection
@@ -1301,6 +1339,7 @@ def main():
     parser.add_argument('--microphone', action='store_true')
     parser.add_argument('--files', action='store_true')
     parser.add_argument('--reveal-fd', type=int)
+    parser.add_argument('--agent-browser-fd', type=int)
     parser.add_argument('--video-address')
     parser.add_argument('--video-client-address')
     parser.add_argument('--video-turn-config', type=Path)
@@ -1340,6 +1379,8 @@ def main():
     server.state_lock = threading.Lock()
     server.connection = None
     server.room = Collaboration()
+    server.attention = Attention(args.run)
+    server.browser = BrowserBridge(args.agent_browser_fd) if args.agent_browser_fd is not None else None
     server.stopping = threading.Event()
     server.last_transport = None
     server.run = args.run
@@ -1403,6 +1444,7 @@ def main():
     link.write_text(base_url + '/' + query + '#token=' + server.secret + '\n')
     link.chmod(0o600)
     metadata = {'url': base_url + '/', 'port': server.server_address[1], 'pid': os.getpid(), 'collaboration': True,
+                'window_intents': True, 'assistance': True,
                 'url_file': str(link), 'transport': 'lossless RFB over authenticated loopback WebSocket',
                 'source_epoch': args.source_epoch, 'exporter_pid': args.exporter_pid,
                 'exporter_start_ticks': args.exporter_start_ticks,

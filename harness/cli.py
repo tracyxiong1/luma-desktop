@@ -89,6 +89,10 @@ def render(reports):
 
 def desktop_command(args):
     flags = ['--direct-desktop', '--with-xwayland', '--with-ime', '--with-x11-ime']
+    if args.agent_browser:
+        flags.extend(['--agent-browser', str(args.agent_browser.expanduser().absolute())])
+    if args.agent_documents:
+        flags.append('--agent-documents')
     if args.collaboration_browser:
         flags.extend(['--chromium-executable', str(args.collaboration_browser.expanduser().absolute()),
                       '--collaboration-browser'])
@@ -119,12 +123,14 @@ def desktop_command(args):
 
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
-    if argv and argv[0] in ('dev', 'release'):
+    if argv and argv[0] in ('dev', 'release', 'agent', 'skill'):
         return os.execv('/usr/bin/python3', ['/usr/bin/python3', '-B', str(ROOT/'scripts'/f'{argv[0]}.py'), *argv[1:]])
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest='action', required=True)
     sub.add_parser('dev', help='prepare, start, test or clean an isolated worktree preview')
     sub.add_parser('release', help='plan, publish or verify a Devbox release (maintainers)')
+    sub.add_parser('agent', help='manage isolated desktops and open the local operator dashboard')
+    sub.add_parser('skill', help='locate, install or update the optional Luma Desktop skill')
     desktop = sub.add_parser('desktop', help='start the HD desktop with XWayland and Chinese input',
                              allow_abbrev=False)
     desktop.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'),
@@ -132,6 +138,10 @@ def main(argv=None):
     desktop.add_argument('--session-profile', type=Path, help='reuse private settings and data across logins')
     desktop.add_argument('--collaboration-browser', type=Path, metavar='PATH',
                          help='offer a session Chromium with accessible tab and focus identities')
+    desktop.add_argument('--agent-browser', type=Path, metavar='PATH',
+                         help='enable separate managed Chromium contexts with scoped tab and visible DOM access')
+    desktop.add_argument('--agent-documents', action='store_true',
+                         help='allow the controller to read text from focused Notes and rows from active Files')
     desktop.add_argument('--restore-apps', action='store_true',
                          help='reopen supported apps in a saved session profile')
     desktop.add_argument('--restore-documents', action='store_true',
@@ -152,7 +162,8 @@ def main(argv=None):
     collaborate.add_argument('--stdio', action='store_true',
                              help='accept JSON lines in a private viewer (status, watch, request, withdraw, '
                                   'allow, decline, connect, inspect, wait, capture, click, scroll, key, type, '
-                                  'return, reclaim, stop, stop-sharing, disconnect, exit)')
+                                  'capabilities, window.*, browser.*, needs_human, resume, return, '
+                                  'reclaim, stop, stop-sharing, disconnect, exit)')
     replay = sub.add_parser('report', help='read existing result.json files offline')
     replay.add_argument('paths', nargs='+', type=Path)
     bench = sub.add_parser('bench', help='launch an isolated measurement; source scripts/env.sh automatically')

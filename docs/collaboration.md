@@ -14,6 +14,8 @@
 
 ## 从同机的 Codex 接入
 
+为每个 Agent 分配独立桌面、从同一入口处理人工协助、按窗口 ID 操作、使用专用浏览器或安装配套 Skill，见[Agent 桌面](agent-desktop.md)。同一桌面只有一个键鼠操作者，额外浏览器任务只获得指定标签页的限时权限。
+
 先按[使用手册](guide.md#高清与轻量直连)准备开发环境。交互命令使用工作区的 Python、Playwright 和独立的 Chromium 浏览器。操作仅限明确选定的会话。下面用新建的测试目录演示。
 
 ```sh
@@ -69,6 +71,8 @@
 | `app` | 当前应用提供的结构化信息。空对象表示暂时无法确认，请观察画面或等待 |
 | `controls` | 当前可用的命名控件及其逻辑坐标。总览、切换器和弹出菜单会隐藏背后的命名控件 |
 | `target` | 当前连接的临时操作引用。每次输入前使用最新值，不拼接、不跨会话共享 |
+| `scene` | 支持按 ID 操作窗口的网关提供的当前桌面引用。窗口、布局、工作区或控制权改变后重新获取 |
+| `commands`、`text_input` | 当前应用可用的动作和会话是否支持直接文字输入。完整参数见 `capabilities` 回复 |
 
 切换窗口时，把非空的 `switcher.window` 或 `overview.selected` 用于 `wait.window`。如果选中窗口被模态框阻塞，这个 ID 指向实际接收输入的模态框，原窗口 ID 保留在同一对象的 `source_window` 中。原窗口或焦点目标变化后，请重新 `inspect`。总览中键盘选中工作区时，`overview.selected` 为空，按 Enter 后可用 `overview.keyboard_workspace` 等待 `workspace`。
 
@@ -79,7 +83,7 @@
 {"action":"type","target":"SEARCH_TARGET","text":"System Settings"}
 ```
 
-输入后用 `capture` 确认选中项，再用 `inspect` 取得当前 `target`，按 `Enter` 启动或按 `Escape` 关闭。普通系统菜单不接受 `type`。
+输入后用 `capture` 确认选中项，再用 `inspect` 取得当前 `target`，按 `Enter` 启动或按 `Escape` 关闭。精简桌面的启动器可能只提供 `focus=popup`，此时可用普通按键。普通系统菜单不接受 `type`。
 
 Notes 在 `app` 中提供 `slot`、`document`、`dirty`、`focus`、`modal` 和最近一次保存回执。默认的正文输入要求焦点在编辑器。如果确实要输入查找词，先等到 `focus` 为 `find`，然后在 `type` 中明确指定 `"focus":"find"`。另存和打开文件时请按当前弹窗操作。尚未确认是哪个 Notes 或 Files 窗口时，文本输入可能返回 `not_ready`。
 

@@ -70,7 +70,7 @@ def check(root, name, flags, leases):
                 child.terminate()
                 child.wait(timeout=30)
             raise
-    if editor or name == 'shell-frame':
+    if editor or name in ('shell-frame', 'agent-desktop'):
         if code or not application_completed(name, log):
             raise RuntimeError(f'{name} failed or produced no complete application result. Private log: {log}')
         return

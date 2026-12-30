@@ -433,7 +433,7 @@ impl Luma {
         self.restore_dock_keyboard_focus(target, self.start_time.elapsed().as_millis() as u32);
     }
 
-    fn dock_seat_ready(&self) -> bool {
+    pub(crate) fn seat_ready_for_focus_change(&self) -> bool {
         self.popup_grab.is_none()
             && self.pressed_pointer_buttons.is_empty()
             && self.seat.get_pointer().is_some_and(|p| !p.is_grabbed())
@@ -449,7 +449,7 @@ impl Luma {
     pub(crate) fn dock_entry_ready(&self, kind: ShellEntryTarget) -> bool {
         self.remote_input.allows_input()
             && !self.switcher.active
-            && self.dock_seat_ready()
+            && self.seat_ready_for_focus_change()
             && self.space.elements().any(|w| {
                 kind.matches(self, w)
                     && self.mapped_windows.contains(w)
@@ -540,7 +540,7 @@ impl Luma {
     }
 
     fn focused_dock_root(&self) -> Option<&DockFocus> {
-        if !self.dock_seat_ready() {
+        if !self.seat_ready_for_focus_change() {
             return None;
         }
         let focus = self.seat.get_keyboard()?.current_focus();

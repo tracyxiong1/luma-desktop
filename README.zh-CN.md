@@ -48,6 +48,7 @@ scripts/run-session.sh --desktop-preview --with-remote
 | 主题 | 入口 |
 | --- | --- |
 | 观看、接手、收回控制与 Codex 操作 | [桌面协作](docs/collaboration.md) |
+| 为多个 Agent 分配桌面、管理浏览器任务、安装 Skill | [Agent 桌面](docs/agent-desktop.md) |
 | 保存设置、配置输入法与排查问题 | [使用手册](docs/guide.md) |
 | 合成器、Shell 与远程访问 | [运行时架构](docs/architecture.md) |
 | 内置应用 | [文件管理器](files/README.md) · [系统设置](settings/README.md) |

@@ -8,6 +8,9 @@ pub(super) fn append(state: &mut Luma, reply: &mut Value) {
     reply["shell_popup_geometry"] = json!(state.shell_popup_geometry());
     reply["shell_popup_grab"] = json!(state.has_shell_popup_grab());
     if !reply["shell_popup_geometry"].is_null() {
+        if let Some(opening) = state.launcher_input_context() {
+            reply["launcher_popup"] = json!(opening.to_string());
+        }
         if let Some(opening) = state.remote_launcher_search() {
             reply["launcher_search"] = json!(opening.to_string());
         }

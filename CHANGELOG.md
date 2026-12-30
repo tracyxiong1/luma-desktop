@@ -11,6 +11,7 @@
 
 ### 新增
 
+- 从源码运行时，可为不同 Agent 启动独立桌面，从一个管理页查看、接手和交还。随仓库提供的 Skill 支持按窗口操作、笔记和文件处理，以及为独立浏览器任务授权。详见 [Agent 桌面](https://github.com/tracyxiong1/luma-desktop/blob/main/docs/agent-desktop.md)。
 - 维护者可用 `./luma release` 预览 Beta、RC 和正式版的版本号与发布说明。查看[发布步骤](https://github.com/tracyxiong1/luma-desktop/blob/main/docs/delivery.md#发布-devbox-版本)。
 - Codex 在笔记和文件管理器中执行操作后，可以等待应用返回结果。粘贴文件遇到重名时，可以识别需要用户决定的冲突项。[#14](https://github.com/tracyxiong1/luma-desktop/pull/14)
 
