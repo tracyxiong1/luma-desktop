@@ -9,6 +9,7 @@ import sys
 import tempfile
 
 from releasectl import BundleCancelled, BundleWork, Releases, sync_directory, version_name
+from transfer_options import add_transfer_options, transfer_flags
 
 
 def install(releases, command, launcher, archive, checksum, version):
@@ -63,8 +64,8 @@ def install(releases, command, launcher, archive, checksum, version):
 
 def start(releases, args):
     options = ['--direct-desktop', '--session-profile', str(releases.store/'profile')]
-    for enabled, flag in ((args.clipboard, '--with-remote-clipboard'), (args.files, '--with-remote-files'),
-                          (args.low_bandwidth, '--low-bandwidth'), (args.restore_apps, '--restore-apps'),
+    options.extend(transfer_flags(args, session=True))
+    for enabled, flag in ((args.low_bandwidth, '--low-bandwidth'), (args.restore_apps, '--restore-apps'),
                           (args.restore_documents, '--restore-documents')):
         if enabled:
             options.append(flag)
@@ -87,8 +88,7 @@ def main(argv):
     cli.add_argument('--version', action='store_true', help='show the active desktop version')
     commands = cli.add_subparsers(dest='command')
     launch = commands.add_parser('start', help='run a browser desktop in this terminal')
-    launch.add_argument('--clipboard', action='store_true', help='enable manual clipboard transfers')
-    launch.add_argument('--files', action='store_true', help='enable file transfers')
+    add_transfer_options(launch)
     launch.add_argument('--low-bandwidth', action='store_true', help='start with HD off')
     launch.add_argument('--restore-apps', action='store_true', help='restore supported apps')
     launch.add_argument('--restore-documents', action='store_true', help='restore supported documents')
