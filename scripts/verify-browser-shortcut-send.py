@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Send browser-reserved chords from the real viewer to a separate Chromium."""
+"""Exercise browser and system shortcuts on a real desktop with its own Chromium."""
 import argparse
 import hashlib
 import json
@@ -23,6 +23,151 @@ VIEWER = runpy.run_path(str(ROOT/'scripts/verify-remote-clipboard.py'))['Viewer'
 SESSION = runpy.run_path(str(ROOT/'scripts/verify-session-profile.py'))
 CONTROL = 0xffe3
 CANCEL = 0xffd5
+SYSTEM = ['super+Tab', 'super+shift+Tab', 'super+F9', 'super+F10', 'super+Space', 'super+alt+d']
+
+
+def paired(edges, *symbols):
+    # Opening the dialog drains held input with paired F24 markers.
+    # No marker or other key may split the actual chord.
+    while edges[:2] == [(CANCEL, True), (CANCEL, False)]:
+        edges = edges[2:]
+    assert edges == [(k, True) for k in symbols] + [(k, False) for k in reversed(symbols)], edges
+
+
+def check_system_keys(desk, frames, clean, guest_window, record):
+    page = desk.page
+    panel = page.locator('#shortcut-panel')
+
+    def send(chord, *keys):
+        start = len(frames)
+        page.locator('#shortcut-open').click()
+        if chord == 'Escape':
+            panel.locator('#shortcut-keys').check()
+            panel.locator('[data-key="Escape"]').click()
+        else:
+            panel.locator(f'[data-shortcut="{chord}"]').click()
+        expect(panel).to_be_hidden()
+        expect(page.locator('#desktop canvas')).to_be_focused()
+        paired(frames[start:], *keys)
+        wait(clean, 'all keys released after ' + chord)
+
+    send('super+Tab', 0xffeb, 0xff09)
+    wait(lambda: desk.window('org.luma.Probe')['active'], 'Super+Tab switches to Notes')
+    send('super+shift+Tab', 0xffeb, 0xffe1, 0xff09)
+    wait(lambda: guest_window()['active'], 'reverse switch returns to Chromium')
+    for chord, sym, scope in [('super+F9', 0xffc6, 'workspace'), ('super+F10', 0xffc7, 'application')]:
+        send(chord, 0xffeb, sym)
+        scene = wait(lambda: desk.control.request('metrics')['overview'], 'open ' + scope + ' overview')
+        assert scene['scope'] == scope
+        send('Escape', 0xff1b)
+        wait(lambda: not desk.control.request('metrics')['overview'] and guest_window()['active'],
+             'remote Escape closes ' + scope + ' overview')
+    send('super+Space', 0xffeb, 0x20)
+    wait(lambda: SESSION['read'](desk.run/'shell-state.json')['switcher_ui']['catalog_popup_native_focused'],
+         'search has native keyboard focus')
+    send('Escape', 0xff1b)
+    wait(lambda: not SESSION['read'](desk.run/'shell-state.json')['catalog_popup_visible'] and
+         guest_window()['active'], 'remote Escape returns from Search')
+    record('switch applications both ways, open each overview and Search, and dismiss them with remote Escape')
+
+
+def check_keypad(desk, frames, clean, tab, record):
+    page = desk.page
+    opener, panel = page.locator('#shortcut-open'), page.locator('#shortcut-panel')
+    keys = panel.locator('#shortcut-keys')
+    ctrl = panel.locator('[data-modifier="ctrl"]')
+    tab.evaluate("""() => {
+        document.body.innerHTML = '<input value="one two"><input>';
+        window.received = [];
+        for (const type of ['keydown', 'keyup']) {
+            addEventListener(type, e => {
+                if (['ArrowLeft', 'F2', 'Tab'].includes(e.code))
+                    received.push([type, e.code, e.ctrlKey, e.shiftKey]);
+            });
+        }
+    }""")
+
+    # A newly created Chromium tab can retain native omnibox focus even
+    # after navigation. Give the synthetic document real input focus.
+    field = tab.locator('input').first
+    field.click()
+    field.evaluate('field => field.setSelectionRange(7, 7)')
+    assert tab.evaluate('document.hasFocus() && document.activeElement === document.querySelector("input")')
+
+    def received(code, modified=False):
+        tab.wait_for_function('received.length >= 2', timeout=5000)
+        assert tab.evaluate('received.splice(0)') == [[kind, code, modified, modified]
+                                                      for kind in ('keydown', 'keyup')]
+        expect(page.locator('#desktop canvas')).to_be_focused()
+        wait(clean, 'no held keys after ' + code)
+
+    def open_panel():
+        if not opener.is_visible():
+            page.locator('#more-options').click()
+        opener.click()
+        expect(panel.locator('#shortcut-presets')).to_be_checked()
+        expect(panel.locator('[data-modifier][aria-pressed=true]')).to_have_count(0)
+
+    start = len(frames)
+    open_panel()
+    expect(panel.locator('[autofocus]')).to_be_focused()
+    page.keyboard.press('Tab')
+    expect(panel.locator('#shortcut-presets')).to_be_focused()
+    page.keyboard.press('ArrowRight')
+    expect(keys).to_be_checked()
+    page.keyboard.press('Tab')
+    expect(ctrl).to_be_focused()
+    page.keyboard.down('Enter')
+    try:
+        page.keyboard.down('Enter')
+    finally:
+        page.keyboard.up('Enter')
+    expect(ctrl).to_have_attribute('aria-pressed', 'true')
+    page.keyboard.press('Tab')
+    page.keyboard.press('Space')
+    expect(panel.locator('[data-modifier="shift"]')).to_have_attribute('aria-pressed', 'true')
+    for name in ['alt', 'super', 'Escape', 'Tab', 'Enter', 'Space', 'ArrowLeft']:
+        page.keyboard.press('Tab')
+        action = panel.locator(f'[data-modifier="{name}"], [data-key="{name}"]')
+        expect(action).to_be_focused()
+        expect(action).to_be_in_viewport(ratio=1)
+    paired(frames[start:])
+    assert clean() and panel.evaluate('p => p.scrollWidth === p.clientWidth')
+    page.keyboard.press('Enter')
+    expect(panel).to_be_hidden()
+    paired(frames[start:], CONTROL, 0xffe1, 0xff51)
+    received('ArrowLeft', True)
+    assert tab.evaluate('[document.activeElement.selectionStart, document.activeElement.selectionEnd]') == [4, 7]
+    record('390px keyboard navigation and held Enter select modifiers locally; one chord selects a word remotely')
+
+    start = len(frames)
+    open_panel()
+    keys.check()
+    panel.locator('[data-key="Tab"]').click()
+    received('Tab')
+    paired(frames[start:], 0xff09)
+    expect(tab.locator('input').last).to_be_focused()
+
+    start = len(frames)
+    open_panel()
+    keys.check()
+    f2 = panel.locator('[data-key="F2"]')
+    f2.evaluate('button => button.click()')
+    f2.click(modifiers=['Shift'])
+    expect(panel).to_be_visible()
+    paired(frames[start:])
+    touch = page.context.new_cdp_session(page)
+    try:
+        touch.send('Emulation.setTouchEmulationEnabled', {'enabled': True})
+        box = f2.bounding_box()
+        point = dict(x=box['x'] + box['width']/2, y=box['y'] + box['height']/2)
+        touch.send('Input.dispatchTouchEvent', dict(type='touchStart', touchPoints=[point]))
+        touch.send('Input.dispatchTouchEvent', dict(type='touchEnd', touchPoints=[]))
+        received('F2')
+    finally:
+        touch.detach()
+    paired(frames[start:], 0xffbf)
+    record('plain Tab moves focus in the guest and only the trusted unmodified touch sends F2')
 
 
 def check_command_keys(page, frames, clean):
@@ -112,6 +257,7 @@ def check_command_keys(page, frames, clean):
 
 def exercise(base, session, run, home, result, record, extended, command_support):
     direct = result['direct_desktop']
+    english = result['viewer_language'] == 'en'
     profile = base/'remote-browser'
     env = dict(os.environ, HOME=str(home), XDG_RUNTIME_DIR=session['runtime'],
                WAYLAND_DISPLAY=session['wayland_display'], DBUS_SESSION_BUS_ADDRESS=session['dbus_address'])
@@ -214,8 +360,12 @@ def exercise(base, session, run, home, result, record, extended, command_support
                         }
                     })()""")
                     measure = ViewerMeasurement(page)
+                if english:
+                    url = urlsplit(link)
+                    link = url._replace(query=url.query + '&lang=en').geturl()
                 page.goto(link)
                 desk.ready()
+                expect(page.locator('html')).to_have_attribute('lang', result['viewer_language'])
                 window = wait(guest_window, 'visible remote Chromium')
                 desk.click_window(window['app_id'], window['width']//2, window['height']//2)
                 focus()
@@ -249,12 +399,16 @@ def exercise(base, session, run, home, result, record, extended, command_support
                 opener.focus()
                 drive('key', 'Return')
                 panel.wait_for(state='visible')
-                assert page.evaluate("document.activeElement.textContent.trim()") == '取消'
+                assert page.evaluate("document.activeElement.textContent.trim()") == ('Cancel' if english else '取消')
                 if command_support:
                     description = '以浏览器为例，操作因应用而异。'
-                    expect(panel).to_have_accessible_description(
-                        'Ctrl 快捷键' + description if result['dock_shortcut'] else description)
-                    expect(panel.locator('[data-shortcut="w"]')).to_have_accessible_name('Ctrl+W 关闭标签页或窗口')
+                    if english:
+                        description = 'These Ctrl shortcuts are for browsers. Actions vary by app.'
+                    elif result['dock_shortcut']:
+                        description = 'Ctrl 快捷键' + description
+                    expect(panel).to_have_accessible_description(description)
+                    expect(panel.locator('[data-shortcut="w"]')).to_have_accessible_name(
+                        'Ctrl+W Close tab or window' if english else 'Ctrl+W 关闭标签页或窗口')
                     record('the viewer identifies the key sent and qualifies its browser-specific example')
                 page.screenshot(path=base/'shortcuts.png')
                 start = len(frames)
@@ -279,7 +433,8 @@ def exercise(base, session, run, home, result, record, extended, command_support
                     page.evaluate("Object.defineProperty(navigator, 'platform', {value:'MacIntel', configurable:true})")
                     try:
                         opener.click()
-                        expect(dock).to_have_accessible_name('Super+Alt+D 切换 Dock 自动隐藏（⌥⌘D）')
+                        expect(dock).to_have_accessible_name(
+                            'Super+Alt+D Toggle Dock auto-hide (⌥⌘D)' if english else 'Super+Alt+D 切换 Dock 自动隐藏（⌥⌘D）')
                         start = len(frames)
                         dock.evaluate('button => button.click()')
                         dock.click(modifiers=['Shift'])
@@ -293,7 +448,7 @@ def exercise(base, session, run, home, result, record, extended, command_support
                                 # Only the simulated host platform changed. The shortcut
                                 # must still reach the guest as left Super and left Alt.
                                 panel.locator('[autofocus]').focus()
-                                for _ in range(9):
+                                for _ in range(1 + len(SYSTEM) if result['keypad'] else 9):
                                     page.keyboard.press('Tab')
                                 expect(dock).to_be_focused()
                                 page.screenshot(path=base/'dock-focus.png')
@@ -306,19 +461,32 @@ def exercise(base, session, run, home, result, record, extended, command_support
                             expect(panel).to_be_hidden()
                             expect(page.locator('#desktop canvas')).to_be_focused()
                             wait(lambda: dock_applied(hidden) and clean(), 'Dock preference and visibility match')
-                            expected = [0xffeb, 0xffe9, ord('d')]
-                            # Opening the dialog drains held input with paired F24 markers.
-                            # No marker or other key may split the actual six-edge chord.
-                            edges = frames[start:]
-                            while edges[:2] == [(CANCEL, True), (CANCEL, False)]:
-                                edges = edges[2:]
-                            assert edges == [(k, True) for k in expected] + [
-                                (k, False) for k in reversed(expected)], frames[start:]
+                            paired(frames[start:], 0xffeb, 0xffe9, ord('d'))
                             assert desk.owner()['browser_lease'] == lease and guest_window()['active']
                             assert remote_context.pages == [original_tab] and not desk.errors
                         record('Simulated Mac Enter and click each toggle the Dock once through one paired Super+Alt+D')
                     finally:
                         page.evaluate('delete navigator.platform')
+
+                if result['keypad']:
+                    check_system_keys(desk, frames, clean, guest_window, record)
+                    start = len(frames)
+                    opener.click()
+                    panel.locator('#shortcut-keys').check()
+                    panel.locator('[data-modifier="alt"]').click()
+                    with page.context.expect_page() as new:
+                        drive('key', 'ctrl+t')
+                    host_tab = new.value
+                    page.wait_for_function('document.hidden && !document.hasFocus()', polling=100)
+                    expect(panel).to_be_hidden()
+                    host_tab.close()
+                    page.bring_to_front()
+                    viewer.focus()
+                    page.wait_for_function('!document.hidden && document.hasFocus()')
+                    desk.ready()
+                    expect(panel.locator('[data-modifier][aria-pressed=true]')).to_have_count(0)
+                    paired(frames[start:])
+                    record('losing focus to a real host tab discards the pending Alt without sending it')
 
                 opener.click()
                 start = len(frames)
@@ -357,6 +525,9 @@ def exercise(base, session, run, home, result, record, extended, command_support
                             assert output['lease_generation'] == result['hd']['lease_generation']
 
                     wide = page.evaluate('[innerWidth, innerHeight]')
+                    if result['keypad']:
+                        resize_viewer(390, 844)
+                        check_keypad(desk, frames, clean, remote_extra, record)
                     resize_viewer(220, 125)
                     start = len(frames)
                     if not opener.is_visible():
@@ -370,7 +541,11 @@ def exercise(base, session, run, home, result, record, extended, command_support
                     expect(panel.locator('[autofocus]')).to_be_in_viewport(ratio=1)
                     result['compact_shortcuts'] = []
                     chords = ['t', 'w', 'Tab', 'shift+Tab', 'shift+t', 'l', 'f', 'r']
-                    if result['dock_shortcut']:
+                    if result['keypad']:
+                        page.keyboard.press('Tab')
+                        expect(panel.locator('#shortcut-presets')).to_be_focused()
+                        chords = SYSTEM + chords
+                    elif result['dock_shortcut']:
                         chords.append('super+alt+d')
                     for chord in chords:
                         page.keyboard.press('Tab')
@@ -489,6 +664,11 @@ def exercise(base, session, run, home, result, record, extended, command_support
                 record('wide and narrow output negotiation return keyboard access to the shortcut dialog without sending keys')
 
                 start = len(frames)
+                if result['keypad']:
+                    panel.locator('#shortcut-keys').check()
+                    pending = panel.locator('[data-modifier="super"]')
+                    pending.click()
+                    expect(pending).to_have_attribute('aria-pressed', 'true')
                 # Direct HD immediately schedules a reconnect. Capture the lost
                 # state at the real focus event, before that state can advance.
                 if direct:
@@ -557,6 +737,10 @@ def exercise(base, session, run, home, result, record, extended, command_support
                     measure.close()
                     assert result['reconnected']['lease_generation'] > result['auto_reconnected']['lease_generation']
                 assert desk.owner()['browser_lease'] != lease
+                if result['keypad']:
+                    expect(pending).to_have_attribute('aria-pressed', 'false')
+                    paired(frames[start:])
+                    assert clean()
                 assert not any(symbol in (ord('t'), ord('w')) for symbol, _ in frames[start:])
                 assert remote_context.pages == [original_tab] and guest_window()['active'] and not desk.errors
                 record('a closed connection dismisses the dialog and keyboard reconnect keeps the original remote tab')
@@ -812,6 +996,15 @@ def main():
     if args.held_focus_return:
         result['check_focus_return'] = True
     product = target.root
+    # Exercise longer English labels in the compact HD dialog. Older bundles
+    # only provide the Chinese viewer.
+    localized = not args.installed_bundle or (product/'remote/i18n.js').is_file()
+    if localized:
+        files += ('remote/i18n.js',)
+    result['viewer_language'] = 'en' if args.direct_desktop and localized else 'zh-CN'
+    result['keypad'] = not args.installed_bundle or (product/'remote/shortcuts.js').is_file()
+    if result['keypad']:
+        files += ('remote/shortcuts.js',)
 
     def record(name):
         result['checks'].append(name)

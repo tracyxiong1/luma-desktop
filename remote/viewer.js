@@ -15,6 +15,7 @@ import { RemoteVideo } from '/video.js';
 import { RemoteAudio } from '/audio.js';
 import { RemoteMicrophone } from '/microphone.js';
 import { RemoteFiles } from '/files.js';
+import { bindShortcuts, sendChord } from '/shortcuts.js';
 import { normalizeTransferCapabilities } from '/transfer-capabilities.js';
 import { browserLogout, loginRequest } from '/logout.js';
 import { arrangeToolbar } from '/toolbar.js';
@@ -1070,38 +1071,6 @@ class ClearRFB extends RFB {
   }
   inputConnected() {
     return this.transportConnected && this._rfbConnectionState === 'connected' && !this.viewOnly;
-  }
-  sendControlKey(keysym, code, shift = false) {
-    this.sendKey(0xffe3, 'ControlLeft', true);
-    try {
-      if (shift) this.sendKey(0xffe1, 'ShiftLeft', true);
-      try {
-        this.sendKey(keysym, code);
-      } finally {
-        if (shift) this.sendKey(0xffe1, 'ShiftLeft', false);
-      }
-    } finally {
-      this.sendKey(0xffe3, 'ControlLeft', false);
-    }
-    // Toolbar chords bypass _handleKeyEvent. Pull only after releasing
-    // both modifiers, so one request cannot split the input batch.
-    this.requestKeyboardFrame();
-  }
-  sendDockShortcut() {
-    // Explicit toolbar action only. A physical Option must still support
-    // international text entry. Release every attempted edge in reverse.
-    const keys = [[0xffeb, 'MetaLeft'], [0xffe9, 'AltLeft'], [0x64, 'KeyD']];
-    const send = index => {
-      const [symbol, code] = keys[index];
-      try {
-        this.sendKey(symbol, code, true);
-        if (index + 1 < keys.length) send(index + 1);
-      } finally {
-        this.sendKey(symbol, code, false);
-      }
-    };
-    send(0);
-    this.requestKeyboardFrame();
   }
   requestInputFrame() {
     // The final pull from this update (or its existing overlap) will
@@ -2299,7 +2268,6 @@ const lastConnectionKey = 'luma.previousConnectionDigest';
 let lastConnection = performance.getEntriesByType('navigation')[0]?.type === 'reload'
   ? history.state?.[lastConnectionKey] ?? null : null;
 let connected = false;
-let shortcutTarget = null;
 let imeEnabled = false;
 let audioFormat = null;
 let audioVoiceFormat = null;
@@ -2326,6 +2294,8 @@ let clipboardEdit = null;
 let clipboardAbort = null;
 let textInputCapability = null;
 const viewerKeys = new ViewerKeyGuard();
+const dismissShortcuts = bindShortcuts(shortcutOpen, shortcutPanel,
+  () => connected && rfb && lease ? { client: rfb, lease } : null, release, focusDesktop);
 const textInput = new TextInputPanel(release, () => rfb?.focus(), () => rfb?.health.check());
 const collaboration = new Collaboration(() => rfb, state, () => disconnectViewer(true));
 // The local JSON-lines client may draw on this viewer's live board only.
@@ -2469,10 +2439,7 @@ function state(name, text, canCancelConnect = false) {
   showContinuousUpdates(rfb);
   ime.disabled = !connected || !imeEnabled;
   shortcutOpen.disabled = !connected;
-  if (!connected && shortcutPanel.open) {
-    shortcutTarget = null;
-    shortcutPanel.close();
-  }
+  if (!connected && shortcutPanel.open) dismissShortcuts();
   audio.update(activeLease, audioFormat, audioVoiceFormat, audioHandoff);
   microphone.update(activeLease, microphoneFormat);
   files.update(activeLease, fileCapability, fileSource, name === 'resizing');
@@ -3808,44 +3775,9 @@ secondaryRotation.addEventListener('change', () => {
 ime.addEventListener('click', () => {
   const client = rfb;
   if (!connected || !client?.health.check()) return;
-  client.sendControlKey(0x20, 'Space');
+  sendChord(client, ['ctrl'], 'Space');
   if (rfb === client) client.focus();
 });
-shortcutOpen.addEventListener('click', () => {
-  if (shortcutPanel.open || !release()) return;
-  shortcutTarget = { client: rfb, lease };
-  shortcutPanel.showModal();
-});
-shortcutPanel.addEventListener('close', () => {
-  if (!shortcutPanel.open) shortcutTarget = null;
-});
-for (const button of shortcutPanel.querySelectorAll('[data-shortcut]')) {
-  button.addEventListener('click', event => {
-    const target = shortcutTarget;
-    const client = target?.client;
-    if (!event.isTrusted || !shortcutPanel.open || !connected || !lease || target?.lease !== lease ||
-        client !== rfb || !client?.inputConnected() || !client.health.check()) return;
-    const chord = button.dataset.shortcut;
-    const dock = chord === 'super+alt+d';
-    if (dock && (document.hidden || !document.hasFocus() || client.inputInProgress ||
-        event.ctrlKey || event.metaKey || event.altKey || event.shiftKey ||
-        event.isComposing || event.getModifierState('AltGraph'))) return;
-    shortcutTarget = null;
-    shortcutPanel.close();
-    if (dock) {
-      focusDesktop();
-      if (target.lease === lease && client === rfb && connected && client.inputConnected() &&
-          !client.inputInProgress && !document.hidden && document.hasFocus() &&
-          document.activeElement === client._canvas && client.health.check()) client.sendDockShortcut();
-      return;
-    }
-    const shift = chord.startsWith('shift+');
-    const key = shift ? chord.slice(6) : chord;
-    if (key === 'Tab') client.sendControlKey(0xff09, 'Tab', shift);
-    else client.sendControlKey(key.charCodeAt(0), 'Key' + key.toUpperCase(), shift);
-    if (client === rfb && client.inputConnected()) client.focus();
-  });
-}
 // A finished drag can leave the desktop selection active while the browser
 // drops canvas focus onto the page. Recover only that unclaimed focus. Never
 // redirect a key from a local control or carry a drag across a session change.
