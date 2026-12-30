@@ -40,6 +40,21 @@ class DesktopSuiteTest(unittest.TestCase):
             if '--failure-image' in args:
                 self.assertEqual(args[-1], str(report / (name + '.png')))
 
+    def test_agent_desktop_requires_the_complete_hosted_result(self):
+        with tempfile.TemporaryDirectory() as directory, patch.object(ci, 'ROOT', Path(directory)):
+            root = Path(directory)
+            (root / 'scripts').mkdir()
+            args = dict(ci.scenarios('collaboration', root))['agent-desktop']
+            self.assertEqual(args, ['verify-agent-desktop.py', '--hosted'])
+            complete = 'CI_AGENT_DESKTOP sessions windows handoff browser grants hosted'
+            for output in ('', complete.replace(' handoff', ''), complete.removesuffix(' grants hosted'),
+                           complete + ' private-value', complete):
+                with self.subTest(output=output):
+                    (root / 'scripts' / args[0]).write_text(f'print({output!r})\n')
+                    row = ci.run_case('agent-desktop', args, root)
+                    self.assertEqual(row['status'], 'passed' if output == complete else 'failed')
+                    self.assertNotIn('private-value', json.dumps(row))
+
     def test_editor_requires_its_own_complete_result(self):
         with tempfile.TemporaryDirectory() as directory, patch.object(ci, 'ROOT', Path(directory)):
             root = Path(directory)

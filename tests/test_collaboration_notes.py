@@ -72,6 +72,15 @@ class NotesContextTests(unittest.TestCase):
             self.assertEqual((app['modal'], app['focus'], app['slot']), (target, 'other', 1))
             self.assertFalse(controls)
 
+    def test_save_dialog_projects_only_known_roles(self):
+        child = dict(self.active, id=13, parent=11, title='Save Note', modal_hint=True)
+        for field, expected in [('name', 'name'), ('replace', 'replace'), ('private', 'other')]:
+            self.record('save', dialog_focus=field)
+            app, controls = context(self.run, child)
+            self.assertEqual((app['modal'], app['focus']), ('save', expected))
+            self.assertFalse(controls)
+            self.assertNotIn('private', str(app))
+
     def test_discard_menu_and_draft_are_not_editable(self):
         self.chrome.update(cancelDiscard=self.rect, discardNote=self.rect)
         self.record('discard')

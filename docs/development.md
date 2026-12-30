@@ -57,7 +57,7 @@ cd ../luma-focus
 | 命令 | 本机检查 |
 | --- | --- |
 | `./luma dev test` | 调试版远程桌面、浏览器输入、锁屏与恢复 |
-| `./luma dev test --suite collaboration` | 发布版双浏览器交接和 Codex 授权、撤销 |
+| `./luma dev test --suite collaboration` | 发布版双浏览器交接、Codex 授权与撤销、[多 Agent 桌面和标签页](agent-desktop.md) |
 | `./luma dev test --suite applications` | 发布版 GTK 3 窗口、Mousepad、FeatherPad、VS Code 粘贴与 2× 慢帧恢复，共 5 个场景。先安装[应用回归依赖](linux-applications.md) |
 | `./luma dev test --suite all` | 使用发布版运行 CI 的 `smoke` 和 `collaboration` 桌面场景。覆盖启动、重连、Notes 2× 选择与滚动、代理、应用启动焦点、Chrome 粘贴、交接和 Codex 协作。代理和粘贴场景需要已安装 Google Chrome 及其桌面入口 |
 

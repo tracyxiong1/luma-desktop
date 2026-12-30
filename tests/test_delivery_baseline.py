@@ -61,7 +61,7 @@ class BaselineTest(unittest.TestCase):
     def test_hosted_collaboration_isolates_browser_dependencies_and_private_images(self):
         same = dict(ci.scenarios('collaboration', Path('reports')))
         mixed = dict(ci.scenarios('cross-browser', Path('reports')))
-        self.assertEqual(set(same), {'desktop-handoff', 'codex-collaboration'})
+        self.assertEqual(set(same), {'desktop-handoff', 'codex-collaboration', 'agent-desktop'})
         self.assertEqual(mixed, {'cross-browser-handoff': [*same['desktop-handoff'], '--cross-browser']})
         for args in same.values():
             self.assertIn('--hosted', args)

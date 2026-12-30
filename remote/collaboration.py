@@ -7,6 +7,11 @@ from dataclasses import dataclass
 import secrets
 import time
 
+if __package__:
+    from .assistance import ACTIONS, Assistance
+else:
+    from assistance import ACTIONS, Assistance
+
 
 REQUEST_SECONDS = 45
 PRESENCE_SECONDS = 15
@@ -47,6 +52,7 @@ class Collaboration:
         self.now = clock
         self.controller = None
         self.handoff = None
+        self.assistance = None
         self.locked = False
         self.reset()
 
@@ -60,6 +66,7 @@ class Collaboration:
         self.frame = None
 
     def revoke(self):
+        self.cancel_assistance()
         # Losing the host, the lock generation or the guest connection ends
         # a delegation. It must not turn the guest into an unsupervised owner.
         if self.delegated:
@@ -69,6 +76,8 @@ class Collaboration:
 
     def expire(self):
         now = self.now()
+        if self.assistance and now > self.assistance.expires:
+            self.cancel_assistance()
         if self.frame and now - self.frame.updated > FRAME_SECONDS:
             self.frame = None
         if self.request and now > self.request.expires:
@@ -77,6 +86,12 @@ class Collaboration:
             self.revoke()
         if self.handoff and now > self.handoff.expires and not self.retiring():
             self.handoff = None
+            self.assistance = None
+
+    def cancel_assistance(self):
+        if self.assistance and self.assistance.stage == 'returning':
+            self.handoff = None
+        self.assistance = None
 
     def retiring(self):
         return bool(self.handoff and self.handoff.retire and self.controller == self.handoff.sender)
@@ -87,6 +102,8 @@ class Collaboration:
 
     def joined(self, viewer):
         offer = self.handoff
+        if self.assistance and (not offer or self.assistance.human != viewer):
+            self.assistance = None
         self.controller = viewer
         self.locked = False
         self.handoff = None
@@ -97,7 +114,10 @@ class Collaboration:
             self.generation = offer.generation
 
     def closed(self):
-        self.revoke()
+        if self.assistance and self.handoff and self.handoff.sender == self.controller:
+            self.reset()
+        else:
+            self.revoke()
         self.controller = None
 
     def observe(self, viewer):
@@ -107,6 +127,8 @@ class Collaboration:
         self.frame = None
 
     def needs_output(self, action):
+        if self.assistance or action in ACTIONS:
+            return True
         if action in ('stop', 'withdraw', 'decline', 'reclaim', 'return'):
             return False
         return bool(self.locked or self.observer or self.request or action in ('watch', 'control'))
@@ -116,7 +138,26 @@ class Collaboration:
                                self.now() + HANDOFF_SECONDS, retire)
         self.reset()
 
-    def idle(self, viewer, ready, action='status'):
+    def transitioning(self, viewer):
+        """Preserve a matching wait across a connection change, without offering control."""
+        job = self.assistance
+        if job and job.agent == viewer:
+            return dict(role='waiting', waiting=job.event)
+        return dict(role='waiting')
+
+    def idle(self, viewer, ready, action='status', event=None):
+        self.expire()
+        job = self.assistance
+        if job and self.handoff and viewer == job.agent:
+            if action in ('cancel_help', 'resume') and event != job.event:
+                return dict(error='assistance_changed')
+            if action in ('stop', 'cancel_help'):
+                self.cancel_assistance()
+                return dict(role='waiting', cancelled=True)
+            if job.stage == 'returning' and self.handoff.recipient == viewer:
+                return dict(role='available' if ready else 'waiting', reserved=True,
+                            delegated=True, resume=job.event)
+            return dict(role='waiting', reserved=True, waiting=job.event)
         if self.reserved(viewer):
             if viewer == self.handoff.sender and self.handoff.delegate:
                 if action in ('reclaim', 'stop'):
@@ -124,11 +165,71 @@ class Collaboration:
                     # looking at a possibly out-of-date invitation.
                     self.handoff.recipient = viewer
                     self.handoff.delegate = False
+                    self.assistance = None
                     return dict(role='available' if ready else 'waiting', reserved=True)
                 return dict(role='waiting', reserved=True, reclaim=True, offering=True)
             return dict(role='waiting', reserved=True)
         return dict(role='available' if ready else 'waiting', reserved=bool(self.handoff),
                     delegated=bool(self.handoff and self.handoff.delegate))
+
+    def may_join(self, viewer, resume, lock):
+        """Check again at the socket upgrade, including an expired or withdrawn return."""
+        if self.reserved(viewer):
+            return False
+        job = self.assistance
+        if job and job.stage == 'returning':
+            return bool(self.handoff and self.handoff.delegate and viewer == job.agent
+                        and job.event == resume and job.lock == lock)
+        return resume is None
+
+    def intervene(self, viewer, action, data, output):
+        job = self.assistance
+        if action == 'help':
+            if (viewer != self.controller or self.request or job or not output
+                    or self.observer and not self.delegated):
+                return dict(error='assistance_unavailable')
+            job = Assistance.begin(viewer, self.observer, data, output, self.now())
+            if not job:
+                return dict(error='invalid_assistance')
+            self.assistance = job
+            self.generation = job.lock
+            self.frame = None
+            return dict(role='owner', **job.describe())
+        if not job:
+            return dict(error='assistance_ended')
+        agent = job.agent == viewer
+        human = job.invited(viewer, data)
+        if agent and action == 'stop':
+            self.cancel_assistance()
+            return dict(role='waiting', cancelled=True)
+        if action in ('assist', 'finish', 'cancel_help', 'resume') and data.get('event') != job.event:
+            return dict(error='assistance_changed')
+        if agent and action == 'resume':
+            return dict(role='waiting', waiting=job.event)
+        if action == 'cancel_help' and (agent or human and viewer == self.controller):
+            self.cancel_assistance()
+            return dict(role='owner' if viewer == self.controller else 'waiting', cancelled=True)
+        if agent and job.stage == 'requested':
+            return dict(role='owner', paused=True, assistance=job.describe(), delegated=self.delegated)
+        if human and job.stage == 'requested':
+            if viewer == self.observer:
+                self.last_seen = self.now()
+            if action == 'assist' and output:
+                job.human, job.ticket, job.stage = viewer, None, 'assisting'
+                self.reserve(viewer, delegate=False)
+                return dict(role='waiting', reserved=True)
+            if action in ('reclaim', 'stop') and self.delegated:
+                self.revoke()
+                return dict(role='waiting', reserved=True)
+            return dict(role='waiting', assistance=job.describe(), occupied=True)
+        if human and viewer == self.controller and job.stage == 'assisting':
+            if action == 'finish' and output:
+                job.stage = 'returning'
+                self.generation = job.lock
+                self.reserve(job.agent, delegate=True)
+                return dict(role='yielding')
+            return dict(role='owner', assistance=job.describe())
+        return dict(role='waiting', occupied=True, **({'waiting': job.event} if agent else {}))
 
     def update(self, viewer, action, data, output=None):
         """Caller verifies the current connection and its lease before owner actions."""
@@ -140,6 +241,8 @@ class Collaboration:
         if output is not None:
             self.locked = False
             generation, configuration, foreground = output
+            if self.assistance and self.assistance.lock != generation:
+                self.cancel_assistance()
             if self.generation is not None and generation != self.generation:
                 self.revoke()
             if self.frame and self.frame.configuration != configuration:
@@ -147,7 +250,11 @@ class Collaboration:
         if self.handoff:
             if controller:
                 return dict(role='yielding')
+            if self.assistance and self.assistance.agent == viewer:
+                return dict(role='waiting', reserved=True, waiting=self.assistance.event)
             return dict(role='waiting', reserved=True)
+        if self.assistance or action in ACTIONS:
+            return self.intervene(viewer, action, data, output)
         if controller:
             published = None
             if action in ('allow', 'decline'):

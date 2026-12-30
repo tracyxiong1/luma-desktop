@@ -51,6 +51,7 @@ mod remote_input;
 mod remote_seat;
 mod remote_seat_events;
 mod remote_text_input;
+mod remote_windows;
 mod render;
 mod screen_keyboard;
 mod screencast;

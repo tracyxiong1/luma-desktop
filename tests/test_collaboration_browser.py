@@ -43,7 +43,7 @@ def check_browser_reader(path):
 
 class BrowserSession(unittest.TestCase):
     def setUp(self):
-        temp = TemporaryDirectory(prefix=f'luma-{os.getuid()}-')
+        temp = TemporaryDirectory(prefix=f'luma-{os.getuid()}-', dir='/tmp')
         self.addCleanup(temp.cleanup)
         self.run = Path(temp.name)
         (self.run/'at-spi').mkdir()

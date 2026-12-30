@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>桌面管理 · Luma</title>
+<link rel="stylesheet" href="/dashboard.css">
+<script type="module" src="/dashboard.js"></script>
+<header><strong><span aria-hidden="true">✦</span> Luma</strong><span>桌面管理</span></header>
+<main>
+  <section>
+    <div><h1>Agent 桌面</h1><p>打开后可申请观看或接管。其他桌面的任务会继续运行。</p></div>
+    <button id="refresh">刷新</button>
+  </section>
+  <p id="notice" role="status">正在读取桌面…</p>
+  <div id="desktops"></div>
+</main>
+<template>
+  <article>
+    <div class="row"><h2></h2><span class="state"></span></div>
+    <p class="details"></p>
+    <p class="attention" hidden></p>
+    <button>打开桌面 <span aria-hidden="true">↗</span></button>
+  </article>
+</template>
+</html>

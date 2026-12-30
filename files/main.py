@@ -2477,6 +2477,20 @@ class FilesWindows(QObject):
                                  preview=preview.kind if preview else None,
                                  busy=browser.busy or browser.addressPending or tasks.busy or bool(preview and preview.busy),
                                  **tasks.operation_state())
+                    if focus == 'listing' and window.property('listShortcutEnabled') and window.property('menuAvailable'):
+                        # Older releases used Enter for default open and Ctrl+O for the chooser.
+                        state['can_open'] = state['selected_name'] is not None
+                    if focus in ('destination', 'address') and (field := window.property('collaborationEntry')):
+                        text = field.property('text')
+                        state['entry'] = dict(selected=field.property('selectedText') == text,
+                                              digest=sha256(text.encode('utf-8')).hexdigest())
+                    if (os.environ.get('LUMA_AGENT_DOCUMENTS') == '1' and focus == 'listing'
+                            and not state['modal'] and not state['busy']):
+                        tab = browser.current
+                        start = max(0, tab.selected_row - 8)
+                        state['listing'] = dict(total=len(tab.rows), start=start, entries=[
+                            dict(name=display(row['_name']), directory=row['directory'])
+                            for row in tab.rows[start:start+24]])
                     peer.send(json.dumps(state).encode())
                     break
         except OSError:

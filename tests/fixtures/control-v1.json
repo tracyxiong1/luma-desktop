@@ -36,7 +36,8 @@
     ],
     "diagnostics": ["metrics", "trace_frames"]
   },
-  "added_commands": ["runtime_status", "dock_x11_reject", "worker_confirm_service_activation", "panel_search"],
+  "added_commands": ["runtime_status", "dock_x11_reject", "worker_confirm_service_activation", "panel_search",
+                     "remote_window_action"],
   "retired": [
     "activate", "activate_application", "minimize", "maximize", "unmaximize", "fullscreen", "unfullscreen",
     "switcher_start", "switcher_cycle", "switcher_select", "switcher_confirm", "switcher_cancel",
