@@ -1401,7 +1401,7 @@ def exercise(desk, commands, downloads, playwright, record):
     page, run, control = desk.page, desk.run, desk.control
     directories = run/'remote-files'
     inbox, outbox, staging = (directories/name for name in ('Inbox','Outbox','.staging'))
-    assert page.request.get(desk.base+'/session').json()['files'] == CAPABILITY
+    assert page.request.get(desk.base+'/session').json()['files'] == dict(CAPABILITY, upload=True, download=True)
     assert desk.post('/files/list',origin='http://localhost:1') == (403, {'error':'origin'})
     anonymous = playwright.request.new_context()
     try:
