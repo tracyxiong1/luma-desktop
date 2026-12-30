@@ -213,7 +213,7 @@ def assist(root, client, other, chromium, text):
             expect(body).to_have_attribute('data-state', 'connected', timeout=14000)
             expect(human.locator('#finish-help')).to_be_visible()
             assert human.locator('#finish-help').evaluate('e=>e.getBoundingClientRect().right<=innerWidth')
-            for action in ('capture', 'inspect', 'key', 'connect', 'notes.read'):
+            for action in ('capture', 'annotate', 'inspect', 'key', 'connect', 'notes.read'):
                 assert client.send(action, target=seen['target'])['error'] == 'human_in_control'
             assert not client.call('resume', event=event)['input']
             search = other.act(other.call('inspect'), 'launcher.open')
@@ -232,8 +232,13 @@ def assist(root, client, other, chromium, text):
             assert client.send('key', target=seen['target'], key='Enter')['error'] == 'inspect_again'
             assert client.act(result, 'notes.read')['text'] == text
             expect(human.locator('#reclaim-control')).to_be_visible(timeout=8000)
+            expect(human.locator('#shared-view .ink-layer')).to_be_visible(timeout=10000)
+            assert client.act(result, 'annotate', tool='point', control='launcher')['annotated']
+            expect(human.locator('#shared-view .peer .ink-spot')).to_be_visible()
+            assert client.act(result, 'notes.read')['text'] == text
             human.locator('#reclaim-control').click()
             expect(body).to_have_attribute('data-state', 'available', timeout=14000)
+            expect(human.locator('.ink-layer')).to_have_count(0)
             assert client.send('inspect')['error'] == 'no_control'
 
 
@@ -300,6 +305,8 @@ def browser_tasks(owner, first, second):
             assert owner.send('window.close', window=seat['window']['id'], scene=seat['scene'])['error'] == 'resource_busy'
             granted = first.call('capabilities')['capabilities']
             assert 'browser.navigate' in granted and 'browser.close' not in granted and 'capture' not in granted
+            assert 'annotate' not in granted
+            assert first.send('annotate', target=seat['target'], tool='undo')['error'] == 'scope_denied'
             assert first.send('browser.read', **ref(sibling))['error'] == 'scope_denied'
             assert first.send('inspect')['error'] == 'scope_denied'
             assert [t['tab'] for t in first.call('browser.tabs')['tabs']] == [a['tab']]

@@ -158,6 +158,97 @@ class CollaborationTest(unittest.TestCase):
         self.assertNotIn('request', self.post(HOST))
         self.assertNotIn('pending', self.post(GUEST))
 
+    def test_annotations_only_on_live_preview_with_approved_participants(self):
+        self.share()
+        board = self.post(GUEST)['board']
+        ink = dict(board=board, sequence=1, lines=[[0, 4, 8500, 10000]], spot=[8000, 2500])
+        waiter = self.room.annotation_waiter(HOST, dict(board=board, sequence=0))
+        self.assertFalse(self.post(THIRD, 'annotate', **ink)['accepted'])
+        self.assertFalse(waiter.is_set())
+        self.assertTrue(self.post(GUEST, 'annotate', **ink)['accepted'])
+        self.assertTrue(waiter.is_set())
+        self.assertFalse(self.post(GUEST, 'annotate', **ink)['accepted'])
+        self.assertNotIn('lines', self.post(THIRD, 'annotations', board=board))
+        self.assertEqual(self.post(GUEST, 'annotations', board=board)['lines'], [])
+        self.assertEqual(self.post(HOST, 'annotations', board=board)['spot'], ink['spot'])
+        self.clock += 2.1
+        received = self.post(HOST, 'annotations', board=board)
+        self.assertEqual(received['spot'], [])
+        self.assertEqual(received['lines'], ink['lines'])
+        self.assertEqual(self.room.controller, HOST)
+        self.assertTrue(self.post(GUEST, 'annotate', board=board, sequence=2, lines=[], spot=[])['accepted'])
+        self.assertEqual(self.post(HOST, 'annotations', board=board)['lines'], [])
+
+    def test_human_assistance_wakes_pollers_and_retires_the_delegated_board(self):
+        self.delegate()
+        stream = self.post(GUEST)['stream']
+        board = self.post(GUEST, 'frame', stream=stream, configuration=22, image='before')['board']
+        ink = dict(board=board, sequence=1, lines=[[1, 2, 3, 4]], spot=[])
+        self.assertTrue(self.post(GUEST, 'annotate', **ink)['accepted'])
+        waiter = self.room.annotation_waiter(HOST, dict(board=board, sequence=1))
+        self.assertFalse(waiter.is_set())
+        event = self.begin_help(GUEST)
+        self.assertTrue(waiter.is_set())
+        self.assertIsNone(self.room.annotations)
+        self.assertIsNone(self.room.frame)
+        self.assertNotIn('lines', self.post(HOST, 'annotations', board=board))
+        self.assist(HOST, event)
+        self.assertFalse(self.post(GUEST, 'annotate', **ink).get('accepted'))
+        self.assertNotIn('board', self.post(HOST))
+
+    def test_both_pens_have_independent_sequences_and_a_clear_invalidates_in_flight_strokes(self):
+        self.share()
+        board = self.post(GUEST)['board']
+        host = dict(board=board, sequence=1, lines=[[0, 0, 5000, 6000]], spot=[])
+        guest = dict(board=board, sequence=1, lines=[[200, 300]], spot=[1000, 1000])
+        self.assertIsNone(self.room.annotation_waiter(THIRD, dict(board=board, sequence=0)))
+        waiter = self.room.annotation_waiter(GUEST, dict(board=board, sequence=0))
+        self.assertTrue(self.post(GUEST, 'annotate', **guest)['accepted'])
+        self.assertFalse(waiter.is_set())
+        self.assertTrue(self.post(HOST, 'annotate', **host)['accepted'])
+        self.assertTrue(waiter.is_set())
+        self.assertEqual(self.post(HOST, 'annotations', board=board)['lines'], guest['lines'])
+        self.assertEqual(self.post(GUEST, 'annotations', board=board)['lines'], host['lines'])
+        waiters = [self.room.annotation_waiter(viewer, host) for viewer in (GUEST, HOST)]
+        self.assertFalse(self.post(THIRD, 'clear-annotations', board=board)['accepted'])
+        self.assertTrue(all(not event.is_set() for event in waiters))
+        cleared = self.post(HOST, 'clear-annotations', board=board)
+        self.assertTrue(all(event.is_set() for event in waiters))
+        self.assertNotEqual(cleared['board'], board)
+        for viewer in (HOST, GUEST):
+            self.assertFalse(self.post(viewer, 'annotate', **dict(guest, sequence=2))['accepted'])
+            self.assertEqual(self.post(viewer, 'annotations', board=cleared['board'])['lines'], [])
+        self.assertTrue(self.post(GUEST, 'clear-annotations', board=cleared['board'])['accepted'])
+        self.assertEqual(self.room.controller, HOST)
+
+    def test_ink_is_bounded_and_dropped_when_its_context_changes(self):
+        for change in ('stop', 'lock', 'expired', 'layout', 'foreground', 'handoff'):
+            with self.subTest(change=change):
+                self.room.joined(HOST)
+                self.share()
+                board = self.post(GUEST)['board']
+                mark = dict(board=board, sequence=1, lines=[[200, 320]], spot=[])
+                for bad in ([[]], [[True, 1]], [[4]], [[2, -1]], [[1, 10001]], [[0, 1]*1025], [[0, 1]]*17):
+                    self.assertFalse(self.post(GUEST, 'annotate', **dict(mark, lines=bad))['accepted'])
+                self.assertTrue(self.post(GUEST, 'annotate', **mark)['accepted'])
+                waiter = self.room.annotation_waiter(HOST, mark)
+                if change == 'stop':
+                    self.post(HOST, 'stop')
+                elif change == 'lock':
+                    self.post(GUEST, output=(4, 22, None))
+                elif change == 'expired':
+                    self.clock += FRAME_SECONDS + 1
+                    self.room.expire()
+                elif change == 'layout':
+                    self.post(HOST, output=(3, 23, None))
+                elif change == 'foreground':
+                    self.post(HOST, output=(3, 22, {'id': 5}))
+                else:
+                    self.allow('control')
+                self.assertTrue(waiter.is_set())
+                self.assertNotIn('lines', self.post(HOST, 'annotations', board=board))
+                self.assertFalse(self.post(GUEST, 'annotate', **dict(mark, sequence=2)).get('accepted'))
+
     def test_freshness_and_unchanged_frames(self):
         stream, first = self.share()
         self.assertEqual(self.post(GUEST)['image'], 'one')

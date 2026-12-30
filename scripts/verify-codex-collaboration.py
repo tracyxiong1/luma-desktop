@@ -113,20 +113,69 @@ def exercise(base, run, session, control, driver, send, commands, check, *, ime)
             assert path.parent == run and path.stat().st_mode & 0o777 == 0o600
             assert path.read_bytes().startswith(b'\x89PNG')
             path.unlink()
+            return result
+
+        def mark(target, tool, **args):
+            result = send('annotate', target=target, tool=tool, **args)
+            assert result.get('annotated') and result['input'] == (result['state'] == 'connected'), result
+
+        def check_cleared(target):
+            result = send('annotate', target=target, tool='undo')
+            assert not result.get('annotated') and result.get('error') in ('capture_again', 'no_frame'), result.get('error')
+
+        def check_point(container, x, y):
+            spot = container.locator('.peer .ink-spot')
+            expect(spot).to_be_visible()
+            rect, point = container.bounding_box(), spot.bounding_box()
+            for axis, size, expected_ratio in (('x', 'width', x), ('y', 'height', y)):
+                assert abs((point[axis] + point[size]/2 - rect[axis])/rect[size] - expected_ratio) < .01
 
         assert send('status')['state'] == 'busy'
         assert send('inspect')['error'] == 'no_control'
         assert send('capture')['error'] == 'no_frame'
+        assert send('annotate', tool='point', x=10, y=20)['error'] == 'no_frame'
         ask('watch')
-        wait(lambda: send('status').get('frame'), 'approved read-only frame')
-        capture()
+        assert available('annotate')['frame']
+        capabilities = send('capabilities')
+        assert capabilities['capabilities']['annotate'] == ['target', 'tool']
+        assert 'pen' in capabilities['annotation_tools'] and 'click' not in capabilities['capabilities']
+        screen = capture()
+        w, h = screen['size']
+        target = screen['target']
+        desktop = human.locator('#desktop .ink-layer')
+        strokes = desktop.locator('.peer path').last
+        rect = canvas.bounding_box()
+        assert abs(w / h - rect['width'] / rect['height']) < .01, screen['size']
+        mark(target, 'point', x=w * .23, y=h * .37)
+        check_point(desktop, .23, .37)
+        mark(target, 'pen', points=[[10, 30], [35, 50], [80, 40]])
+        expect(strokes).to_have_attribute('d', 'M' + ' '.join(str(round(v * 10000 / d))
+            for v, d in zip([10, 30, 35, 50, 80, 40], [w, h] * 3)))
+        mark(target, 'undo')
+        expect(strokes).to_have_attribute('d', '')
+        mark(target, 'box', points=[[w * .25, h * .2], [w * .75, h * .5]])
+        expect(strokes).to_have_attribute('d', 'M2500 2000 7500 2000 7500 5000 2500 5000 2500 2000')
+        mark(target, 'clear')
+        expect(strokes).to_have_attribute('d', '')
+        mark(target, 'ellipse', points=[[w * .425, h * .914], [w * .508, h * .988]])
+        mark(target, 'arrow', points=[[w * .62, h * .8], [w * .504, h * .918]])
+        human.wait_for_function("""() => document.querySelector('#desktop .peer path')
+            ?.getAttribute('d')?.split('M').length === 3""")
+        human.screenshot(path=base/'agent-guide.png', scale='css')
+        revision = desktop.get_attribute('data-revision')
+        human.locator('#clear-shared-ink').click()
+        expect(human.locator('#clear-shared-ink')).to_be_hidden()
+        expect(desktop).not_to_have_attribute('data-revision', revision)
+        check_cleared(target)
+        NOTES['note_state'](run, note, expected, dirty=True)
         assert send('type', text='ignored')['error'] == 'no_control'
-        check('Local status is passive, only a consenting host shares a private frame')
+        check('An approved read-only agent can point and draw without typing or acquiring control')
         canvas.focus()
         human.keyboard.press('Meta+l')
         confirm_lock()
         wait(lambda: send('status').get('state') == 'busy', 'locking stops the image stream')
         assert send('capture')['error'] == 'no_frame'
+        assert send('annotate', target=target, tool='undo')['error'] == 'no_frame'
         unlock()
         available('watch')
         assert send('capture')['error'] == 'no_frame'
@@ -142,6 +191,55 @@ def exercise(base, run, session, control, driver, send, commands, check, *, ime)
         assert focused.get('window', {}).get('id') == note['id'], focused
         assert 'notes:noteEditor' in focused['controls'] and 'dock:org.luma.Files.desktop' in focused['controls']
         target = focused['target']
+        available('annotate')
+        assert send('capabilities')['capabilities']['annotate'] == ['target', 'tool']
+        preview = human.locator('#shared-view .ink-layer')
+        w, h = focused['size']
+        x, y = focused['controls']['launcher']
+        mark(target, 'point', control='launcher')
+        check_point(preview, x/w, y/h)
+        human.locator('#pen-tool').click()
+        preview.click(position=dict(x=45, y=50))
+        local = preview.locator('.local path').last
+        assert local.get_attribute('d')
+        mark(target, 'ellipse', points=[[x - 32, y - 30], [x + 32, min(y + 30, h)]])
+        mark(target, 'arrow', points=[[x + 125, y - 120], [x + 26, y - 30]])
+        human.wait_for_function("""() => document.querySelector('#shared-view .peer path')
+            ?.getAttribute('d')?.split('M').length === 3""")
+        human.screenshot(path=base/'agent-launcher.png', scale='css')
+        mark(target, 'clear')
+        expect(preview.locator('.peer path').last).to_have_attribute('d', '')
+        assert local.get_attribute('d')
+        human.locator('#undo-ink').click()
+        expect(local).to_have_attribute('d', '')
+        # The observing human can also clear the controlling agent's pen.
+        # Change preview size after the drawing, without resizing the actual output.
+        screen = capture()
+        sx, sy = focused['controls']['notes:saveNote']
+        mark(target, 'ellipse', points=[[sx - 21, sy - 21], [sx + 21, sy + 21]])
+        human.wait_for_function("""() => document.querySelector('#shared-view .peer path')
+            ?.getAttribute('d')?.split('M').length === 2""")
+        human.set_viewport_size(dict(width=1120, height=54 + round(1120*h/w)))
+        human.wait_for_function("() => document.querySelector('#shared-view .ink-layer').clientWidth >= 1118")
+        ring, image = preview.locator('.peer path').last.bounding_box(), preview.bounding_box()
+        for axis, size, ratio in (('x', 'width', sx/w), ('y', 'height', sy/h)):
+            assert abs((ring[axis] + ring[size]/2 - image[axis])/image[size] - ratio) < .001
+        mark(target, 'arrow', points=[[sx + 150, sy + 110], [sx + 21, sy + 20]])
+        human.wait_for_function("""() => document.querySelector('#shared-view .peer path')
+            ?.getAttribute('d')?.split('M').length === 3""")
+        human.screenshot(path=base/'agent-save.png', scale='css')
+        revision = preview.get_attribute('data-revision')
+        human.locator('#clear-ink').click()
+        expect(human.locator('#clear-ink')).to_be_disabled()
+        expect(preview).not_to_have_attribute('data-revision', revision)
+        expect(preview.locator('.peer path').last).to_have_attribute('d', '')
+        check_cleared(screen['target'])
+        # The peer clears immediately. The agent receives the replacement board
+        # on the next preview, which is independent of the control connection.
+        available('annotate')
+        human.set_viewport_size(dict(width=804, height=944))
+        assert send('inspect')['target'] == target
+        check('The controlling agent identifies the launcher and edits its own ink independently')
         assert send('click', target=target, control='notes:noteEditor').get('sent')
         assert send('key', target=target, key='Control+End').get('sent')
         response = send('type', target=target, text=' 中文协作')
@@ -153,7 +251,8 @@ def exercise(base, run, session, control, driver, send, commands, check, *, ime)
             assert send('key', target=target, key='x').get('sent')
             expected += 'x'
         NOTES['note_state'](run, note, expected, dirty=True)
-        capture()
+        before_help = capture()
+        assert 'target' in before_help
         human.screenshot(path=base/'codex-watching.png', scale='css')
         if session['remote'].get('assistance'):
             request = send('needs_human', target=send('inspect')['target'], reason='decision', task='Review the test note')
@@ -164,6 +263,8 @@ def exercise(base, run, session, control, driver, send, commands, check, *, ime)
             human_returns()
             expect(human.locator('#finish-help')).to_be_visible(timeout=10000)
             human.keyboard.press('Control+f')
+            expect(human.locator('.ink-layer')).to_have_count(0)
+            assert send('annotate', target=before_help['target'], tool='undo')['error'] == 'human_in_control'
             assert send('capture')['error'] == 'human_in_control'
             assert send('inspect')['error'] == 'human_in_control'
             assert send('resume', event=event)['input'] is False
@@ -177,6 +278,8 @@ def exercise(base, run, session, control, driver, send, commands, check, *, ime)
             assert send('key', target=found['target'], key='Escape', wait={'focus': 'editor'})['outcome'] == 'observed'
             available('return')
             expect(human.locator('#shared-frame')).to_be_visible(timeout=15000)
+            available('annotate')
+            assert send('annotate', target=before_help['target'], tool='undo')['error'] == 'capture_again'
             check('The original host assists privately and explicitly returns a changed focus to the same task')
         assert send('return')['state'] in ('busy', 'available')
         human_returns()

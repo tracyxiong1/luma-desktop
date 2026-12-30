@@ -13,7 +13,7 @@ export function arrangeToolbar(toolbar, fit) {
   display.append(...toolbar.querySelectorAll('#preview-output-control, #secondary-display, #secondary-orientation'));
   const compact = matchMedia('(max-width: 760px)');
   const items = [
-    '#continuous-updates-control', 'label:has(#audio-voice)', '#microphone-status',
+    '#quality-open', '#continuous-updates-control', 'label:has(#audio-voice)', '#microphone-status',
     '#video-mode', '#audio', '#ime', '#shortcut-open', '#lite-control',
     '#clipboard-open', '#files-open', '#local-text-open', '#preview-pan',
     '#toggle-fit', '#microphone',

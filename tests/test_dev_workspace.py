@@ -278,7 +278,7 @@ signal.pause()
         path, = (self.work.work/'reports').glob('*.json')
         item = json.loads(path.read_text())
         self.assertEqual(item['status'], 'passed')
-        self.assertEqual(item['checks'], ['desktop-handoff', 'codex-collaboration', 'agent-desktop'])
+        self.assertEqual(item['checks'], ['desktop-handoff', 'viewer-tools', 'codex-collaboration', 'agent-desktop'])
         self.assertNotIn('current_check', item)
 
     def test_application_checks_keep_separate_logs_and_require_all_paste_results(self):
@@ -309,7 +309,7 @@ signal.pause()
         cases = list(dev.cases('all', self.base))
         self.assertEqual([name for name, _ in cases], ['desktop-startup', 'headless-remote',
                          'viewer-selection', 'launch-proxy', 'launch-token', 'chromium-paste-menu',
-                         'desktop-handoff', 'codex-collaboration', 'agent-desktop'])
+                         'desktop-handoff', 'viewer-tools', 'codex-collaboration', 'agent-desktop'])
         self.assertEqual(cases[-1][1], ['--hosted'])
         self.assertEqual(cases[4][1], ['--remote-input', '--headless', '--profile', 'release'])
         self.assertIn('--shortcut-smoke', cases[5][1])

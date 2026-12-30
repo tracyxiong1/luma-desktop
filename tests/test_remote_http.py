@@ -66,7 +66,7 @@ class RemoteHTTPTests(unittest.TestCase):
                             seen.append(self.connection.getsockopt(*option))
                         super().end_headers()
 
-                server = SimpleNamespace(https_host=None, cookie_name='fixture', ime=False,
+                server = SimpleNamespace(https_host=None, cookie_name='fixture', ime=False, password_login=None,
                                          state_lock=Lock(), connection=None)
                 with ThreadPoolExecutor(1) as pool:
                     serving = pool.submit(Observer, peer, ('127.0.0.1', 1), server)
