@@ -1,5 +1,6 @@
 // Simplified Chinese is the source language of the viewer. Keep placeholders
 // in the messages so translators can change word order without touching code.
+const touchpadHelp = 'Slide one finger to move the pointer. Tap to left-click. Hold, then slide to drag. Tap with two fingers to right-click or slide them to scroll.';
 const english = {
   // Browser session and assistance
   '桌面空闲，即将断开': 'Inactive. Disconnecting soon.',
@@ -54,6 +55,9 @@ const english = {
   '显示选项': 'Display options',
   '显示': 'Display',
   '切换适合窗口与原尺寸': 'Switch between fitting the window and actual size',
+  '触控板': 'Touchpad',
+  '触控板 · 单指移动，轻点左击，按住后滑动拖拽。双指轻点右击，滑动滚动。': `Touchpad · ${touchpadHelp}`,
+  '单指移动，轻点左击，按住后滑动拖拽。双指轻点右击，滑动滚动。': touchpadHelp,
   '缩放预览 · 窗口空间不足时，等比缩小预览画面。':
     'Fit to window · Scale down the preview to fit without changing its proportions.',
   '窗口空间不足时，等比缩小预览画面。': 'Scale down the preview to fit without changing its proportions.',

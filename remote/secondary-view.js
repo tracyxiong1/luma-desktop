@@ -151,6 +151,7 @@ export class SecondaryView {
   }
 
   reconcile(event) {
+    if (event.type.startsWith('pointer') || event.type === 'wheel') this.client.pad.hide();
     this.client.secondaryInput = true;
     this.client.reconcileInput(event, this.window.canvas);
     return this.ready();

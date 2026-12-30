@@ -119,6 +119,7 @@ export class Collaboration {
       const response = await fetch('/collaboration', {
         method: 'POST', headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({viewer: this.viewer, lease: this.lease, request: this.request,
+          touchpad: this.mode === 'owner' && element('touchpad').checked,
           ticket: this.ticket, event: this.assistance?.event,
           hidden: document.hidden, received: this.received, action: preview ? 'frame' : action, ...preview}),
         signal: AbortSignal.any([this.abort.signal, AbortSignal.timeout(3500)]),
@@ -157,6 +158,7 @@ export class Collaboration {
 
   renderOwner(result) {
     const client = this.client();
+    if (element('touchpad').checked) client?.pad.syncLock(result);
     if (result.board && !document.hidden && client?.inputConnected() &&
         Number(client.outputConfigurationId) === result.configuration) {
       this.ink.attach(result.board, client.previewContent, this.lease);
