@@ -1,16 +1,20 @@
 module Luma
 WindowTitleBar 1.0 WindowTitleBar.qml
 WindowBackdrop 1.0 WindowBackdrop.qml
+SidebarDrawer 1.0 SidebarDrawer.qml
 ControlPalette 1.0 ControlPalette.qml
 WallpaperImage 1.0 WallpaperImage.qml
 WindowResizeFrame 1.0 WindowResizeFrame.qml
 MotionValue 1.0 MotionValue.qml
+ActivityIndicator 1.0 ActivityIndicator.qml
 NameJump 1.0 NameJump.qml
 PlatformIcon 1.0 PlatformIcon.qml
 PowerStatusLabel 1.0 PowerStatusLabel.qml
 internal ChromeButton ChromeButton.qml
 WindowHint 1.0 WindowHint.qml
 ToolbarSurface 1.0 ToolbarSurface.qml
+ToolbarFeedback 1.0 ToolbarFeedback.qml
+SwitchIndicator 1.0 SwitchIndicator.qml
 MenuSurface 1.0 MenuSurface.qml
 ShortcutLabel 1.0 ShortcutLabel.qml
 SubmenuChevron 1.0 SubmenuChevron.qml

@@ -37,6 +37,9 @@ def probe():
         def eventFilter(self, window, event):
             if event.type() == QEvent.MouseButtonDblClick:
                 self.doubles += 1
+                if change == 'drag':
+                    # The second press becomes a drag before the button is released.
+                    QTest.mouseMove(window, QPoint(292, 31), 10)
             if event.type() == QEvent.MouseButtonRelease:
                 self.releases += 1
                 if self.releases == 1:
@@ -52,7 +55,7 @@ def probe():
                     app.processEvents()
             return False
 
-    for change in ('none', 'width', 'height', 'remap'):
+    for change in ('none', 'width', 'height', 'remap', 'drag'):
         engine = QQmlApplicationEngine()
         engine.rootContext().setContextProperty('theme', theme)
         engine.loadData(b"""
@@ -75,6 +78,12 @@ def probe():
         assert (watcher.releases, watcher.doubles) == (2, 1), change
         expected = QWindow.Maximized if change == 'none' else QWindow.Windowed
         assert window.visibility() == expected, (change, window.visibility())
+        if change == 'width':
+            # The ignored Qt pair ends in the first click after the resize.
+            QTest.mouseClick(window, Qt.LeftButton, Qt.NoModifier, QPoint(260, 20), 10)
+            app.processEvents()
+            assert (watcher.releases, watcher.doubles) == (3, 1)
+            assert window.visibility() == QWindow.Maximized
         window.removeEventFilter(watcher)
         window.hide()
         del window, watcher, engine

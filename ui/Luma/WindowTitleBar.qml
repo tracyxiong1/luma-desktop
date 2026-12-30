@@ -913,12 +913,17 @@ Rectangle {
             hoverEnabled: true
             property point pressPosition
             property bool withinClick: false
-            property bool secondClick: false
-            // After a system move Qt may report the next press at the
-            // same local point, even across an output resize or remap.
+            // A completed system move can put the pointer back at the
+            // same local point. Keep only Qt's second press until its
+            // own motion or release distinguishes a drag from a click.
+            property bool pendingDoubleClick: false
+            // Qt can pair a drag with the next click. If we ignore that
+            // pairing, let this click start a new double click.
+            Timer { id: ignoredPair; interval: Qt.styleHints.mouseDoubleClickInterval }
             function resetClick() {
+                ignoredPair.stop()
                 withinClick = false
-                secondClick = false
+                pendingDoubleClick = false
             }
             Connections {
                 target: chrome.targetWindow
@@ -926,19 +931,37 @@ Rectangle {
                 function onHeightChanged() { titlePress.resetClick() }
                 function onVisibilityChanged() { titlePress.resetClick() }
             }
+            function moved(px: real, py: real): bool {
+                return Math.hypot(px - pressPosition.x, py - pressPosition.y) > Qt.styleHints.startDragDistance
+            }
             onPositionChanged: mouse => {
-                if (withinClick && Math.hypot(mouse.x - pressPosition.x, mouse.y - pressPosition.y) > Qt.styleHints.startDragDistance)
-                    withinClick = false
+                if (!withinClick || !moved(mouse.x, mouse.y)) return
+                withinClick = false
+                if (pendingDoubleClick) {
+                    pendingDoubleClick = false
+                    if (pressed && (mouse.buttons & Qt.LeftButton))
+                        chrome.targetWindow.startSystemMove()
+                }
             }
             onPressed: mouse => {
-                secondClick = withinClick
+                const paired = (mouse.flags & Qt.MouseEventCreatedDoubleClick) !== 0
+                pendingDoubleClick = withinClick && (paired || (ignoredPair.running
+                    && Math.hypot(mouse.x - pressPosition.x, mouse.y - pressPosition.y) <= Qt.styleHints.mouseDoubleClickDistance))
+                if (paired && !withinClick) ignoredPair.restart()
+                else ignoredPair.stop()
                 withinClick = true
                 pressPosition = Qt.point(mouse.x, mouse.y)
-                chrome.targetWindow.startSystemMove()
+                if (!pendingDoubleClick)
+                    chrome.targetWindow.startSystemMove()
             }
-            onDoubleClicked: {
-                if (secondClick)
+            onReleased: mouse => {
+                if (!pendingDoubleClick) return
+                resetClick()
+                if (!moved(mouse.x, mouse.y))
                     chrome.doubleClickTitleBar()
+            }
+            onCanceled: {
+                if (pendingDoubleClick) resetClick()
             }
         }
         TapHandler {

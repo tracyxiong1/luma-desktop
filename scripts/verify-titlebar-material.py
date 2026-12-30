@@ -45,7 +45,7 @@ def main():
     dark = tuple(bytes.fromhex(tokens['colors']['dark']['header'][1:]))
     inputs = ['protocols/ext-background-effect-v1.xml', 'files/Files.qml', 'settings/Displays.qml', 'shell/Probe.qml', 'files/window_placement_client.c',
               'scripts/build.sh', 'scripts/appearance.py', 'scripts/window_material.py',
-              'ui/tokens.json', 'ui/Luma/ToolbarSurface.qml', 'ui/Luma/WindowTitleBar.qml', 'ui/Luma/WindowBackdrop.qml',
+              'ui/tokens.json', 'ui/Luma/ToolbarSurface.qml', 'ui/Luma/ToolbarFeedback.qml', 'ui/Luma/WindowTitleBar.qml', 'ui/Luma/WindowBackdrop.qml',
               'ui/Luma/WindowResizeFrame.qml', 'crates/luma-compositor/src/render.rs',
               'scripts/verify-output-churn.py', 'scripts/verify-titlebar-material.py', 'crates/luma-compositor/src/background_effect.rs',
               'crates/luma-compositor/src/render/backdrop.rs', 'crates/luma-compositor/src/render/shadow.rs',

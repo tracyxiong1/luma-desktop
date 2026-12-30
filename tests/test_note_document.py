@@ -70,6 +70,32 @@ class NoteDocumentTests(unittest.TestCase):
         self.assertEqual(note.save_result, dict(id=4, status='success', code='saved'))
         self.assertEqual((self.folder/'copy.txt').read_text(), 'draft')
 
+    def test_picker_save_receipts_ignore_prompts_and_share_the_regular_sequence(self):
+        note = self.opened()
+        note.edit('draft')
+        other = self.folder/'other.txt'
+        other.write_text('old')
+        def submit(replace=False):
+            return note.saveAs(note.editor_text, str(self.folder), other.name, replace)
+        self.assertTrue(submit()['confirm'])
+        self.assertIsNone(note.save_result)
+        other.write_text('newer')
+        self.assertIn('error', submit(True))
+        self.assertEqual(note.save_result, dict(id=1, status='error', code='save_conflict'))
+        self.assertEqual(other.read_text(), 'newer')
+        self.assertTrue(submit()['confirm'])
+        self.assertEqual(note.save_result['id'], 1)
+        self.assertTrue(submit(True)['saved'])
+        self.assertEqual(note.save_result, dict(id=2, status='success', code='saved'))
+        self.assertEqual(other.read_text(), 'draft')
+        note.save('next')
+        self.assertEqual(note.save_result, dict(id=3, status='success', code='saved'))
+        self.assertIn('error', note.saveAs('bad', str(self.folder/'missing'), 'file.txt', False))
+        self.assertEqual(note.save_result, dict(id=4, status='error', code='save_failed'))
+        self.assertIn('error', note.saveAs('bad', str(self.folder), '/', False))
+        self.assertEqual(note.save_result, dict(id=5, status='error', code='invalid_note'))
+        self.assertEqual(other.read_text(), 'next')
+
     def test_missing_folder_and_save_as_use_visible_file_name(self):
         note = self.opened()
         folder = self.folder/'Documents'

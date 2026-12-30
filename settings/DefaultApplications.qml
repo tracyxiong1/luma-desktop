@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import "../ui/Luma" as Luma
 
 ScrollView {
     id: root
@@ -341,9 +342,9 @@ ScrollView {
                     enabled: preferences.canClearOverride
                     onClicked: preferences.clearOverride()
                 }
-                BusyIndicator {
-                    running: preferences.busy
-                    visible: running
+                Luma.ActivityIndicator {
+                    busy: preferences.busy
+                    reduceMotion: theme.reduceMotion
                     Layout.preferredWidth: 24
                     Layout.preferredHeight: 24
                 }

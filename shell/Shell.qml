@@ -2632,7 +2632,8 @@ ApplicationWindow {
                     readonly property bool denseSearchResults: shortAppResults || shortFileResults
                     readonly property bool shortPlanLayout: automationMode && height < 360
                     readonly property bool compactResultRows: systemMenu || shortActions || denseSearchResults || shortSystemResults || shortPlanLayout
-                    readonly property bool wideSearch: !showingActions && !compactLayout && !shortLayout && !automationMode
+                    readonly property bool searchTools: !showingActions && !automationMode
+                    readonly property bool wideSearch: searchTools && !compactLayout && !shortLayout
                     readonly property bool compactScopes: fromPanel && height < 400 && scopes.visible
                     readonly property bool inlineSearch: !showingActions && (shortLayout || shortPlanLayout || wideSearch)
                     padding: (workspacePage || systemMenu) ? 6 : theme.tokens.space.section
@@ -3198,7 +3199,8 @@ ApplicationWindow {
                                 topPadding: applicationDirectory.inlineSearch || applicationDirectory.shortActions
                                     ? theme.tokens.space.xxs : padding
                                 bottomPadding: topPadding
-                                readonly property bool keycap: applicationDirectory.wideSearch
+                                // Distinguish closing the popup from clearing the inline field.
+                                readonly property bool keycap: applicationDirectory.inlineSearch && applicationDirectory.searchTools
                                 text: keycap ? qsTr("Esc") : "×"
                                 font.pixelSize: keycap ? theme.tokens.font.small : theme.tokens.font.title
                                 background: Rectangle {
@@ -3243,7 +3245,8 @@ ApplicationWindow {
                                 readOnly: applicationDirectory.automationMode && applicationDirectory.automation.status === "running"
                                 readonly property bool wide: applicationDirectory.wideSearch
                                 readonly property string searchHelp: qsTr("Search apps, > actions, >> plans, ? files, ?? text")
-                                placeholderText: wide ? qsTr("Search applications") : searchHelp
+                                placeholderText: !applicationDirectory.searchTools || (!wide && width >= 360) ? searchHelp
+                                    : width < 178 ? qsTranslate("Search", "Search") : qsTr("Search applications")
                                 Label {
                                     id: scopeHint
                                     readonly property string prefix: applicationSearch.text.trim()
@@ -3261,8 +3264,14 @@ ApplicationWindow {
                                     Accessible.ignored: true
                                 }
                                 Layout.preferredHeight: wide ? 46 : implicitHeight
-                                Binding on leftPadding { when: applicationSearch.wide; value: theme.highContrast ? 42 : 36 }
-                                Binding on rightPadding { when: applicationSearch.wide; value: clearSearch.visible || viewToggle.visible ? 40 : 12 }
+                                Binding on leftPadding {
+                                    when: applicationDirectory.searchTools
+                                    value: !applicationSearch.wide ? 24 : theme.highContrast ? 42 : 36
+                                }
+                                Binding on rightPadding {
+                                    when: applicationDirectory.searchTools
+                                    value: clearSearch.visible || viewToggle.visible ? (applicationSearch.wide ? 40 : 26) : 12
+                                }
                                 ToolButton {
                                     id: viewToggle
                                     visible: applicationDirectory.canBrowse && !applicationSearch.composing
@@ -3304,15 +3313,18 @@ ApplicationWindow {
                                 ToolButton {
                                     id: clearSearch
                                     anchors.right: parent.right
-                                    anchors.rightMargin: 4
+                                    anchors.rightMargin: applicationSearch.wide ? 4 : 0
                                     anchors.verticalCenter: parent.verticalCenter
-                                    width: 32
-                                    height: 32
-                                    visible: applicationSearch.wide && applicationSearch.length > 0
+                                    width: applicationSearch.wide ? 32 : 24
+                                    height: Math.min(width, applicationSearch.height)
+                                    visible: applicationDirectory.searchTools && applicationSearch.length > 0
                                         && !applicationSearch.composing && !applicationSearch.readOnly
                                     focusPolicy: Qt.NoFocus
                                     hoverEnabled: true
                                     Accessible.name: qsTr("Clear search")
+                                    ToolTip.visible: hovered && visible
+                                    ToolTip.delay: 600
+                                    ToolTip.text: Accessible.name
                                     onVisibleChanged: Qt.callLater(shellWindow.recordSwitcherUi)
                                     onClicked: {
                                         applicationDirectory.cancelKeyboard()
@@ -3322,7 +3334,7 @@ ApplicationWindow {
                                     background: Item {
                                         Rectangle {
                                             anchors.centerIn: parent
-                                            width: 18
+                                            width: applicationSearch.wide ? 18 : 14
                                             height: width
                                             radius: width / 2
                                             color: clearSearch.down || clearSearch.hovered
@@ -3333,7 +3345,7 @@ ApplicationWindow {
                                                     required property int modelData
                                                     anchors.centerIn: parent
                                                     rotation: modelData
-                                                    width: 10
+                                                    width: applicationSearch.wide ? 10 : 8
                                                     height: 2
                                                     radius: 1
                                                     color: theme.tokens.colors.surface
@@ -3365,19 +3377,25 @@ ApplicationWindow {
                                         opacity: theme.scheme === "dark" ? 0.24 : 0.15
                                     }
                                     Item {
-                                        visible: applicationSearch.wide
+                                        visible: applicationDirectory.searchTools
                                         x: 6
                                         anchors.verticalCenter: parent.verticalCenter
-                                        width: 22
-                                        height: 22
+                                        width: applicationSearch.wide ? 22 : 14
+                                        height: width
                                         Rectangle {
-                                            x: 1; y: 1; width: 16; height: 16; radius: 8
+                                            x: 1; y: 1
+                                            width: applicationSearch.wide ? 16 : 10
+                                            height: width
+                                            radius: width / 2
                                             color: "transparent"
                                             border.width: 2
                                             border.color: parent.parent.lensInk
                                         }
                                         Rectangle {
-                                            x: 13; y: 16; width: 9; height: 2
+                                            x: applicationSearch.wide ? 13 : 8
+                                            y: applicationSearch.wide ? 16 : 10
+                                            width: applicationSearch.wide ? 9 : 6
+                                            height: 2
                                             radius: 1
                                             rotation: 45
                                             color: parent.parent.lensInk
@@ -4026,7 +4044,8 @@ ApplicationWindow {
                                     && (!trashReview || (trashButton.hasItems && !desktop.dockTrash.busy)))
                                 focus: currentResult
                                 highlighted: activeFocus || (applicationSearch.activeFocus && currentResult
-                                    && applicationDirectory.wideSearch
+                                    && applicationDirectory.searchTools
+                                    && (applicationDirectory.wideSearch || (applicationSearch.length && !applicationSearch.composing))
                                     && (applicationDirectory.fromPanel || !desktop.directory.fileMode))
                                 Accessible.checkable: systemAction.startsWith("system:desktop_order.")
                                 Accessible.checked: systemAction === "system:desktop_order." + theme.desktopItemOrder

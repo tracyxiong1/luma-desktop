@@ -1169,6 +1169,18 @@ def exercise_compact(desk, record, evidence, *, dual_output=False, short_output=
 
         return wait(selected, f'catalog result {index + 1} has actual focus and is fully visible')
 
+    def capture_selection(box, row, path):
+        colors = helpers.read(ROOT/'ui/tokens.json')['colors']['light']
+        selection = tuple(bytes.fromhex(colors['selection'].removeprefix('#')))
+        point = (round(box['x'] + row['x'] + 4), round(box['y'] + row['y'] + row['height']/2))
+
+        def selected_frame():
+            frame = capture(desk.session['display'], desk.session['xauthority'], None, desk.session['host_window'])
+            return frame if frame.getpixel(point)[:3] == selection else None
+
+        wait(selected_frame, 'the selected row is painted before capturing the result').save(path)
+        return dict(point=point, rgb=selection)
+
     def visible_heading(text, width, *, with_back=False):
         def ready():
             heading = shell()['switcher_ui']['catalog_actions']['heading']
@@ -1425,16 +1437,7 @@ def exercise_compact(desk, record, evidence, *, dual_output=False, short_output=
     if not desk.remote:
         shot = run/'compact-launcher.png'
         if right_dock:
-            colors = helpers.read(ROOT/'ui/tokens.json')['colors']['light']
-            selection = tuple(bytes.fromhex(colors['selection'].removeprefix('#')))
-            point = (round(compact['x'] + row['x'] + 4), round(compact['y'] + row['y'] + row['height']/2))
-
-            def selected_frame():
-                frame = capture(desk.session['display'], desk.session['xauthority'], None, desk.session['host_window'])
-                return frame if frame.getpixel(point)[:3] == selection else None
-
-            wait(selected_frame, 'the final selected row is painted before capturing the result').save(shot)
-            evidence['painted_selection'] = dict(point=point, rgb=selection)
+            evidence['painted_selection'] = capture_selection(compact, row, shot)
         else:
             capture(desk.session['display'], desk.session['xauthority'], shot, desk.session['host_window'])
         evidence['screenshot'] = str(shot.relative_to(ROOT))
@@ -1449,6 +1452,50 @@ def exercise_compact(desk, record, evidence, *, dual_output=False, short_output=
     assert launch['desktop_id'] == entries[-1] and launch['pid'] == window['pid']
     wait(lambda: desk.window(APP_ID)['active'] and not popup(), 'the launched app receives focus as the popup closes')
     record('the final result launches its original app through real input')
+
+    if (short_output or right_dock) and not desk.remote:
+        open_launcher(keyboard=True)
+        desk.send('key', 'ctrl+a')
+        typed = query + ' 00'
+        desk.send('type', '--clearmodifiers', typed)
+
+        def typed_result():
+            state = shell()
+            view = state['switcher_ui']['catalog_actions']
+            if (state['catalog_query'] == typed and view['search_focused'] and view['result_desktop_id'] == entries[0]
+                    and view['result_in_view'] and view['result_popup_geometry'] and view['opening']
+                    and view['clear_search'] and view['clear_search']['visible']):
+                return view
+
+        view = wait(typed_result, 'the compact search field exposes Clear while typing')
+        box = bounds('compact_search', narrow[0]//output_count)
+        clear, close = view['clear_search'], view['heading']['close']
+        assert close['visible'] and (clear['x'] + clear['width'] <= close['x']
+                                     or close['y'] + close['height'] <= clear['y'])
+        evidence['typed_selection'] = capture_selection(box, view['result_popup_geometry'], run/'typed-search.png')
+
+        def cleared():
+            state = shell()
+            current = state['switcher_ui']['catalog_actions']
+            return (state['launch_actions']['presses'] == 0 and current['opening'] == view['opening']
+                    and current['search_focused'] and not state['catalog_query'] and not current['clear_search']['visible'])
+
+        desk.send('keydown', 'Return')
+        try:
+            wait(lambda: shell()['launch_actions']['presses'] == 1, 'Return arms the typed result')
+            desk.send('mousemove', *(round(box[k] + clear[k] + clear[size]/2)
+                                     for k, size in (('x', 'width'), ('y', 'height'))), 'click', 1)
+            wait(cleared, 'Clear cancels held Return and empties the same focused field')
+        finally:
+            desk.send('keyup', 'Return')
+        desk.send('key', 'Escape')
+        wait(lambda: not popup() and (ui := shell()['switcher_ui'])['root_focused']
+             and ui['dock_focus'] == 'launcher', 'Escape returns to the original Dock button')
+        desk.send('key', 'Escape')
+        wait(lambda: desk.window(APP_ID)['active'], 'leaving the Dock restores the launched app')
+        launches = helpers.read(run/'application-service-state.json')['launches']
+        assert [item['desktop_id'] for item in launches if item['desktop_id'] in entries] == [entries[-1]]
+        record('compact search highlights the typed result and Clear cancels Return without losing focus')
 
     resize(*wide)
     open_launcher()
@@ -1555,7 +1602,7 @@ def main():
                ROOT/'shell/search-requirements.txt', ROOT/'shell/TopPanel.qml', ROOT/'shell/WorkspaceMenu.qml', ROOT/'shell/PanelSymbol.qml', ROOT/'shell/MenuShortcutLabel.qml', ROOT/'files/Files.qml', ROOT/'files/main.py', ROOT/'files/scan.py', ROOT/'scripts/standard_folders.py',
                ROOT/'ui/Luma/ShortcutLabel.qml', ROOT/'ui/Luma/SubmenuChevron.qml',
                ROOT/'shell/SystemMenuSymbol.qml', ROOT/'shell/WorkspaceSymbol.qml', ROOT/'shell/SymbolShape.qml',
-               ROOT/'shell/dock_trash.py', ROOT/'files/trash_monitor.py']
+               ROOT/'shell/dock_trash.py', ROOT/'files/trash_monitor.py', ROOT/'ui/tokens.json']
     hashes = {str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest() for p in sources if p.exists()}
     live_resize = args.live_resize or args.short_output
     result = dict(passed=False, checks=[], source_sha256=hashes, high_contrast=args.contrast, dark=args.dark,

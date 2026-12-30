@@ -458,6 +458,12 @@ def verify_status_tiles(desk, a11y, record, appearance, worktree):
             return boxes
 
     boxes = wait(aligned, 'stacked status headings' if contrast else 'two aligned pairs of status headings')
+    if contrast and worktree:
+        output = desk.state()['outputs'][0]
+        details = f'Display 1 · {output["width"]} × {output["height"]} · {output["scale"]:g}×'
+        label = a11y.node(details, 'label')['rect']
+        assert label[3] < 2 * boxes[0][3], (details, label, boxes[0])
+        record('the full display summary fits a single row on the standard desktop')
     # Compact visual summaries must retain the complete accessible names.
     for heading, detail in [('Sound output', 'Audio service is not configured for this session'),
                             ('Power', 'Battery status unavailable'),
@@ -556,6 +562,19 @@ def verify_appearance_picker(desk, a11y, record, preference, initial):
     original = json.loads(preference.read_text())
     motion = 'Reduce motion'
     x, y, width, height = a11y.node(motion, 'check box')['rect']
+    scale = desk.state()['outputs'][0]['scale']
+    palette = helpers.read(ROOT/'ui/tokens.json')['highContrastColors' if initial.endswith('contrast') else 'colors'][start]
+
+    def thumb_is_visible(reduced):
+        # The accessible state can update before the switch has finished sliding.
+        # Sample the two ends so a stationary thumb cannot pass by changing colour.
+        frame = capture(desk.session['display'], desk.session['xauthority'], None, desk.session['host_window'])
+        left, right = [frame.getpixel((round((x + width - dx)*scale), round((y + height/2)*scale)))
+                       for dx in (31, 17)]
+        thumb, track = (right, left) if reduced else (left, right)
+        expected = tuple(bytes.fromhex(palette['onAccent' if reduced else 'surface'][1:]))
+        return thumb == expected and abs(thumb[1] - track[1]) >= 60
+
     desk.send('mousemove', round(x + width/2), round(y + height/2), 'click', 1)
     for reduced in (True, False):
         if not reduced:
@@ -565,6 +584,7 @@ def verify_appearance_picker(desk, a11y, record, preference, initial):
              'Control Center reports the motion preference')
         saved = json.loads(preference.read_text())
         assert saved == dict(original, reduce_motion=reduced), saved
+        wait(lambda: thumb_is_visible(reduced), f'visible switch thumb and track, reduced motion {reduced}')
     record('pointer and Space toggle reduced motion without changing other appearance preferences')
     def material_radius():
         return helpers.read(desk.run/'shell-state.json').get('popup_material_radius', -1)

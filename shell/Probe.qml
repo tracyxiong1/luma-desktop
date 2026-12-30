@@ -572,12 +572,10 @@ ApplicationWindow {
             text: tool.hint
             visible: root.active && tool.hovered && !tool.down
         }
-        background: Rectangle {
-            radius: 15
-            color: parent.down ? theme.tokens.colors.selection
-                : parent.hovered ? theme.tokens.colors.surface : "transparent"
-            border.width: parent.visualFocus ? 2 : theme.highContrast ? 1 : 0
-            border.color: parent.visualFocus ? theme.tokens.colors.focus : theme.tokens.colors.border
+        background: Luma.ToolbarFeedback {
+            button: tool
+            appearance: theme
+            outlined: true
         }
         contentItem: Item {
             PanelSymbol {

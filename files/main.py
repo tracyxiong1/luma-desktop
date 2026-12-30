@@ -1174,7 +1174,7 @@ class Browser(QAbstractListModel):
             process.deleteLater()
         if self.closingReady:
             self.changed.emit()
-            QTimer.singleShot(0, self.closeReady.emit)
+            QTimer.singleShot(0, self, self.closeReady.emit)
 
     def start_metadata_reader(self, process, path, operation, pending, completed, **details):
         self._readers.add(process)
@@ -2247,7 +2247,7 @@ class Browser(QAbstractListModel):
     def taskSettled(self):
         if self.closingReady:
             self.changed.emit()
-            QTimer.singleShot(0, self.closeReady.emit)
+            QTimer.singleShot(0, self, self.closeReady.emit)
 
     @Slot()
     def shutdown(self):
@@ -2269,7 +2269,7 @@ class Browser(QAbstractListModel):
             if shiboken6.isValid(process): process.kill()
         if self.closingReady:
             self.changed.emit()
-            QTimer.singleShot(0, self.closeReady.emit)
+            QTimer.singleShot(0, self, self.closeReady.emit)
 
     @Slot('QVariantMap')
     def recordUi(self, ui):

@@ -819,10 +819,10 @@ ApplicationWindow {
                     }
                     ScrollBar.vertical: ScrollBar {}
                 }
-                BusyIndicator {
+                Luma.ActivityIndicator {
                     anchors.centerIn: parent
-                    running: browser.busy
-                    visible: running
+                    busy: browser.busy
+                    reduceMotion: theme.reduceMotion
                 }
                 Label {
                     id: noNameMatches

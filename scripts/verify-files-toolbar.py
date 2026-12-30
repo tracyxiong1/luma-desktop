@@ -1090,7 +1090,7 @@ def main():
     sources = (product/'files/Files.qml', product/'files/main.py', product/'ui/Luma/WindowTitleBar.qml', ROOT/'scripts/verify-files-toolbar.py', ROOT/'scripts/validation_files.py')
     check_hints = not bundle or args.check_current_toolbar
     if check_hints:
-        sources += (product/'files/open_content.py', product/'files/PlaceSymbol.qml', product/'files/ToolbarGlyph.qml', product/'files/FileDate.qml', product/'files/menu_translations.py', product/'ui/tokens.json', product/'ui/Luma/ToolbarSurface.qml', product/'ui/Luma/WindowHint.qml', product/'ui/Luma/ChromeButton.qml')
+        sources += (product/'files/open_content.py', product/'files/PlaceSymbol.qml', product/'files/ToolbarGlyph.qml', product/'files/FileDate.qml', product/'files/menu_translations.py', product/'ui/tokens.json', product/'ui/Luma/ToolbarSurface.qml', product/'ui/Luma/ToolbarFeedback.qml', product/'ui/Luma/WindowHint.qml', product/'ui/Luma/ChromeButton.qml')
     result = dict(passed=False, scheme=args.scheme, high_contrast=args.high_contrast, remote_input=args.remote_input, checks=[],
                   bundle={**{key: bundle[key] for key in ('name', 'commit', 'profile')},
                           'payload_sha256': bundle['payload']['sha256']} if bundle else None,

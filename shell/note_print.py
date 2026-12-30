@@ -8,6 +8,8 @@ from PySide6.QtGui import (QFont, QGuiApplication, QImage, QPageLayout, QPageSiz
 from PySide6.QtQuick import QQuickImageProvider
 import shiboken6
 
+from note_pdf_text import restore_cjk_text
+
 
 PAPERS = {'A4': QPageSize.A4, 'Letter': QPageSize.Letter}
 DPI = 144
@@ -96,7 +98,9 @@ def _layout(text, paper):
                 raise ValueError(LONG_LINE)
             while len(pages) <= page:
                 pages.append([])
-            pages[page].append((line, origin + QPointF(MARGIN, MARGIN - page * height)))
+            # Keep Qt's document offset for the text map of a single-page export.
+            pages[page].append((line, origin + QPointF(MARGIN, MARGIN - page * height),
+                                block.position() + line.textStart()))
         block = block.next()
     return document, pages
 
@@ -161,7 +165,7 @@ class NotePrint(QObject):
 
     def _paint(self, painter, index):
         painter.setPen(Qt.black)
-        for line, position in self._pages[index]:
+        for line, position, _ in self._pages[index]:
             line.draw(painter, position)
 
     @Slot(int, result=str)
@@ -223,6 +227,6 @@ class NotePrint(QObject):
             data = bytes(buffer.data())
             if not data.startswith(b'%PDF-') or not data.rstrip().endswith(b'%%EOF'):
                 raise ValueError(PDF_ERROR)
-            return data
+            return restore_cjk_text(data, self._document, [self._pages[i] for i in pages])
         except (MemoryError, RuntimeError):
             raise ValueError(PDF_ERROR) from None

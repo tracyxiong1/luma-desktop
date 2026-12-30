@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 import QtQuick.Window
+import "../ui/Luma" as Luma
 
 Popup {
     id: center
@@ -293,11 +294,18 @@ Popup {
         if (ancestor) reveal(item)
     }
 
+    function headerFocusTarget() {
+        // An empty search still accepts input. On short outputs its editor
+        // also replaces the entire Do Not Disturb row.
+        if (!controller.centerAvailable) return centerContent
+        return searchOpen ? searchField : quietButton
+    }
+
     function restoreFocus() {
         if (initialFocusPending || !opened || !bridge.windowMenuFocused(center)
                 || !quietButton.enabled || !nativeMenuWindow) return
         const item = nativeMenuWindow.activeFocusItem
-        if (!item || item === centerContent || item === scroll.contentItem) quietButton.forceActiveFocus()
+        if (!item || item === centerContent || item === scroll.contentItem) headerFocusTarget().forceActiveFocus()
     }
 
     function captureHistoryFocus() {
@@ -330,7 +338,7 @@ Popup {
         if (row) return row.focusTarget(anchor.part)
         const neighbor = historyNeighbor(anchor.index)
         if (neighbor) return neighbor.focusTarget({operation: "summary"})
-        return quietButton.enabled ? quietButton : centerContent
+        return headerFocusTarget()
     }
 
     function restoreHistoryFocus() {
@@ -339,8 +347,7 @@ Popup {
         if (!anchor || !opened || !bridge.windowMenuFocused(center)) return
         const target = historyFocusTarget(anchor)
         if (!target.activeFocus) target.forceActiveFocus(Qt.TabFocusReason)
-        if (target !== centerContent && (target !== quietButton || scrollHeader))
-            Qt.callLater(center.reveal, target)
+        Qt.callLater(center.revealFocusedHistory)
     }
 
     function navigateHistory(event) {
@@ -687,21 +694,13 @@ Popup {
                             text: quietButton.text
                             color: theme.tokens.colors.text
                         }
-                        Rectangle {
+                        Luma.SwitchIndicator {
+                            appearance: theme
+                            checked: center.controller.doNotDisturb
+                            canAnimate: center.opened
                             anchors.verticalCenter: parent.verticalCenter
                             width: 30
                             height: 18
-                            radius: 9
-                            color: center.controller.doNotDisturb ? theme.tokens.colors.accent : theme.tokens.colors.muted
-                            Rectangle {
-                                x: center.controller.doNotDisturb ? 14 : 2
-                                y: 2
-                                width: 14
-                                height: width
-                                radius: 7
-                                color: center.controller.doNotDisturb ? theme.tokens.colors.onAccent : theme.tokens.colors.surface
-                                Behavior on x { enabled: !theme.reduceMotion; NumberAnimation { duration: 100 } }
-                            }
                         }
                     }
                     Accessible.name: qsTr("Do Not Disturb")
@@ -798,6 +797,8 @@ Popup {
                     maximumLength: 256
                     selectByMouse: true
                     onTextChanged: center.controller.filterHistory(text)
+                    onActiveFocusChanged: if (activeFocus && center.scrollHeader && focusReason !== Qt.MouseFocusReason)
+                        Qt.callLater(center.reveal, searchField)
                     Keys.onPressed: event => {
                         if (center.searchShortcut(event)) event.accepted = true
                         else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Down) {
@@ -815,6 +816,8 @@ Popup {
                     width: 26
                     height: 26
                     Accessible.name: qsTr("Clear search")
+                    onActiveFocusChanged: if (activeFocus && center.scrollHeader && focusReason !== Qt.MouseFocusReason)
+                        Qt.callLater(center.reveal, clearQuery)
                     onClicked: {
                         searchField.clear()
                         searchField.forceActiveFocus(Qt.ShortcutFocusReason)

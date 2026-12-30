@@ -7,6 +7,7 @@ import unittest
 from unittest.mock import patch
 
 from PySide6.QtCore import QCoreApplication
+import shiboken6
 
 ROOT = Path(__file__).resolve().parents[1]
 with patch.object(sys, 'path', [str(ROOT), str(ROOT/'files'), *sys.path]):
@@ -55,6 +56,16 @@ class BrowseViewTests(unittest.TestCase):
         self.assertIsNone(child.opener)
         self.assertIsNone(child.tasks)
         return parent, child
+
+    def test_pending_close_is_cancelled_when_an_idle_side_model_is_destroyed(self):
+        # A column may be retired before its queued closeReady signal is delivered.
+        side = files.Browser('/Travel', tools=False)
+        with patch.object(sys, 'excepthook') as unexpected:
+            side.shutdown()
+            self.assertTrue(side.closingReady)
+            shiboken6.delete(side)
+            self.app.processEvents()
+        unexpected.assert_not_called()
 
     def test_hidden_and_narrow_views_cancel_pending_jobs_and_readers(self):
         self.assertTrue(self.views.diagnostics()['quiet'])

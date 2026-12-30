@@ -1,79 +1,153 @@
 #!/usr/bin/env python3
-"""Render action controls in each desktop palette and exercise real Qt input."""
+"""Render desktop and Settings buttons under real Qt input, for every palette."""
 import json
 import os
 from pathlib import Path
-from tempfile import TemporaryDirectory
 
 os.environ.update(QT_QPA_PLATFORM='offscreen', QT_QUICK_BACKEND='software')
 from PySide6.QtCore import QPoint, Qt, QUrl
 from PySide6.QtGui import QGuiApplication
-from PySide6.QtQuick import QQuickView
-from PySide6.QtTest import QTest
+from PySide6.QtQml import QQmlComponent, QQmlEngine
+from PySide6.QtQuick import QQuickItem, QQuickWindow
+from PySide6.QtQuickControls2 import QQuickStyle
+from PySide6.QtTest import QSignalSpy, QTest
+
+
+ROOT = Path(__file__).resolve().parents[1]
+SOURCE = b'''import QtQuick
+import "ui/Luma" as Luma
+import "settings" as Settings
+Window {
+    width: 224; height: 92
+    property bool pageInMotion: false
+    color: theme.tokens.colors.window
+    Luma.ActionButton {
+        objectName: "find"; x: 8; y: 12; width: 96
+        appearance: theme; primary: true; text: "Find"
+    }
+    Luma.ActionButton {
+        objectName: "cancel"; x: 120; y: 12; width: 96
+        appearance: theme; text: "Cancel"
+    }
+    Settings.PreferenceButton {
+        objectName: "save"; x: 8; y: 50; width: 96
+        highlighted: true; text: "Save"
+    }
+    Settings.PreferenceButton {
+        objectName: "clear"; x: 120; y: 50; width: 96
+        text: "Clear"
+    }
+}'''
+
+
+def luminance(color):
+    channels = color.getRgbF()[:3]
+    linear = [v / 12.92 if v <= .04045 else ((v + .055) / 1.055) ** 2.4 for v in channels]
+    return sum(v * weight for v, weight in zip(linear, (.2126, .7152, .0722)))
+
+
+def exercise(window: QQuickWindow, colors, contrast):
+    window.show()
+    assert QTest.qWaitForWindowActive(window)
+    buttons = [window.findChild(QQuickItem, name) for name in ('find', 'cancel', 'save', 'clear')]
+
+    def sample(button, offset=12):
+        frame = window.grabWindow()
+        scale = window.devicePixelRatio()
+        return frame.pixelColor(int((button.x() + offset + .5) * scale),
+                                int((button.y() + button.height() / 2) * scale))
+
+    def face(button, role=None):
+        fill = sample(button)
+        if role:
+            assert fill.name() == colors[role].lower(), (button.objectName(), role, fill.name())
+        if button.isEnabled():
+            ink = button.property('contentItem').property('color')
+            low, high = sorted((luminance(ink), luminance(fill)))
+            ratio = (high + .05) / (low + .05)
+            assert ratio >= (7 if contrast else 4.5), (button.objectName(), role, ratio)
+        return fill
+
+    outside = QPoint(1, 1)
+    QTest.mouseMove(window, outside)
+    for button in buttons:
+        QTest.keyClick(window, Qt.Key_Tab)
+        assert button.property('visualFocus'), button.objectName()
+        assert sample(button, -2).name() == colors['focus'].lower(), button.objectName()
+        if button is buttons[0]:
+            assert sample(button, 0).name() == colors['focusContrast'].lower()
+        activated = QSignalSpy(button.clicked)
+        QTest.keyClick(window, Qt.Key_Space)
+        assert activated.count() == 1
+
+    for i, button in enumerate(buttons):
+        primary = i % 2 == 0
+        settings = i >= 2
+        size = (button.implicitWidth(), button.implicitHeight())
+        minimum = (80, 30) if settings else (64, 24)
+        # Some opt-in styles add insets or use larger text metrics.
+        if QQuickStyle.name() in ('Basic', 'Fusion'):
+            assert size == minimum, size
+        else:
+            assert size[0] >= minimum[0] and size[1] >= minimum[1], size
+        if not settings:
+            label = button.property('text')
+            button.setProperty('text', 'Save Another Copy 保存另一份副本')
+            required = sum(button.property(name) for name in ('implicitContentWidth', 'leftPadding', 'rightPadding'))
+            assert button.implicitWidth() == required > size[0], button.implicitWidth()
+            button.setProperty('text', label)
+            assert button.implicitWidth() == size[0]
+        center = QPoint(int(button.x() + button.width() / 2), int(button.y() + button.height() / 2))
+        activated = QSignalSpy(button.clicked)
+        # The new focus ring must not extend the pointer target.
+        QTest.mouseClick(window, Qt.LeftButton, pos=QPoint(int(button.x()) - 2, center.y()))
+        idle = face(button, 'accent' if primary else 'surface')
+        QTest.mouseMove(window, center)
+        assert button.property('hovered'), button.objectName()
+        hover = face(button, None if primary else 'header')
+        assert hover != idle, button.objectName()
+        if settings:
+            window.setProperty('pageInMotion', True)
+            assert face(button) == idle
+            window.setProperty('pageInMotion', False)
+            assert face(button) == hover
+        QTest.mousePress(window, Qt.LeftButton, pos=center)
+        pressed = face(button, 'accentPressed' if primary else 'selection')
+        assert pressed != hover
+        QTest.mouseMove(window, outside)
+        assert face(button) == idle
+        QTest.mouseRelease(window, Qt.LeftButton, pos=outside)
+        assert activated.count() == 0
+        QTest.mouseMove(window, center)
+        QTest.mouseClick(window, Qt.LeftButton, pos=center)
+        assert activated.count() == 1
+        assert face(button) == hover
+        QTest.mouseMove(window, outside)
+        assert face(button) == idle
+        button.setEnabled(False)
+        QTest.mouseClick(window, Qt.LeftButton, pos=center)
+        face(button, 'panel')
+        assert activated.count() == 1
+        assert size == (button.implicitWidth(), button.implicitHeight())
+        QTest.mouseMove(window, outside)
+    window.close()
 
 
 app = QGuiApplication([])
-ui = Path(__file__).resolve().parents[1]/'ui'
-tokens = json.loads((ui/'tokens.json').read_text())
-with TemporaryDirectory() as directory:
-    source = Path(directory)/'Actions.qml'
-    source.write_text('''import QtQuick
-import "''' + (ui/'Luma').as_uri() + '''" as Luma
-Rectangle {
-    id: root
-    width: 220; height: 48
-    property int commits: 0
-    property alias available: primary.enabled
-    readonly property bool focused: primary.visualFocus
-    readonly property bool hovered: secondary.hovered
-    color: style.tokens.colors.window
-    Luma.ActionButton {
-        id: primary
-        x: 8; y: 12; width: 96; height: 24
-        appearance: style; primary: true; text: "Find"
-        onClicked: root.commits++
-    }
-    Luma.ActionButton {
-        id: secondary
-        x: 116; y: 12; width: 96; height: 24
-        appearance: style; text: "Cancel"
-    }
-}''')
-    for contrast in (False, True):
-        for mode in ('light', 'dark'):
-            colors = tokens['highContrastColors' if contrast else 'colors'][mode]
-            window = QQuickView()
+tokens = json.loads((ROOT/'ui/tokens.json').read_text())
+engine = QQmlEngine()
+component = QQmlComponent(engine)
+component.setData(SOURCE, QUrl.fromLocalFile(str(ROOT/'Actions.qml')))
+assert component.isReady(), component.errors()
+for contrast in (False, True):
+    key = 'highContrastColors' if contrast else 'colors'
+    for mode in ('light', 'dark'):
+        for variant in tokens['accents'].values():
+            colors = tokens[key][mode] | variant.get(key, {}).get(mode, {})
             style = dict(highContrast=contrast, tokens=dict(tokens, colors=colors))
-            window.rootContext().setContextProperty('style', style)
-            window.setSource(QUrl.fromLocalFile(str(source)))
-            assert window.status() == QQuickView.Ready, window.errors()
-            window.show()
-            assert QTest.qWaitForWindowActive(window)
-            root = window.rootObject()
-
-            def check_color(x, role):
-                QTest.qWait(35)
-                actual = window.grabWindow().pixelColor(x, 24).name()
-                assert actual == colors[role].lower(), (mode, contrast, role, actual)
-
-            center = QPoint(56, 24)
-            check_color(20, 'accent')
-            check_color(128, 'surface')
-            QTest.keyClick(window, Qt.Key_Tab)
-            assert root.property('focused')
-            check_color(8, 'focusContrast')
-            QTest.keyClick(window, Qt.Key_Space)
-            assert root.property('commits') == 1
-            QTest.mousePress(window, Qt.LeftButton, pos=center)
-            check_color(20, 'accentPressed')
-            QTest.mouseRelease(window, Qt.LeftButton, pos=center)
-            assert root.property('commits') == 2
-            root.setProperty('available', False)
-            check_color(20, 'panel')
-            QTest.mouseClick(window, Qt.LeftButton, pos=center)
-            assert root.property('commits') == 2
-            QTest.mouseMove(window, QPoint(164, 24))
-            assert root.property('hovered')
-            check_color(128, 'header')
-            window.close()
-            print(mode, 'high contrast' if contrast else 'standard', 'passed')
+            engine.rootContext().setContextProperty('theme', style)
+            window = component.create()
+            assert window, component.errors()
+            exercise(window, colors, contrast)
+            window.deleteLater()
+        print(mode, key, len(tokens['accents']), 'accent palettes passed')
