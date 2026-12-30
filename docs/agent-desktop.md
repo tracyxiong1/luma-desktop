@@ -36,7 +36,7 @@ ssh -NT -o ExitOnForwardFailure=yes \
 | `./luma agent use notes --generation "$GENERATION" --stdio` | 用同一个交互进程操作选定桌面 |
 | `./luma agent stop notes --generation "$GENERATION"` | 关闭本次托管桌面的应用和会话，先保存重要数据。保留旧运行目录，重启同名桌面会创建新代次 |
 | `start NAME --minimal` | 精简 Wayland 桌面，不加载 XWayland 或 Fcitx。普通按键可用，直接文字输入依赖输入法 |
-| `start NAME --clipboard --files` | 按需启用手动剪贴板与远程文件传输。两项分别控制，默认关闭 |
+| `start NAME --clipboard --files` | 开启双向剪贴板与远程文件传输。两项默认关闭，也可[按方向授权](guide.md#文件与剪贴板传输权限) |
 
 每次启动都有独立 HOME、运行目录、输入席位和应用状态。管理命令不继承个人浏览器配置、代理凭据或已有桌面总线。**同一 Unix 用户的程序仍共享系统权限和网络访问**。要隔离不同租户或不可信代码，请使用分开的系统用户或虚拟机。并行操作同一远端账号、文档或共享文件时，任务负责人仍需协调。
 
