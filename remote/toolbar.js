@@ -13,7 +13,7 @@ export function arrangeToolbar(toolbar, fit) {
   display.append(...toolbar.querySelectorAll('#preview-output-control, #secondary-display, #secondary-orientation'));
   const compact = matchMedia('(max-width: 760px)');
   const items = [
-    '#quality-open', '#continuous-updates-control', 'label:has(#audio-voice)', '#microphone-status',
+    '#logout', '#quality-open', '#continuous-updates-control', 'label:has(#audio-voice)', '#microphone-status',
     '#video-mode', '#audio', '#ime', '#clipboard-quick-send', '#clipboard-quick-receive',
     '#shortcut-open', '#lite-control',
     '#clipboard-open', '#files-open', '#local-text-open', '#preview-pan',
@@ -35,7 +35,7 @@ export function arrangeToolbar(toolbar, fit) {
     overflow.hidden = true;
     for (const { control } of items) {
       if (toolbar.scrollWidth <= toolbar.clientWidth) break;
-      if (control.hidden || control.getAttribute('aria-pressed') === 'true' && control.id === 'microphone') continue;
+      if (!toolbar.contains(control) || control.hidden || control.getAttribute('aria-pressed') === 'true' && control.id === 'microphone') continue;
       overflow.hidden = false;
       more.append(control);
     }

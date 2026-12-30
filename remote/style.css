@@ -439,12 +439,12 @@ body.entry-view #desktop {
   position: fixed; inset: 0 0 auto; display: flex; justify-content: flex-end; gap: 10px;
   padding: clamp(10px, 2vw, 22px); min-height: 0; border: 0; background: transparent;
 }
-body.entry-view header :is(#preview-fullscreen,#reconnect):not([hidden]) {
+body.entry-view header :is(#preview-fullscreen,#reconnect,#logout):not([hidden]) {
   display: flex; align-items: center; gap: 7px; padding: 0 12px; height: 34px; border-radius: 18px;
   border: 1px solid #ffffff29; color: white; background: #0e1e374d; font-size: 13px;
 }
-body.entry-view header :is(#preview-fullscreen,#reconnect):hover { background: #ffffff24; }
-body.entry-view header :is(#preview-fullscreen,#reconnect) svg {
+body.entry-view header :is(#preview-fullscreen,#reconnect,#logout):hover { background: #ffffff24; }
+body.entry-view header :is(#preview-fullscreen,#reconnect,#logout) svg {
   display: block; width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.8;
 }
 body.entry-view #connection-panel {
@@ -587,6 +587,12 @@ body header:is(:focus-within, :has(:popover-open)) .connection #return-desktop:n
 body[data-state=connected] header:is(:focus-within, :has(:popover-open)) #status { transform: translateY(-9px); }
 #return-desktop kbd, .local-text-actions kbd { color: #53637c; font: 12px system-ui, sans-serif; }
 #fixed-size-actual { margin: 0 0 14px; font-size: 13px; color: #526079; }
+#logout-detail { margin: 0; line-height: 1.6; }
+#logout-error { margin: 8px 0 0; color: #a52029; }
+#logout-error:empty { display: none; }
+.logout-actions { display: flex; gap: 10px; justify-content: end; margin-top: 18px; }
+#logout-confirm { background: #b22433; border-color: transparent; color: white; }
+#logout-confirm:not(:disabled):hover { background: #921828; }
 #discard-text-confirm { color: #a52029; }
 @media (max-width: 760px) {
   .interactive-preview header :is(button,.view-option):not([hidden]) { height: 34px; }
@@ -741,6 +747,11 @@ header #annotation-tools svg, header #clear-shared-ink svg {
     background: #192235ee; color: white; z-index: 2; pointer-events: none;
   }
 }
+@media (min-width: 600px) and (max-width: 860px) {
+  body[data-state=watching] { grid-template-columns: minmax(0, 1fr) auto auto; }
+  body[data-state=watching] .collaboration-actions button { padding-inline: 7px; }
+  body[data-state=watching] #join-actions:not([hidden]) { padding-inline: 8px; }
+}
 @media (max-width: 599px) {
   body[data-state=watching] {
     grid-template-columns: minmax(0, 1fr) auto;
@@ -755,6 +766,9 @@ header #annotation-tools svg, header #clear-shared-ink svg {
   body[data-state=watching] #status::after { display: none; }
   body[data-state=watching] header > strong { margin-left: 9px; }
   body[data-state=watching] .connection, body[data-state=watching] #connection-detail { margin-left: 46px; }
+}
+@media (max-width: 359px) {
+  body[data-state=watching] .collaboration-actions button { padding-inline: 5px; }
 }
 @media (max-width: 319px) {
   body[data-state=watching] header > strong { display: none; }
