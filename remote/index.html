@@ -87,6 +87,12 @@
     <label hidden title="适用于读屏和语音的低带宽单声道播放"><input id="audio-voice" type="checkbox" disabled>语音省流</label>
     <button id="microphone" hidden disabled aria-label="麦克风" aria-pressed="false" aria-describedby="microphone-status">开启麦克风</button>
     <span id="microphone-status" role="status" hidden></span>
+    <button id="clipboard-quick-send" type="button" hidden disabled
+      aria-keyshortcuts="Control+Alt+Shift+V Meta+Alt+Shift+V"
+      title="粘贴本机纯文本到远端，不支持直接插入时送到远端剪贴板（Ctrl+Alt+Shift+V 或 ⌘+⌥+Shift+V）">粘贴到远端</button>
+    <button id="clipboard-quick-receive" type="button" hidden disabled
+      aria-keyshortcuts="Control+Alt+Shift+C Meta+Alt+Shift+C"
+      title="将远端已复制的纯文本复制到本机（Ctrl+Alt+Shift+C 或 ⌘+⌥+Shift+C）">复制到本机</button>
     <button id="clipboard-open" disabled title="此会话未启用剪贴板传输">剪贴板</button>
     <button id="files-open" aria-haspopup="dialog" disabled title="此会话未启用文件传输">文件<span id="files-background-label" hidden></span></button>
     <button id="video-mode" type="button" aria-pressed="false" hidden>实时画面</button>
@@ -209,6 +215,7 @@
 <span id="local-text-result" role="status" class="visually-hidden"></span>
 <span id="files-background-status" role="status" class="visually-hidden"></span>
 <span id="file-reveal-notice" role="status"></span>
+<span id="clipboard-quick-status" role="status"></span>
 <span id="response-notice" role="status"></span>
 <main id="desktop" aria-label="Luma 桌面"></main>
 <figure id="shared-view" hidden>
@@ -292,6 +299,7 @@
     <img id="clipboard-image" alt="剪贴板图片预览" hidden>
     <p id="clipboard-limit"></p>
     <p id="clipboard-status" role="status"></p>
+    <p id="clipboard-quick-hint">焦点在远端画布时，按住 <kbd>Ctrl+Alt+Shift</kbd>（Mac 用 <kbd>⌘+⌥+Shift</kbd>），再按 <kbd>V</kbd> 粘贴本机纯文本，或按 <kbd>C</kbd> 取回远端已复制的纯文本。</p>
   </div>
   <div class="clipboard-actions">
     <button id="clipboard-send" type="button">发送到远端</button>

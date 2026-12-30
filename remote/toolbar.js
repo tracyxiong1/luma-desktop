@@ -14,7 +14,8 @@ export function arrangeToolbar(toolbar, fit) {
   const compact = matchMedia('(max-width: 760px)');
   const items = [
     '#quality-open', '#continuous-updates-control', 'label:has(#audio-voice)', '#microphone-status',
-    '#video-mode', '#audio', '#ime', '#shortcut-open', '#lite-control',
+    '#video-mode', '#audio', '#ime', '#clipboard-quick-send', '#clipboard-quick-receive',
+    '#shortcut-open', '#lite-control',
     '#clipboard-open', '#files-open', '#local-text-open', '#preview-pan',
     '#toggle-fit', '#microphone',
   ].map(selector => {
@@ -73,7 +74,8 @@ export function arrangeToolbar(toolbar, fit) {
   more.addEventListener('toggle', schedule);
   display.addEventListener('toggle', schedule);
   more.addEventListener('click', event => {
-    if (!event.target.closest('button[aria-haspopup=dialog], #clipboard-open, #preview-pan, #ime')) return;
+    if (!event.target.closest('button[aria-haspopup=dialog], #clipboard-open, #clipboard-quick-send, ' +
+        '#clipboard-quick-receive, #preview-pan, #ime')) return;
     // Move focus to a visible invoker before showModal records its return target.
     more.hidePopover();
     overflow.focus({ preventScroll: true });
