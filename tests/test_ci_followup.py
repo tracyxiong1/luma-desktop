@@ -129,13 +129,33 @@ class TrackerTests(unittest.TestCase):
         green = dict(DESKTOP='success', BASELINE='success')
         before = dict(self.issue)
         self.exercise(**green, PLAN='smoke', GITHUB_RUN_NUMBER='12', OUTCOMES='{"startup":"passed"}')
-        self.assertEqual(before, self.issue)
+        self.assertEqual(before['body'].splitlines()[1:], self.issue['body'].splitlines()[1:])
+        self.assertEqual(follow['read_state'](self.issue)[0]['startup'], 12)
         self.exercise(**green, GITHUB_RUN_NUMBER='13', OUTCOMES='{"chrome-find-2x":"passed"}')
         self.assertEqual(self.issue['state'], 'closed')
         self.exercise(GITHUB_RUN_NUMBER='12')
         self.assertEqual(self.issue['state'], 'closed')
         self.exercise(GITHUB_RUN_NUMBER='14')
         self.assertEqual(self.issue['state'], 'open')
+
+    def test_newer_smoke_result_does_not_suppress_older_extended_failure(self):
+        self.exercise(GITHUB_RUN_NUMBER='11', GITHUB_RUN_ID='110', PLAN='smoke', DESKTOP='success',
+                      PORTABLE='failure', OUTCOMES='{"startup":"passed"}')
+        self.exercise(OUTCOMES='{"startup":"failed","chrome-find-2x":"reproduced"}')
+        observed, pending = follow['read_state'](self.issue)
+        self.assertEqual(set(pending), {'portable', 'chrome-find-2x'})
+        self.assertEqual(observed['startup'], 11)
+        self.assertEqual(observed['chrome-find-2x'], 10)
+
+    def test_pass_after_closure_prevents_late_failure_from_reopening_issue(self):
+        self.exercise()
+        for number in ('13', '15'):
+            self.exercise(GITHUB_RUN_NUMBER=number, DESKTOP='success', BASELINE='success',
+                          OUTCOMES='{"chrome-find-2x":"passed"}')
+        self.exercise(GITHUB_RUN_NUMBER='14')
+        self.assertEqual(self.issue['state'], 'closed')
+        self.assertEqual(follow['read_state'](self.issue)[0]['chrome-find-2x'], 15)
+        self.assertEqual([method for _, method, _ in self.calls], ['GET'])
 
     def test_no_write_on_first_success_or_from_untrusted_contexts(self):
         self.exercise(DESKTOP='success', BASELINE='success', OUTCOMES='{"chrome-find-2x":"passed"}')

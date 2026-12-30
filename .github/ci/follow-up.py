@@ -48,16 +48,18 @@ def previous_green(number):
 
 def read_state(issue):
     if not issue:
-        return 0, {}
+        return {}, {}
     header = issue['body'].splitlines()[0]
     state = json.loads(header[len(MARK):].removesuffix(' -->'))
-    if type(state['number']) is not int or not isinstance(state['pending'], dict):
+    if (not isinstance(state['observed'], dict) or not isinstance(state['pending'], dict)
+            or any(not NAME.fullmatch(key) or type(value) is not int or value < 1
+                   for key, value in state['observed'].items())):
         raise ValueError('Invalid CI tracking state')
     for name, (first, last, status) in state['pending'].items():
-        if (not NAME.fullmatch(name) or type(first) is not int or type(last) is not int
+        if (name not in state['observed'] or type(first) is not int or type(last) is not int
                 or not 0 < first <= last or status not in LABELS):
             raise ValueError('Invalid CI tracking entry')
-    return state['number'], state['pending']
+    return state['observed'], state['pending']
 
 
 def update(domain, outcomes, number, run, sha):
@@ -66,9 +68,12 @@ def update(domain, outcomes, number, run, sha):
         raise ValueError('Invalid CI observations')
     title = TITLES[domain]
     issue = tracked_issue(title)
-    prior, pending = read_state(issue)
-    if number <= prior:
+    observed, pending = read_state(issue)
+    # A newer smoke run cannot supersede an extended check it did not run.
+    outcomes = {key: result for key, result in outcomes.items() if number > observed.get(key, 0)}
+    if not outcomes or (not issue and all(result == 'passed' for result in outcomes.values())):
         return
+    observed.update(dict.fromkeys(outcomes, number))
     resolved = []
     for key, result in outcomes.items():
         if result == 'passed':
@@ -77,11 +82,17 @@ def update(domain, outcomes, number, run, sha):
         else:
             first = pending[key][0] if key in pending else run
             pending[key] = [first, run, result]
-    if not resolved and all(result == 'passed' for result in outcomes.values()):
-        return
 
-    state = json.dumps(dict(number=number, pending=pending), sort_keys=True, separators=(',', ':'))
-    lines = [f'{MARK}{state} -->', f'[本轮检查]({URL}/actions/runs/{run}) · [提交 `{sha[:9]}`]({URL}/commit/{sha})', '']
+    state = json.dumps(dict(observed=observed, pending=pending), sort_keys=True, separators=(',', ':'))
+    header = f'{MARK}{state} -->'
+    if not resolved and all(result == 'passed' for result in outcomes.values()):
+        # Retain the last failure/recovery links, including on closed issues.
+        # Advance only the hidden per-check counters so a delayed failure
+        # cannot undo a newer successful observation.
+        body = header + '\n' + issue['body'].split('\n', 1)[1]
+        api(f"issues/{int(issue['number'])}", 'PATCH', dict(body=body))
+        return
+    lines = [header, f'[本轮检查]({URL}/actions/runs/{run}) · [提交 `{sha[:9]}`]({URL}/commit/{sha})', '']
     if pending:
         green = previous_green(number)
         if green and green != sha:
