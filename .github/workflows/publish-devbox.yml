@@ -1,0 +1,57 @@
+name: Publish a tested Devbox preview
+
+on:
+  workflow_call:
+    inputs:
+      artifact:
+        type: string
+        required: true
+      checksums:
+        type: string
+        required: true
+
+permissions: {}
+
+jobs:
+  publish:
+    if: >-
+      ${{ github.repository == 'tracyxiong1/luma-desktop' && github.event_name == 'push' &&
+          github.ref_type == 'tag' && startsWith(github.ref, 'refs/tags/v') && contains(github.ref, '-preview.') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      actions: read
+      contents: write
+    # No checkout, cache or execution of the downloaded files on this runner.
+    steps:
+      - name: Verify the tag, ancestry and tested files, then create a prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ASSET_NAME: ${{ inputs.artifact }}
+          CHECKSUMS: ${{ inputs.checksums }}
+        run: |
+          set -euo pipefail
+          tag=$GITHUB_REF_NAME
+          [[ $tag =~ ^v[0-9]{1,5}\.[0-9]{1,5}\.[0-9]{1,5}-preview\.[1-9][0-9]{0,5}$ ]]
+          [[ $ASSET_NAME =~ ^devbox-$GITHUB_RUN_ID-[0-9]+$ && $CHECKSUMS =~ ^[0-9a-f]{64}$ ]]
+          repo=$GITHUB_REPOSITORY
+          test "$(gh api "repos/$repo/commits/$tag" --jq .sha)" = "$GITHUB_SHA"
+          test "$(gh api "repos/$repo/compare/$GITHUB_SHA...main" --jq .merge_base_commit.sha)" = "$GITHUB_SHA"
+          gh run download "$GITHUB_RUN_ID" --repo "$repo" --name "$ASSET_NAME"
+          printf '%s  SHA256SUMS\n' "$CHECKSUMS" | sha256sum --check --strict
+          diff -u <(printf '%s\n' install.sh luma.pyz luma-linux-x86_64.tar.gz luma-sources.tar) <(cut -c67- SHA256SUMS)
+          sha256sum --check --strict SHA256SUMS
+          {
+            echo "Browser desktop for x86-64 Debian 12 with system Python 3.11. Run on your Devbox."
+            echo
+            echo '```sh'
+            echo "curl -fsSL https://github.com/$repo/releases/download/$tag/install.sh | sh"
+            echo '~/.local/bin/luma start'
+            echo '```'
+            echo
+            echo "See [installation and SSH access](https://github.com/$repo/blob/$GITHUB_SHA/docs/devbox.md) for runtime requirements, offline use and rollback."
+            echo "Built and tested from $GITHUB_SHA. SHA-256 of SHA256SUMS is \`$CHECKSUMS\`."
+          } > "$RUNNER_TEMP/notes.md"
+          gh release create "$tag" --repo "$repo" --verify-tag --prerelease \
+            --title "Luma Desktop $tag" --notes-file "$RUNNER_TEMP/notes.md" \
+            install.sh luma.pyz luma-linux-x86_64.tar.gz luma-sources.tar SHA256SUMS

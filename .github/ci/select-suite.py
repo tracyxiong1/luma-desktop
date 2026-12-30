@@ -1,8 +1,27 @@
 """Choose a hosted suite after checking the full change, including both sides of renames."""
 import os
 from pathlib import PurePosixPath
+import re
 import subprocess
 import sys
+
+
+DEVBOX_PATHS = {
+    '.github/workflows/ci.yml', '.github/workflows/publish-devbox.yml',
+    '.github/ci/build-release.sh', '.github/ci/build-qt.sh', '.github/ci/prepare-debs.py',
+    'scripts/install-devbox.sh', 'scripts/devbox_launcher.py', 'scripts/package_devbox.py',
+    'scripts/releasectl.py', 'scripts/release_archive.py', 'scripts/release_deb.py',
+    'tests/test_devbox_install.py',
+}
+
+
+def devbox_check(event, ref, paths):
+    if ref.startswith('refs/tags/'):
+        return event == 'push' and bool(re.fullmatch(
+            r'refs/tags/v[0-9]{1,5}\.[0-9]{1,5}\.[0-9]{1,5}-preview\.[1-9][0-9]{0,5}', ref))
+    return event in ('pull_request', 'push') and any(
+        path in DEVBOX_PATHS or path.startswith('dependencies/devbox-')
+        or (path.startswith('.github/ci/') and 'devbox' in path) for path in paths)
 
 
 DESKTOP_CHECKS = {
@@ -81,6 +100,8 @@ def select(event, ref, paths, forced=False):
         return 'full'
     if all(map(documentation, paths)):
         return 'docs'
+    if devbox_check(event, ref, paths):
+        return 'full'
     if any(p.startswith('.github/') or p in DESKTOP_CHECKS or application_change(p) for p in paths):
         return 'full'
     return 'smoke'
@@ -93,4 +114,6 @@ if __name__ == '__main__':
                    os.environ.get('FORCED') == 'true')
     with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
         print(f'suite={suite}', file=output)
+        if devbox_check(os.environ['GITHUB_EVENT_NAME'], os.environ['GITHUB_REF'], paths):
+            print('devbox=true', file=output)
     print(f'Checked {len(paths)} paths. Selected {suite}.')

@@ -1,3 +1,4 @@
+fa2cc33c22fd33ecc7097f20c95393cb6fb12edf  at-spi2-core/gir1.2-atk-1.0_2.46.0-5_amd64.deb
 3518dcd3c9df668e9e67df840fa7f855ad56cbd3  at-spi2-core/libatspi2.0-0_2.46.0-5_amd64.deb
 4cbd13f1369af38b66221d7cec306809ef8b725b  at-spi2-core/libatspi2.0-dev_2.46.0-5_amd64.deb
 a893af3f70d1701047dc48ecb5001354bfc8779c  brotli/libbrotli-dev_1.0.9-2+b6_amd64.deb
@@ -10,8 +11,14 @@ b7a54a5c04c9f1fbacb08af9ed1f3ddeff1cbe1d  fontconfig/libfontconfig-dev_2.14.1-4_
 c5a8afa622f1885bd515879720392f746f16d77c  fontconfig/libfontconfig1_2.14.1-4_amd64.deb
 e7d411f66a28ced9e00428e226018ecbb3fbb086  freetype/libfreetype-dev_2.12.1+dfsg-5+deb12u4_amd64.deb
 e2db3a59fc4b8b04458f11a772f2600d6d5d73ad  freetype/libfreetype6_2.12.1+dfsg-5+deb12u4_amd64.deb
+6ab23db33e126fa0069f47ebcd2999e0f0219d3a  gdk-pixbuf/gir1.2-gdkpixbuf-2.0_2.42.10+dfsg-1+deb12u4_amd64.deb
 3daa8c17daf200e67653bea9fb4261256b642f4e  glib2.0/libglib2.0-0_2.74.6-2+deb12u9_amd64.deb
 deed4ea6f198284c1d1345fbc8fcd2313c6df369  glib2.0/libglib2.0-dev_2.74.6-2+deb12u9_amd64.deb
+08627c61b9ff5a1f2dd017b9705895d9c25b97da  gobject-introspection/gir1.2-freedesktop_1.74.0-3_amd64.deb
+5ac95ece0525b1b4e8c8729d8c5c5b3f8c2b9a3e  gobject-introspection/gir1.2-glib-2.0_1.74.0-3_amd64.deb
+fa8778dc4a7bee9e4aa63fac4b828f22fddb1cd8  gobject-introspection/libgirepository-1.0-1_1.74.0-3_amd64.deb
+fee4eaaf32383903b324d45b49b857a399a563e3  gtk+3.0/gir1.2-gtk-3.0_3.24.38-2~deb12u3_amd64.deb
+e8d785f530c4beb3ff442d25d13859085cfbb9a2  harfbuzz/gir1.2-harfbuzz-0.0_6.0.0+dfsg-3_amd64.deb
 ef856051619b31443e8f524f2bbd6edb7e6d6527  libarchive/libarchive-tools_3.6.2-1+deb12u4_amd64.deb
 2a0ce53aa8d409e3bf2cbbcd885610f83c56f978  libarchive/libarchive13_3.6.2-1+deb12u4_amd64.deb
 91bd79cc877dacbf9c7be18e1f3114a323c8ef68  libffi/libffi-dev_3.4.4-1_amd64.deb
@@ -50,7 +57,9 @@ e2ecff0b5548e7b1242f9d88ca19469242bc637e  libxkbcommon/libxkbcommon-dev_1.5.0-1_
 7a79f00f21202f5336d4840f615d5e14fa250a82  libxtst/libxtst-dev_1.2.3-1.1_amd64.deb
 cf188484549047548a8f27a8f898fad16ef38ea7  novnc/novnc_1.3.0-1_all.deb
 d5f6d4238d50c20d8596ea0d9575b8af55bf92a3  pam/libpam0g-dev_1.5.2-6+deb12u2_amd64.deb
+8f4859319660e7a6ea92207008e58eaa7b7142a4  pango1.0/gir1.2-pango-1.0_1.50.12+ds-1_amd64.deb
 8674d2b496be3296d948b30bdac8519651a174bb  pcre2/libpcre2-dev_10.42-1_amd64.deb
+c6261330a99a2f2f6597ea662103eaa3d893addf  pygobject/python3-gi_3.42.2-3+b1_amd64.deb
 fe4d296ec92dd1e0f296712fa6827538009a4411  rhash/librhash0_1.4.3-3_amd64.deb
 71c31c7f10166f354314ca87af4d043f79bc99b1  vte2.91/gir1.2-vte-2.91_0.70.6-2~deb12u1_amd64.deb
 310740d5f19c0ac5bc6d82e283522e31224831b7  vte2.91/libvte-2.91-0_0.70.6-2~deb12u1_amd64.deb

@@ -677,6 +677,11 @@ def build(candidate, profile, work, upstream_portal_version=None):
     selected_font = font_link.resolve(strict=True).relative_to(local)
     font_link.unlink()
     font_link.symlink_to(selected_font, target_is_directory=True)
+    compile_applications(candidate, profile, work)
+
+
+def compile_applications(candidate, profile, work):
+    local = candidate/'.local'
     for cache in candidate.rglob('__pycache__'):
         if cache.is_dir() and not cache.is_symlink():
             shutil.rmtree(cache)
@@ -1037,14 +1042,14 @@ class Releases:
         remote = manifest.get('remote', {})
         if not isinstance(remote, dict):
             raise ValueError(f'Invalid remote bundle declaration: {name}')
-        if remote.get('capture') == 'stock' and ((directory/NOVNC_LOCK).is_file() or 'novnc_assets' in remote):
+        if remote.get('capture') in ('stock', 'headless') and ((directory/NOVNC_LOCK).is_file() or 'novnc_assets' in remote):
             if remote.get('novnc_assets') != verify_novnc_assets(directory):
                 raise ValueError(f'Invalid bundled Debian noVNC runtime: {name}')
         adapter = directory/'.local/remote/headless-capture'
         if os.path.lexists(adapter) != ('headless_capture_sha256' in remote):
             raise ValueError(f'Invalid headless capture declaration: {name}')
         if 'headless_capture_sha256' in remote and (
-                remote.get('capture') != 'stock' or not adapter.is_file() or adapter.is_symlink()
+                remote.get('capture') not in ('stock', 'headless') or not adapter.is_file() or adapter.is_symlink()
                 or not os.access(adapter, os.X_OK)
                 or hashlib.sha256(adapter.read_bytes()).hexdigest() != remote['headless_capture_sha256']):
             raise ValueError(f'Invalid headless capture executable: {name}')
@@ -1460,6 +1465,8 @@ class Releases:
             if direct or '--headless' in arguments:
                 if not manifest['remote'].get('headless_capture_sha256'):
                     raise ValueError('This bundle has no headless RFB exporter')
+            elif manifest['remote'].get('capture') == 'headless':
+                raise ValueError('This Devbox build supports --direct-desktop or --headless only')
             elif manifest['remote'].get('capture') == 'stock':
                 if '--remote-stock-capture' not in arguments:
                     arguments = [*arguments, '--remote-stock-capture']
