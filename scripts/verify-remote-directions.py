@@ -40,6 +40,8 @@ def permissions(files, incoming, png):
     request = dict(operation='receive', include_html=True) if incoming else dict(operation='send', text=TEXT, html=HTML)
     denied = (403, {'error': 'clipboard_disabled'})
     assert files.post('/clipboard', dict(request, sequence=50)) == denied
+    if not incoming:
+        assert files.post('/clipboard', dict(operation='send', text=CLIPBOARD['LONG_TEXT'], sequence=51)) == denied
     assert PNG['png_api'](files, 51, data=None if incoming else png.read_bytes()) == denied
 
 
@@ -92,6 +94,13 @@ def clipboard(clip, fixture, incoming, png, pixels):
 
         assert receive(MIME, run/'received.txt').read_text() == TEXT
         assert HTML in receive('text/html', run/'received.html').read_text()
+        page.evaluate('text => navigator.clipboard.writeText(text)', CLIPBOARD['LONG_TEXT'])
+        clip.button.click()
+        page.keyboard.press('Control+v')
+        clip.panel.locator('#clipboard-send').click()
+        expect(clip.status).to_contain_text('已发送')
+        clip.close_panel()
+        assert receive(MIME, run/'long.txt').read_bytes() == CLIPBOARD['LONG_TEXT'].encode()
         page.evaluate("""data => navigator.clipboard.write([new ClipboardItem({'image/png':
             new Blob([Uint8Array.from(atob(data), c => c.charCodeAt(0))], {type:'image/png'})})])""",
                       b64encode(png.read_bytes()).decode())
@@ -116,6 +125,11 @@ def clipboard(clip, fixture, incoming, png, pixels):
         expect(clip.status).to_contain_text('图片已复制')
         clip.close_panel()
         PNG['clipboard_pixels'](page, pixels)
+        long_text = run/'long.txt'
+        long_text.write_bytes(CLIPBOARD['LONG_TEXT'].encode())
+        PNG['fixture_offer'](clip, fixture, png, MIME, long_text)
+        assert clip.receive_text() == CLIPBOARD['LONG_TEXT']
+        clip.close_panel()
 
 
 def ownership(files, commands, incoming, former):

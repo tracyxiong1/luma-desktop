@@ -1,4 +1,5 @@
 """Exercise clipboard transfer boundaries without opening a desktop or a socket."""
+from dataclasses import replace
 from functools import partial
 from io import BytesIO
 from pathlib import Path
@@ -69,7 +70,7 @@ class ClipboardHTTPTests(unittest.TestCase):
 
     def test_disabled_direction_cannot_use_an_active_lease(self):
         server = self.handler.server
-        server.transfers = type(server.transfers)(False, False, False, True)
+        server.transfers = replace(server.transfers, send=False)
         self.request(b'{"lease":"first","sequence":1,"operation":"send","text":"' + b'a'*LIMIT + b'"}')
         self.handler.json_response.assert_called_once_with(403, {'error':'clipboard_disabled'}, close=True)
         self.owner.clipboard.assert_not_called()
