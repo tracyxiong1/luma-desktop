@@ -54,6 +54,10 @@ def context(directory, active, *, listing=False, entry=False):
             'slot', 'tab', 'path', 'selection', 'selection_count', 'selection_revision', 'selected_row',
             'selected_name', 'focus', 'modal', 'conflict_item', 'preview', 'busy')})
         app['name_error'] = state['name_error'] if state['name_error'] in ('invalid_name', 'unchanged') else None
+        if state.get('can_open') is True:
+            app['can_open'] = True
+        if 'entry' in state:
+            app['can_replace'] = True
         if listing and 'listing' in state:
             app['listing'] = state['listing']
         if entry and 'entry' in state:

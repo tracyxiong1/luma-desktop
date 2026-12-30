@@ -370,6 +370,8 @@ class Viewer:
                 raise Unavailable('focus_changed')
             if app.get('kind') == 'launcher' and app.get('focus') != 'search':
                 raise Unavailable('text_unavailable')
+            if app.get('kind') == 'notes' and app.get('focus') == 'replace':
+                raise Unavailable('text_unavailable')
             window = inspected['window'] or {}
             if inspected['mode'] == 'popup' and window.get('app_id') == 'org.luma.Shell' and not app:
                 raise Unavailable('text_unavailable')

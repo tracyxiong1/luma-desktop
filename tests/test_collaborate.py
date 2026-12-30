@@ -391,6 +391,15 @@ class DesktopContextTests(unittest.TestCase):
         self.assertEqual(reply, dict(error='no_control', input=False, outcome='unknown', sent=True))
         viewer.send.assert_called_once()
 
+    def test_notes_overwrite_requires_a_new_target_and_decision(self):
+        name = self.observe(kind='notes', slot=1, focus='name', modal='save', dirty=True)
+        replace = self.observe(kind='notes', slot=1, focus='replace', modal='save', dirty=True)
+        self.assertNotEqual(name['target'], replace['target'])
+        self.assertEqual(collaborate.outcome(dict(result='new'), replace, name), 'needs_decision')
+        self.assertIsNone(collaborate.outcome(dict(result='new'), replace, replace))
+        with self.assertRaisesRegex(collaborate.Unavailable, 'text_unavailable'):
+            collaborate.Viewer(ROOT, Mock()).send(dict(action='type', target=replace['target'], text='x'), replace)
+
     def test_notes_first_save_waits_for_parent_focus_after_the_receipt_arrives(self):
         viewer = collaborate.Viewer(ROOT, Mock())
         before = self.observe(kind='notes', slot=1, modal='save', dirty=True)

@@ -90,7 +90,7 @@ Notes 在 `app` 中提供 `slot`、`document`、`dirty`、`focus`、`modal` 和�
 Files 提供当前窗口和标签页、`path`、焦点、弹窗、预览类型、`busy` 以及进行中和最近完成的操作。列表中有两类位置需要区分。
 
 - 复制和剪切使用选区。`selection_count` 是总数，`selection` 只列出前 16 个名称。选区或键盘焦点行改变后，`selection_revision` 可用于识别变化，操作前请重新检查 `target`。
-- Enter 使用键盘焦点行。`selected_row` 从 0 开始，-1 表示没有焦点行。列表聚焦时，`selected_name` 是该行的显示名。按 Ctrl 加方向键可以只移动焦点行。筛选后按 Enter 可能只把焦点移回列表。打开文件收到 `input_unavailable` 时，重新选择文件并用 Ctrl+O 选择应用。
+- 当前版本的 `files.open` 用 Ctrl+O 打开键盘焦点行。列表中按 Enter 会进入重命名。`selected_row` 从 0 开始，-1 表示没有焦点行。列表聚焦时，`selected_name` 是该行的显示名。筛选后按 Enter 可能只把焦点移回列表。打开文件收到 `input_unavailable` 时，重新选择文件并用 Ctrl+Alt+O 选择应用。旧版快捷键可能不同，先核对可用命令。
 
 键盘输入到达列表可能有延迟。可在 `wait` 中指定 `selected_row`、`selected_name` 或 `selection_count`。例如用 `"wait":{"app":"files","selected_name":"资料","selection_count":1}` 同时检查焦点行和选中项数量。若操作依赖具体选区，仍须核对 `selection`。
 

@@ -83,6 +83,8 @@ def _project(active, note, chrome):
         # child. Never satisfy a dialog wait with the old parent's coordinates.
         if not active.get('modal_hint') or not active.get('parent'):
             return {}, {}
+        if modal == 'save' and note.get('dialog_focus') in ('name', 'replace'):
+            focus = note['dialog_focus']
     else:
         titlebar = chrome.get('chrome', {})
         if (not titlebar.get('active') or titlebar.get('caption') != active.get('title')

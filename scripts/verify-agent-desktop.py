@@ -84,22 +84,13 @@ def save_note(client, home, text):
     client.act(search, 'notes.query', text=text)
     editor = client.act(client.call('inspect'), 'notes.dismiss')
     dialog = client.act(editor, 'notes.save')
-    assert dialog['app']['modal'] == 'save'
-    window = dialog['window']
-
-    def click(x, y, **kwargs):
-        # Only the pinned Qt Quick test dialog uses these proportions.
-        current = client.call('inspect')
-        assert current['window'] == window and current['app']['modal'] == 'save'
-        return client.act(current, 'click', x=window['x'] + window['width'] * x,
-                          y=window['y'] + window['height'] * y, **kwargs)
-
+    assert dialog['app']['modal'] == 'save' and dialog['app']['focus'] == 'name'
     file = home/'review.txt'
     assert not file.exists()
-    click(.43, .865)
-    client.act(client.call('inspect'), 'key', key='Control+a')
-    client.act(client.call('inspect'), 'type', text=file.name)
-    saved = click(.77, .94, wait=dict(result='new', dirty=False, document=file.name))
+    client.act(dialog, 'key', key='Control+a', focus='name')
+    client.act(dialog, 'type', text=file.name, focus='name')
+    saved = client.act(dialog, 'key', key='Enter', focus='name',
+                       wait=dict(result='new', dirty=False, document=file.name))
     assert saved['outcome'] == 'success' and file.read_text() == text
     client.act(saved, 'key', key='Control+End')
     changed = client.act(client.call('inspect'), 'notes.type', text='追加', wait=dict(dirty=True))
@@ -108,6 +99,34 @@ def save_note(client, home, text):
     assert saved['app']['result']['id'] != final['app']['result']['id']
     read = client.act(client.call('inspect'), 'notes.read')
     assert not read['truncated'] and read['text'] == file.read_text() == text + '追加'
+
+
+def open_folder(client, home):
+    folder = home/'AA-open'
+    folder.mkdir()
+    listing = client.act(client.call('inspect'), 'app.launch', desktop_id='org.luma.Files.desktop',
+                         wait=dict(app='files', focus='listing', busy=False))
+    selected = client.act(listing, 'files.first', wait=dict(selected_name=folder.name))
+    opened = client.act(selected, 'files.open', wait=dict(path=str(folder), busy=False))
+    assert opened['app']['modal'] is None and opened['app']['path'] == str(folder)
+    client.act(opened, 'files.parent', wait=dict(path=str(home), busy=False, focus='listing'))
+
+
+def preserve_existing_note(client, home):
+    existing = home/'q.txt'
+    with existing.open('x') as stream:
+        stream.write('keep')
+    dialog = client.act(client.call('inspect'), 'notes.save')
+    assert dialog['app']['modal'] == 'save' and dialog['app']['focus'] == 'name'
+    client.act(dialog, 'key', key='Control+a', focus='name')
+    client.act(dialog, 'key', key='q', focus='name')
+    prompt = client.send('key', key='Enter', target=dialog['target'], focus='name', wait=dict(result='new'))
+    assert prompt['outcome'] == 'needs_decision' and prompt['app']['focus'] == 'replace'
+    assert 'type' not in client.call('capabilities')['capabilities']
+    assert client.send('key', key='Enter', target=dialog['target'])['error'] == 'inspect_again'
+    dismissed = client.act(prompt, 'key', key='Escape', wait=dict(modal='save', focus='name'))
+    client.act(dismissed, 'key', key='Escape', wait=dict(focus='editor', dirty=True))
+    assert existing.read_text() == 'keep'
 
 
 def files(client, home):
@@ -376,10 +395,12 @@ def main():
         assert two.act(two.call('inspect'), 'notes.read')['text'] == right
         assert 'browser.open' not in one.call('capabilities')['capabilities']
         assert one.send('browser.tabs')['error'] == 'browser_disabled'
+        open_folder(one, a.parent/'home')
         if not args.hosted:
             save_note(two, b.parent/'home', right)
             files(one, a.parent/'home')
         windows(one, window, left)
+        preserve_existing_note(one, a.parent/'home')
         assist(root, one, two, chromium, left)
         with Client(b, luma=CLI) as first, Client(b, luma=CLI) as second:
             browser_tasks(two, first, second)

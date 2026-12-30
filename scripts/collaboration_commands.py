@@ -238,18 +238,22 @@ def commands(model):
             result['files.next'] = Command('ArrowDown')
             result['files.previous'] = Command('ArrowUp')
             result['files.parent'] = Command('Alt+ArrowUp')
+            if app.get('can_open'):
+                result['files.open'] = Command('Control+o')
             if app.get('selection_count'):
                 result.update({'files.copy': Command('Control+c'), 'files.cut': Command('Control+x'),
-                               'files.open': Command('Enter'), 'files.preview': Command('Space', wait=dict(modal='preview'))})
+                               'files.preview': Command('Space', wait=dict(modal='preview'))})
                 if app['selection_count'] == 1:
                     result['files.rename'] = Command('F2', wait=dict(modal='rename', focus='destination'))
         if not modal and focus == 'address':
-            result['files.address'] = Command(focus='address')
+            if app.get('can_replace'):
+                result['files.address'] = Command(focus='address')
             result['files.visit'] = Command('Enter', wait=dict(focus='listing', busy=False))
         if modal == 'preview':
             result['files.dismiss'] = Command('Escape', wait=dict(modal=None))
         if modal in ('mkdir', 'rename') and focus == 'destination':
-            result['files.name'] = Command(focus='destination')
+            if app.get('can_replace'):
+                result['files.name'] = Command(focus='destination')
             result['files.cancel'] = Command('Escape', wait=dict(modal=None))
             if not app.get('name_error'):
                 result['files.confirm'] = Command('Enter')
@@ -294,6 +298,7 @@ def describe(request, model):
             available.update(key=['target', 'key'], click=['target'], scroll=['target', 'delta'])
             alternatives = {name: [['control'], ['x', 'y']] for name in ('click', 'scroll')}
             if (model.get('text_input') and model['mode'] not in ('overview', 'switcher')
+                    and model['app'].get('focus') != 'replace'
                     and (model['mode'] != 'popup' or model['app'].get('focus') == 'search')):
                 available['type'] = ['target', 'text']
         available.update({name: cmd.fields() for name, cmd in commands(model).items()})

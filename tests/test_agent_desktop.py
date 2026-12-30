@@ -177,6 +177,19 @@ class IntentTest(unittest.TestCase):
         self.assertIn('window.close', active['capabilities'])
         self.assertNotIn('window.maximize', active['capabilities'])
 
+    def test_files_open_and_full_name_replacement_require_current_support(self):
+        # Some earlier versions use Enter for Open and Ctrl+O for Open With.
+        app = dict(kind='files', focus='listing', selection_count=1, selected_name='folder')
+        self.model.update(app=app)
+        self.assertNotIn('files.open', commands.commands(self.model))
+        app.update(can_open=True)
+        self.assertEqual(commands.commands(self.model)['files.open'].key, 'Control+o')
+        for focus, modal, action in [('destination', 'rename', 'files.name'), ('address', None, 'files.address')]:
+            self.model.update(app=dict(kind='files', focus=focus, modal=modal))
+            self.assertNotIn(action, commands.commands(self.model))
+            self.model['app']['can_replace'] = True
+            self.assertIn(action, commands.commands(self.model))
+
     def test_invalid_intent_cannot_send_anything(self):
         viewer = Mock()
         request = dict(action='window.close', window=5, scene='s')

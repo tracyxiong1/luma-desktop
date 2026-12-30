@@ -2477,6 +2477,9 @@ class FilesWindows(QObject):
                                  preview=preview.kind if preview else None,
                                  busy=browser.busy or browser.addressPending or tasks.busy or bool(preview and preview.busy),
                                  **tasks.operation_state())
+                    if focus == 'listing' and window.property('listShortcutEnabled') and window.property('menuAvailable'):
+                        # Older releases used Enter for default open and Ctrl+O for the chooser.
+                        state['can_open'] = state['selected_name'] is not None
                     if focus in ('destination', 'address') and (field := window.property('collaborationEntry')):
                         text = field.property('text')
                         state['entry'] = dict(selected=field.property('selectedText') == text,

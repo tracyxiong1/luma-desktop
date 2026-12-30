@@ -13,6 +13,6 @@ assert done["outcome"] == "success"
 ```
 
 - 定位文件夹用 `files.location`，再用 `files.address` 输入完整路径。`files.visit` 配合 `wait={"path":path,"busy":False}`。返回上级用 `files.parent`。
-- `files.first`、`files.next`、`files.previous` 发送列表导航键。用 `wait={"selected_name":name}` 或重新检查焦点和选区。`files.preview` 打开预览，等 `busy=false` 并核对 `preview`。`files.dismiss` 关预览。`files.open` 按 Enter 打开，之后核实窗口和路径。
+- `files.first`、`files.next`、`files.previous` 发送列表导航键。用 `wait={"selected_name":name}` 或重新检查焦点和选区。`files.preview` 打开预览，等 `busy=false` 并核对 `preview`。`files.dismiss` 关预览。`files.open` 用 Ctrl+O 打开键盘焦点行，之后核实窗口和路径。列表中按 Enter 会进入重命名。旧版本缺少该命令时先核对界面。
 - 仅在确认唯一选中项后才用 `files.rename`。用 `files.name` 传完整文件名和扩展名。它会选中整个字段并核对替换结果。输入无效或未改变时没有 `files.confirm`，可 `files.cancel`。确认后核对新回执和目标条目。
 - 复制用 `files.copy`，明确获准移动才用 `files.cut`。核对回执，定位目标目录，重新检查路径后 `files.paste`。这是桌面内操作。冲突、失败或超时都要先查 `app.result` 和实际文件，再决定是否交接。禁止默认覆盖或盲目重试。
