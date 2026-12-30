@@ -10,6 +10,7 @@ import { installCanvasDamage, copyVisibleStrip, largeScrollBand, scrollCopySampl
 import { previewTransforms, rotatedBoundsOrigin } from '/secondary-window.js';
 import { SecondaryView } from '/secondary-view.js';
 import { ConnectionHealth } from '/connection-health.js';
+import { IdleWarning, readIdle } from '/idle.js';
 import { connectionPanel } from '/quality.js';
 import { wholePixels, wheelBurst, wheelUnit } from '/wheel-input.js';
 import { RemoteVideo } from '/video.js';
@@ -2523,6 +2524,7 @@ function stopClient(client) {
   clearTimeout(client.restoreTextTimer);
   clearTimeout(client.motionTimer);
   clearTimeout(client.scrollEnd);
+  client.idleWarning?.stop();
   client.health?.stop();
   client.transportConnected = false;
   client.secondaryView?.window.close();
@@ -2668,6 +2670,27 @@ window.addEventListener('offline', () => {
 });
 window.addEventListener('online', resumePreview);
 
+function stopIdleRecovery(unknown = false) {
+  clearTimeout(recoveryTimer);
+  recoverable = false;
+  document.body.dataset.healthReason = unknown ? 'transport_closed' : 'idle_timeout';
+  state('disconnected', unknown ? '上一次连接已失效，请重新连接。' : '因长时间未操作，连接已断开。桌面应用仍在运行。');
+  offerReconnect();
+}
+
+// A closed socket or failed output request may preempt the next warning.
+// Standard viewers and delegated controllers do not automatically recover.
+async function checkIdleDisconnect(client, connectionLease) {
+  if (!client.idleEnabled) return;
+  const generation = connectGeneration;
+  try {
+    const result = await readIdle(connectionLease, connectAbort.signal);
+    if (generation === connectGeneration && lease === connectionLease && result.error === 'idle_timeout') {
+      stopIdleRecovery();
+    }
+  } catch { /* Automatic recovery checks again after a network outage. */ }
+}
+
 function connectionLost(client, connectionLease, reason, details) {
   if (rfb !== client) return;
   const delegated = collaboration.delegated || Boolean(collaboration.assistance);
@@ -2679,12 +2702,14 @@ function connectionLost(client, connectionLease, reason, details) {
   stopClient(client);
   document.body.dataset.healthReason = reason;
   if (details) document.body.dataset.healthDetails = JSON.stringify(details);
+  if (reason === 'idle_timeout') return stopIdleRecovery();
   state(delegated ? 'busy' : reason === 'peer_closed' ? 'disconnected' : 'lost',
     CONNECTION_END_MESSAGES[reason] ?? '连接已失去响应，已暂停操作。请重新连接。');
   offerReconnect();
   // Closing a browser WebSocket may flush bytes it already queued. Revoke
   // only this lease when the independent control request can still arrive.
   const retirement = retireLease(connectionLease);
+  void checkIdleDisconnect(client, connectionLease);
   if (!delegated && ['transport_closed', 'probe_timeout', 'graphics_timeout', 'handshake_closed',
        'connect_timeout', 'send_timeout'].includes(reason)) retryPreview(retirement);
 }
@@ -2752,6 +2777,7 @@ async function connect(recovering = false) {
       sessionUnavailable = false;
       if (!current()) return;
       if (!logout.accept(session)) return;
+      if (recovering && session.idle?.expired) return stopIdleRecovery(session.idle.unknown);
       document.body.dataset.inputState = session.input_state || 'unavailable';
       busyElsewhere = session.busy && session.previous_connection !== true;
       // The gateway may precede the first Shell. Never delay a handoff,
@@ -2851,6 +2877,9 @@ async function connect(recovering = false) {
     const connectionLease = crypto.randomUUID();
     const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(connectionLease));
     if (!current()) return;
+    // Keep the previous digest through all failed /session checks. The
+    // gateway rechecks the deadline during the actual WebSocket upgrade.
+    const recovery = recovering && session.idle?.timeout && lastConnection;
     lastConnection = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
     // Reload can identify its own connection without persisting the lease used for control requests.
     try {
@@ -2859,6 +2888,7 @@ async function connect(recovering = false) {
     lease = connectionLease;
     outputSequence = 0;
     const parameters = new URLSearchParams({lease});
+    if (recovery) parameters.set('recovery', recovery);
     if (resumeEvent) parameters.set('resume', resumeEvent);
     if (collaboration.supported) parameters.set('viewer', collaboration.viewer);
     if (session.transport.browser.receipt_window_bytes) parameters.set('receipt', '1');
@@ -2905,6 +2935,7 @@ async function connect(recovering = false) {
     client.automaticBandwidthSaving = isNarrowDownload(startupBitsPerSecond);
     client.bandwidthSaving = bandwidthPreference ?? client.automaticBandwidthSaving;
     client.health = health;
+    client.idleEnabled = session.idle?.timeout > 0;
     // Only use measured module transfers on cold opens. A cached page
     // without a usable rate keeps the lossless first frame.
     const slowOpen = startupBitsPerSecond > 0 && startupBitsPerSecond < SLOW_FRAME_BITS_PER_MS * 1000;
@@ -2957,6 +2988,11 @@ async function connect(recovering = false) {
     client.addEventListener('connect', () => {
       if (rfb !== client) return;
       client.transportConnected = true;
+      if (client.idleEnabled && session.idle.warning > 0) {
+        client.idleWarning = new IdleWarning(connectionLease, collaboration.viewer,
+          () => connectionLost(client, connectionLease, 'idle_timeout'), focusDesktop);
+        void client.idleWarning.check();
+      }
       showBandwidthSelection(client);
       health.start(() => client.requestHealthFrame(), interactive ? delayed => {
         if (rfb !== client || lease !== connectionLease || !connected || document.hidden) return;
@@ -3307,6 +3343,7 @@ async function updateOutput(client, connectionLease, secondaryChange = null, ref
     state('failed', refreshOnForeground ? '无法恢复桌面画面，请重新连接。' : '无法调整桌面，请重新连接。');
     offerReconnect();
     void retireLease(connectionLease);
+    void checkIdleDisconnect(client, connectionLease);
   } finally {
     if (client.pendingViewport?.generation === generation) client.pendingViewport = null;
     if (outputAbort === controller) outputAbort = null;
