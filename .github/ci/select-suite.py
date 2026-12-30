@@ -46,6 +46,7 @@ DESKTOP_CHECKS = {
     'scripts/verify-remote-release-bundle.py',
     'scripts/verify-transport.py',
     'scripts/verify-viewer-selection.py',
+    'scripts/verify-viewer-tools.py',
     'scripts/selection_fixture.py',
     'scripts/validation_apps.py',
     'scripts/validation_dock.py',

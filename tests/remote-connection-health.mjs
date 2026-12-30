@@ -555,6 +555,7 @@ test('interaction adds at most one echo without extra pixels or bandwidth sample
       socket.receive(health.pending.nonce);
     }
     reply(90);
+    assert.deepEqual(health.roundTrips, [{time: 90, value: 90}]);
     health.frameDecoded();
     at(499);
     health.noteInput();

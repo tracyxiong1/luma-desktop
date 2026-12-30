@@ -15,6 +15,9 @@ export class ConnectionHealth {
     this.frameProgressBytes = 0;
     this.layoutFrameDeadline = null;
     this.receivedBytes = 0;
+    this.decodedUpdates = 0;
+    this.roundTripMs = null;
+    this.roundTrips = [];
     this.acknowledgedBytes = 0;
     this.sentBytes = 0;
     this.confirmedSentBytes = 0;
@@ -81,7 +84,12 @@ export class ConnectionHealth {
       this.clearNotice();
       this.pending = null;
       // The browser can dispatch a queued echo late after a local long task.
-      if (!pending.extra && roundTripMs < limits.probe_timeout_s * 1000) measuredRoundTrip(roundTripMs);
+      if (!pending.extra && roundTripMs < limits.probe_timeout_s * 1000) {
+        this.roundTripMs = roundTripMs;
+        this.roundTrips.push({time: performance.now(), value: roundTripMs});
+        if (this.roundTrips.length > 32) this.roundTrips.shift();
+        measuredRoundTrip(roundTripMs);
+      }
     });
   }
 
@@ -106,6 +114,7 @@ export class ConnectionHealth {
 
   frameDecoded(fullFrame = false) {
     if (!this.check(null, 'response')) return;
+    this.decodedUpdates++;
     this.clearNotice();
     this.framePending = null;
     this.frameProgressAt = null;

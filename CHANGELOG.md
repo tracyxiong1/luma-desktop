@@ -11,6 +11,7 @@
 
 ### 新增
 
+- 从源码启动远程桌面时，可选择[固定访问密码](https://github.com/tracyxiong1/luma-desktop/blob/main/docs/guide.md#固定访问密码)。连接后可查看延迟和流量。获准观看的人和 [Agent](https://github.com/tracyxiong1/luma-desktop/blob/main/docs/collaboration.md#让-agent-标注画面) 可以在画面上指示或绘图，键鼠仍由你控制。
 - 从源码运行时，可为不同 Agent 启动独立桌面，从一个管理页查看、接手和交还。随仓库提供的 Skill 支持按窗口操作、笔记和文件处理，以及为独立浏览器任务授权。详见 [Agent 桌面](https://github.com/tracyxiong1/luma-desktop/blob/main/docs/agent-desktop.md)。
 - 笔记可在紧凑的保存面板里选位置，展开后浏览文件夹。打印前可预览内容，将当前页或全部页面保存为 PDF。
 - 文件管理器增加分栏、画廊和子文件夹名称搜索。遇到同名文件时可以比较内容，符合条件的文件夹可以合并。一次拷贝多项后，可以整批撤销和重做。

@@ -44,6 +44,7 @@ from remote_files import (CAPABILITY, MAX_BATCH_BYTES, MAX_DIRECTORY_MANIFEST_BY
                           MAX_NAME_BYTES, MAX_OUTBOX_LIST_REQUEST, TRANSFER_BUDGET_BYTES_PER_SECOND, FileError, FileTransfer,
                           blocks, check_name, check_offer, check_upload_offer, read_directory_manifest, revision)
 from remote_origin import https_origin
+from remote_password import PasswordLogin
 from transport import BoundedWebSocket, BROWSER_LIMITS, DeliveryTrace, Expired, LIMITS, proxy
 from remote_video import MAX_OFFER, RemoteVideo, TurnRelay
 
@@ -53,8 +54,9 @@ FILE_ROUTES = (*FILE_UPLOADS, *FILE_ARCHIVES, '/files/upload/progress', '/files/
 MICROPHONE_LOCK_CLOSE_GRACE = .35
 MICROPHONE_TRACE_LIMIT = 512
 VIEWER_ASSETS = ('/viewer.js', '/toolbar.js', '/collaboration.js', '/canvas-damage.js', '/connection-health.js',
-                 '/wheel-input.js', '/audio.js', '/files.js',
+                 '/wheel-input.js', '/audio.js', '/files.js', '/quality.js', '/annotations.js',
                  '/text-input.js', '/video.js', '/microphone.js', '/microphone-processor.js', '/style.css')
+LOGIN_WALLPAPER = '/blue-hour.jpg'
 
 
 def save_microphone_delivery(run, trace):
@@ -105,6 +107,10 @@ class ControlConnectionLost(Exception):
     pass
 
 
+class PasswordChanged(Exception):
+    pass
+
+
 class GatewayServer(LibProxyServer):
     # A replacement gateway can bind the same port while old TCP connections
     # finish closing. A live listener still owns the port exclusively.
@@ -112,6 +118,10 @@ class GatewayServer(LibProxyServer):
 
     def service_actions(self):
         super().service_actions()
+        # The supervisor restarts the gateway while keeping the desktop alive.
+        # Retire established connections as well as the previous login cookies.
+        if self.password_login and self.password_login.changed():
+            raise PasswordChanged()
         with self.state_lock:
             self.room.expire()
             self.attention(self.room.assistance)
@@ -229,7 +239,9 @@ class Handler(ProxyRequestHandler):
         try:
             cookies = SimpleCookie(self.headers.get('Cookie', ''))
             value = cookies[self.session_cookie_name].value
-            return value.isascii() and hmac.compare_digest(value, self.server.secret)
+            login = self.server.password_login
+            return value.isascii() and (hmac.compare_digest(value, self.server.secret)
+                                        or (login is not None and hmac.compare_digest(value, login.cookie)))
         except (KeyError, ValueError, CookieError):
             return False
 
@@ -297,6 +309,8 @@ class Handler(ProxyRequestHandler):
                 reserved = authenticated and self.server.room.reserved(self.headers.get('X-Luma-Viewer'))
                 state = {'authenticated': authenticated, 'busy': connection is not None or reserved,
                          'ime': self.server.ime}
+                if not authenticated and self.server.password_login:
+                    state = {'authenticated': False, 'password_login': True}
                 if authenticated:
                     state.update(input_state)
                     state['collaboration'] = True
@@ -328,7 +342,7 @@ class Handler(ProxyRequestHandler):
                     state['transport'] = {'limits': LIMITS, 'browser': browser,
                                           'last': self.server.last_transport}
             return self.json_response(200 if authenticated else 401, state)
-        if path != '/' and path not in VIEWER_ASSETS and not path.startswith('/novnc/'):
+        if path not in ('/', LOGIN_WALLPAPER) and path not in VIEWER_ASSETS and not path.startswith('/novnc/'):
             return self.send_error(404)
         # Small HTTP/1.1 module bodies can stall behind a delayed header
         # ACK. Restore the socket before the next request on this connection.
@@ -428,10 +442,18 @@ class Handler(ProxyRequestHandler):
         if agent:
             return self.agent_operation(data)
         if self.path == '/session':
-            token = data.get('token', '')
-            if not isinstance(token, str) or not token.isascii() or not hmac.compare_digest(token, self.server.secret):
-                return self.json_response(403, {'error': 'authentication'})
-            cookie = self.session_cookie_name + '=' + self.server.secret + '; HttpOnly; SameSite=Strict; Path=/'
+            login = self.server.password_login
+            if login and 'password' in data:
+                code = login.verify(data['password'])
+                if code != 200:
+                    return self.json_response(code, {'error': 'authentication'})
+                credential = login.cookie
+            else:
+                token = data.get('token', '')
+                if not isinstance(token, str) or not token.isascii() or not hmac.compare_digest(token, self.server.secret):
+                    return self.json_response(403, {'error': 'authentication'})
+                credential = self.server.secret
+            cookie = self.session_cookie_name + '=' + credential + '; HttpOnly; SameSite=Strict; Path=/'
             if self.proxy_origin:
                 cookie += '; Secure'
             return self.json_response(200, {'authenticated': True}, cookie)
@@ -527,7 +549,8 @@ class Handler(ProxyRequestHandler):
         viewer, action = data.get('viewer'), data.get('action')
         if (not isinstance(viewer, str) or not re.fullmatch(r'[0-9a-f]{32}', viewer)
                 or action not in ('status', 'control', 'watch', 'allow', 'decline', 'frame',
-                                  'reclaim', 'return', 'withdraw', 'stop', *ASSISTANCE_ACTIONS)):
+                                  'reclaim', 'return', 'withdraw', 'stop', 'annotate', 'annotations',
+                                  'clear-annotations', *ASSISTANCE_ACTIONS)):
             return self.json_response(400, {'error': 'request'})
         if action == 'frame':
             image = data.get('image')
@@ -556,6 +579,13 @@ class Handler(ProxyRequestHandler):
             with self.server.state_lock:
                 result = room.transitioning(viewer)
             return self.json_response(200, result)
+        if action == 'annotations':
+            # Sleep without the room lock. Recheck the output and owner after
+            # waking, just as for a preview; never deliver through a handoff.
+            with self.server.state_lock:
+                waiter = room.annotation_waiter(viewer, data)
+            if waiter:
+                waiter.wait(1.5)
         output = None
         unavailable = None
         if needs_output:
@@ -569,7 +599,7 @@ class Handler(ProxyRequestHandler):
             elif unavailable or (not output and room.needs_output(action)):
                 # Never publish a previous layout or carry consent through
                 # a lock. Output RPCs run outside the gateway state lock.
-                room.frame = None
+                room.clear_frame()
                 if unavailable and unavailable != 'video_layout_pending':
                     room.locked = unavailable == 'video_locked'
                     room.revoke()
@@ -1001,6 +1031,9 @@ class Handler(ProxyRequestHandler):
 
     def translate_path(self, path):
         path = unquote(urlsplit(path).path)
+        # Ship only Luma's built-in artwork, never the user's current wallpaper.
+        if path == LOGIN_WALLPAPER:
+            return str(ROOT / 'ui/wallpapers/blue-hour.jpg')
         if path.startswith('/novnc/'):
             base = ROOT / '.local/remote/usr/share/novnc'
             relative = path[len('/novnc/'):]
@@ -1331,6 +1364,7 @@ def main():
     parser.add_argument('--low-bandwidth', action='store_true')
     parser.add_argument('--interactive-preview', action='store_true')
     parser.add_argument('--listen-port', type=int, default=0)
+    parser.add_argument('--password-file', type=Path)
     parser.add_argument('--https-origin', type=https_origin)
     parser.add_argument('--follow-window', action='store_true')
     parser.add_argument('--ime', action='store_true')
@@ -1368,6 +1402,11 @@ def main():
     except OSError as error:
         parser.exit(1, f'Cannot listen on 127.0.0.1:{args.listen_port}: {error}\n')
     server.daemon_threads = True
+    try:
+        server.password_login = PasswordLogin(args.password_file) if args.password_file else None
+    except (ValueError, OSError):
+        server.server_close()
+        parser.exit(1, 'Invalid private password record\n')
     secret = os.environ.get('LUMA_REMOTE_RECONNECT_TOKEN')
     if secret is not None and not re.fullmatch(r'[A-Za-z0-9_-]{43}', secret):
         parser.exit(1, 'Invalid reconnect token\n')
@@ -1449,6 +1488,8 @@ def main():
                 'source_epoch': args.source_epoch, 'exporter_pid': args.exporter_pid,
                 'exporter_start_ticks': args.exporter_start_ticks,
                 **server.input_owner.status()}
+    if server.password_login:
+        metadata['password_url'] = base_url + '/' + query
     if args.https_origin:
         metadata['https_origin'] = args.https_origin
     temporary = args.run / 'remote.json.tmp'
@@ -1464,6 +1505,8 @@ def main():
         server.serve_forever(poll_interval=.1)
     except KeyboardInterrupt:
         pass
+    except PasswordChanged:
+        record('gateway_password_changed')
     except ControlConnectionLost:
         record('gateway_control_lost')
         sys.exit(os.EX_TEMPFAIL)

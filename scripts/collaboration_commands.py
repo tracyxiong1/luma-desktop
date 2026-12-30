@@ -263,7 +263,10 @@ def commands(model):
 def viewer_commands(view):
     result = {'status': [], 'disconnect': [], 'capabilities': []}
     for action in view.get('actions', []):
-        if action != 'connect' or not view.get('locked'):
+        if action == 'annotate':
+            if (view.get('frame') or view.get('input')) and not view.get('locked'):
+                result[action] = ['target', 'tool']
+        elif action != 'connect' or not view.get('locked'):
             result[action] = ['number'] if action in ('allow', 'decline') else []
     if view.get('frame') and not view.get('locked'):
         result['capture'] = []

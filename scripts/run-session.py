@@ -437,6 +437,8 @@ def session_options():
                              help="start the interactive headless browser desktop, optionally with --session-profile")
     parser.add_argument("--remote-port", type=int,
                         help="keep this loopback port across remote gateway restarts")
+    parser.add_argument("--remote-password-file", type=Path,
+                        help="allow viewer login with a verifier from ./luma password set")
     parser.add_argument("--remote-https-origin", type=https_origin,
                         help="allow this exact HTTPS origin through a reverse proxy")
     remote_size = parser.add_mutually_exclusive_group()
@@ -625,6 +627,15 @@ def launch_generation(parser, args, core_recovery=None):
             parser.error("--remote-port requires --with-remote")
         if not 1 <= args.remote_port <= 65535:
             parser.error("--remote-port must be between 1 and 65535")
+    if args.remote_password_file is not None:
+        from remote_password import read_record
+        if not args.with_remote:
+            parser.error('--remote-password-file requires --with-remote or --direct-desktop')
+        args.remote_password_file = args.remote_password_file.expanduser().absolute()
+        try:
+            read_record(args.remote_password_file)
+        except (ValueError, OSError):
+            parser.error('Invalid or missing private access password. Run ./luma password set first')
     if args.remote_https_origin and not args.with_remote:
         parser.error("--remote-https-origin requires --with-remote")
     if args.with_remote_clipboard and not args.with_remote:
@@ -934,7 +945,11 @@ def launch_generation(parser, args, core_recovery=None):
 
     def save_manifest():
         temporary = run / "session.json.tmp"
-        temporary.write_text(json.dumps(manifest, indent=2) + "\n")
+        # The local collaboration client requires a private session record
+        # even when the caller's default file mode is 0644.
+        with temporary.open('w') as stream:
+            os.fchmod(stream.fileno(), 0o600)
+            stream.write(json.dumps(manifest, indent=2) + "\n")
         temporary.replace(run / "session.json")
         if core_recovery:
             core_recovery.publish(manifest)
@@ -1945,6 +1960,7 @@ def launch_generation(parser, args, core_recovery=None):
                               *(['--interactive-preview'] if interactive else []),
                               *(['--low-bandwidth'] if args.low_bandwidth else []),
                               *(['--listen-port', str(gateway_port)] if gateway_port is not None else []),
+                              *(['--password-file', str(args.remote_password_file)] if args.remote_password_file else []),
                               *(['--https-origin', args.remote_https_origin] if args.remote_https_origin else []),
                               *(['--follow-window'] if follow_remote_window else []),
                               *(['--ime'] if args.with_ime else []),
