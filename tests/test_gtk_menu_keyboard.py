@@ -44,6 +44,7 @@ def probe():
             width: 640; height: 28; visible: true; x: 0; y: 0
             property var popup: menu
             function openRoot() { menu.openKey() }
+            function openHeader() { menu.openKey({window: stub.window, index: 0, label: "one"}) }
             function relayPointer(x: real, y: real, held: bool) { stub.popupPointerMoved(menu, x, y, held) }
             QtObject {
                 id: theme
@@ -61,7 +62,8 @@ def probe():
                 property string generation: "1"
                 property var menuInfo: ({window: window, app_id: "test"})
                 property var entries: ["one", "two", "three"].map(label => ({
-                    label, kind: "submenu", children: [{kind: "action", label: "child", enabled: true}]}))
+                    label, kind: "submenu", children: ["first", "second"].map(name =>
+                        ({kind: "action", label: name, enabled: true}))}))
                 property int outputWidth: 640
                 property int outputHeight: 800
                 property bool headlessPreview: false
@@ -117,6 +119,11 @@ def probe():
         QTest.keyClick(popup(), code)
         app.processEvents()
 
+    def stale_hover():
+        # A synthetic hover can retain another surface's local coordinates.
+        app.sendEvent(popup(), QHoverEvent(QEvent.HoverMove, QPointF(97, 38), QPointF(478, 756), QPointF(-1, -1)))
+        assert menu.property('selection') == 0
+
     app.processEvents()
     QCursor.setPos(97, 38)
     app.processEvents()
@@ -129,9 +136,7 @@ def probe():
     app.processEvents()
     panel.openRoot()
     app.processEvents()
-    # A synthetic hover can retain another surface's local coordinates.
-    app.sendEvent(popup(), QHoverEvent(QEvent.HoverMove, QPointF(97, 38), QPointF(478, 756), QPointF(-1, -1)))
-    assert menu.property('selection') == 0
+    stale_hover()
     key(Qt.Key_Down)
     assert menu.property('selection') == 1
     key(Qt.Key_Right)
@@ -142,6 +147,21 @@ def probe():
     QCursor.setPos(141, 98)
     app.processEvents()
     assert forwarded == [QEvent.Enter] and menu.property('selection') == 2
+    key(Qt.Key_Escape)
+
+    # Opening an exported header goes straight to its commands. Ignore a
+    # stale hover until a real crossing gives the pointer control again.
+    QCursor.setPos(478, 756)
+    app.processEvents()
+    engine.rootObjects()[0].openHeader()
+    app.processEvents()
+    assert menu.property('depth') == 1 and menu.property('selection') == 0
+    stale_hover()
+    forwarded.clear()
+    QCursor.setPos(141, 76)
+    app.processEvents()
+    assert forwarded and forwarded[0] == QEvent.Enter
+    assert menu.property('selection') == 1
     key(Qt.Key_Escape)
     app.removeEventFilter(pointer)
     engine.rootObjects()[0].close()
