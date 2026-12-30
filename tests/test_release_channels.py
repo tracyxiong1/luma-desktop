@@ -269,6 +269,9 @@ class HostedTest(unittest.TestCase):
 
         def download(args, **kwargs):
             path = args[-1]
+            self.assertEqual(args[args.index('--speed-limit')+1], '1024')
+            self.assertEqual(args[args.index('--speed-time')+1], '120')
+            self.assertEqual(args[args.index('--max-time')+1], '7200')
             self.assertEqual(args[-3], f'{URL}/releases/download/{BETA}/{path.name}')
             path.write_bytes(files[path.name])
 

@@ -1,10 +1,10 @@
 # 在 Devbox 安装 Luma
 
-在运行桌面的 **Devbox** 上安装一次 Luma 桌面、浏览器网关和启动器。个人电脑只需要浏览器和能登录 Devbox 的 SSH 客户端。安装命令不会启动桌面、打开公网端口或更改系统软件。
+在运行桌面的 **Devbox** 上安装一次 Luma 桌面、浏览器网关和启动器。个人电脑只需要浏览器和能登录 Devbox 的 SSH 客户端。安装命令不会启动桌面或打开公网端口。
 
 ## 一条命令安装
 
-适用于 x86-64、Debian 12 兼容环境和系统 Python 3.11（`/usr/bin/python3`）。用自己的普通账号执行。需要能访问 GitHub Releases，并预留约 1 GB 可用空间。
+适用于 x86-64、Debian 12 兼容环境和系统 Python 3.11（`/usr/bin/python3`）。用自己的普通账号执行。下面的命令需要 `curl`、HTTPS 证书和 GitHub Releases 访问权限。请预留约 1 GB 可用空间。
 
 ```sh
 curl -fsSL https://github.com/tracyxiong1/luma-desktop/releases/download/v0.1.0-beta.1/install.sh | sh
@@ -12,7 +12,13 @@ curl -fsSL https://github.com/tracyxiong1/luma-desktop/releases/download/v0.1.0-
 
 安装脚本会先检查平台和运行库，再下载约 170 MiB 的桌面包和启动器，核对两者的 SHA-256，最后安装到 `~/.local/share/luma-desktop/devbox`。无需安装 Git、Rust、C++ 编译器、pip 或 Qt 开发工具。安装器保留已有的同名命令。遇到冲突时请先确认 `~/.local/bin/luma` 的用途。
 
-只装了基础系统的机器可能缺少 GTK 3、Mesa、Wayland、XKB 或 D-Bus。请按脚本提示核对[测试镜像的运行依赖](../.github/ci/devbox-runtime.txt)。系统运行库由主机管理员提供。想先检查安装脚本或离线安装，可按下文下载文件。
+## 缺少系统依赖时
+
+已有[运行依赖](../.github/ci/devbox-runtime.txt)时，安装器不会调用 APT 或 `sudo`。**Beta.1 发布包中的安装器只会提示缺包**，请让管理员补齐依赖后重试。
+
+当前源码生成的新版安装器支持按需补装。在有交互终端的 Devbox 上，安装器会列出缺少的包，询问是否更新 APT 索引并安装。按回车或输入 `n` 会取消，输入 `y` 后才会用 `sudo` 调用 `apt-get`。APT 会一并安装这些包所需的依赖。安装器复查通过后，继续用原账号下载和安装 Luma。
+
+请勿用 `sudo` 运行整个安装脚本。没有管理员权限、没有交互终端或使用 `--offline` 时，可将缺包清单交给管理员。离线安装不会调用 APT。已有的系统 Python 版本不兼容时，安装器会停止，保留原解释器。
 
 ## 启动和连接
 
@@ -53,11 +59,11 @@ ssh -N -L 127.0.0.1:18442:127.0.0.1:18442 my-devbox
 
 ## 离线安装与校验
 
-在线安装时，每个文件单次下载限时 20 分钟。如果下载桌面包时出现 `curl: (28)` 超时提示，可以先下载完整的安装文件，再按下面的步骤离线安装。
+Beta.1 的安装器限制每个文件单次下载最多 20 分钟。新版安装器将这个时限延长到 2 小时，连续 120 秒低于 1 KiB/s 时重试。如果出现 `curl: (28)` 超时提示，可以先下载完整的安装文件，再按下面的步骤离线安装。
 
 从同一个[发布版本](https://github.com/tracyxiong1/luma-desktop/releases/tag/v0.1.0-beta.1)下载 `install.sh`、`luma.pyz`、`luma-linux-x86_64.tar.gz` 和 `SHA256SUMS`，放在同一目录。`luma-sources.tar` 只在查看或重建源码时需要。
 
-也可以在空目录中用下面的命令下载这四个文件。将 `<tag>` 替换为发布页上的完整版本号，保留开头的 `v`。此命令没有 20 分钟的下载限制。
+也可以在空目录中用下面的命令下载这四个文件。将 `<tag>` 替换为发布页上的完整版本号，保留开头的 `v`。
 
 ```sh
 curl -fLO --retry 3 'https://github.com/tracyxiong1/luma-desktop/releases/download/<tag>/{install.sh,luma.pyz,luma-linux-x86_64.tar.gz,SHA256SUMS}'

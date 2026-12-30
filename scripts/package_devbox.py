@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tempfile
@@ -33,8 +34,13 @@ def digest(path):
 
 def write_installer(output, version):
     parse(version)
+    packages = (ROOT/'.github/ci/devbox-runtime.txt').read_text().splitlines()
+    # The release embeds this list in shell source and passes names to APT.
+    if not packages or any(not re.fullmatch(r'[a-z0-9][a-z0-9+.-]*[a-z0-9]', p) for p in packages):
+        raise ValueError('Expected plain Debian package names in devbox-runtime.txt')
     script = (ROOT/'scripts/install-devbox.sh').read_text()
-    for key, value in (('VERSION', version), ('LAUNCHER_SHA256', digest(output/LAUNCHER)),
+    for key, value in (('VERSION', version), ('RUNTIME_PACKAGES', ' '.join(packages)),
+                       ('LAUNCHER_SHA256', digest(output/LAUNCHER)),
                        ('ARCHIVE_SHA256', digest(output/ARCHIVE))):
         script = script.replace(f'@{key}@', value)
     (output/INSTALLER).write_text(script)

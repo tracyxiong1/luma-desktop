@@ -135,7 +135,8 @@ def verify_assets(release, directory):
     for name in ('SHA256SUMS', *ASSETS):
         path = directory/name
         subprocess.run(['curl', '-q', '--proto', '=https', '-fsSL', '--retry', '3', '--connect-timeout', '20',
-                        '--max-time', '1200', f'{URL}/releases/download/{tag}/{name}', '-o', path], check=True)
+                        '--speed-limit', '1024', '--speed-time', '120', '--max-time', '7200',
+                        f'{URL}/releases/download/{tag}/{name}', '-o', path], check=True)
         if assets[name]['digest'] != 'sha256:' + digest(path):
             raise ValueError(f'GitHub digest mismatch for {name}.')
     manifest = directory/'SHA256SUMS'
