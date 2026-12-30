@@ -1390,6 +1390,35 @@ def exercise_secondary_window(desk, report, right, viewport, leases, socket, rec
 
     socket.on('framesent', secondary_key)
     try:
+        # Keep local viewer commands out of the desktop. No local clipboard
+        # permission or data is needed, even for the primary shortcut.
+        page.evaluate('''() => {
+            window.testReads = 0;
+            Object.defineProperty(navigator, 'clipboard', {configurable: true, value: {
+                readText: async () => { window.testReads++; throw new Error(); }
+            }});
+        }''')
+        for code in ('KeyP', 'KeyV', 'KeyC'):
+            popup.keyboard.press('Control+Alt+Shift+' + code)
+        popup.evaluate('document.hasFocus()')
+        assert keys and not any(0 < sym < 128 for sym, _ in keys), keys
+        assert page.evaluate('window.testReads') == 0
+        wait(released, 'local combinations do not leave remote modifiers down')
+        page.evaluate("Object.defineProperty(navigator, 'platform', {value:'MacIntel', configurable:true})")
+        popup.keyboard.press('Meta+Alt+Shift+KeyV')
+        popup.evaluate('document.hasFocus()')
+        assert not any(0 < sym < 128 for sym, _ in keys), keys
+        assert page.evaluate('window.testReads') == 0
+        activate(page)
+        page.locator('#desktop canvas').focus()
+        page.keyboard.press('Meta+Alt+Shift+KeyV')
+        assert page.evaluate('window.testReads') == 1
+        page.evaluate('delete navigator.clipboard && delete navigator.platform')
+        wait(released, 'the primary handles its local clipboard command')
+        activate(popup)
+        popup.locator('canvas').focus()
+        keys.clear()
+        record('viewer commands stay local and only the primary starts the clipboard shortcut')
         check = runpy.run_path(str(ROOT/'scripts/verify-browser-shortcut-send.py'))['check_command_keys']
         check(popup, keys, released, viewer=page)
         keys.clear()
@@ -2142,7 +2171,7 @@ def main():
             locker = base/'locker'
             locker.write_text('#!/bin/sh\nexec '+shlex.join([str(binary), str(commands)])+'\n')
             locker.chmod(0o700)
-            flags.extend(['--session-locker', str(locker)])
+            flags.extend(['--session-locker', str(locker), '--with-remote-clipboard'])
             for path in ('remote/secondary-window.js', 'remote/secondary-view.js', 'remote/canvas-damage.js',
                          'remote/rfb_capture.py', 'remote/transport.py'):
                 sources[path] = hashlib.sha256((product/path).read_bytes()).hexdigest()
