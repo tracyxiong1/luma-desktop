@@ -7,38 +7,54 @@ import tempfile
 from capture import capture
 from control_client import ControlClient
 from validation import wait
+from validation_dock import activate_window_menu
 
 ROOT = Path(__file__).resolve().parents[1]
-SESSION = runpy.run_path(str(ROOT/'scripts/verify-session-profile.py'))
+NOTE_UI = runpy.run_path(str(ROOT/'scripts/verify-notes-recovery.py'))
+SESSION = NOTE_UI['helpers']
 SETTINGS, FILES, NOTES = 'org.luma.Settings', 'org.luma.Files', 'org.luma.Probe'
 
 
 def exercise(desk, saved):
     def ui():
-        return SESSION['read'](desk.run/'display-settings.json').get('ui', {})
+        return SESSION.read(desk.run/'display-settings.json').get('ui', {})
 
     files = desk.open_app('Files', FILES)
     notes = desk.open_app('Notes', NOTES, desktop_id='org.luma.Notes.desktop')
+    activate_window_menu(desk.control, desk.run, notes['id'], desk.send)
+    wait(lambda: NOTE_UI['diagnostic'](desk.run, notes)[1].get('focused'), 'Notes editor gains focus')
+    if saved:
+        assert NOTE_UI['note_state'](desk.run, notes, '')['pending']
+        NOTE_UI['click_button'](desk, notes, 'recoverNote')
+    else:
+        desk.send('type', '--clearmodifiers', '--', 'draft')
+    NOTE_UI['note_state'](desk.run, notes, 'draft', dirty=True, reopened=saved)
+    desk.send('key', 'ctrl+s')
+    dialog = wait(lambda: next((w for w in desk.state()['windows']
+                               if w['app_id'] == NOTES and w['id'] != notes['id'] and w['active']
+                               and w['title'] == '存储备忘录'), None), 'open the Save Note dialog in Chinese')
     settings = desk.open_app('Settings', SETTINGS)
 
     def check(language, chinese):
         choice = {'system': '跟随系统' if chinese else 'System default', 'zh-CN': '简体中文', 'en': 'English'}
 
         def translated():
-            opened = [desk.window(name) for name in (FILES, NOTES, SETTINGS)]
+            windows = {w['id']: w for w in desk.state()['windows'] if w['visible'] and w['mapped']}
+            opened = [windows.get(w['id']) for w in (files, notes, settings, dialog)]
             if not all(opened):
                 return False
-            assert [w['id'] for w in opened] == [files['id'], notes['id'], settings['id']]
             settings_ui = ui()
-            dock = SESSION['read'](desk.run/'shell-state.json').get('dock_applications', [])
+            dock = SESSION.read(desk.run/'shell-state.json').get('dock_applications', [])
             return (settings_ui.get('language') == language
                     and settings_ui.get('language_displayed') == choice[language]
                     and any(item['desktop_id'] == SETTINGS+'.desktop' and item['name'] == opened[2]['title']
                             for item in dock)
                     and opened[0]['title'].endswith(' — 文件管理器' if chinese else ' — Files')
                     and opened[1]['title'] == ('备忘录' if chinese else 'Luma Notes')
-                    and opened[2]['title'] == ('系统设置' if chinese else 'System Settings'))
-        wait(translated, f'{language} applied to all three open windows')
+                    and opened[2]['title'] == ('系统设置' if chinese else 'System Settings')
+                    and opened[3]['title'] == ('存储备忘录' if chinese else 'Save Note'))
+        wait(translated, f'{language} applied to the original windows and their dialog')
+        NOTE_UI['note_state'](desk.run, notes, 'draft', dirty=True)
         print('Verified', language, ui()['language_displayed'], flush=True)
 
     check('zh-CN' if saved else 'system', True)
@@ -84,10 +100,10 @@ def main():
     # Start in Chinese, then reopen the same profile on an English system.
     for saved, locale in [(False, 'zh_CN.UTF-8'), (True, 'C.UTF-8')]:
         run = base/('return' if saved else 'first')
-        with SESSION['launch'](run, home, base/'profile', demo=False,
-                               extra_env={'LC_ALL': locale}) as (_, session):
+        with SESSION.launch(run, home, base/'profile', demo=False,
+                            extra_env={'LC_ALL': locale, 'LUMA_VERIFY_NOTE_DIGEST': '1'}) as (_, session):
             with ControlClient(session['runtime']) as control:
-                exercise(SESSION['Desktop'](run, session, control), saved)
+                exercise(SESSION.Desktop(run, session, control), saved)
 
 
 if __name__ == '__main__':

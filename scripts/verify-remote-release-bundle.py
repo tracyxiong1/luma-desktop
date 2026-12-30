@@ -32,16 +32,23 @@ def connection(session, run, control):
         client.close(control)
 
 
-def check_browser(run, control):
+def check_browser(run, control, root):
     with sync_playwright() as driver:
         browser = driver.chromium.launch(executable_path='/usr/bin/chromium', chromium_sandbox=True,
                                          args=['--disable-gpu', '--disable-background-networking'])
         try:
-            page = browser.new_page()
+            page = browser.new_page(locale='en-US')
             errors = []
             page.on('pageerror', lambda error: errors.append(str(error)))
-            page.goto((run/'remote-url').read_text().strip())
+            # Only the candidate is required to ship the new viewer module.
+            # The original bundle must still work before and after rollback.
+            with page.expect_response('**/i18n.js') as translation:
+                page.goto((run/'remote-url').read_text().strip())
+            assert translation.value.status == 200
+            assert translation.value.body() == (root/'remote/i18n.js').read_bytes()
             page.locator('body[data-state="connected"]').wait_for()
+            assert page.locator('html').get_attribute('lang') == 'en'
+            assert page.locator('#logout').text_content() == 'Sign out'
             page.locator('canvas').wait_for()
             page.wait_for_function("""() => {
                 const canvas = document.querySelector('canvas');
@@ -113,7 +120,6 @@ def check_release(session, root, manifest):
     for url, path in (
         ('/', 'remote/index.html'),
         ('/viewer.js', 'remote/viewer.js'),
-        ('/i18n.js', 'remote/i18n.js'),
         ('/novnc/core/rfb.js', '.local/remote/usr/share/novnc/core/rfb.js'),
     ):
         with urlopen(base+url, timeout=5) as response:
@@ -203,7 +209,7 @@ def main():
                     record('the new remote session uses the new bundle and an independent exporter and lease source',
                            identity=upgraded)
                     with ControlClient(updated['runtime']) as new_control:
-                        version = check_browser(run_after, new_control)
+                        version = check_browser(run_after, new_control, new)
                         record('an isolated sandboxed Chromium loads the packaged noVNC client and receives a frame',
                                chromium_version=version)
                         with connection(updated, run_after, new_control) as client:

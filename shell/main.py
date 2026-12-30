@@ -3500,9 +3500,10 @@ def main(entry_ns=_STARTUP_ENTRY_NS, entry_cpu_ns=_STARTUP_ENTRY_CPU_NS):
         else:
             if font_profile_fd > 2 and font_profile_fd not in (health_fd, notification_fd):
                 verified_fonts = read_verified_profile(font_profile_fd)
+    # Notes supplies complete, translated titles for documents and dialogs.
+    # An explicit Qt display name would append a second application suffix.
     appearance = Appearance(app, verified_fonts=verified_fonts,
-                            translator=PanelTranslator if not args.demo or notes_app else None,
-                            display_name=('Probe', 'Luma Notes') if notes_app else None)
+                            translator=PanelTranslator if not args.demo or notes_app else None)
     if not args.demo:
         trace_startup('appearance')
     note_outputs = OutputObserver(app, fallback_size=(360, 240)) if args.demo else None
