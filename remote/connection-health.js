@@ -41,7 +41,7 @@ export class ConnectionHealth {
       const followUp = (this.responseRecheck !== null || this.sendAgeRecheck !== null) &&
         data instanceof Uint8Array &&
         data.byteLength === 10 && data[0] === 3 && data[1] === 1;
-      const confirming = this.sendAgeRecheck !== null && data === this.pending?.nonce;
+      const confirming = this.sendAgeRecheck !== null && typeof data === 'string' && data === this.pending?.nonce;
       const purpose = followUp || confirming ? 'response' : null;
       if (!this.check(null, purpose)) return;
       if (socket.readyState !== WebSocket.OPEN) {
@@ -157,10 +157,12 @@ export class ConnectionHealth {
     }
     let confirmSend = false;
     const buffered = this.socket.bufferedAmount;
+    const drained = Math.max(this.confirmedSentBytes, this.sentBytes - buffered);
+    // A timer for an acknowledged prefix must not expire a later write.
+    if (this.sendAgeRecheck && drained >= this.sendAgeRecheck.through) this.clearSendAgeRecheck();
     if (buffered) {
       // The aggregate can stay nonzero while previous writes drain and new
       // writes arrive. Expire the oldest write with bytes still buffered.
-      const drained = Math.max(this.confirmedSentBytes, this.sentBytes - buffered);
       let complete = 0;
       while (complete < this.sendQueue.length && this.sendQueue[complete].end <= drained) complete++;
       if (complete) this.sendQueue.splice(0, complete);
@@ -182,7 +184,7 @@ export class ConnectionHealth {
           this.sendAgeRecheck = null;
           this.check(sinceLastCheck);
         }, CHECK_INTERVAL_MS);
-        this.sendAgeRecheck = {timer, passive};
+        this.sendAgeRecheck = {timer, passive, through: this.sentBytes};
         confirmSend = passive;
       }
       // A pending passive sample must never admit input. A real write
@@ -246,6 +248,11 @@ export class ConnectionHealth {
     else this.fail('graphics_timeout', {pendingFrameAgeMs: Math.round(frameAge),
       lastFrameProgressAgeMs: lastProgressAge === null ? null : Math.round(lastProgressAge)});
     return false;
+  }
+
+  clearSendAgeRecheck() {
+    clearTimeout(this.sendAgeRecheck?.timer);
+    this.sendAgeRecheck = null;
   }
 
   noteScrollPull() {
@@ -328,8 +335,7 @@ export class ConnectionHealth {
     this.stopped = true;
     this.clearNotice();
     clearInterval(this.timer);
-    clearTimeout(this.sendAgeRecheck?.timer);
-    this.sendAgeRecheck = null;
+    this.clearSendAgeRecheck();
     clearTimeout(this.responseRecheck);
     this.responseRecheck = null;
   }

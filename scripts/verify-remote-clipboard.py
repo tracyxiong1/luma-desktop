@@ -258,10 +258,17 @@ def check_long_edits(desk, browser, fixture, language, record):
     assert not desk.errors
 
 
+def running_digest(session):
+    digest = hashlib.sha256(Path('/proc', str(session['compositor_pid']), 'exe').read_bytes()).hexdigest()
+    assert digest == session['compositor_build']['sha256']
+    return digest
+
+
 def long_edit_session(root, playwright, record, *, session_root, profile, launch, firefox):
     client = build_client(root/'fixture')
     flags = ['--profile', profile, '--headless', '--with-virtual-dual-output', '--virtual-secondary-scale', '1',
              '--with-remote-file-upload', '--with-remote-clipboard-send']
+    builds = set()
     for language in ('en', 'zh-CN'):
         home, run = root/language/'home', root/language/'session'
         home.mkdir(parents=True)
@@ -279,8 +286,9 @@ def long_edit_session(root, playwright, record, *, session_root, profile, launch
                 desk.focus_window('org.luma.SelectionProtocol')
                 fixture.wait(lambda v: v.get('keyboard_focus'), 'Wayland recipient has keyboard focus')
                 check_long_edits(desk, browser, fixture, language, record)
-            version = browser.browser.version
-    return session['compositor_build']['sha256'], version
+            builds.add((running_digest(session), browser.browser.version))
+    assert len(builds) == 1
+    return builds.pop()
 
 
 def default_session(root, playwright, record, *, session_root=ROOT, profile='debug', launch=LAUNCH):
@@ -1104,9 +1112,7 @@ def xwayland_session(root, playwright, record, *, session_root=ROOT, profile='de
                 finally:
                     client.close()
                 assert not desk.errors, desk.errors
-                digest = hashlib.sha256(Path('/proc', str(session['compositor_pid']), 'exe').read_bytes()).hexdigest()
-                assert digest == session['compositor_build']['sha256']
-                return digest, browser.browser.version
+                return running_digest(session), browser.browser.version
             finally:
                 browser.close()
 

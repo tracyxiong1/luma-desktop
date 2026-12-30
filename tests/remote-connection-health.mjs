@@ -173,10 +173,17 @@ test('a delayed timer confirms a write that aged across multiple layout tasks', 
     socket.receive('unrelated');
     assert.equal(health.sendQueue[0].started, 0);
     socket.receive(nonce);
-    nextTask();
     assert.equal(health.sendQueue.length, 0);
     assert.equal(health.roundTripMs, null);
     assert.equal(rechecks.size, 0);
+    at(1090);
+    socket.send(new Uint8Array(8));
+    at(2210);
+    health.tick();
+    assert.equal(rechecks.size, 1);
+    assert.equal(health.sendQueue[0].started, 1090);
+    socket.bufferedAmount = 0;
+    nextTask();
     assert.deepEqual(lost, []);
   });
 });
@@ -198,6 +205,21 @@ test('a missing confirmation echo leaves the original blocked prefix expired', (
       assert.equal(rechecks.size, 0);
     });
   }
+});
+
+test('input arriving before the confirmation echo immediately retires the socket', () => {
+  withSocket(({ socket, health, lost, rechecks, at }) => {
+    health.requestFrame = () => {};
+    socket.send(new Uint8Array(8));
+    at(1050);
+    health.tick();
+    const {nonce} = health.pending;
+    socket.send(new Uint8Array(8));
+    socket.receive(nonce);
+    assert.equal(socket.bufferedAmount, 8 + nonce.length);
+    assert.deepEqual(lost, ['send_timeout']);
+    assert.equal(rechecks.size, 0);
+  });
 });
 
 test('a pending probe keeps its deadline and cannot confirm later writes', () => {
