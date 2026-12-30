@@ -83,13 +83,17 @@ enum ActionTrigger {
     FilesContent,
 }
 
+fn is_return_key(code: u32) -> bool {
+    matches!(code, 28 | 96) // Return or keypad Enter.
+}
+
 impl ActionTrigger {
     fn accepts(self, kind: InputKind, code: u32, files_open: bool) -> bool {
         match kind {
             InputKind::Button => code == 0x110,
             InputKind::Key => {
                 code == 57
-                    || (self != Self::Standard && matches!(code, 28 | 96))
+                    || (self != Self::Standard && is_return_key(code))
                     || (self == Self::FilesContent && files_open)
             }
         }
@@ -270,6 +274,12 @@ pub(crate) struct GesturePermit {
     pub press_order: u64,
     pub started: Instant,
     menu_release: bool,
+}
+
+impl GesturePermit {
+    pub(crate) fn is_return_key(&self) -> bool {
+        self.press.kind() == GestureKind::Key && is_return_key(self.press.code())
+    }
 }
 
 #[derive(Default)]

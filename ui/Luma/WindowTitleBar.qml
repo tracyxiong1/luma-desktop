@@ -419,7 +419,7 @@ Rectangle {
         enabled: !chrome.modalBlocked && !chrome.windowMenu && !chrome.popupHasFocus()
         onActivated: chrome.openWindowMenu(chrome, 0, chrome.height, true)
     }
-    Shortcut { sequence: "F11"; enabled: chrome.fullscreenEnabled; onActivated: chrome.fullscreen() }
+    Shortcut { sequence: "F11"; enabled: chrome.fullscreenEnabled; autoRepeat: false; onActivated: chrome.fullscreen() }
     Rectangle {
         visible: !chrome.blended
         anchors.bottom: parent.bottom
@@ -591,6 +591,7 @@ Rectangle {
         required property bool selected
         id: row
         readonly property string bindingText: kind === "center" ? "Ctrl+Super+C" : kind === "fullscreen" ? "F11"
+            : kind === "minimize" && enabled ? "Super+M"
             : kind === "fill" ? (expand ? "Ctrl+Super+F" : "Ctrl+Super+R") : ""
         Accessible.ignored: true
         Rectangle {
@@ -704,6 +705,10 @@ Rectangle {
         property int choices: 0
         // Reserve the lower rim when the menu sits inside a short tiled window.
         readonly property real heightBelowButtons: chrome.targetWindow.height - controls.y - controls.height - 4
+        // A short Files or Settings window can leave just 56px below the lights.
+        // Put the two command rows beside the tiles when stacking them would clip.
+        readonly property bool sideBySide: chrome.width >= 320 && (choices & 0x1ef) !== 0
+            && heightBelowButtons < 2 * 5 + (tileGrid.hasCorners ? 2 * 26 + 2 : 26) + 2 * 24
         readonly property real fullMenuHeight: 2 * padding + 22 + 2 * 36 + tileGrid.rowSpacing + 7 + 3 * 32
         // Clear the toolbar without sacrificing any commands in short windows.
         readonly property real toolbarGap: Math.min(5, Math.max(0, heightBelowButtons - fullMenuHeight))
@@ -717,19 +722,23 @@ Rectangle {
         parent: chrome
         x: 12
         y: controls.y + controls.height + toolbarGap
-        width: Math.min(200, chrome.width - 24)
-        padding: 5
+        width: Math.min(sideBySide ? 396 : 200, chrome.width - 24)
+        padding: heightBelowButtons < 58 ? 4 : 5
         focus: false
         modal: false
         closePolicy: Popup.CloseOnPressOutside
         background: MenuSurface { appearance: chrome.appearance }
-        contentItem: Column {
+        contentItem: Grid {
+            // Hiding the popup alone leaves a grabbed button armed until release.
+            enabled: layoutPopup.visible
+            columns: layoutPopup.sideBySide ? 2 : 1
+            columnSpacing: 8
             Accessible.name: qsTr("Window layout")
             Accessible.role: Accessible.Grouping
             HoverHandler { id: layoutHover; margin: 5 }
             Label {
                 id: moveHeading
-                visible: tileGrid.visible && layoutPopup.roomBelowControls >= 2 * layoutPopup.padding
+                visible: tileGrid.visible && !layoutPopup.sideBySide && layoutPopup.roomBelowControls >= 2 * layoutPopup.padding
                     + height + tileGrid.implicitHeight + layoutPopup.separatorHeight
                     + layoutPopup.actionCount * fullRow.height
                 width: parent.width
@@ -771,8 +780,8 @@ Rectangle {
                 readonly property bool compact: layoutPopup.roomBelowControls < 2 * layoutPopup.padding
                     + 22 + (hasCorners ? 2 * 36 + rowSpacing : 36) + 7 + layoutPopup.actionCount * 32
                 visible: hasCorners || (layoutPopup.choices & 15) !== 0
-                width: parent.width
-                rowSpacing: 2
+                width: layoutPopup.sideBySide ? Math.floor((parent.width - parent.columnSpacing) / 2) : parent.width
+                rowSpacing: layoutPopup.sideBySide ? 0 : 2
                 // Give each pixel of the shared strip to exactly one button.
                 function boundary(column) { return Math.round(width * column / columns) }
                 Repeater {
@@ -786,7 +795,7 @@ Rectangle {
                         required property string modelData
                         readonly property int columnIndex: index % tileGrid.columns
                         width: tileGrid.boundary(columnIndex + 1) - tileGrid.boundary(columnIndex)
-                        height: tileGrid.compact ? 26 : 36
+                        height: layoutPopup.sideBySide ? 24 : tileGrid.compact ? 26 : 36
                         padding: 0
                         // Bit 4 is reserved for restoring the floating rectangle.
                         readonly property int choice: 1 << (index < 4 ? index : index + 1)
@@ -871,27 +880,30 @@ Rectangle {
                     opacity: chrome.appearance.highContrast ? 1 : 0.16
                 }
             }
-            LayoutAction {
-                id: fillRow
-                visible: chrome.targetWindow.visibility !== Window.FullScreen
-                expand: !(layoutPopup.choices & 16) && chrome.targetWindow.visibility !== Window.Maximized
-                text: expand ? qsTr("Fill work area") : qsTr("Restore size")
-                onClicked: (layoutPopup.choices & 16) ? layoutPopup.apply(16) : chrome.zoom()
-            }
-            LayoutAction {
-                id: centerRow
-                // Keep the original compact menu when a third row would
-                // displace the tile heading or clip a fullscreen command.
-                visible: (layoutPopup.choices & 512) !== 0 && layoutPopup.roomBelowControls >= layoutPopup.fullMenuHeight
-                expand: false
-                text: qsTr("Center")
-                onClicked: layoutPopup.apply(512)
-            }
-            LayoutAction {
-                id: fullRow
-                expand: chrome.targetWindow.visibility !== Window.FullScreen
-                text: expand ? qsTr("Enter fullscreen") : qsTr("Exit fullscreen")
-                onClicked: chrome.fullscreen()
+            Column {
+                width: layoutPopup.sideBySide ? parent.width - parent.columnSpacing - tileGrid.width : parent.width
+                LayoutAction {
+                    id: fillRow
+                    visible: chrome.targetWindow.visibility !== Window.FullScreen
+                    expand: !(layoutPopup.choices & 16) && chrome.targetWindow.visibility !== Window.Maximized
+                    text: expand ? qsTr("Fill work area") : qsTr("Restore size")
+                    onClicked: (layoutPopup.choices & 16) ? layoutPopup.apply(16) : chrome.zoom()
+                }
+                LayoutAction {
+                    id: centerRow
+                    // Keep the original compact menu when a third row would
+                    // displace the tile heading or clip a fullscreen command.
+                    visible: (layoutPopup.choices & 512) !== 0 && layoutPopup.roomBelowControls >= layoutPopup.fullMenuHeight
+                    expand: false
+                    text: qsTr("Center")
+                    onClicked: layoutPopup.apply(512)
+                }
+                LayoutAction {
+                    id: fullRow
+                    expand: chrome.targetWindow.visibility !== Window.FullScreen
+                    text: expand ? qsTr("Enter fullscreen") : qsTr("Exit fullscreen")
+                    onClicked: chrome.fullscreen()
+                }
             }
         }
     }
@@ -1009,7 +1021,8 @@ Rectangle {
         property bool expanding: chrome.targetWindow.visibility === Window.Windowed
         readonly property bool selected: enabled && (highlighted || down)
         padding: 0
-        implicitHeight: chrome.targetWindow.height < 180 ? 24 : 28
+        implicitHeight: menu?.compactRows ? Math.min(24, Math.floor((chrome.targetWindow.height - 8) / 4))
+            : chrome.targetWindow.height < 180 ? 24 : 28
         background: Rectangle {
             radius: chrome.actionRadius(action.menu?.padding ?? 5)
             color: action.selected ? chrome.appearance.tokens.colors.accent : "transparent"
@@ -1052,8 +1065,10 @@ Rectangle {
         Menu {
             id: popup
             width: Math.min(220, chrome.targetWindow.width - 12)
-            padding: 5
-            margins: 6
+            // Keep all four entries visible down to the 88px minimum height.
+            readonly property bool compactRows: chrome.targetWindow.height < 4 * 24 + 7 + 2 * (5 + 6)
+            padding: compactRows ? 2 : 5
+            margins: compactRows ? 2 : 6
             background: MenuSurface { appearance: chrome.appearance }
             property int choices: 0
             property bool keyboardOpening: false
@@ -1118,6 +1133,8 @@ Rectangle {
             WindowMenuItem { kind: "minimize"; text: qsTr("Minimize"); enabled: minimizeControl.enabled; onTriggered: chrome.targetWindow.showMinimized() }
             MenuSeparator {
                 enabled: false
+                visible: !popup.compactRows
+                height: visible ? implicitHeight : 0
                 padding: 3
                 contentItem: Rectangle { implicitHeight: 1; color: chrome.appearance.tokens.colors.border }
             }
