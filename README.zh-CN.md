@@ -14,7 +14,19 @@ Luma 是一套可以通过浏览器访问的 Linux 桌面环境。它在独立�
 - 在文件管理器中选中文件，按空格键即可[快速预览](files/README.md#快速预览)。在系统设置中按 **Ctrl+F** 可查找设置项。
 - 关闭浏览器标签页后，重新连接即可回到原来的桌面。剪贴板、文件传输和音频均可按需开启。
 
-## 快速启动
+## 在 Devbox 一键安装
+
+在 x86-64、Debian 12 兼容的 Devbox 上，用自己的普通账号执行一次。需要系统 Python 3.11 和[桌面运行库](.github/ci/devbox-runtime.txt)，无需 sudo 或编译工具。
+
+```sh
+curl -fsSL https://github.com/tracyxiong1/luma-desktop/releases/download/v0.1.0-preview.1/install.sh | sh
+```
+
+运行 `~/.local/bin/luma start` 启动。保持终端打开，按[连接说明](docs/devbox.md#启动和连接)在个人电脑用 SSH 转发端口，在浏览器打开会话目录中 `remote-url` 的私密链接。个人电脑无需安装 Luma。
+
+[预览版说明](docs/devbox.md)列出了支持范围、离线安装和回滚方法。
+
+## 从源码构建
 
 并行开发可使用 [worktree 桌面预览](docs/development.md)。同一克隆首次运行 `./luma dev setup --bootstrap`，随后在各自的工作区运行 `./luma dev start`。用 `./luma dev stop` 结束当前预览。下面介绍完整构建流程。
 

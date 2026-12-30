@@ -17,8 +17,8 @@ SHA = 'b' * 40
 
 class BaselineTest(unittest.TestCase):
     def test_always_run_gate_without_checkout_or_write_access(self):
-        gate = WORKFLOW.split('\n  baseline:\n')[1]
-        self.assertIn('needs: [source, portable, desktop]', gate)
+        gate = WORKFLOW.split('\n  baseline:\n')[1].split('\n  publish-devbox:\n')[0]
+        self.assertIn('needs: [source, portable, desktop, devbox]', gate)
         self.assertIn('if: ${{ always() }}', gate)
         self.assertIn('permissions: {}', gate)
         self.assertNotIn('uses:', gate)
@@ -29,18 +29,23 @@ class BaselineTest(unittest.TestCase):
         self.assertEqual(WORKFLOW.count('uses: actions/checkout@'), WORKFLOW.count('persist-credentials: false'))
 
     def test_only_complete_runs_for_this_plan_pass(self):
-        gate = WORKFLOW.split('\n  baseline:\n')[1]
+        gate = WORKFLOW.split('\n  baseline:\n')[1].split('\n  publish-devbox:\n')[0]
         script = textwrap.dedent(gate.split('run: |\n')[1])
         keys = ('SUITE', 'SOURCE', 'PORTABLE', 'CHECKED', 'DESKTOP', 'VERIFIED')
 
-        def passes(*values):
+        def passes(*values, requested='', devbox='skipped'):
             result = subprocess.run(['bash', '-c', script], capture_output=True, timeout=5,
-                                    env=dict(zip(keys, values), GITHUB_STEP_SUMMARY=os.devnull))
+                                    env=dict(zip(keys, values), GITHUB_STEP_SUMMARY=os.devnull,
+                                             DEVBOX_REQUESTED=requested, DEVBOX=devbox))
             return result.returncode == 0
 
         for plan in ('smoke', 'full'):
             correct = [plan, 'success', 'success', 'success', 'success', plan]
             self.assertTrue(passes(*correct))
+            self.assertEqual(passes(*correct, requested='true', devbox='success'), plan == 'full')
+            for result in ('', 'cancelled', 'failure', 'skipped'):
+                self.assertFalse(passes(*correct, requested='true', devbox=result))
+            self.assertFalse(passes(*correct, devbox='success'))
             for field in range(len(keys)):
                 for value in ('', 'cancelled', 'failure', 'skipped'):
                     with self.subTest(plan=plan, key=keys[field], value=value):

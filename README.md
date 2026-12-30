@@ -14,7 +14,22 @@ Luma is a Linux desktop you can run in an isolated session and access from a bro
 - **Explore the built-in apps.** Press **Space** in Files for a [quick preview](files/README.md#快速预览). Use **Ctrl+F** in System Settings to find a preference.
 - **Reconnect from a browser.** Close the tab and return to the same running desktop. Clipboard, file transfer and audio are opt-in.
 
-## Quick start
+## Install on a Devbox
+
+On an x86-64 Debian 12 compatible Devbox with system Python 3.11 and the
+[desktop runtime libraries](.github/ci/devbox-runtime.txt), run this once under your own account.
+
+```sh
+curl -fsSL https://github.com/tracyxiong1/luma-desktop/releases/download/v0.1.0-preview.1/install.sh | sh
+```
+
+Start with `~/.local/bin/luma start`. Keep the terminal open and use the private
+`remote-url` in the printed session directory. For another computer, [forward the port over SSH](docs/guide.md#浏览器连接)
+and open the link in a browser. No client app, sudo or compiler is required.
+This [headless preview](docs/devbox.md) includes VTE, the built-in apps and
+the browser gateway. XWayland, Fcitx and audio forwarding are outside this package.
+
+## Build from source
 
 For parallel development, use [worktree previews](docs/development.md).
 Run `./luma dev setup --bootstrap` once, then `./luma dev start` in each trusted

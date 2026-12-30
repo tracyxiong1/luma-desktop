@@ -44,7 +44,7 @@ Codex 在云端审查 PR 差异，通过 GitHub 集成写回意见。它与运�
 1. 下载 [main.json](../.github/rulesets/main.json) 和 [review.json](../.github/rulesets/review.json) 的原始文件。在 [Rulesets](https://github.com/tracyxiong1/luma-desktop/settings/rules) 选择 **New ruleset → Import a ruleset**。按顺序分别导入，逐项核对以下设置，确认每条都为 **Active** 且只匹配 `main`，再点 **Create**。参见 [GitHub 导入规则集说明](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/managing-rulesets-for-a-repository#importing-a-ruleset)。
 2. 确认 **Luma main baseline** 要求 PR、解决所有讨论、分支最新且 GitHub Actions 的 `baseline` 通过，禁止强推和删除。此规则的豁免列表必须为空。**Luma maintainer review** 要求 1 份批准、新改动撤销旧批准，并要求指定代码所有者审核。只有仓库所有者可以通过 PR 豁免第二条。GitHub 按**执行合并的人**判断豁免，无法据此限定 PR 作者。所有者只应在自己提交、无人可以独立审批时使用。团队有稳定的第二位审核者后，可通过 PR 删除该例外，再同步线上规则。
 3. 在 [Actions 设置](https://github.com/tracyxiong1/luma-desktop/settings/actions)要求所有外部贡献者的 fork 工作流先获批准。在 [General](https://github.com/tracyxiong1/luma-desktop/settings) 的 Pull Requests 中开启 Allow auto-merge。
-4. 在下一条 PR 上核对规则和检查来源。验证文档 PR 只有两个耗时任务跳过，代码 PR 的 `baseline` 在其他任务完成前保持等待。误配时只编辑对应规则，保留其他保护。
+4. 在下一条 PR 上核对规则和检查来源。验证文档 PR 跳过编译、桌面和安装检查，代码 PR 的 `baseline` 在其他任务完成前保持等待。误配时只编辑对应规则，保留其他保护。
 
 ### 用官方 GitHub CLI 配置
 
@@ -70,3 +70,24 @@ scripts/check-desktop-release.sh "$PREVIOUS"
 在共享 Devbox 上，其他桌面测试应把临时会话写入所在工作树的 `.local/verification/`。Files 验证会检查原有桌面服务是否仍在运行。若本地 `result.json` 中的 `references_unchanged` 为 `false`，先对照 `references` 和 `references_after`，确认退出的是哪个进程。保留失败记录，排除并行测试干扰后再完整验证。不要把宿主输入法排除在检查之外。
 
 发行检查在全新的私有目录中分别装配旧版本与当前 HEAD。它使用新版本实测跨浏览器交接、中文输入与 Codex 协作，再验证升级、网关重启、连接连续性和回滚。现有远程升级用例要求两版的远程运行时清单一致，清单变化时需单独验证迁移。记录两个提交和结论，保留私有日志供本机排障。任何一项失败或缺失均暂停交付。命令不会发布软件或切换日常桌面。
+
+## 发布 Devbox 预览版
+
+仅维护者在**上述发行检查全部通过后**，从已合入 `main` 的候选提交推送一个新的轻量标签。以下示例要求当前 HEAD 就是已验证的提交。更新版本时同步更新 README 和[安装指南](devbox.md)里的版本号。
+
+```sh
+git push origin HEAD:refs/tags/v0.1.0-preview.1
+```
+
+[Desktop checks](../.github/workflows/ci.yml) 会重新执行完整检查。预览标签使用干净的 Debian 12 构建环境，从锁定的源码构建 Qt，按标签提交打包。独立的无网络运行环境使用待发布文件实测安装和桌面。`baseline` 通过后，[发布任务](../.github/workflows/publish-devbox.yml) 在独立的 GitHub 托管 runner 上核对标签指向、`main` 祖先关系、同一次运行的产物和校验和。只有该任务取得发布所需的 `contents: write` 权限。它不检出源码或执行安装包。已存在的发行版不会被覆盖。
+
+发布后用全新账号按预览说明实际下载、启动和重连。若有错误，保留原标签和检查记录，修复后使用新版本号。常规 PR 和 `main` 的安装检查使用测试版本号，可以复用校验过的 Qt 缓存。
+
+要在本地重新构建和验证预览包，请用干净的单独 Git 克隆检出对应提交，准备 x86-64 Linux、Docker、Git 和 rustup，确保输出目录尚不存在。构建时会下载锁定的依赖。以下命令只在本地产出文件。
+
+```sh
+GITHUB_SHA=$(git rev-parse HEAD) GITHUB_REF=refs/tags/v0.1.0-preview.1 \
+  bash .github/ci/package-devbox.sh v0.1.0-preview.1 "$PWD/.local/rebuild"
+```
+
+`.local/rebuild/assets` 包含安装器、启动器、桌面包、对应源文件和 `SHA256SUMS`。依赖清单和许可说明见[第三方组件](../THIRD_PARTY.md#devbox-preview-assets)。

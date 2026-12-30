@@ -61,9 +61,12 @@ def prepare(lock, cache, *, packages=None, unpack=None):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('mode', choices=['unit', 'qt', 'desktop', 'applications'])
+    parser.add_argument('mode', choices=['unit', 'qt', 'desktop', 'devbox', 'applications'])
     mode = parser.parse_args().mode
-    if mode == 'applications':
+    if mode == 'devbox':
+        packages = (ROOT/'dependencies/devbox-compat.txt').read_text().splitlines()
+        prepare('compat', 'compat-debs', packages=set(packages))
+    elif mode == 'applications':
         prepare('xwayland-build', 'xwayland-debs')
         prepare('ime-backports', 'fcitx-backports-debs')
         prepare('fcitx5/xim-build', 'fcitx-backports-debs')
