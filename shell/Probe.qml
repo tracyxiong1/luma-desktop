@@ -41,6 +41,14 @@ ApplicationWindow {
     readonly property bool canStepFind: canEditDocument && findOpen && findQuery.length > 0
     property bool findMissing: false
     property var findMatch: null
+    // A child FileDialog can own focus while its parent still looks active.
+    // Update the interaction target even when the parent stops rendering.
+    readonly property string noteTarget: !documentMode || !probe.diagnostics || !visible ? ""
+        : saveDialog.visible ? "save" : openDialog.visible ? "open"
+        : !active ? "" : discardDialog.visible ? "discard" : comparison.visible ? "compare"
+        : noteActions.visible || chrome.menuVisible ? "menu"
+        : findQuery.activeFocus ? "find" : editor.activeFocus && !editor.readOnly ? "editor" : "other"
+    onNoteTargetChanged: if (probe && probe.diagnostics) probe.noteTarget(noteTarget)
 
     function fitToOutput() {
         const area = outputWorkArea
@@ -312,7 +320,8 @@ ApplicationWindow {
 
     function buttonGeometry(button) {
         const point = button.mapToItem(null, 0, 0)
-        return {x: point.x, y: point.y, width: button.width, height: button.height}
+        return {x: point.x, y: point.y, width: button.width, height: button.height,
+            visible: button.visible, enabled: button.enabled}
     }
 
     Action { id: newNote; text: qsTr("New"); enabled: root.canEditDocument; onTriggered: root.requestDocumentAction("new") }
@@ -529,9 +538,9 @@ ApplicationWindow {
             spacing: 7
             ToolGroup {
                 visible: !root.compact && root.canEditDocument
-                NoteTool { symbol: "compose"; action: newNote }
-                NoteTool { symbol: "folder"; action: openNote }
-                NoteTool { symbol: "save"; action: saveNoteAction }
+                NoteTool { id: newButton; symbol: "compose"; action: newNote }
+                NoteTool { id: openButton; symbol: "folder"; action: openNote }
+                NoteTool { id: saveButton; symbol: "save"; action: saveNoteAction }
                 NoteTool { id: saveAsNote; symbol: "save_as"; action: saveNoteAs }
             }
             ToolGroup {
@@ -540,7 +549,7 @@ ApplicationWindow {
             }
             ToolGroup {
                 visible: !root.compact && root.canEditDocument
-                NoteTool { symbol: "search"; action: findInNote }
+                NoteTool { id: findButton; symbol: "search"; action: findInNote }
             }
             ToolGroup {
                 visible: root.compact
@@ -596,8 +605,13 @@ ApplicationWindow {
             }
             if (draftPending && !compact)
                 state.recoverNote = buttonGeometry(recoverNote)
-            if (canEditDocument && !compact)
+            if (canEditDocument && !compact) {
+                state.newNote = buttonGeometry(newButton)
+                state.openNote = buttonGeometry(openButton)
+                state.saveNote = buttonGeometry(saveButton)
                 state.saveAsNote = buttonGeometry(saveAsNote)
+                state.findNote = buttonGeometry(findButton)
+            }
             if (createWindow.enabled && !compact)
                 state.newNoteWindow = buttonGeometry(newNoteWindow)
             if (reopenWindows.enabled && !compact)
@@ -613,6 +627,7 @@ ApplicationWindow {
                 }
             }
             if (documentMode) {
+                state.noteSize = {width: root.width, height: root.height}
                 if (diskNotice.visible) {
                     state.reloadNote = buttonGeometry(reloadButton)
                     state.compareNote = buttonGeometry(compareButton)

@@ -6,6 +6,12 @@ use crate::{grabs::move_grab::MoveSurfaceGrab, Luma};
 pub(super) fn append(state: &mut Luma, reply: &mut Value) {
     reply["popup_grid"] = json!(state.popup_grid);
     reply["shell_popup_geometry"] = json!(state.shell_popup_geometry());
+    reply["shell_popup_grab"] = json!(state.has_shell_popup_grab());
+    if !reply["shell_popup_geometry"].is_null() {
+        if let Some(opening) = state.remote_launcher_search() {
+            reply["launcher_search"] = json!(opening.to_string());
+        }
+    }
     let origin = state.capture_shell_input_origin();
     reply["shell_input"] = state.shell_input.snapshot(origin, &state.seat);
     reply["shell_registration"] = state

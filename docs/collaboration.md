@@ -56,3 +56,85 @@
 - `type` 使用「本机输入」，要求启用输入法并聚焦支持该功能的普通文本框。单次最多 2048 个 UTF-8 字节。`key` 使用浏览器键名。输入后用应用、截图或磁盘文件核对结果。
 - 切换窗口、改变尺寸或重新连接后请重新 `inspect`。遇到 `inspect_again` 时，先核对目标。遇到 `check_result` 时，先查看上一次操作是否生效，避免重复执行。
 - 每次操作前都会重新读取这次会话的入口。网关更换后返回 `entry_changed`，原命令不会重放。用 `status` 重新确认，再决定是否请求接手。`recovering` 表示服务正在恢复，`network` 表示暂时连不上，`ended` 表示会话已结束。
+
+## 获取桌面上下文
+
+取得控制权后，`inspect` 和 `wait` 返回同一组字段。只要会话被锁定、控制权被收回或网关换代，客户端就会停止等待。仅观看的客户端不能读取这些信息。应用标题、文件名和选区可能包含私人信息，请勿公开回复日志。
+
+| 字段 | 含义 |
+| --- | --- |
+| `applications`、`windows`、`window` | 运行中的应用、已映射或最小化的应用窗口、当前活动窗口。没有活动窗口时 `window` 为空 |
+| `workspace`、`workspaces` | 当前工作区 ID 字符串、工作区列表 |
+| `mode` | `normal`、`overview`、`switcher`、`popup`、`modal` 或 `show_desktop`。总览的 `overview.selected` 和切换器的 `switcher.window` 是确认后预计获得焦点的窗口数字 ID 或 null。切换器的 `selected` 是本轮条目 ID |
+| `app` | 当前应用提供的结构化信息。空对象表示暂时无法确认，请观察画面或等待 |
+| `controls` | 当前可用的命名控件及其逻辑坐标。总览、切换器和弹出菜单会隐藏背后的命名控件 |
+| `target` | 当前连接的临时操作引用。每次输入前使用最新值，不拼接、不跨会话共享 |
+
+切换窗口时，把非空的 `switcher.window` 或 `overview.selected` 用于 `wait.window`。如果选中窗口被模态框阻塞，这个 ID 指向实际接收输入的模态框，原窗口 ID 保留在同一对象的 `source_window` 中。原窗口或焦点目标变化后，请重新 `inspect`。总览中键盘选中工作区时，`overview.selected` 为空，按 Enter 后可用 `overview.keyboard_workspace` 等待 `workspace`。
+
+从 Dock 打开启动器或从顶栏打开搜索后，等到 `app.kind` 为 `launcher`、`app.focus` 为 `search`，就能用 `type` 直接输入中英文。每次打开搜索框都需要新的 `target`。以下示例中的 `SEARCH_TARGET` 取自点击后返回的结果。
+
+```jsonl
+{"action":"click","control":"launcher","target":"TARGET","wait":{"app":"launcher","focus":"search"}}
+{"action":"type","target":"SEARCH_TARGET","text":"System Settings"}
+```
+
+输入后用 `capture` 确认选中项，再用 `inspect` 取得当前 `target`，按 `Enter` 启动或按 `Escape` 关闭。普通系统菜单不接受 `type`。
+
+Notes 在 `app` 中提供 `slot`、`document`、`dirty`、`focus`、`modal` 和最近一次保存回执。默认的正文输入要求焦点在编辑器。如果确实要输入查找词，先等到 `focus` 为 `find`，然后在 `type` 中明确指定 `"focus":"find"`。另存和打开文件时请按当前弹窗操作。尚未确认是哪个 Notes 或 Files 窗口时，文本输入可能返回 `not_ready`。
+
+Files 提供当前窗口和标签页、`path`、焦点、弹窗、预览类型、`busy` 以及进行中和最近完成的操作。列表中有两类位置需要区分。
+
+- 复制和剪切使用选区。`selection_count` 是总数，`selection` 只列出前 16 个名称。选区或键盘焦点行改变后，`selection_revision` 可用于识别变化，操作前请重新检查 `target`。
+- Enter 使用键盘焦点行。`selected_row` 从 0 开始，-1 表示没有焦点行。列表聚焦时，`selected_name` 是该行的显示名。按 Ctrl 加方向键可以只移动焦点行。筛选后按 Enter 可能只把焦点移回列表。打开文件收到 `input_unavailable` 时，重新选择文件并用 Ctrl+O 选择应用。
+
+键盘输入到达列表可能有延迟。可在 `wait` 中指定 `selected_row`、`selected_name` 或 `selection_count`。例如用 `"wait":{"app":"files","selected_name":"资料","selection_count":1}` 同时检查焦点行和选中项数量。若操作依赖具体选区，仍须核对 `selection`。
+
+在新建文件夹或重命名的输入框中，`app.name_error` 为 `invalid_name` 表示名称无效，`unchanged` 表示没有修改原名。此时 Enter 请求直接返回相应的 `error`，不会发送按键。修改名称后重新 `inspect`，确认 `name_error` 为空再提交。
+
+## 等待和确认结果
+
+`wait` 只观察，不发送输入。也可在单次输入中带 `wait`，先校验条件，再发送一次输入并等待。条件中的各项须同时满足。默认超时 5000 毫秒，可设置 `timeout_ms` 为 0 到 15000 的整数。0 表示只检查一次。非零状态等待会再次采样，确认目标已稳定。以下各行中的 `TARGET` 要换成前一步新返回的值。
+
+```jsonl
+{"action":"wait","until":{"control":"dock:org.luma.Files.desktop"}}
+{"action":"click","control":"dock:org.luma.Files.desktop","target":"TARGET","wait":{"app":"files","focus":"listing","busy":false}}
+{"action":"key","key":"Control+Shift+n","target":"TARGET","wait":{"modal":"mkdir","focus":"destination"}}
+{"action":"type","focus":"destination","text":"资料","target":"TARGET"}
+{"action":"inspect"}
+{"action":"key","key":"Enter","target":"TARGET","wait":{"result":"new"}}
+```
+
+可等待 `mode`、`workspace`、`window`（数字 ID 或 null）、`app_id`、`desktop_id`、`control`、`app`（应用种类）、`focus`、`modal`、`path`、`preview`、`busy`、`document` 或 `dirty`。仅在 Notes 或 Files 输入时可以等待 `"result":"new"`，要求当前操作对象出现新的应用回执。若没有指定等待条件，Files 命名框按 Enter、列表中复制剪切粘贴、Notes 保存已修改的文档也会自动等待。首次保存可能先出现选择路径的对话框。
+
+| `outcome` | 如何继续 |
+| --- | --- |
+| `sent` | 输入已发送。通过应用、截图或磁盘检查效果 |
+| `observed` | 已看到指定状态，例如保存对话框出现 |
+| `success`、`failed` | 有新的应用回执。查看 `app.result.id`、`status` 和 `code`，如同名冲突 `already_exists`、磁盘版本冲突 `save_conflict` |
+| `needs_decision` | 例如粘贴时出现冲突，需要选择处理方式 |
+| `timeout`、`unknown` | 尚未确认结果。先检查当前状态，避免重复提交 |
+
+`sent: true` 只确认发送。输入发生后即使超时或失去控制也不会自动重发。旧引用会收到 `inspect_again`，焦点不匹配会收到 `focus_changed`。命名操作会在移动鼠标后复查命中窗口，但应用可能在检查后异步变化。坐标操作尤其需要核对最终画面。对缺少语义信息的应用，发送一次输入后必须重新观察。
+
+Files 粘贴遇到重名时，记录 `app.operation.id` 和当前 `app.conflict_item`。确认选项的输入可带 `"wait":{"result":"new"}`。同一批次出现下一项冲突会再次返回 `needs_decision`，此时核对新的冲突项再处理。批次结束后，`app.result.id` 沿用原批次 ID，取消操作会返回 `failed` 和 `code: "cancelled"`。
+
+如果批次 A 遇到冲突，批次 B 已经排队，处理 A 时带上 `"wait":{"result":"new"}`，该请求返回的 `app.result` 对应 A。B 完成后重新 `inspect`，`app.result` 对应 B，`app.conflict_result` 保留 A 的回执。请按批次 ID 核对，切换目录或标签页后不再使用原回执。
+
+复制或剪切到剪贴板的回执可在后台文件任务运行期间返回。如需同时确认窗口空闲，请使用 `"wait":{"result":"new","busy":false}`。无论复制或剪切成功还是失败，都会等到窗口空闲才返回相应结果。到期仍忙时返回 `timeout`，已发送的输入不会重发。
+
+## 可选的 Chromium 标签页和输入框识别
+
+在新会话中启用后，从启动器选择 Luma 提供的 Chromium。该选项只为这个浏览器启用无障碍支持，可能增加浏览器开销。
+
+```sh
+./luma desktop --collaboration-browser /usr/bin/chromium --output-dir .local/agent-browser
+```
+
+仅在私有会话无障碍总线上能唯一确定浏览器窗口和选中标签页时，`app` 才会返回 `kind: "browser"`、`tab`、`document`、`field`、`focus` 和 `modal`。浏览器适配器只读对象标识、角色和状态。多窗口、部分内置页面或无障碍信息不足时，使用截图确认。可在请求中同时带上之前确认的 `tab` 和 `field`，防止在新目标里误用旧字段。任何一个不匹配都会拒绝输入。
+
+采样期间若焦点、文档、弹窗或所选标签发生变化，适配器会放弃本次结果。等待页面稳定后重新检查，再决定是否输入。
+
+```jsonl
+{"action":"type","target":"TARGET","tab":"TAB_ID","field":"FIELD_ID","text":"确认内容"}
+```
