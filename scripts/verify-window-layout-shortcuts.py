@@ -3,6 +3,7 @@
 
 import argparse
 from contextlib import closing
+from functools import partial
 import hashlib
 import json
 from pathlib import Path
@@ -192,7 +193,10 @@ def main():
     if args.installed_bundle:
         product, manifest, launch = SESSION['installed_launch'](*args.installed_bundle)
     else:
-        product, manifest, launch = ROOT, None, SESSION['launch']
+        # The source run inspects menu descriptions through AT-SPI. The
+        # isolated session does not start a screen reader on its own.
+        product, manifest = ROOT, None
+        launch = partial(SESSION['launch'], extra_env={'QT_LINUX_ACCESSIBILITY_ALWAYS_ON': '1'})
     result = dict(passed=False, remote_input=args.remote_input, bundle=manifest, builds=[], checks=[],
                   verifier_sha256=hashlib.sha256(Path(__file__).read_bytes()).hexdigest())
 

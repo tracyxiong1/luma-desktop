@@ -104,7 +104,22 @@ Popup {
     function isConfirmKey(key) {
         return key === Qt.Key_Return || key === Qt.Key_Enter || key === Qt.Key_Space
     }
+    MenuNameJump {
+        id: actionJump
+        available: menu.visible && menu.workspacePage && !menu.editingName && !menu.pendingAction.length
+        modelGeneration: menu.alternatePage
+        choices: () => menu.availableActions()
+        current: menu.focusedItem
+        label: action => action.text
+        onMatched: action => action.forceActiveFocus(Qt.TabFocusReason)
+    }
     function handleMenuKey(event) {
+        if (actionJump.handleTyping(event)) {
+            event.accepted = true
+            pointerGestureActive = false
+            cancelFocusedConfirmation()
+            return true
+        }
         if (event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier)) return false
         const key = event.key
         const pageKey = navigationEnabled && (key === Qt.Key_Left || key === Qt.Key_Right)
@@ -121,7 +136,7 @@ Popup {
         }
         return true
     }
-    function moveActionFocus(key) {
+    function availableActions() {
         const actions = []
         function addActions(item) {
             if (!item || !item.visible || !item.enabled) return
@@ -132,6 +147,10 @@ Popup {
             for (const child of item.children) addActions(child)
         }
         addActions(alternatePage ? alternateLoader.item : desktopsPage)
+        return actions
+    }
+    function moveActionFocus(key) {
+        const actions = availableActions()
         if (!actions.length) return
         const previous = key === Qt.Key_Up || key === Qt.Key_End || key === Qt.Key_PageUp
         let index = actions.indexOf(focusedItem)
@@ -146,11 +165,13 @@ Popup {
         const flick = menuScroll.contentItem
         const current = actions[index]
         const origin = current.mapToItem(flick.contentItem, 0, 0).y
-        const extent = Math.max(0, flick.height - current.height)
+        // Include both endpoint rows. A tile is taller than a command, so
+        // using the starting height for both directions makes paging drift.
         let target = index
         for (let i = index + direction; i >= 0 && i < actions.length; i += direction) {
             const y = actions[i].mapToItem(flick.contentItem, 0, 0).y
-            if (target !== index && Math.abs(y - origin) > extent) break
+            const span = direction < 0 ? origin + current.height - y : y + actions[i].height - origin
+            if (target !== index && span > flick.height) break
             target = i
         }
         return target

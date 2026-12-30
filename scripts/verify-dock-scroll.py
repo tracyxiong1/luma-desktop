@@ -11,6 +11,9 @@ import sys
 import tempfile
 import time
 
+from PIL import ImageChops
+
+from application_model import install_fixture_entry
 from capture import capture
 from control_client import ControlClient
 from profile_record import write_private_json
@@ -27,6 +30,7 @@ LONG_WORKSPACE_NAME = 'Workspace for Window Management Review'
 SESSION = runpy.run_path(str(ROOT / 'scripts/verify-session-profile.py'))
 DRAG_STEPS = 12
 DRAG_STEP_PX = 7
+MONOGRAMS = [f'org.luma.DockTile{i}.desktop' for i in range(12)]
 
 
 def dock_drag_origin(ui, direction):
@@ -252,6 +256,80 @@ def exercise(desk, record, result):
                window=last_window['id'])
 
 
+def exercise_monogram_overflow(desk, record):
+    def view():
+        return SESSION['read'](desk.run/'shell-state.json').get('switcher_ui', {})
+
+    def frame(name):
+        return capture(desk.session['display'], desk.session['xauthority'], desk.run/name, desk.session['host_window'])
+
+    options = dict(width=640, height=480, scale=1)
+    change = (desk.remote.configure_output(**options) if desk.remote
+              else desk.control.request('configure_output', **options))
+    wait(lambda: desk.state()['outputs'][0]['presented_configuration_id'] == change['configuration_id'],
+         'the compact output is presented')
+    desk.send('mousemove', 120, 100)
+
+    def ready():
+        dock = next((w for w in desk.state()['windows'] if w['shell_panel'] == 'dock'
+                     and w['visible'] and w['buffer'] and not w['layout_pending']), None)
+        ui = view()
+        rows = ui.get('dock_buttons', [])
+        if (dock and len(rows) == len(MONOGRAMS) + 1 and ui['dock_width'] == dock['width'] <= options['width']
+                and [row['desktop_id'] for row in rows[:-1]] == MONOGRAMS
+                and ui['dock_scroll']['content_width'] > 2 * ui['dock_scroll']['viewport_width']
+                and ui['dock_scroll']['position'] == 0):
+            return dock, ui
+
+    dock, ui = wait(ready, 'the pinned monograms and Notes appear in the Dock')
+    area = ui['dock_area']
+    controls = {row['key']: row['geometry'] for row in ui['dock_controls']}
+    x, y = dock['x'] - dock['geometry_offset']['x'], dock['y'] - dock['geometry_offset']['y']
+    left = round(x + controls['launcher']['x'])
+    right = round(x + controls['trash']['x'] + controls['trash']['width'])
+    tools = (left, y, right, y + dock['height'])
+    # Inspect the center of the colored tiles, excluding the scroll thumb and focus border.
+    apps = (round(x + area['x']), round(y + area['y'] + area['height'] / 4),
+            round(x + area['x'] + area['width']), round(y + area['y'] + area['height'] * 3 / 4))
+
+    def artwork(image):
+        tiles = image.crop(apps)
+        saturation = tiles.convert('HSV').getchannel('S').histogram()
+        assert sum(saturation[50:]) > tiles.width * tiles.height / 3, 'monograms missing from the Dock'
+        return tiles
+
+    desk.send('mousemove', *desk.hit_point(dock, ui['dock_buttons'][0]['geometry']))
+    wait(lambda: view()['dock_name_hint'].get('text') == 'Tile 0' and view()['dock_name_hint'].get('name_presented'),
+         'the first monogram and its name are presented')
+    initial = frame('monograms-start.png')
+    assert 0 <= x + area['x'] + area['width'] <= left < right <= initial.width
+    assert 0 <= y < y + dock['height'] <= initial.height
+    first_tiles = artwork(initial)
+    for _ in range(5):
+        before = view()['dock_scroll']['position']
+        desk.send('click', 5)
+        wait(lambda: view()['dock_scroll']['position'] > before, 'wheel advances over another monogram')
+    desk.send('mousemove', 120, 100)
+    wait(lambda: not any(row['hovered'] for row in view()['dock_buttons']), 'pointer leaves the Dock')
+
+    def last_focused():
+        current = view()
+        return (current['dock_name_hint'].get('name_presented') and current['dock_name_hint'].get('source') == 'keyboard'
+                and any(row['focused'] and row['in_view'] and row['key'] == ui['dock_buttons'][-1]['key']
+                        for row in current['dock_controls']))
+
+    for name in ('scrolled', 'end'):
+        if name == 'end':
+            desk.send('key', 'Super_L+F6', 'key', 'End')
+            wait(last_focused, 'Notes is focused at the end')
+        current = frame(f'monograms-{name}.png')
+        assert ImageChops.difference(first_tiles, artwork(current)).getbbox(), name
+        delta = ImageChops.difference(initial.crop(tools), current.crop(tools)).getbbox()
+        assert delta is None, (name, tools, delta)
+    desk.send('key', 'Escape')
+    record('scrolling monograms and focusing the last app leave the fixed Dock tools unchanged', tools=tools)
+
+
 def exercise_keyboard_resize(desk, record, result):
     def view():
         return SESSION['read'](desk.run/'shell-state.json').get('switcher_ui', {})
@@ -347,19 +425,20 @@ def exercise_keyboard_pages(desk, record, result, position, medium):
     def view():
         return SESSION['read'](desk.run/'shell-state.json').get('switcher_ui', {})
 
-    def geometry_ready(width, height, scale):
+    def geometry_ready(width, height, scale, count):
         def presented():
-            output = desk.state()['outputs'][0]
+            state = desk.state()
+            output = state['outputs'][0]
             if (output['width'], output['height'], output['scale']) != (width, height, scale):
                 return None
             ui = view()
             rows = ui.get('dock_buttons', [])
-            dock = next((w for w in desk.state()['windows'] if w['shell_panel'] == 'dock'
+            dock = next((w for w in state['windows'] if w['shell_panel'] == 'dock'
                          and w['visible'] and w['buffer']), None)
             if medium and (not dock or dock['layout_pending'] or ui.get('dock_width') != dock['width']
-                           or ui.get('dock_height') != dock['height'] or dock['width'] > width):
+                           or ui.get('dock_height') != dock['height'] or dock['width'] != bottom_dock_width(state, width)):
                 return None
-            if (dock and len(rows) == 4 and ui.get('dock_scroll', {}).get('vertical') == vertical
+            if (dock and len(rows) == count and ui.get('dock_scroll', {}).get('vertical') == vertical
                     and dock['buffer']['width'] == dock['width'] * scale
                     and dock['buffer']['height'] == dock['height'] * scale and ui['dock_area'][extent] > 0):
                 return ui
@@ -387,7 +466,7 @@ def exercise_keyboard_pages(desk, record, result, position, medium):
         page_size = max(1, int((initial['dock_area'][extent] + spacing) // (boxes[0][extent] + spacing)))
         return [row['key'] for row in rows], page_size
 
-    def release_after_paging(key, selected):
+    def release_after_navigation(key, selected):
         desk.send('keydown', 'space')
         try:
             wait(lambda: SESSION['read'](desk.run/'shell-state.json')['dock_actions']['pending'] == 1,
@@ -398,7 +477,7 @@ def exercise_keyboard_pages(desk, record, result, position, medium):
             desk.send('keyup', 'space')
 
     def check_pages(width, height, scale):
-        initial = geometry_ready(width, height, scale)
+        initial = geometry_ready(width, height, scale, 5 if medium else 4)
         last = initial['dock_buttons'][-1]['key']
         if medium and width == 320:
             dock = next(w for w in desk.state()['windows'] if w['shell_panel'] == 'dock')
@@ -424,10 +503,21 @@ def exercise_keyboard_pages(desk, record, result, position, medium):
         keys, page_size = page_layout(view())
         desk.send('key', 'Home')
         focus('launcher')
+        notes, = [row['key'] for row in initial['dock_buttons'] if row['desktop_id'] == 'org.luma.Notes.desktop']
+        first, second = [row['key'] for row in initial['dock_buttons'] if row['desktop_id'] == 'org.luma.GtkProbe.desktop']
+        generation = desk.state()['dock_keyboard']['generation']
+        desk.send('key', 'n')
+        focus(notes)
+        release_after_navigation('g', first)
+        desk.send('key', 'g')
+        focus(second)
+        assert desk.state()['dock_keyboard']['generation'] == generation
+        record('typing reveals Notes, cancels held Space and cycles the two GTK probes', scale=scale)
+        desk.send('key', 'Home')
+        focus('launcher')
         desk.send('key', 'Page_Up')
         desk.send('key', 'Page_Down')
         focus(keys[0])
-        generation = desk.state()['dock_keyboard']['generation']
         path = [0]
         result.setdefault('page_trace', []).append(dict(scale=scale, page_size=page_size, keys=keys, visited=path))
         while path[-1] < len(keys)-1:
@@ -435,14 +525,14 @@ def exercise_keyboard_pages(desk, record, result, position, medium):
             desk.send('key', 'Page_Down')
             focus(keys[index])
             path.append(index)
-        release_after_paging('Page_Down', keys[-1])
+        release_after_navigation('Page_Down', keys[-1])
         index = len(keys)-1
         while index > 0:
             index = max(0, index - page_size)
             desk.send('key', 'Page_Up')
             focus(keys[index])
             path.append(index)
-        release_after_paging('Page_Up', keys[0])
+        release_after_navigation('Page_Up', keys[0])
         desk.send('key', 'Page_Down')
         focus(keys[min(len(keys)-1, page_size)])
         assert desk.state()['dock_keyboard']['generation'] == generation
@@ -477,11 +567,20 @@ def exercise_keyboard_pages(desk, record, result, position, medium):
 
     subprocess.run(['xdotool','windowsize','--sync',str(desk.session['host_window']),'320','240'],
                    env=desk.env,check=True,timeout=5)
+    if medium:
+        # The dense strip fits the four original apps. Open a fifth for real overflow.
+        fitted = geometry_ready(320, 240, 1, 4)
+        assert not fitted['dock_scroll']['track']['visible'] and page_layout(fitted)[1] == 4
+        capture(desk.session['display'], desk.session['xauthority'], desk.run/'page-fit.png', desk.session['host_window'])
+        record('four applications fit the narrow Medium Dock without scrolling')
+        desk.open_app('Files', 'org.luma.Files')
     compact = check_pages(320, 240, 1)
-    change = desk.remote.configure_output(640,480,2) if desk.remote else desk.control.request(
-        'configure_output', width=640, height=480, scale=2)
+    # At 640px the full-size Medium icons still span four slots.
+    width = 800 if medium else 640
+    change = desk.remote.configure_output(width, 480, 2) if desk.remote else desk.control.request(
+        'configure_output', width=width, height=480, scale=2)
     assert change['configuration_id']
-    expanded = check_pages(640, 480, 2)
+    expanded = check_pages(width, 480, 2)
     assert expanded > compact
     result['keyboard_pages'] = dict(position=position, compact_step=compact, expanded_step=expanded)
 
@@ -829,6 +928,7 @@ def main():
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     modes = parser.add_mutually_exclusive_group()
+    modes.add_argument('--monogram-overflow', action='store_true', help='check the visible clip of iconless pins')
     modes.add_argument('--keyboard-resize', action='store_true', help='verify the focused Dock while resizing a dual output')
     modes.add_argument('--compact-switcher', action='store_true', help='verify the active switcher at 320×360')
     modes.add_argument('--short-sidebar', choices=('left', 'right'), help='verify a Large side Dock switcher at 320×240')
@@ -851,6 +951,8 @@ def main():
         result['checks'].append(dict(name=name, **details))
 
     flags = ('--with-gtk', '--with-x11', '--with-chromium', '--profile', args.profile)
+    if args.monogram_overflow:
+        flags = ('--profile', args.profile)
     if args.keyboard_resize:
         flags += ('--with-virtual-dual-output', '--virtual-secondary-scale', '1.25')
     if args.keyboard_pages and not args.remote_input:
@@ -863,16 +965,25 @@ def main():
             product, result['bundle'] = release.validate(name)
             launcher = [sys.executable, '-B', str(ROOT/'scripts/releasectl.py'), '--store', str(release.store),
                         'launch', '--bundle', name, '--']
+        artwork = ('shell/MonogramTile.qml', 'shell/NotificationBadge.qml') if args.monogram_overflow else ()
+        navigation = ('shell/MenuNameJump.qml', 'ui/Luma/NameJump.qml') if args.keyboard_pages else ()
         result['source_sha256'] = source_digests(
             ROOT, product, drivers=('scripts/verify-dock-scroll.py', 'scripts/verify-session-profile.py',
-                                    'scripts/capture.py', 'scripts/validation.py', 'scripts/validation_dock.py',
-                                    'scripts/validation_remote.py'),
-            runtime=('shell/Shell.qml', 'shell/main.py', supervised_shell_entry(product), 'scripts/run-session.py'))
+                                    'scripts/application_model.py', 'scripts/capture.py', 'scripts/validation.py',
+                                    'scripts/validation_dock.py', 'scripts/validation_remote.py'),
+            runtime=('shell/Shell.qml', *artwork, *navigation, 'shell/main.py', supervised_shell_entry(product), 'scripts/run-session.py'))
         result['product_shell_sha256'] = result['source_sha256']['shell/Shell.qml']
         profile = None
-        if args.short_sidebar or args.keyboard_pages or args.compact_switcher:
+        if args.short_sidebar or args.keyboard_pages or args.compact_switcher or args.monogram_overflow:
             profile = base/'profile'
             SessionProfile(profile).close()
+        if args.monogram_overflow:
+            config = profile/'config/luma'
+            config.mkdir(mode=0o700)
+            write_private_json(config/'appearance.json', dict(version=1, scheme='light', dock_magnification=True))
+            write_private_json(config/'dock-pins.json', dict(version=1, entries=MONOGRAMS))
+            for index, identity in enumerate(MONOGRAMS):
+                install_fixture_entry(profile/'data', identity, f'Tile {index}', ['/usr/bin/true'], visible=True)
         if args.short_sidebar or args.keyboard_pages:
             config = profile/'config/luma'
             config.mkdir(mode=0o700)
@@ -897,7 +1008,9 @@ def main():
                     remote = RemoteInput(session, run, control)
                     stack.callback(remote.close, control)
                 desk = SESSION['Desktop'](run, session, control, remote)
-                if args.keyboard_resize:
+                if args.monogram_overflow:
+                    exercise_monogram_overflow(desk, record)
+                elif args.keyboard_resize:
                     exercise_keyboard_resize(desk, record, result)
                 elif args.keyboard_pages:
                     exercise_keyboard_pages(desk, record, result, args.keyboard_pages, args.medium)

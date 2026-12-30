@@ -18,8 +18,8 @@ class WorkspaceSaveMenuTest(unittest.TestCase):
 
 
 def probe():
-    from PySide6.QtCore import QPoint, Qt, QUrl
-    from PySide6.QtGui import QGuiApplication
+    from PySide6.QtCore import QEvent, QPoint, Qt, QUrl
+    from PySide6.QtGui import QGuiApplication, QKeyEvent
     from PySide6.QtQml import QQmlApplicationEngine
     from PySide6.QtTest import QTest
 
@@ -46,6 +46,8 @@ def probe():
             property string nameStatus: "saved"
             property string clicked: ""
             readonly property bool warning: popup.storageError.length > 0
+            readonly property string selection: popup.focusedItem?.text ?? ""
+            readonly property bool editing: popup.editingName
             function showMenu() { clicked = ""; popup.open() }
             function hideMenu() { popup.close() }
             function point(): point {
@@ -59,8 +61,12 @@ def probe():
                 dynamicRoles: true
                 Component.onCompleted: {
                     for (const id of ["1", "2", "4"])
-                        append({workspaceTarget: id, workspaceInfo: {id: id, active: id === "4"}})
+                        append({workspaceTarget: id, workspaceInfo: panel.desktop(id)})
                 }
+            }
+            function desktop(id) {
+                const name = id === "4" ? "\\u9879\\u76ee" : null
+                return {id: id, active: id === "4", custom_name: name, name: name || "Desktop " + id}
             }
             WorkspaceMenu {
                 id: popup
@@ -70,7 +76,7 @@ def probe():
                     property var workspaceEntries: rows
                     property var menuInfo: ({window: "8"})
                     property var shortcutLabels: ({show_desktop: "", workspace_overview: "", application_overview: ""})
-                    property var workspaces: ({active: "4", entries: ["1","2","4"], revision: "10",
+                    property var workspaces: ({active: "4", entries: ["1","2","4"].map(panel.desktop), revision: "10",
                         overview_revision: "8", last_window: "8", storage: {status: panel.layoutStatus},
                         name_storage: {status: panel.nameStatus}})
                     signal nativeFocusChanged()
@@ -122,6 +128,21 @@ def probe():
                 panel.hideMenu()
                 QTest.mouseMove(panel, QPoint(610, 610))
                 QTest.qWait(20)
+    panel.showMenu()
+    QTest.qWait(50)
+    QTest.keyClick(panel, Qt.Key_W, Qt.ControlModifier)
+    assert panel.property('selection') == 'New Desktop'
+    app.sendEvent(panel, QKeyEvent(QEvent.KeyPress, Qt.Key_unknown, Qt.NoModifier, '项'))
+    assert panel.property('selection') == '项目'
+    QTest.keyClick(panel, Qt.Key_F2)
+    assert panel.property('editing')
+    for key in (Qt.Key_N, Qt.Key_E, Qt.Key_W):
+        QTest.keyClick(panel, key)
+    assert panel.property('selection') == 'new'
+    QTest.keyClick(panel, Qt.Key_Escape)
+    assert not panel.property('editing') and panel.property('selection') == '项目'
+    QTest.keyClick(panel, Qt.Key_W)
+    assert panel.property('selection') == 'Window Overview' and not panel.property('clicked')
     panel.close()
     assert not warnings, warnings
 

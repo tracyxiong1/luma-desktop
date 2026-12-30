@@ -370,9 +370,25 @@ Window {
         if (index >= 0)
             menu.selectCatalogHeader(headers[(index + direction + headers.length) % headers.length])
     }
-    function selectMenu(direction) {
-        const order = desktopMenuOpen ? [0, 1] : [systemIndex, desktopTitleIndex, fileIndex, viewIndex, goIndex, 4, 6, 7, 8, 9, 10, 0, 1, batteryIndex, networkIndex, 5, 3, 2, clockIndex]
+    function availableHeaders() {
+        return [systemIndex, desktopTitleIndex, fileIndex, viewIndex, goIndex, 4, 6, 7, 8, 9, 10, 0, 1, batteryIndex, networkIndex, 5, 3, 2, clockIndex]
             .filter(i => headerAt(i)?.visible && headerAt(i).enabled)
+    }
+    MenuNameJump {
+        id: headerJump
+        available: panel.active && !panel.headerMenuOpen
+        modelGeneration: panel.bridge.menuInfo.window
+        choices: () => panel.availableHeaders()
+        current: panel.selectedMenu
+        label: index => {
+            const header = panel.headerAt(index)
+            return header.text || header.Accessible.name
+        }
+        onMatched: index => panel.focusHeader(index, Qt.TabFocusReason)
+    }
+    function selectMenu(direction) {
+        headerJump.clear()
+        const order = desktopMenuOpen ? [0, 1] : availableHeaders()
         const next = order[(order.indexOf(selectedMenu) + direction + order.length) % order.length]
         if (desktopMenuOpen) {
             // The system menu remains reachable with an application in
@@ -415,6 +431,16 @@ Window {
         if (trigger && bridge.popupCaptureTrigger(trigger.handle) === 2) {
             if (menu.openPointer(trigger.take())) bridge.releaseMenuButtonGrab(button)
         }
+    }
+    function openCaptured(trigger, button, destination) {
+        const press = trigger.take()
+        const release = bridge.capturePopupInput()
+        const popup = button.ensurePopup()
+        if (!popup) {
+            bridge.releasePopupCapture(press)
+            bridge.releasePopupCapture(release)
+        } else if (destination === undefined) popup.openPair(press, release)
+        else popup.openPair(press, release, destination)
     }
     function clickMenu(trigger) {
         if (!desktopMenu || desktopMenuOpen) trigger.cancel()
@@ -647,20 +673,17 @@ Window {
         hoverEnabled: true
         leftPadding: 0
         rightPadding: 0
-        PopupTrigger { id: trigger; bridge: panel.bridge }
-        onPressed: trigger.begin()
-        onCanceled: trigger.cancel()
-        onClicked: controlButton.openControls(trigger, destination)
-        Accessible.onPressAction: { trigger.cancel(); controlButton.ensurePopup()?.openAccessible(destination) }
+        onPressed: menuPress.begin()
+        onPressConfirmed: panel.openCaptured(menuPress, controlButton, destination)
+        Accessible.onPressAction: { menuPress.cancel(); controlButton.ensurePopup()?.openAccessible(destination) }
         onOpenFromKeyboard: controlButton.ensurePopup()?.openKey(destination)
         onActiveFocusChanged: {
             if (activeFocus) panel.selectedMenu = menuIndex
-            else trigger.cancel()
             panel.record()
         }
         onVisibleChanged: {
             if (!visible) {
-                trigger.cancel()
+                menuPress.cancel()
                 if (panel.selectedMenu === menuIndex) Qt.callLater(panel.restoreAvailableHeader)
             }
             Qt.callLater(panel.record)
@@ -691,8 +714,23 @@ Window {
         property string compactIcon: ""
         signal openFromKeyboard()
         PopupTrigger { id: directSearch; bridge: panel.bridge }
-        onActiveFocusChanged: if (!activeFocus) directSearch.cancel()
+        // Only a press that survives focus changes and keyboard navigation
+        // can confirm on release, even when typing selects this same header.
+        readonly property PopupTrigger menuPress: PopupTrigger { bridge: panel.bridge }
+        signal pressConfirmed()
+        onCanceled: menuPress.cancel()
+        onClicked: if (menuPress.handle.length) pressConfirmed()
+        onActiveFocusChanged: if (!activeFocus) {
+            menuPress.cancel()
+            directSearch.cancel()
+        }
         Keys.onPressed: event => {
+            if (headerJump.handleTyping(event)) {
+                menuPress.cancel()
+                directSearch.cancel()
+                event.accepted = true
+                return
+            }
             if (event.key === Qt.Key_Space && event.modifiers === Qt.MetaModifier) {
                 event.accepted = true
                 if (!event.isAutoRepeat) directSearch.begin()
@@ -822,29 +860,17 @@ Window {
     component CatalogHeader: MenuHeader {
         id: catalogHeader
         required property int menuIndex
-        PopupTrigger { id: catalogPress; bridge: panel.bridge }
         function ensurePopup() {
             return panel.prepareMenu(menuIndex)
         }
-        onPressed: { panel.selectedMenu = catalogHeader.menuIndex; catalogPress.begin() }
-        onClicked: {
-            const press = catalogPress.take()
-            const release = panel.bridge.capturePopupInput()
-            const popup = ensurePopup()
-            if (popup) popup.openPair(press, release)
-            else {
-                panel.bridge.releasePopupCapture(press)
-                panel.bridge.releasePopupCapture(release)
-            }
-        }
-        onCanceled: catalogPress.cancel()
+        onPressed: { panel.selectedMenu = catalogHeader.menuIndex; menuPress.begin() }
+        onPressConfirmed: panel.openCaptured(menuPress, catalogHeader)
         onActiveFocusChanged: {
-            if (!activeFocus) catalogPress.cancel()
-            else panel.selectedMenu = catalogHeader.menuIndex
+            if (activeFocus) panel.selectedMenu = catalogHeader.menuIndex
             panel.record()
         }
         onVisibleChanged: if (!visible) {
-            catalogPress.cancel()
+            menuPress.cancel()
             if (panel.activeCatalogPopup?.currentHeader === catalogHeader) panel.activeCatalogPopup.close()
             if (catalogHeader === viewButton && panel.selectedMenu === panel.viewIndex)
                 Qt.callLater(panel.restoreAvailableHeader)
@@ -856,7 +882,7 @@ Window {
         Keys.onTabPressed: panel.selectMenu(1)
         Keys.onBacktabPressed: panel.selectMenu(-1)
         onOpenFromKeyboard: ensurePopup()?.openKey()
-        Accessible.onPressAction: { catalogPress.cancel(); ensurePopup()?.openAccessible() }
+        Accessible.onPressAction: { menuPress.cancel(); ensurePopup()?.openAccessible() }
         background: HeaderHighlight {
             readonly property bool selected: panel.activeCatalogPopup
                 ? panel.activeCatalogPopup.currentHeader === catalogHeader : catalogHeader.visualFocus && !panel.desktopMenuOpen
@@ -937,7 +963,7 @@ Window {
                 && (!panel.pendingHeaderWindow || panel.pendingHeaderWindow !== panel.bridge.menuInfo.window)
             onVisibleChanged: {
                 if (!visible) {
-                    appMenuPress.cancel()
+                    menuPress.cancel()
                     Qt.callLater(panel.restoreAvailableHeader)
                 }
             }
@@ -960,33 +986,21 @@ Window {
                     ? panel.selectedTint : appMenuButton.hovered ? panel.hoverTint : theme.tokens.colors.transparent
             }
             Accessible.name: qsTr("Application Menu")
-            PopupTrigger { id: appMenuPress; bridge: panel.bridge }
             function ensurePopup() {
                 appMenuLoader.active = true
                 return appMenuLoader.item
             }
-            onPressed: { panel.selectedMenu = 4; appMenuPress.begin() }
-            onClicked: {
-                const press = appMenuPress.take()
-                const release = panel.bridge.capturePopupInput()
-                const popup = ensurePopup()
-                if (popup) popup.openPair(press, release)
-                else {
-                    panel.bridge.releasePopupCapture(press)
-                    panel.bridge.releasePopupCapture(release)
-                }
-            }
-            onCanceled: appMenuPress.cancel()
+            onPressed: { panel.selectedMenu = 4; menuPress.begin() }
+            onPressConfirmed: panel.openCaptured(menuPress, appMenuButton)
             onActiveFocusChanged: {
-                if (!activeFocus) appMenuPress.cancel()
-                else panel.selectedMenu = 4
+                if (activeFocus) panel.selectedMenu = 4
             }
             Keys.onLeftPressed: panel.selectMenu(-1)
             Keys.onRightPressed: panel.selectMenu(1)
             Keys.onTabPressed: panel.selectMenu(1)
             Keys.onBacktabPressed: panel.selectMenu(-1)
             onOpenFromKeyboard: ensurePopup()?.openKey()
-            Accessible.onPressAction: { appMenuPress.cancel(); ensurePopup()?.openAccessible() }
+            Accessible.onPressAction: { menuPress.cancel(); ensurePopup()?.openAccessible() }
             Loader {
                 id: appMenuLoader
                 active: false
@@ -1068,28 +1082,25 @@ Window {
                         || (panel.appMenu?.visible && panel.appMenu.directRoot?.index === rootButton.entry?.index)
                         ? panel.selectedTint : rootButton.hovered ? panel.hoverTint : "transparent"
                 }
-                PopupTrigger { id: rootPress; bridge: panel.bridge }
                 function target() {
                     return {index: entry.index, label: text, menuId: entry.row.menu_id,
                             left: x + parent.x, window: panel.bridge.gtkMenu.window}
                 }
-                onPressed: { panel.selectedMenu = 6 + index; rootPress.begin() }
-                onClicked: {
-                    const press = rootPress.take()
+                onPressed: { panel.selectedMenu = 6 + index; menuPress.begin() }
+                onPressConfirmed: {
+                    const press = menuPress.take()
                     if (press) appMenuButton.ensurePopup().openPair(press, panel.bridge.capturePopupInput(), target())
                 }
-                onCanceled: rootPress.cancel()
-                onEntryChanged: { rootPress.cancel(); Qt.callLater(panel.record) }
+                onEntryChanged: { menuPress.cancel(); Qt.callLater(panel.record) }
                 onEnabledChanged: {
                     if (!enabled) {
-                        rootPress.cancel()
+                        menuPress.cancel()
                         if (panel.selectedMenu === 6 + index && panel.bridge.panelRootFocused(panel))
                             panel.focusHeader(appMenuButton.visible ? 4 : 2, Qt.BacktabFocusReason)
                     }
                 }
                 onActiveFocusChanged: {
                     if (activeFocus) panel.selectedMenu = 6 + index
-                    else rootPress.cancel()
                 }
                 Keys.onLeftPressed: panel.selectMenu(-1)
                 Keys.onRightPressed: panel.selectMenu(1)
@@ -1130,17 +1141,15 @@ Window {
             text: showIcon ? "" : qsTr("Spaces")
             hoverEnabled: true
             Accessible.name: qsTr("Desktops menu")
-            PopupTrigger { id: desktopPress; bridge: panel.bridge }
-            onPressed: panel.pressMenu(0, desktopButton, desktopPress)
-            onClicked: panel.clickMenu(desktopPress)
-            onCanceled: desktopPress.cancel()
-            onActiveFocusChanged: { if (!activeFocus) desktopPress.cancel(); panel.record() }
+            onPressed: panel.pressMenu(0, desktopButton, menuPress)
+            onPressConfirmed: panel.clickMenu(menuPress)
+            onActiveFocusChanged: panel.record()
             Keys.onLeftPressed: panel.selectMenu(-1)
             Keys.onRightPressed: panel.selectMenu(1)
             Keys.onTabPressed: panel.selectMenu(1)
             Keys.onBacktabPressed: panel.selectMenu(-1)
             onOpenFromKeyboard: panel.prepareMenu(0)?.openKey()
-            Accessible.onPressAction: { desktopPress.cancel(); panel.prepareMenu(0)?.openAccessible() }
+            Accessible.onPressAction: { menuPress.cancel(); panel.prepareMenu(0)?.openAccessible() }
             background: HeaderHighlight { color: (desktopButton.down || (panel.desktopKeyboardFocus && !panel.headerMenuOpen) || (panel.desktopMenuOpen && !desktopMenu.alternatePage)) ? panel.selectedTint : desktopButton.hovered ? panel.hoverTint : theme.tokens.colors.transparent }
             Loader {
                 id: desktopMenuLoader
@@ -1162,21 +1171,19 @@ Window {
             text: showIcon ? "" : qsTr("Window")
             hoverEnabled: true
             Accessible.name: qsTr("Window menu")
-            PopupTrigger { id: windowPress; bridge: panel.bridge }
             onPressed: {
                 panel.windowPressSample = {window: panel.bridge.menuInfo.window, x: x + parent.x,
                     exported: appMenuButton.visible, presented: panel.swappedHeader}
-                panel.pressMenu(1, windowButton, windowPress)
+                panel.pressMenu(1, windowButton, menuPress)
             }
-            onClicked: panel.clickMenu(windowPress)
-            onCanceled: windowPress.cancel()
-            onActiveFocusChanged: { if (!activeFocus) windowPress.cancel(); panel.record() }
+            onPressConfirmed: panel.clickMenu(menuPress)
+            onActiveFocusChanged: panel.record()
             Keys.onLeftPressed: panel.selectMenu(-1)
             Keys.onRightPressed: panel.selectMenu(1)
             Keys.onTabPressed: panel.selectMenu(1)
             Keys.onBacktabPressed: panel.selectMenu(-1)
             onOpenFromKeyboard: panel.prepareMenu(1)?.openKey()
-            Accessible.onPressAction: { windowPress.cancel(); panel.prepareMenu(1)?.openAccessible() }
+            Accessible.onPressAction: { menuPress.cancel(); panel.prepareMenu(1)?.openAccessible() }
             background: HeaderHighlight {
                 color: (windowButton.down || (windowButton.visualFocus && !panel.headerMenuOpen) || (panel.desktopMenuOpen && desktopMenu.alternatePage))
                     ? panel.selectedTint : windowButton.hovered ? panel.hoverTint : theme.tokens.colors.transparent
@@ -1272,32 +1279,20 @@ Window {
                 && panel.compactMenuSpace - panel.rootWidth(viewButton.text)
                     - desktopTitle.leftPadding - desktopTitle.rightPadding >= Layout.preferredWidth)
             onVisibleChanged: if (!visible) {
-                searchPress.cancel()
+                menuPress.cancel()
                 if (panel.searchPopup?.visible) panel.searchPopup.close()
                 if (panel.selectedMenu === 5) Qt.callLater(panel.restoreAvailableHeader)
             }
             Accessible.name: qsTr("Search")
             hoverEnabled: true
-            PopupTrigger { id: searchPress; bridge: panel.bridge }
             function ensurePopup() {
                 searchLoader.active = true
                 return searchLoader.item
             }
-            onPressed: { panel.selectedMenu = 5; searchPress.begin() }
-            onClicked: {
-                const press = searchPress.take()
-                const release = panel.bridge.capturePopupInput()
-                const popup = ensurePopup()
-                if (popup) popup.openPair(press, release)
-                else {
-                    panel.bridge.releasePopupCapture(press)
-                    panel.bridge.releasePopupCapture(release)
-                }
-            }
-            onCanceled: searchPress.cancel()
+            onPressed: { panel.selectedMenu = 5; menuPress.begin() }
+            onPressConfirmed: panel.openCaptured(menuPress, searchButton)
             onActiveFocusChanged: {
-                if (!activeFocus) searchPress.cancel()
-                else panel.selectedMenu = 5
+                if (activeFocus) panel.selectedMenu = 5
                 panel.record()
             }
             Keys.onLeftPressed: panel.selectMenu(-1)
@@ -1305,7 +1300,7 @@ Window {
             Keys.onTabPressed: panel.selectMenu(1)
             Keys.onBacktabPressed: panel.selectMenu(-1)
             onOpenFromKeyboard: ensurePopup()?.openKey()
-            Accessible.onPressAction: { searchPress.cancel(); ensurePopup()?.openAccessible() }
+            Accessible.onPressAction: { menuPress.cancel(); ensurePopup()?.openAccessible() }
             background: HeaderHighlight {
                 color: searchButton.down || searchButton.visualFocus || panel.searchPopup?.visible
                     ? panel.selectedTint : searchButton.hovered ? panel.hoverTint : theme.tokens.colors.transparent
@@ -1328,30 +1323,20 @@ Window {
             Accessible.name: qsTr("Notifications")
             Accessible.description: notifications.doNotDisturb ? qsTr("Do Not Disturb is on")
                 : notifications.hasNotices ? qsTr("Notifications available") : qsTr("No notifications")
-            PopupTrigger { id: notificationPress; bridge: panel.bridge }
-            Accessible.pressed: notificationPress.handle.length > 0
+            Accessible.pressed: menuPress.handle.length > 0
             function ensurePopup() {
                 notificationLoader.active = true
                 return notificationLoader.item
             }
-            onPressed: { panel.selectedMenu = 3; notificationPress.begin() }
+            onPressed: { panel.selectedMenu = 3; menuPress.begin() }
             property bool fromClock: false
-            onClicked: openNotifications(notificationPress, false)
+            onPressConfirmed: openNotifications(menuPress, false)
             function openNotifications(trigger, clock) {
                 fromClock = clock
-                const press = trigger.take()
-                const release = panel.bridge.capturePopupInput()
-                const popup = ensurePopup()
-                if (popup) popup.openPair(press, release)
-                else {
-                    panel.bridge.releasePopupCapture(press)
-                    panel.bridge.releasePopupCapture(release)
-                }
+                panel.openCaptured(trigger, notificationButton)
             }
-            onCanceled: notificationPress.cancel()
             onActiveFocusChanged: {
-                if (!activeFocus) notificationPress.cancel()
-                else panel.selectedMenu = 3
+                if (activeFocus) panel.selectedMenu = 3
                 panel.record()
             }
             Keys.onLeftPressed: panel.selectMenu(-1)
@@ -1359,7 +1344,7 @@ Window {
             Keys.onTabPressed: panel.selectMenu(1)
             Keys.onBacktabPressed: panel.selectMenu(-1)
             onOpenFromKeyboard: ensurePopup()?.openKey()
-            Accessible.onPressAction: { notificationPress.cancel(); ensurePopup()?.openAccessible() }
+            Accessible.onPressAction: { menuPress.cancel(); ensurePopup()?.openAccessible() }
             background: HeaderHighlight {
                 color: notificationButton.down || notificationButton.visualFocus || (panel.notificationCenterOpen && !notificationButton.fromClock)
                     ? panel.selectedTint : notificationButton.hovered ? panel.hoverTint : theme.tokens.colors.transparent
@@ -1392,29 +1377,14 @@ Window {
             text: showIcon ? "" : qsTr("Controls")
             Accessible.name: qsTr("Control Center")
             hoverEnabled: true
-            PopupTrigger { id: controlPress; bridge: panel.bridge }
             function ensurePopup() {
                 controlLoader.active = true
                 return controlLoader.item
             }
-            onPressed: { panel.selectedMenu = 2; controlPress.begin() }
-            onClicked: {
-                openControls(controlPress)
-            }
-            function openControls(trigger, shortcut = "") {
-                const press = trigger.take()
-                const release = panel.bridge.capturePopupInput()
-                const popup = ensurePopup()
-                if (popup) popup.openPair(press, release, shortcut)
-                else {
-                    panel.bridge.releasePopupCapture(press)
-                    panel.bridge.releasePopupCapture(release)
-                }
-            }
-            onCanceled: controlPress.cancel()
+            onPressed: { panel.selectedMenu = 2; menuPress.begin() }
+            onPressConfirmed: panel.openCaptured(menuPress, controlButton, "")
             onActiveFocusChanged: {
-                if (!activeFocus) controlPress.cancel()
-                else panel.selectedMenu = 2
+                if (activeFocus) panel.selectedMenu = 2
                 panel.record()
             }
             Keys.onLeftPressed: panel.selectMenu(-1)
@@ -1422,7 +1392,7 @@ Window {
             Keys.onTabPressed: panel.selectMenu(1)
             Keys.onBacktabPressed: panel.selectMenu(-1)
             onOpenFromKeyboard: ensurePopup()?.openKey()
-            Accessible.onPressAction: { controlPress.cancel(); ensurePopup()?.openAccessible() }
+            Accessible.onPressAction: { menuPress.cancel(); ensurePopup()?.openAccessible() }
             background: HeaderHighlight {
                 color: controlButton.down || controlButton.visualFocus || (panel.controlCenter?.visible && !networkButton.ownsPopup
                     && !(batteryButton.visible && panel.controlCenter.powerOpen))
@@ -1471,7 +1441,6 @@ Window {
             focusPolicy: Qt.TabFocus
             onActiveFocusChanged: {
                 if (activeFocus) panel.selectedMenu = panel.clockIndex
-                else clockPress.cancel()
                 panel.record()
             }
             Keys.onLeftPressed: panel.selectMenu(-1)
@@ -1486,12 +1455,10 @@ Window {
             text: panel.clockText
             Accessible.name: qsTr("%1, %2").arg(clock.fullDate).arg(clock.instant.toLocaleTimeString(clock.region, Locale.ShortFormat))
             Accessible.description: qsTr("Open Notification Center")
-            PopupTrigger { id: clockPress; bridge: panel.bridge }
-            onPressed: clockPress.begin()
-            onCanceled: clockPress.cancel()
-            onClicked: notificationButton.openNotifications(clockPress, true)
+            onPressed: menuPress.begin()
+            onPressConfirmed: notificationButton.openNotifications(menuPress, true)
             Accessible.onPressAction: {
-                clockPress.cancel()
+                menuPress.cancel()
                 notificationButton.fromClock = true
                 notificationButton.ensurePopup()?.openAccessible()
             }

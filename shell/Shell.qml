@@ -857,9 +857,23 @@ ApplicationWindow {
         desktop.recordDockKeyboardFocus(control.activeFocus ? control.dockKey : "", true)
         return true
     }
+    function dockRowButtons() {
+        return dockControls().filter(control => control.dockEntry && control === control.parent.activationButton)
+    }
+    MenuNameJump {
+        id: dockJump
+        available: desktop.rootFocused && !shellWindow.switcherState.active && !dockApplications.pinDragActive
+        modelGeneration: dockRepeater.count + minimizedRepeater.count
+        choices: () => shellWindow.dockRowButtons()
+        current: shellWindow.activeFocusItem
+        label: button => button.text
+        // "Notes" and "Terminal" are displayed with a shared "Luma" prefix.
+        matchWords: true
+        onMatched: button => shellWindow.focusDockControl(button, 1)
+    }
     function pageDockFocus(current, direction) {
         if (!desktop.rootFocused || switcherState.active) return false
-        const controls = dockControls().filter(control => control.dockEntry && control === control.parent.activationButton)
+        const controls = dockRowButtons()
         if (!controls.length || dockApplications.viewportExtent <= 0) return false
         const row = current.dockEntry ? current.parent.activationButton : null
         const index = controls.indexOf(row)
@@ -871,6 +885,12 @@ ApplicationWindow {
         return focusDockControl(controls[next], direction)
     }
     function handleDockKey(control, event, openMenu = null) {
+        const wasPressed = control.pressed
+        if (dockJump.handleTyping(event)) {
+            event.accepted = true
+            if (wasPressed) control.cancelDockPress?.()
+            return
+        }
         // Qt's repeat release is not the end of a physical Space gesture.
         if (event.key === Qt.Key_Space && event.isAutoRepeat) {
             event.accepted = true
@@ -882,7 +902,6 @@ ApplicationWindow {
         }
         const key = event.key
         const shifted = event.modifiers & Qt.ShiftModifier
-        const wasPressed = control.pressed
         if (key === Qt.Key_Space && desktop.rootFocused)
             revealDockEntry(control)
         if (!shifted && (key === Qt.Key_Home || key === Qt.Key_End)) {
@@ -971,6 +990,7 @@ ApplicationWindow {
             // Only the real window-focus edge enters the Dock. A late control
             // snapshot never moves local focus, even while the root is active.
             if (desktop.rootFocused) {
+                dockJump.clear()
                 shellWindow.returningDockMenu = null
                 shellWindow.pendingUnpinRow = ""
                 shellWindow.clearRemovedDockFocus()
@@ -5543,11 +5563,18 @@ ApplicationWindow {
                                             anchorItem: applicationButton
                                             opacity: applicationButton.down ? 0 : 1
                                         }
-                                        // Keep the monogram's vector paths inside the
-                                        // scrolling sidebar even on the software renderer.
-                                        visible: !applicationButton.sideArtwork || !monogram
-                                            || (applicationEntry.y + applicationEntry.height > dockApplications.contentY
-                                                && applicationEntry.y < dockApplications.contentY + dockApplications.height)
+                                        // The software renderer can paint monogram paths over
+                                        // the fixed tools. Cull offscreen tiles and rasterize
+                                        // only the ones crossing the Flickable's clip edge.
+                                        readonly property bool clipTile: monogram && useArtwork
+                                            && dockApplications.contentExtent > dockApplications.viewportExtent
+                                        readonly property real tileStart: clipTile
+                                            ? shellWindow.dockAxis(applicationEntry) - dockApplications.scrollPosition : 0
+                                        readonly property real tileEnd: tileStart + shellWindow.dockExtent(applicationEntry)
+                                        visible: !clipTile || (tileEnd > 0 && tileStart < dockApplications.viewportExtent)
+                                        layer.enabled: clipTile && visible
+                                            && (tileStart < 0 || tileEnd > dockApplications.viewportExtent)
+                                        layer.smooth: true
                                         frameExternal: shellWindow.iconStrip || applicationButton.sideArtwork
                                         artworkSamples: Math.max(2, maximumScale * outputDpr)
                                         info: applicationInfo
