@@ -7,11 +7,29 @@ import tempfile
 import unittest
 
 SCRIPT = Path(__file__).resolve().parents[1] / '.github/ci/select-suite.py'
-select = runpy.run_path(str(SCRIPT))['select']
+planner = runpy.run_path(str(SCRIPT))
+select = planner['select']
+devbox_check = planner['devbox_check']
 MAIN = 'refs/heads/main'
 
 
 class ScopeTest(unittest.TestCase):
+    def test_devbox_preview_gate_and_branch_dry_runs(self):
+        for ref in ('refs/tags/v0.1.0-preview.1', 'refs/tags/v12.34.56-preview.789'):
+            self.assertTrue(devbox_check('push', ref, []))
+            self.assertFalse(devbox_check('workflow_dispatch', ref, []))
+            self.assertEqual(select('push', ref, ['README.md']), 'full')
+        for ref in ('refs/tags/v0.1', 'refs/tags/v0.1.0', 'refs/tags/v0.1.0-preview.0',
+                    'refs/tags/v0.1.0-preview.1a', 'refs/tags/v0.1.0-preview.1/extra'):
+            self.assertFalse(devbox_check('push', ref, ['scripts/package_devbox.py']))
+        for event, ref in (('push', MAIN), ('pull_request', 'refs/pull/5/merge')):
+            self.assertFalse(devbox_check(event, ref, ['README.md', 'docs/devbox.md']))
+            for path in ('scripts/devbox_launcher.py', 'scripts/install-devbox.sh', 'scripts/package_devbox.py',
+                         'dependencies/devbox-sources.sha256', '.github/ci/build-devbox.sh',
+                         '.github/ci/verify-devbox.py', '.github/workflows/publish-devbox.yml'):
+                self.assertEqual(select(event, ref, [path]), 'full')
+                self.assertTrue(devbox_check(event, ref, [path]))
+
     def test_docs_only(self):
         for event in ('push', 'pull_request'):
             self.assertEqual(select(event, MAIN, ['README.md', 'docs/decisions/test.md']), 'docs')
