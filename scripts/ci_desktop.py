@@ -149,7 +149,8 @@ def publish(suite, sha, results, report):
         if 'joins' in row:
             summary.append('\n{name} · {joins} first attempts · median {median_ms} ms · max {max_ms} ms'.format(**row))
     ET.ElementTree(xml).write(report / 'junit.xml', encoding='utf-8', xml_declaration=True)
-    data = dict(suite=suite, commit=sha, failures=failed, results=results)
+    data = dict(suite=suite, commit=sha, run=os.getenv('GITHUB_RUN_ID'), attempt=os.getenv('GITHUB_RUN_ATTEMPT'),
+                failures=failed, results=results)
     (report / 'report.json').write_text(json.dumps(data, indent=2) + '\n')
     if os.getenv('GITHUB_STEP_SUMMARY'):
         with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as out:
@@ -157,19 +158,69 @@ def publish(suite, sha, results, report):
     return int(bool(failed))
 
 
-def verify_reports(root, plan, sha):
-    """Reject stale, incomplete or failed runs, even when a workflow step was skipped."""
+def read_report(directory, sha, expected):
+    report = json.loads((directory / 'report.json').read_text())
+    rows = report['results']
+    if (report['suite'] != directory.name or report['commit'] != sha
+            or report['run'] != os.getenv('GITHUB_RUN_ID') or report['attempt'] != os.getenv('GITHUB_RUN_ATTEMPT')
+            or not expected or len(set(expected)) != len(expected)
+            or [row['name'] for row in rows] != expected
+            or any(row['status'] not in ('passed', 'failed', 'timeout') for row in rows)
+            or report['failures'] != sum(row['status'] != 'passed' for row in rows)):
+        raise ValueError(f'Invalid or incomplete {directory.name} report for {sha[:12]}')
+    return {row['name']: row['status'] for row in rows}
+
+
+def outcomes(root, plan, sha):
+    """Publish only case names and controlled classifications, never child output."""
     suites = {'smoke': ('smoke', 'collaboration'),
               'full': ('smoke', 'collaboration', 'extended', 'cross-browser')}
+    results = {}
     for suite in suites[plan]:
         directory = root / suite
-        report = json.loads((directory / 'report.json').read_text())
-        expected = [name for name, _ in scenarios(suite, directory)]
-        if (report['suite'] != suite or report['commit'] != sha or report['failures'] != 0
-                or not expected or len(set(expected)) != len(expected)
-                or [row['name'] for row in report['results']] != expected
-                or any(row['status'] != 'passed' for row in report['results'])):
-            raise ValueError(f'Invalid or incomplete {suite} report for {sha[:12]}')
+        original = read_report(directory, sha, [name for name, _ in scenarios(suite, directory)])
+        if results.keys() & original.keys():
+            raise ValueError('Duplicate desktop scenario')
+        results.update(original)
+        repeat = root / f'recheck-{suite}'
+        if repeat.exists():
+            failed = [name for name, status in original.items() if status != 'passed']
+            for name, status in read_report(repeat, sha, failed).items():
+                results[name] = 'intermittent' if status == 'passed' else 'reproduced'
+    return results
+
+
+def verify_reports(root, plan, sha, output=None):
+    """Only a complete first-attempt pass can produce the baseline receipt."""
+    results = outcomes(root, plan, sha)
+    if output:
+        print('outcomes=' + json.dumps(results, separators=(',', ':')), file=output)
+    if any(status != 'passed' for status in results.values()):
+        raise ValueError(f'Failed {plan} desktop checks for {sha[:12]}')
+
+
+def execute(suite, sha, report, logs, *, diagnose=False):
+    def run(label, directory, private, selected=None):
+        directory.mkdir(parents=True)
+        private.mkdir(parents=True, exist_ok=True)
+        print(f'Reports: {directory}  Private logs: {private}', flush=True)
+        rows = []
+        for name, command in scenarios(suite, directory):
+            if selected is not None and name not in selected:
+                continue
+            print(f'Running {name}', flush=True)
+            row = run_case(name, command, private)
+            rows.append(row)
+            print('{status} ({seconds}s) {location}'.format(**row), flush=True)
+        publish(label, sha, rows, directory)
+        return [row['name'] for row in rows if row['status'] != 'passed']
+
+    failed = run(suite, report, logs)
+    if failed and diagnose:
+        # Each driver starts a new desktop. Rebuild its arguments so even
+        # failure screenshots cannot overwrite evidence from the first pass.
+        run('recheck-' + suite, report.with_name('recheck-' + suite), logs / 'recheck', failed)
+    return int(bool(failed))
 
 
 def main():
@@ -182,8 +233,8 @@ def main():
     if args.verify:
         if not args.report_dir:
             parser.error('--verify requires --report-dir')
-        verify_reports(args.report_dir, args.verify, os.environ['GITHUB_SHA'])
         with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
+            verify_reports(args.report_dir, args.verify, os.environ['GITHUB_SHA'], output)
             print(f'verified={args.verify}', file=output)
         return 0
     if not __debug__:
@@ -192,16 +243,8 @@ def main():
     VERIFY.mkdir(exist_ok=True, parents=True)
     work = Path(tempfile.mkdtemp(prefix='desktop-ci-', dir=VERIFY))
     report = args.report_dir.resolve() if args.report_dir else work / 'reports'
-    report.mkdir(parents=True)
     sha = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip()
-    print(f'Reports: {report}  Private logs: {work}', flush=True)
-    results = []
-    for name, command in scenarios(args.suite, report):
-        print(f'Running {name}', flush=True)
-        row = run_case(name, command, work)
-        results.append(row)
-        print('{status} ({seconds}s) {location}'.format(**row), flush=True)
-    return publish(args.suite, sha, results, report)
+    return execute(args.suite, sha, report, work, diagnose=os.getenv('LUMA_CI_RECHECK') == 'true')
 
 
 if __name__ == '__main__':
