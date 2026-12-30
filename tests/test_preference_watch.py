@@ -11,6 +11,7 @@ from PySide6.QtCore import QCoreApplication, QObject
 with patch.object(sys, 'path', [str(Path(__file__).resolve().parents[1]/'scripts'), *sys.path]):
     from desktop_preferences import DesktopVisibilityPreference
     import preference_watch as watch
+    from wallpaper import Wallpaper
 
 
 class PreferenceHints(unittest.TestCase):
@@ -95,6 +96,63 @@ class PreferenceHints(unittest.TestCase):
         self.assertEqual(reads.call_count, 2)
         self.changed.assert_called_once()
         self.bus.send.assert_not_called()
+
+    def wallpaper(self):
+        path = self.root/'wallpaper.png'
+        path.write_bytes(b'old')
+        path.chmod(0o600)
+        return Wallpaper(self.owner, dict(name='winit'))
+
+    def test_wallpaper_replacement_emits_only_the_new_image(self):
+        wallpaper = self.wallpaper()
+        path = wallpaper.path
+        initial = wallpaper.source
+        changes = []
+        wallpaper.changed.connect(lambda: changes.append(wallpaper.source))
+
+        with path.open('rb') as old:
+            pending = path.with_suffix('.pending')
+            pending.write_bytes(b'new')
+            pending.chmod(0o600)
+            pending.replace(path)
+            # A lookup started before rename can finish on the unlinked inode.
+            stale = os.fstat(old.fileno())
+            self.assertEqual(stale.st_nlink, 0)
+            with patch.object(Path, 'lstat', side_effect=[stale, path.lstat()]):
+                wallpaper.watcher.notice(str(self.root))
+        self.assertFalse(wallpaper.source.isEmpty())
+        self.assertNotEqual(wallpaper.source, initial)
+        wallpaper.reload()  # The following directory notification is a no-op.
+        self.assertEqual(changes, [wallpaper.source])
+
+    def test_wallpaper_keeps_current_image_if_both_lookups_race(self):
+        wallpaper = self.wallpaper()
+        path = wallpaper.path
+        initial = wallpaper.source
+        with path.open('rb') as old:
+            path.unlink()
+            stale = os.fstat(old.fileno())
+            with patch.object(Path, 'lstat', side_effect=[stale, stale]):
+                wallpaper.reload()
+            self.assertEqual(wallpaper.source, initial)
+        wallpaper.watcher.notice(str(self.root))
+        self.assertTrue(wallpaper.source.isEmpty())
+
+    def test_wallpaper_rechecks_the_replacement_before_accepting_it(self):
+        wallpaper = self.wallpaper()
+        path = wallpaper.path
+        with path.open('rb') as old:
+            path.unlink()
+            stale = os.fstat(old.fileno())
+            with patch.object(Path, 'lstat', side_effect=[stale, FileNotFoundError()]):
+                wallpaper.reload()
+            self.assertTrue(wallpaper.source.isEmpty())
+            path.write_bytes(b'new')
+            path.chmod(0o644)
+            with patch.object(Path, 'lstat', side_effect=[stale, path.lstat()]) as lookup:
+                wallpaper.reload()
+            self.assertEqual(lookup.call_count, 2)
+            self.assertTrue(wallpaper.source.isEmpty())
 
     def test_bad_record_retains_state_until_file_notification_repairs_it(self):
         watch.enable_preference_hints(self.bus)

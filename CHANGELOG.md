@@ -9,6 +9,12 @@
 
 ## [Unreleased](https://github.com/tracyxiong1/luma-desktop/compare/v0.1.0-preview.1...main)
 
+### 安装与升级
+
+- 在兼容 Debian 12 的 x86-64 Devbox 上，用一条命令安装 Luma 桌面、浏览器网关和启动器。个人电脑通过 SSH 和浏览器连接，无需安装客户端。[安装指南](https://github.com/tracyxiong1/luma-desktop/blob/main/docs/devbox.md)
+- 已安装早期预览包的用户可以直接升级。运行中的桌面继续使用原版本，下次启动时切换到 Beta。保留旧版安装的用户可用 `~/.local/bin/luma rollback` 回滚。
+- 此包使用无头 Wayland 桌面，需要系统 Python 3.11 和[桌面运行库](https://github.com/tracyxiong1/luma-desktop/blob/main/.github/ci/devbox-runtime.txt)，暂不附带 XWayland、Fcitx、音频转发或内置浏览器。
+
 ### 新增
 
 - 从源码运行时，可为不同 Agent 启动独立桌面，从一个管理页查看、接手和交还。随仓库提供的 Skill 支持按窗口操作、笔记和文件处理，以及为独立浏览器任务授权。详见 [Agent 桌面](https://github.com/tracyxiong1/luma-desktop/blob/main/docs/agent-desktop.md)。
@@ -17,6 +23,7 @@
 
 ### 修复
 
+- 修复了更换桌面壁纸时偶尔短暂显示默认壁纸的问题。
 - 从源码部署并使用 Backports Fcitx 时，Qt 5 Wayland 编辑器按原顺序接收按键，输入后立即保存也能保留刚输入的文字。[#16](https://github.com/tracyxiong1/luma-desktop/pull/16)
 - 在桌面协作中切换窗口、输入框或弹窗后，Luma 会拒绝发给旧目标的输入，避免文字误入新窗口。[#14](https://github.com/tracyxiong1/luma-desktop/pull/14)
 
