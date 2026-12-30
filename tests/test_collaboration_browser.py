@@ -1,9 +1,9 @@
 """Session browser activation, launch ownership and AT-SPI projection."""
 import json
-from multiprocessing import get_context
 import os
 from pathlib import Path
 import socket
+import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import unittest
@@ -60,16 +60,10 @@ class BrowserSession(unittest.TestCase):
             if 'not prepared' in str(error):
                 self.skipTest('Requires the pinned portal runtime')
             raise
-        process = get_context('spawn').Process(target=check_browser_reader, args=(str(self.run/'test-bus'),))
-        process.start()
-        try:
-            process.join(timeout=6)
-            self.assertEqual(process.exitcode, 0)
-        finally:
-            if process.is_alive():
-                process.kill()
-                process.join()
-            process.close()
+        # The hosted suite runs from stdin, so multiprocessing spawn cannot
+        # re-import its main module. Give the isolated reader a real entry point.
+        subprocess.run([sys.executable, '-B', str(Path(__file__).resolve()), '--check-reader',
+                        str(self.run/'test-bus')], check=True, timeout=6)
 
     def test_only_the_opted_in_session_launcher_enables_accessibility(self):
         env = dict(XDG_CURRENT_DESKTOP='Luma', XDG_RUNTIME_DIR=str(self.run), DBUS_SESSION_BUS_ADDRESS=self.bus)
@@ -165,3 +159,10 @@ class BrowserProjection(unittest.IsolatedAsyncioTestCase):
             with self.subTest(change=change):
                 self.assertEqual(await self.project(after_role=change), {})
         self.assertEqual(await self.project(modal=True, after_role=dict(modal=(8,))), {})
+
+
+if __name__ == '__main__':
+    if len(sys.argv) == 3 and sys.argv[1] == '--check-reader':
+        check_browser_reader(sys.argv[2])
+    else:
+        unittest.main()
