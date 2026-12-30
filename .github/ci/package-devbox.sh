@@ -7,6 +7,7 @@ version=$1
 output=$(realpath -m "$2")
 test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
 test -z "$(git status --porcelain)"
+mkdir -p "$(dirname "$output")"
 mkdir "$output"
 docker build -t luma-devbox-runtime -f .github/ci/devbox.Dockerfile .github/ci
 cache=()

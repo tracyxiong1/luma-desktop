@@ -316,3 +316,23 @@ Smithay 补丁 `0047-rasterize-x11-caption-text.patch` 让 Luma 提供 X11 标�
 Smithay 补丁 `0048-refresh-live-x11-window-captions.patch` 允许已有 X11 外框更新标题栏和可用按钮。Luma 按新装饰重新配置同一外框，并保留浮动还原所用的客户区尺寸。
 
 Smithay 补丁 `0049-serve-xdnd-uris-to-the-hovered-window.patch` 支持读取 URI 来决定是否接受拖放的 X11 客户端。释放前的 `text/uri-list` 转换绑定实际命中的目标窗口。
+
+## Devbox preview assets
+
+The [Devbox packager](scripts/package_devbox.py) combines the headless
+compositor and capture adapter with the Qt and Wayland build, the [pinned
+Python wheels](dependencies/devbox-wheels.txt), [pypinyin](shell/search-requirements.txt),
+the font profile, VTE and its [GTK bindings](dependencies/devbox-compat.txt),
+the portal Python bindings, PDF preview runtime, noVNC, websockify,
+LibVNCServer and libjpeg-turbo. Package notices are retained in the installed
+runtime, including Debian `usr/share/doc` directories and Python distribution
+metadata. The [host libraries](.github/ci/devbox-runtime.txt) come from the
+target system.
+
+The release's separate `luma-sources.tar` contains the exact Git tree with
+the build scripts and patches, Rust crate archives matched to `Cargo.lock`,
+and [Qt, PySide and Debian source archives](dependencies/devbox-sources.sha256).
+See the [source collector](.github/ci/devbox-sources.py) and [rebuild
+instructions](docs/delivery.md#发布-devbox-预览版). To test a modified dependency,
+use a separate checkout, update its sources and corresponding pins and build
+a new test package. Each installed version is checked against its own manifest.
