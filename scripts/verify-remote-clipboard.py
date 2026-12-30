@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify manual text transfer in an isolated authenticated Chromium session."""
+"""Verify explicit clipboard transfers in an isolated authenticated Chromium session."""
 import argparse
 import hashlib
 import json
@@ -128,6 +128,8 @@ def default_session(root, playwright, record, *, session_root=ROOT, profile='deb
             desk.page.goto((run/'remote-url').read_text().strip())
             desk.ready()
             expect(desk.button).to_be_disabled()
+            for direction in ('send', 'receive'):
+                expect(desk.page.locator('#clipboard-quick-' + direction)).to_be_hidden()
             assert desk.page.request.get(desk.base+'/session').json()['clipboard'] is None
             assert desk.post(1, 'send', 'fixture') == (403, {'error':'clipboard_disabled'})
             response = desk.page.request.post(desk.base+'/clipboard/png', headers={'Origin': desk.base})
@@ -287,6 +289,84 @@ def exercise(desk, browser, playwright, commands, fixture_binary, record, *, che
     assert NATIVE not in json.dumps(control.state())
     record('Wayland Notes rich text is read on request and only an explicit Copy writes both browser system formats')
 
+    quick_status = page.locator('#clipboard-quick-status')
+    quick_send = page.locator('#clipboard-quick-send')
+    quick_receive = page.locator('#clipboard-quick-receive')
+    canvas = page.locator('canvas')
+    focus_notes()
+    page.keyboard.press('Control+End')
+    incoming = '手动粘贴🙂'
+    page.evaluate('text => navigator.clipboard.writeText(text)', incoming)
+    before = desk.generation()
+    # Simulate a slow link beyond the original 3.5 s timeout. Keep the
+    # viewer's real abort signal and count every attempted delivery.
+    page.evaluate('''() => {
+        const original = window.fetch;
+        window.quickSends = 0;
+        window.fetch = async (path, options) => {
+            if (path === '/clipboard') {
+                window.quickSends++;
+                await new Promise(resolve => setTimeout(resolve, 4000));
+            }
+            return original(path, options);
+        };
+        window.restoreFetch = () => { window.fetch = original; return window.quickSends; };
+    }''')
+    page.keyboard.down('Control')
+    page.keyboard.down('Alt')
+    page.keyboard.down('Shift')
+    page.keyboard.down('KeyV')
+    expect(quick_status).to_contain_text('已发送', timeout=13000)
+    page.keyboard.up('Shift')
+    page.keyboard.up('Alt')
+    page.keyboard.down('KeyV')  # held repeat after releasing two modifiers
+    page.keyboard.up('KeyV')
+    assert page.evaluate('restoreFetch()') == 1
+    assert desk.generation() > before and notes() == NATIVE
+    expect(canvas).to_be_focused()
+    page.keyboard.press('v')
+    page.keyboard.up('Control')
+    pasted = NATIVE + incoming
+    wait(lambda: notes() == pasted, 'one ordinary paste after the shortcut stages plain text')
+    record('without text input support the shortcut only stages text, then Ctrl+V pastes once in Notes')
+
+    before = desk.generation()
+    page.keyboard.press('Control+a')
+    page.keyboard.press('Control+c')
+    wait(lambda: desk.generation() > before, 'new selection from Notes')
+    assert page.evaluate('navigator.clipboard.readText()') == incoming
+    page.set_viewport_size({'width': 390, 'height': 650})
+    quick_receive.click()
+    expect(quick_status).to_contain_text('已复制')
+    assert page.evaluate('navigator.clipboard.readText()') == pasted
+    assert page.evaluate('async () => (await navigator.clipboard.read())[0].types') == ['text/plain']
+    page.set_viewport_size(viewport)
+    record('ordinary Ctrl+C stays remote until the 390 px viewer button copies only plain text to Chromium')
+
+    # Delay an actual browser read until focus has moved away and back.
+    page.evaluate("""() => {
+        const clipboard = navigator.clipboard;
+        const read = clipboard.readText;
+        clipboard.readText = async () => {
+            const text = await read.call(clipboard);
+            return new Promise(resolve => {
+                window.finishQuickRead = () => { clipboard.readText = read; resolve(text); };
+            });
+        };
+    }""")
+    before = desk.generation()
+    quick_send.click()
+    page.wait_for_function('() => !!window.finishQuickRead')
+    desk.button.focus()
+    canvas.focus()
+    page.evaluate('window.finishQuickRead()')
+    page.evaluate('() => navigator.clipboard.writeText("local")')
+    page.keyboard.press('Meta+Alt+Shift+KeyC')
+    expect(quick_status).to_contain_text('已复制')
+    assert page.evaluate('navigator.clipboard.readText()') == pasted
+    assert desk.generation() == before and notes() == pasted
+    record('refocusing cannot resume a pending send and a fresh Command shortcut can receive the remote text')
+
     for replace_lease in (False, True):
         desk.button.click()
         desk.field.fill(NATIVE)
@@ -409,6 +489,10 @@ def exercise(desk, browser, playwright, commands, fixture_binary, record, *, che
         (commands/'draw').touch()
         wait(lambda: (commands/'painted').exists() and (commands/'keyboard').exists(),
              'locker paints and receives keyboard focus')
+        before = desk.generation()
+        quick_send.click()
+        expect(quick_status).to_contain_text('已锁定')
+        assert desk.generation() == before
         assert desk.receive_text('桌面已锁定') == ''
         desk.close_panel()
         desk.send_text('blocked during lock', '桌面已锁定')
@@ -818,6 +902,9 @@ def main():
         'remote/input_owner.py',
         'remote/transfer_permissions.py',
         'remote/viewer.js',
+        'remote/quick-clipboard.js',
+        'remote/index.html',
+        'remote/style.css',
     )
     result = dict(checks=[], passed=False, source_sha256={
         name: hashlib.sha256((product/name).read_bytes()).hexdigest()
