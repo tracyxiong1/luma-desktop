@@ -109,6 +109,7 @@ class Collaboration:
         self.now = clock
         self.controller = None
         self.last_controller = None
+        self.joined_as_delegate = False
         self.handoff = None
         self.assistance = None
         self.annotations = None
@@ -211,14 +212,17 @@ class Collaboration:
         self.locked = False
         self.handoff = None
         self.reset()
-        if offer and offer.recipient == viewer and offer.delegate:
+        # Reclaim and sign-out may clear the live delegation before the
+        # transport closes. A delegate never gets ordinary reconnect grace.
+        self.joined_as_delegate = bool(offer and offer.recipient == viewer and offer.delegate)
+        if self.joined_as_delegate:
             self.observe(offer.sender)
             self.delegated = True
             self.generation = offer.generation
 
     def closed(self, *, timed_out=False, granted=True):
         if granted:
-            self.last_controller = None if self.handoff or self.delegated else self.controller
+            self.last_controller = None if self.handoff or self.joined_as_delegate else self.controller
         if timed_out:
             # End the whole share, including delegated control and any
             # outstanding reservation to return to an unattended viewer.

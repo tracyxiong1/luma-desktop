@@ -58,6 +58,17 @@ class CollaborationTest(unittest.TestCase):
         self.assertTrue(self.room.leave_login('host'))
         self.room.closed()
         self.assertFalse(self.room.reserved(THIRD))
+        self.assertFalse(self.room.may_join('guest/tab', None, None, lock_pending=True))
+
+    def test_host_logout_before_reclaim_does_not_grant_unsupervised_reconnect(self):
+        self.room.joined('host/tab')
+        self.room.reserve('guest/tab', delegate=True)
+        self.room.closed()
+        self.room.joined('guest/tab')
+        self.assertTrue(self.room.leave_login('host'))
+        self.room.closed()
+        self.assertFalse(self.room.may_join('guest/tab', None, None, lock_pending=True))
+        self.assertTrue(self.room.may_join('guest/tab', None, None))
 
     def begin_help(self, agent=HOST):
         return self.post(agent, 'help', lock=3, window=4, task='Confirm test', reason='decision')['event']
