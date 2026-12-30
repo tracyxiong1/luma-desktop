@@ -504,6 +504,25 @@ def verify_status_tiles(desk, a11y, record, appearance, worktree):
             a11y.node(entry, 'push button', focused=True)
         record('network symbol and disclosure open saved networks and Back restores tile focus')
     if worktree:
+        def quiet_state():
+            return helpers.read(desk.run/'shell-state.json')['top_panel']['notification_center']
+
+        def click_quiet(name, role):
+            x, y, width, height = a11y.node(name, role)['rect']
+            desk.send('mousemove', round(x+width/2), round(y+height/2), 'click', 1)
+
+        switch = 'Do Not Disturb'
+        assert not quiet_state()['quiet']
+        click_quiet('Turn on Do Not Disturb for 1 hour', 'push button')
+        wait(lambda: quiet_state()['quiet_until_ms'] > time.time()*1000 + 3500000
+             and 'checked' in a11y.node(switch, 'check box')['states'], 'one hour of quiet from Control Center')
+        click_quiet(switch, 'check box')
+        wait(lambda: not quiet_state()['quiet'] and not quiet_state()['quiet_until_ms'], 'quiet timer cancelled')
+        desk.send('key', 'space')
+        wait(lambda: quiet_state()['quiet'] and not quiet_state()['quiet_until_ms'], 'keyboard Do Not Disturb')
+        desk.send('key', 'space')
+        wait(lambda: not quiet_state()['quiet'], 'keyboard restores notifications')
+        record('Control Center and Notifications share timed and keyboard Do Not Disturb state')
         cx, cy, cw, ch = a11y.node('Clipboard History', 'push button')['rect']
         if not contrast:
             assert cx == popup['x']+10 and cw == popup['width']-20 and ch == 52, (cx, cy, cw, ch)

@@ -189,12 +189,12 @@ def exercise(desk, profile, phase, record, result, *, position=False):
                     ui = shell()['switcher_ui']
                     controls = {row['key']: row['geometry'] for row in ui['dock_controls']}
                     tools = [controls[k] for k in ('apps', 'windows', 'desktops', 'top-menus')]
-                    stack = [box, *tools, ui['dock_area'], controls['trash']]
+                    stack = [ui['dock_area'], box, *tools, controls['trash']]
                     row_height = 25 if result['contrast'] else 44 if spacious else 30
                     return ((row_height != 44 or ui['dock_scroll']['viewport_height'] >= rows*54 + max(0, rows-1)*8)
                             and all(t['height'] == row_height for t in tools)
                             and all(a['y'] + a['height'] <= b['y'] for a, b in zip(stack, stack[1:])))
-                wait(tools_ready, 'side tools fit between launcher and application viewport')
+                wait(tools_ready, 'side applications precede Launcher, tools and Trash without overlap')
                 if not result['contrast']:
                     apps = next(row['geometry'] for row in shell()['switcher_ui']['dock_controls']
                                 if row['key'] == 'apps')
@@ -225,13 +225,13 @@ def exercise(desk, profile, phase, record, result, *, position=False):
                 ui = shell()['switcher_ui']
                 trash = next(row['geometry'] for row in ui['dock_controls'] if row['key'] == 'trash')
                 cx = round(panel['x'] + panel['width']/2)
-                for item in (ui['dock_area'], trash):
+                for item in (box, trash):
                     # A horizontal separator crosses the six-pixel gap, clear of both hit targets.
                     y = round(panel['y'] + item['y'])
                     levels = [sum(sum(frame.getpixel((x, j))[:3]) for x in range(cx-18, cx+18))/108
                               for j in range(y-6, y)]
                     assert max(levels)-min(levels) > 18, (side, item, levels)
-                record(side + ' Dock separates applications from both tools and Trash')
+                record(side + ' Dock separates applications, tools and Trash')
         desk.click(panel, box)
         wait(lambda: shell().get('switcher_ui', {}).get('catalog_popup_native_focused'),
              'the actual new Launcher hitbox opens a focused popup')
@@ -342,6 +342,9 @@ def exercise(desk, profile, phase, record, result, *, position=False):
         focus('launcher')
         last = pin_keys()[-1]
         step('End', last)
+        if side != 'bottom':
+            step('Down', 'launcher')
+            step('Up', last)
         step('Home', 'launcher')
         assert ui()['dock_scroll']['position'] == 0
         desk.send('key', 'space')
@@ -350,7 +353,7 @@ def exercise(desk, profile, phase, record, result, *, position=False):
         focus('launcher')
         desk.send('key', 'Escape')
         wait(lambda: not desk.state()['dock_keyboard']['active'], 'leave the real Dock navigation')
-        record(f'{side} Dock Home and End jump to the first and last controls and Space opens Launcher')
+        record(f'{side} Dock Home jumps to Launcher, End to the last app and Space opens Launcher')
 
     def side_navigation(panel, note):
         desk.send('key', 'Super_L+F6')
@@ -363,9 +366,11 @@ def exercise(desk, profile, phase, record, result, *, position=False):
         step('Home', 'launcher')
         assert ui()['dock_scroll']['position'] == 0
         record('compact sidebar Home and End reveal the first and last rows without opening a menu')
-        rows = ('apps', 'windows', 'desktops', 'top-menus', first)
+        rows = ('apps', 'windows', 'desktops', 'top-menus', 'trash', first)
         for target in rows:
             step('Down', target)
+        step('Up', 'trash')
+        step('Down', first)
         step('Tab', first.replace('application:', 'chooser:'))
         step('Down', second)
         step('Down', third)
@@ -405,7 +410,24 @@ def exercise(desk, profile, phase, record, result, *, position=False):
                              [menu[control] for control in footer])
 
             desk.send('key', 'shift+F10')
-            menu = wait(active_menu, f'the same sidebar row opens {label}')
+            # The native focus signal can precede sizing the thumbnail and
+            # the final footer row. Observe the painted menu at rest before
+            # sending the first navigation key, including on compact outputs.
+            previous = None
+            def ready():
+                nonlocal previous
+                menu = active_menu()
+                if not menu or 'options_action' not in menu:
+                    return menu
+                box = menu['options_action']['popup_geometry']
+                frame = desk.control.request('metrics')['shell_popup_geometry']
+                if not frame or not box['visible'] or box['y'] + box['height'] > frame['height']:
+                    previous = None
+                    return None
+                sample = menu['opening'], box, frame
+                stable, previous = previous == sample, sample
+                return menu if stable and any(item['focused'] for item in menu['items']) else None
+            menu = wait(ready, f'the same sidebar row opens {label} with a stable focused window')
             menu = open_dock_options(desk, active_menu, menu)
             assert menu[action]['visible'] and menu[action]['name'] == label
             original = menu['opening']

@@ -75,7 +75,8 @@ ApplicationWindow {
     onShowingTrashChanged: fileWindows.setTrashVisible(browser, showingTrash)
     property QtObject popupForAddress: null
     property bool nameFilterOpen: browser.nameFilter.length > 0
-    readonly property string browsingStatus: browser.addressPending ? qsTr("Finding path…")
+    readonly property string browsingStatus: folderSearch.active ? searchResults.status
+        : browser.addressPending ? qsTr("Finding path…")
         : browser.busy ? qsTr("Loading…") : browser.status
     readonly property bool taskDialogOpen: operationDialog.visible || conflictDialog.visible || closeTask.visible
         || historyDialog.visible || recoveryDialog.visible || queueDialog.visible || batchDetailsDialog.visible
@@ -97,8 +98,9 @@ ApplicationWindow {
         : tabs.focusedTab !== null ? "tab" : collaborationModal || (activeFocusItem ? "control" : "none")
     readonly property string collaborationNameError: !operationDialog.visible || operationDialog.validDestination
         ? "" : operationDialog.validName ? "unchanged" : "invalid_name"
-    readonly property bool canChangeView: active && !chromeBlocked && !root.previewVisible
+    readonly property bool canSearch: active && !chromeBlocked && !root.previewVisible
         && !listing.Drag.active && !fileDrop.containsDrag && !tabs.Drag.active && !marquee.armed
+    readonly property bool canChangeView: canSearch && !folderSearch.active
     background: Luma.WindowBackdrop { targetWindow: root; appearance: theme }
     header: Luma.WindowTitleBar {
         id: chrome
@@ -284,7 +286,11 @@ ApplicationWindow {
         }
     }
     onVisibleChanged: if (visible) fitToOutput()
-    function focusFiles() { listing.forceActiveFocus(Qt.OtherFocusReason); }
+    Connections { target: folderSearch; function onLocated() { Qt.callLater(root.focusFiles) } }
+    function focusFiles() {
+        if (folderSearch.active) searchResults.focusResults()
+        else listing.forceActiveFocus(Qt.OtherFocusReason)
+    }
     function revealMenuItem(menu) {
         if (!menu.opened) return
         const row = menu.itemAt(menu.currentIndex)
@@ -323,17 +329,23 @@ ApplicationWindow {
         })
     }
     function closeNameFilter(restoreFocus) {
+        folderSearch.close()
         nameFilterOpen = false
         browser.setNameFilter("")
         if (restoreFocus) focusFiles()
     }
-    function changeView(icons, fromMenu = false) {
+    function searchSubfolders(include) {
+        if (include) folderSearch.start()
+        else folderSearch.close()
+        nameFilterInput.forceActiveFocus(Qt.OtherFocusReason)
+    }
+    function changeView(mode, fromMenu = false) {
         if (fromMenu ? !menuAvailable : !canChangeView) return
-        fileWindows.setIconView(icons)
+        fileWindows.setViewMode(mode)
         Qt.callLater(root.focusFiles)
     }
     function changeIconSize(size) {
-        if (!canChangeView || !listing.iconView) return
+        if (!canChangeView || !fileWindows.iconView) return
         fileWindows.setIconSize(size)
         Qt.callLater(root.focusFiles)
     }
@@ -1101,6 +1113,7 @@ ApplicationWindow {
 
         FileActionRow {
             text: "Open Folder"
+            hint: "Ctrl+Down"
             included: fileMenu.actions.folder === true && !fileMenu.backgroundMenu
             enabled: fileMenu.actions.readable === true
             onTriggered: if (fileMenu.current()) fileOpener.activateFolder(fileMenu.row)
@@ -1135,6 +1148,7 @@ ApplicationWindow {
             inputValid: fileMenu.current()
             row: fileMenu.row
             text: "Open"
+            hint: "Ctrl+O"
             included: fileMenu.actions.openWith === true && !fileMenu.backgroundMenu
         }
         FileActionRow {
@@ -1197,10 +1211,11 @@ ApplicationWindow {
             onTriggered: if (fileMenu.current()) renameAction.trigger()
         }
         FileActionRow {
-            text: "Move to Trash…"
+            text: trashAction.text
+            hint: root.commandHint(trashAction)
             included: !fileMenu.backgroundMenu
-            enabled: fileMenu.actions.transfer === true && browser.canCreateFolder
-            onTriggered: if (fileMenu.current()) root.taskDialog("trash")
+            enabled: fileMenu.actions.transfer === true && trashAction.enabled
+            onTriggered: if (fileMenu.current()) trashAction.trigger()
         }
         FileActionRow {
             text: qsTr("New Folder…")
@@ -1215,6 +1230,13 @@ ApplicationWindow {
             included: fileMenu.backgroundMenu
             enabled: pasteFilesAction.enabled
             onTriggered: if (fileMenu.current()) fileTasks.pasteFiles()
+        }
+        FileActionRow {
+            text: moveHereAction.text
+            hint: root.commandHint(moveHereAction)
+            included: fileMenu.backgroundMenu && fileClipboard.available
+            enabled: moveHereAction.enabled
+            onTriggered: if (fileMenu.current()) moveHereAction.trigger()
         }
         FileActionRow {
             text: "Refresh"
@@ -1490,6 +1512,7 @@ ApplicationWindow {
                 height: 36
                 leftPadding: 38
                 selectByMouse: true
+                Keys.onPressed: event => Luma.TextCommands.handle(goDestination, event)
                 Accessible.name: goTitle.text
                 Accessible.description: goFeedback.visible ? goFeedback.text : ""
                 color: theme.tokens.colors.text
@@ -1560,18 +1583,18 @@ ApplicationWindow {
     }
     Shortcut {
         sequence: "Ctrl+L"
-        enabled: !placesDrawer.visible && !actionsMenu.visible
+        enabled: root.canChangeView && !placesDrawer.visible && !actionsMenu.visible
         onActivated: root.locate()
     }
     Shortcut {
-        sequence: "Ctrl+Shift+G"
-        enabled: !placesDrawer.visible && !actionsMenu.visible
+        sequences: ["Ctrl+Shift+G", "Meta+Shift+G"]
+        enabled: root.canChangeView && !placesDrawer.visible && !actionsMenu.visible
         onActivated: root.locate(true)
     }
-    Shortcut { sequence: "Ctrl+N"; onActivated: fileWindows.newWindow(browser) }
-    Shortcut { sequence: "Ctrl+T"; onActivated: browser.newTab() }
-    Shortcut { sequence: "Ctrl+Shift+T"; enabled: root.canReopenTab; onActivated: root.reopenTab(false) }
-    Shortcut { sequence: "Ctrl+W"; onActivated: root.closeCurrentTab() }
+    Shortcut { sequences: ["Ctrl+N", "Meta+N"]; autoRepeat: false; onActivated: fileWindows.newWindow(browser) }
+    Shortcut { sequences: ["Ctrl+T", "Meta+T"]; autoRepeat: false; onActivated: browser.newTab() }
+    Shortcut { sequences: ["Ctrl+Shift+T", "Meta+Shift+T"]; enabled: root.canReopenTab; autoRepeat: false; onActivated: root.reopenTab(false) }
+    Shortcut { sequences: ["Ctrl+W", "Meta+W"]; autoRepeat: false; onActivated: root.closeCurrentTab() }
     Shortcut { sequence: "Ctrl+Tab"; onActivated: browser.cycleTab(1) }
     Shortcut { sequence: "Ctrl+Shift+Tab"; onActivated: browser.cycleTab(-1) }
     Shortcut {
@@ -1582,7 +1605,7 @@ ApplicationWindow {
     }
     Shortcut {
         id: navigationBack
-        sequences: ["Back", "Ctrl+["]
+        sequences: ["Back", "Ctrl+[", "Meta+["]
         enabled: root.canChangeView && !browser.busy && browser.canBack
         autoRepeat: false
         onActivated: { browser.back(); root.focusFiles() }
@@ -1595,7 +1618,7 @@ ApplicationWindow {
     BackTap { parent: root.contentItem }
     Shortcut {
         id: navigationForward
-        sequences: ["Forward", "Ctrl+]"]
+        sequences: ["Forward", "Ctrl+]", "Meta+]"]
         enabled: root.canChangeView && !browser.busy && browser.canForward
         autoRepeat: false
         onActivated: { browser.forward(); root.focusFiles() }
@@ -1624,9 +1647,16 @@ ApplicationWindow {
                 browser.forward()
         }
     }
-    Shortcut { sequence: "Ctrl+1"; enabled: root.canChangeView; autoRepeat: false; onActivated: root.changeView(true) }
-    Shortcut { sequence: "Ctrl+2"; enabled: root.canChangeView; autoRepeat: false; onActivated: root.changeView(false) }
-    Shortcut { sequence: "Ctrl+F"; enabled: root.canChangeView; autoRepeat: false; onActivated: root.openNameFilter() }
+    Shortcut { sequences: ["Ctrl+1", "Meta+1"]; enabled: root.canChangeView; autoRepeat: false; onActivated: root.changeView("icons") }
+    Shortcut { sequences: ["Ctrl+2", "Meta+2"]; enabled: root.canChangeView; autoRepeat: false; onActivated: root.changeView("list") }
+    Shortcut { sequences: ["Ctrl+3", "Meta+3"]; enabled: root.canChangeView; autoRepeat: false; onActivated: root.changeView("columns") }
+    Shortcut { sequences: ["Ctrl+4", "Meta+4"]; enabled: root.canChangeView; autoRepeat: false; onActivated: root.changeView("gallery") }
+    Shortcut {
+        sequences: ["Ctrl+F", "Meta+F"]
+        enabled: root.canSearch
+        autoRepeat: false
+        onActivated: root.openNameFilter()
+    }
     Shortcut {
         sequence: "Alt+Shift+Left"
         autoRepeat: false
@@ -1639,11 +1669,10 @@ ApplicationWindow {
         enabled: browser.canForward
         onActivated: navigationHistory.openFor(false, root.shortBrowser ? up : forward)
     }
-    Shortcut { sequence: "Alt+Up"; onActivated: browser.up() }
-    Shortcut { sequence: "Ctrl+R"; onActivated: browser.refresh() }
-    Shortcut { sequence: "F5"; onActivated: browser.refresh() }
+    Shortcut { sequence: "Alt+Up"; enabled: root.canChangeView && !browser.busy; onActivated: browser.up() }
+    Shortcut { sequences: ["Ctrl+R", "F5"]; onActivated: folderSearch.active ? folderSearch.start() : browser.refresh() }
     Shortcut {
-        sequences: ["Ctrl+H", "Ctrl+Shift+."]
+        sequences: ["Ctrl+H", "Ctrl+Shift+.", "Meta+Shift+."]
         enabled: root.canChangeView
         autoRepeat: false
         onActivated: browser.setHidden(!browser.showHidden)
@@ -1653,7 +1682,7 @@ ApplicationWindow {
         enabled: browser.canToggleFavorite && listing.activeFocus && !root.chromeBlocked
         onActivated: browser.setCurrentFavorite(!browser.currentFavorite)
     }
-    readonly property bool listShortcutEnabled: active && listing.activeFocus && !chromeBlocked
+    readonly property bool listShortcutEnabled: active && !folderSearch.active && listing.activeFocus && !chromeBlocked
         && !root.previewVisible && !browser.busy && !listing.Drag.active
     Shortcut {
         sequence: "Ctrl+Space"
@@ -1676,7 +1705,12 @@ ApplicationWindow {
         autoRepeat: false
         onActivated: fileTasks.copyLocations(browser.selectedCount === 0, true)
     }
-    Shortcut { sequence: "Ctrl+O"; enabled: browser.selectedCount > 0; onActivated: fileOpener.showSelected() }
+    Shortcut {
+        sequences: ["Ctrl+Alt+O", "Meta+Alt+O"]
+        enabled: openWithAction.enabled && root.listShortcutEnabled && root.menuAvailable
+        autoRepeat: false
+        onActivated: openWithAction.trigger()
+    }
     Shortcut {
         sequence: "Space"
         enabled: listing.activeFocus && browser.selectedCount > 0 && !filePreview.opened
@@ -1716,8 +1750,28 @@ ApplicationWindow {
         objectName: "file-properties"
         title: qsTr("Properties")
         regularWidth: Math.min(450, root.width - 24)
-        regularHeight: Math.min(325, root.contentItem.height - 16)
+        regularHeight: Math.min(root.contentItem.height - 16,
+            propertiesFields.implicitHeight + topPadding + bottomPadding + implicitFooterHeight + spacing + 2)
+        padding: root.compactWidth ? theme.tokens.space.md : theme.tokens.space.xl
+        header: null
+        showShortHeading: false
+        background: Rectangle {
+            radius: theme.tokens.radius.panel
+            color: theme.tokens.colors.window
+            border.color: theme.highContrast ? theme.tokens.colors.text : theme.tokens.colors.border
+        }
         standardButtons: Dialog.Close
+        footer: DialogButtonBox {
+            background: null
+            padding: propertiesDialog.padding
+            topPadding: 0
+            delegate: Luma.ActionButton {
+                appearance: theme
+                primary: true
+                implicitWidth: Math.max(78, contentItem.implicitWidth + 2 * horizontalPadding)
+                implicitHeight: propertiesDialog.shortPanel ? 24 : 30
+            }
+        }
         property var snapshot: ({})
 
         function showSelection() {
@@ -1754,10 +1808,52 @@ ApplicationWindow {
             body: propertiesFields
             GridLayout {
                 id: propertiesFields
-                width: propertiesScroll.width - 12
+                width: propertiesScroll.width - (propertiesScroll.interactive ? 12 : 0)
                 columns: 2
-                columnSpacing: theme.tokens.space.sm
-                rowSpacing: theme.tokens.space.xs
+                columnSpacing: theme.tokens.space.lg
+                rowSpacing: theme.tokens.space.sm
+                RowLayout {
+                    Layout.columnSpan: 2
+                    Layout.fillWidth: true
+                    spacing: theme.tokens.space.md
+                    visible: !propertiesDialog.shortPanel
+                    Image {
+                        Layout.preferredWidth: 38
+                        Layout.preferredHeight: 38
+                        source: propertiesDialog.snapshot.items > 1 ? "../ui/icons/files.png"
+                            : propertiesDialog.snapshot.kind === "Folder" ? "../ui/icons/folder.png" : "../ui/icons/document.png"
+                        fillMode: Image.PreserveAspectFit
+                        Accessible.ignored: true
+                    }
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: 2
+                        Label {
+                            Layout.fillWidth: true
+                            Layout.minimumWidth: 0
+                            text: propertiesDialog.snapshot.name || propertiesDialog.title
+                            textFormat: Text.PlainText
+                            font.pixelSize: theme.tokens.font.subtitle
+                            font.bold: true
+                            color: theme.tokens.colors.text
+                            wrapMode: Text.WrapAnywhere
+                        }
+                        Label {
+                            visible: !!propertiesDialog.snapshot.name
+                            text: propertiesDialog.title
+                            color: theme.tokens.colors.muted
+                        }
+                    }
+                }
+                Rectangle {
+                    visible: !propertiesDialog.shortPanel
+                    Layout.columnSpan: 2
+                    Layout.fillWidth: true
+                    Layout.topMargin: theme.tokens.space.xs
+                    Layout.bottomMargin: theme.tokens.space.xs
+                    implicitHeight: 1
+                    color: theme.tokens.colors.border
+                }
                 Repeater {
                     model: {
                         const detail = propertiesDialog.snapshot
@@ -1784,21 +1880,24 @@ ApplicationWindow {
                             [detail.link ? qsTr("Target access") : qsTr("Access"), access]
                         ]
                         if (detail.size) rows.splice(3, 0, [qsTr("Size"), detail.size])
+                        if (!propertiesDialog.shortPanel) rows.shift() // Name is the heading.
                         return [].concat(...rows)
                     }
                     Label {
                         required property int index
                         required property string modelData
                         Layout.fillWidth: index % 2 === 1
-                        Layout.alignment: Qt.AlignTop
+                        Layout.alignment: Qt.AlignTop | (index % 2 ? Qt.AlignLeft : Qt.AlignRight)
+                        Layout.maximumWidth: index % 2 ? Infinity : propertiesFields.width * 0.35
                         textFormat: Text.PlainText
                         wrapMode: Text.WrapAnywhere
-                        font.bold: index % 2 === 0
+                        color: index % 2 ? theme.tokens.colors.text : theme.tokens.colors.muted
                         text: modelData
                     }
                 }
-                Button {
+                Luma.ActionButton {
                     id: propertiesShowOriginal
+                    appearance: theme
                     Layout.columnSpan: 2
                     visible: propertiesDialog.snapshot.link === true
                     enabled: showOriginalAction.enabled
@@ -1817,6 +1916,7 @@ ApplicationWindow {
         operationOpening += 1;
         operationDialog.operation = operation;
         destination.text = fileTasks.suggestion;
+        operationDialog.renameAnchor = operation === "rename" && destination.text ? listing.renameAnchor() : null
         operationDialog.open();
         const opening = operationOpening;
         if (operation !== "trash") Qt.callLater(() => {
@@ -1828,13 +1928,19 @@ ApplicationWindow {
     }
     Shortcut {
         sequence: "F2"
-        enabled: renameAction.enabled && !root.chromeBlocked && !root.previewVisible
+        enabled: renameAction.enabled && root.listShortcutEnabled && root.menuAvailable
         autoRepeat: false
         onActivated: renameAction.trigger()
     }
     Shortcut {
-        sequence: "Ctrl+Shift+N"
-        enabled: browser.canCreateFolder && !root.chromeBlocked && !root.previewVisible
+        sequence: "Meta+Backspace"
+        enabled: trashAction.enabled && root.listShortcutEnabled && root.menuAvailable
+        autoRepeat: false
+        onActivated: trashAction.trigger()
+    }
+    Shortcut {
+        sequences: ["Ctrl+Shift+N", "Meta+Shift+N"]
+        enabled: browser.canCreateFolder && !root.chromeBlocked && !root.previewVisible && !folderSearch.active
         onActivated: root.taskDialog("mkdir")
     }
     FileTaskDialog {
@@ -1980,31 +2086,97 @@ ApplicationWindow {
     FileTaskDialog {
         hostWindow: root
         id: operationDialog
-        regularHeight: Math.min(230, root.height - 24)
-        regularWidth: Math.min(500, root.width - 24)
+        // Keep the prepared draft, editor and submit path even if the view changes.
+        // Never attach a pending rename to a recycled delegate.
+        property var renameAnchor: null
+        readonly property bool inlineRename: renaming && !!renameAnchor
+            && renameAnchor.generation === browser.generation && renameAnchor.row === browser.selectedRow
+            && renameAnchor.scroll === listing.contentY && renameAnchor.width === root.width
+            && renameAnchor.height === root.height
+        readonly property real editorHeight: Math.max(24, destination.implicitHeight, inlineRename ? renameAnchor.labelHeight + 4 : 0)
+        regularHeight: inlineRename ? editorHeight + (validName ? 0 : destinationError.implicitHeight + 6)
+            : Math.min(root.contentItem.height - 8, movingToTrash
+                ? (header?.implicitHeight ?? 0) + operationContent.implicitHeight + footer.implicitHeight
+                    + topPadding + bottomPadding + 2 * spacing : 230)
+        regularWidth: inlineRename ? renameAnchor.span : Math.min(movingToTrash ? 388 : 500, root.width - 24)
+        dim: !inlineRename
+        padding: root.compactWidth ? theme.tokens.space.md : theme.tokens.space.xl
+        background: Rectangle {
+            radius: operationDialog.inlineRename ? theme.tokens.radius.small : theme.tokens.radius.panel
+            color: theme.tokens.colors.window
+            border.color: theme.highContrast ? theme.tokens.colors.text : theme.tokens.colors.border
+        }
+        Binding on x { when: operationDialog.inlineRename; value: operationDialog.renameAnchor?.left ?? 0 }
+        Binding on y {
+            when: operationDialog.inlineRename
+            value: Math.min(root.contentItem.height - operationDialog.height,
+                            Math.round((operationDialog.renameAnchor?.center ?? 0) - operationDialog.editorHeight / 2))
+        }
+        Binding on padding { when: operationDialog.inlineRename; value: 0 }
+        // A rename can finish while the popup is hidden. Restoring the effective
+        // visibility from then would hide both controls on the next operation.
+        showShortHeading: !inlineRename
         property string operation: "copy"
+        readonly property bool movingToTrash: operation === "trash"
         readonly property bool creatingFolder: operation === "mkdir"
         readonly property bool renaming: operation === "rename"
         readonly property bool validName: (!creatingFolder && !renaming) || fileTasks.validEntryName(destination.text)
         readonly property bool validDestination: validName && (!renaming || destination.text !== fileTasks.suggestion)
         readonly property string nameError: creatingFolder ? qsTr("Enter a folder name without a slash.")
             : qsTr("Enter a name without a slash.")
-        title: creatingFolder ? "New Folder" : (operation === "trash" ? "Move to Trash"
+        title: creatingFolder ? "New Folder" : (movingToTrash ? qsTr("Move to Trash")
             : operation.charAt(0).toUpperCase() + operation.slice(1))
         shortHeading: creatingFolder || !fileTasks.draftName ? title : qsTr("%1 · %2").arg(title).arg(fileTasks.draftName)
         standardButtons: Dialog.Ok | Dialog.Cancel
+        header: Label {
+            visible: !operationDialog.inlineRename
+            text: operationDialog.title
+            textFormat: Text.PlainText
+            elide: Text.ElideRight
+            topPadding: operationDialog.padding
+            leftPadding: operationDialog.padding
+            rightPadding: operationDialog.padding
+            font.weight: Font.DemiBold
+            font.pixelSize: theme.tokens.font.body + 2
+            color: theme.tokens.colors.text
+        }
+        footer: DialogButtonBox {
+            visible: !operationDialog.inlineRename
+            buttonLayout: DialogButtonBox.MacLayout
+            padding: operationDialog.padding
+            topPadding: 0
+            background: null
+            delegate: Luma.ActionButton {
+                appearance: theme
+                primary: DialogButtonBox.buttonRole === DialogButtonBox.AcceptRole
+                horizontalPadding: operationDialog.shortPanel ? 4 : 12
+                implicitWidth: Math.max(72, contentItem.implicitWidth + 2 * horizontalPadding)
+                implicitHeight: operationDialog.shortPanel ? 24 : 29
+                Keys.onReturnPressed: event => { if (!event.isAutoRepeat) click() }
+                Keys.onEnterPressed: event => { if (!event.isAutoRepeat) click() }
+            }
+        }
         onOpened: {
             const button = standardButton(Dialog.Ok)
             button.enabled = Qt.binding(() => operationDialog.validDestination)
-            button.text = creatingFolder ? "Create" : qsTr("OK")
+            button.text = creatingFolder ? "Create" : movingToTrash ? qsTr("Move to Trash") : qsTr("OK")
+            standardButton(Dialog.Cancel).text = qsTr("Cancel")
+            if (movingToTrash) button.forceActiveFocus(Qt.ShortcutFocusReason)
+        }
+        onClosed: {
+            if (movingToTrash) Qt.callLater(() => {
+                if (root.canChangeView && !actionsMenu.visible && !placesDrawer.visible) root.focusFiles()
+            })
         }
         onAccepted: fileTasks.submit(destination.text)
         contentItem: GridLayout {
-            columns: operationDialog.shortPanel && operationDialog.operation !== "trash" ? 2 : 1
+            id: operationContent
+            columns: operationDialog.inlineRename || (operationDialog.shortPanel && operationDialog.operation !== "trash") ? 2 : 1
+            columnSpacing: operationDialog.inlineRename ? 0 : 5
             rowSpacing: operationDialog.shortPanel ? 2 : 5
             Label {
                 Layout.fillWidth: true
-                visible: !operationDialog.shortPanel
+                visible: !operationDialog.shortPanel && !operationDialog.inlineRename
                 text: fileTasks.draftName
                 textFormat: Text.PlainText
                 wrapMode: operationDialog.shortPanel ? Text.NoWrap : Text.WrapAnywhere
@@ -2012,21 +2184,25 @@ ApplicationWindow {
                 elide: Text.ElideMiddle
             }
             Label {
+                visible: !operationDialog.inlineRename
                 Layout.fillWidth: !operationDialog.shortPanel || operationDialog.operation === "trash"
                 Layout.maximumWidth: operationDialog.shortPanel && operationDialog.operation !== "trash" ? 124 : Infinity
                 text: operationDialog.shortPanel && !operationDialog.validName ? operationDialog.nameError
                     : operationDialog.creatingFolder ? "Folder name" : (operationDialog.operation === "trash"
-                    ? "You can undo this task from its history." : operationDialog.renaming
+                    ? qsTr("You can undo this move or put items back from the Trash.") : operationDialog.renaming
                     ? "New name" : fileTasks.draftBatch ? "Destination folder for all selected items"
                     : "Destination path, including the file name")
-                color: operationDialog.shortPanel && !operationDialog.validName ? theme.tokens.colors.errorStrong : palette.windowText
+                color: operationDialog.shortPanel && !operationDialog.validName ? theme.tokens.colors.errorStrong
+                    : operationDialog.movingToTrash ? theme.tokens.colors.muted : palette.windowText
                 wrapMode: operationDialog.shortPanel ? Text.NoWrap : Text.WordWrap
                 elide: Text.ElideRight
             }
             TextField {
                 id: destination
                 objectName: "task-destination"
+                Keys.onPressed: event => Luma.TextCommands.handle(destination, event)
                 Layout.fillWidth: true
+                Layout.preferredHeight: operationDialog.inlineRename ? operationDialog.editorHeight : -1
                 visible: operationDialog.operation !== "trash"
                 Accessible.name: operationDialog.creatingFolder ? "Folder name" : (operationDialog.renaming ? "New name" : "Task destination")
                 Accessible.description: operationDialog.validName ? fileTasks.draftName : operationDialog.nameError
@@ -2034,8 +2210,23 @@ ApplicationWindow {
                 onTextEdited: taskNotice.destinationEdited()
                 onAccepted: if (operationDialog.validDestination) operationDialog.accept()
             }
+            ToolButton {
+                id: renameSubmit
+                visible: operationDialog.inlineRename
+                enabled: operationDialog.validDestination
+                opacity: enabled ? 1 : 0.45
+                text: "✓"
+                Accessible.name: qsTr("Rename")
+                Layout.preferredWidth: 26
+                Layout.preferredHeight: operationDialog.editorHeight
+                padding: 0
+                onClicked: operationDialog.accept()
+            }
             Label {
+                id: destinationError
                 Layout.fillWidth: true
+                Layout.columnSpan: operationDialog.inlineRename ? 2 : 1
+                Layout.leftMargin: operationDialog.inlineRename ? 4 : 0
                 visible: !operationDialog.shortPanel && !operationDialog.validName
                 text: operationDialog.nameError
                 color: theme.tokens.colors.errorStrong
@@ -2047,85 +2238,299 @@ ApplicationWindow {
     FileTaskDialog {
         hostWindow: root
         id: conflictDialog
-        regularWidth: Math.min(500, root.width - 24)
-        regularHeight: Math.min(240, root.contentItem.height - 8)
+        regularWidth: Math.min(540, root.width - 24)
+        regularHeight: Math.min(conflictContent.implicitHeight + topPadding + bottomPadding, root.contentItem.height - 8)
+        padding: root.compactWidth ? theme.tokens.space.xl : theme.tokens.space.panel
+        header: null
+        showShortHeading: false
+        background: Rectangle {
+            radius: theme.tokens.radius.panel
+            color: theme.tokens.colors.window
+            border.color: theme.highContrast ? theme.tokens.colors.text : theme.tokens.colors.border
+        }
         closePolicy: Popup.NoAutoClose
-        title: "Destination already exists"
-        onOpened: if (shortPanel) conflictScroll.forceActiveFocus(Qt.OtherFocusReason)
-        contentItem: TaskDialogScroll {
-            hostWindow: root
-            id: conflictScroll
-            body: ColumnLayout {
-                parent: conflictScroll.contentItem
-                width: conflictScroll.width
-                height: implicitHeight
-                ScrollView {
-                    id: conflictNameScroll
-                    visible: !conflictDialog.shortPanel
-                    Layout.fillWidth: true
-                    Layout.preferredHeight: root.compactWidth ? Math.min(64, conflictName.implicitHeight) : conflictName.implicitHeight
-                    contentWidth: width
-                    clip: true
-                    Label {
-                        id: conflictName
-                        width: conflictNameScroll.width
-                        text: fileTasks.conflictName
-                        textFormat: Text.PlainText
-                        wrapMode: Text.WrapAnywhere
+        title: (!fileTasks.conflictCanReplace ? qsTr("“%1” already exists.")
+            : fileTasks.conflictCanMerge ? qsTr("Merge or replace “%1”?")
+            : fileTasks.conflictOperation === "move" ? qsTr("Move here and replace “%1”?")
+            : fileTasks.conflictOperation === "copy" ? qsTr("Replace “%1” with this copy?")
+            : qsTr("Replace “%1”?"))
+            .replace("%1", () => fileTasks.conflictName)
+        readonly property string explanation: {
+            if (!fileTasks.conflictCanReplace) return qsTranslate("Files", fileTasks.conflictReplaceError)
+            if (!fileTasks.conflictFiles[1]?.folder)
+                return qsTr("Replacing moves the existing item to the Trash. You can undo this.")
+            if (fileTasks.conflictCanMerge)
+                return qsTr("Save and close files in the destination first. Merge copies both folders’ contents. Replace keeps only the incoming items. Both move the old folder to the Trash.")
+            const replace = qsTr("Replace moves the entire existing folder to the Trash.")
+            if (fileTasks.conflictMergeError)
+                return qsTranslate("Files", fileTasks.conflictMergeError) + " " + replace
+            if (fileTasks.conflictOperation === "move" && fileTasks.conflictFiles[0]?.folder)
+                return qsTr("Merge is available only when copying folders.") + " " + replace
+            return replace
+        }
+        readonly property bool offerSkip: fileTasks.conflictBatch || !fileTasks.conflictCanReplace
+        property var texts: null
+        component ConflictAction: Luma.ActionButton {
+            appearance: theme
+            Layout.fillWidth: root.compactWidth
+            Layout.preferredWidth: Math.max(80, implicitWidth)
+            Layout.preferredHeight: 30
+            Keys.onReturnPressed: event => { if (!event.isAutoRepeat) click() }
+            Keys.onEnterPressed: event => { if (!event.isAutoRepeat) click() }
+        }
+        onOpened: {
+            conflictScroll.scrollTo(conflictScroll.originY)
+            if (shortPanel || conflictScroll.interactive) conflictScroll.forceActiveFocus(Qt.OtherFocusReason)
+            else keepBoth.forceActiveFocus(Qt.TabFocusReason)
+        }
+        contentItem: ColumnLayout {
+            id: conflictContent
+            spacing: root.compactWidth ? theme.tokens.space.md : theme.tokens.space.control
+            Keys.onEscapePressed: event => { if (!event.isAutoRepeat) fileTasks.choose("cancel", false) }
+            TaskDialogScroll {
+                id: conflictScroll
+                hostWindow: root
+                activeFocusOnTab: interactive || activeFocus
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                Layout.minimumWidth: 0
+                body: ColumnLayout {
+                    parent: conflictScroll.contentItem
+                    width: conflictScroll.width
+                    height: implicitHeight
+                    spacing: root.compactWidth ? theme.tokens.space.md : theme.tokens.space.control
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: theme.tokens.space.xl
+                        Item {
+                            Layout.preferredWidth: root.compactWidth ? 32 : 48
+                            Layout.preferredHeight: Layout.preferredWidth
+                            Layout.alignment: Qt.AlignTop
+                            // Keep the layout independent of the icon's physical decode size.
+                            Luma.PlatformIcon {
+                                anchors.fill: parent
+                                source: fileTasks.conflictFiles[1]?.folder ? "../ui/icons/folder.png" : "../ui/icons/document.png"
+                            }
+                        }
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            Layout.minimumWidth: 0
+                            spacing: theme.tokens.space.sm
+                            Label {
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 0
+                                text: conflictDialog.title
+                                textFormat: Text.PlainText
+                                font.pixelSize: theme.tokens.font.subtitle
+                                font.weight: Font.DemiBold
+                                wrapMode: Text.Wrap
+                            }
+                            Label {
+                                Layout.fillWidth: true
+                                text: conflictDialog.explanation
+                                textFormat: Text.PlainText
+                                wrapMode: Text.Wrap
+                            }
+                        }
+                        ToolButton {
+                            id: closeConflict
+                            Layout.alignment: Qt.AlignTop
+                            implicitWidth: 24
+                            implicitHeight: 24
+                            padding: 0
+                            text: "×"
+                            font.pixelSize: theme.tokens.font.editor
+                            Accessible.name: qsTr("Close Files…")
+                            onClicked: root.close()
+                            Luma.WindowHint {
+                                appearance: theme
+                                visible: closeConflict.hovered
+                                text: closeConflict.Accessible.name
+                            }
+                        }
                     }
-                }
-                Label {
-                    Layout.fillWidth: true
-                    visible: conflictDialog.shortPanel
-                    text: fileTasks.conflictName
-                    textFormat: Text.PlainText
-                    wrapMode: Text.WrapAnywhere
-                }
-                Label {
-                    Layout.fillWidth: true
-                    text: fileTasks.conflictCanReplace ? "Replace keeps the existing item in Trash for undo."
-                        : fileTasks.conflictReplaceError
-                    wrapMode: Text.WordWrap
-                }
-                CheckBox {
-                    id: applyRemaining
-                    Layout.fillWidth: true
-                    text: "Apply to remaining conflicts of this kind"
-                    visible: fileTasks.conflictCanApplyRemaining
-                    contentItem: Label {
-                        text: applyRemaining.text
-                        font: applyRemaining.font
-                        color: applyRemaining.palette.windowText
-                        verticalAlignment: Text.AlignVCenter
-                        readonly property real inset: applyRemaining.indicator ? applyRemaining.indicator.width + applyRemaining.spacing : 0
-                        leftPadding: applyRemaining.mirrored ? 0 : inset
-                        rightPadding: applyRemaining.mirrored ? inset : 0
+                    GridLayout {
+                        Layout.fillWidth: true
+                        columns: root.compactWidth ? 1 : 2
+                        columnSpacing: 10
+                        Repeater {
+                            model: fileTasks.conflictFiles
+                            delegate: Frame {
+                                required property int index
+                                required property var modelData
+                                Layout.fillWidth: true
+                                Layout.preferredWidth: 1
+                                Layout.minimumWidth: 0
+                                Layout.fillHeight: true
+                                padding: theme.tokens.space.xl
+                                background: Rectangle {
+                                    color: theme.tokens.colors.surface
+                                    radius: theme.tokens.radius.control
+                                    border.color: theme.highContrast ? theme.tokens.colors.text : theme.tokens.colors.border
+                                }
+                                contentItem: ColumnLayout {
+                                    Label {
+                                        text: index === 1 ? qsTr("Existing")
+                                            : fileTasks.conflictOperation === "copy" ? qsTr("To copy")
+                                            : fileTasks.conflictOperation === "move" ? qsTr("To move") : qsTr("Incoming")
+                                        font.weight: Font.DemiBold
+                                    }
+                                    Label {
+                                        Layout.fillWidth: true
+                                        Layout.minimumWidth: 0
+                                        text: modelData.path
+                                        textFormat: Text.PlainText
+                                        elide: Text.ElideMiddle
+                                        HoverHandler { id: pathHover }
+                                        Luma.WindowHint {
+                                            appearance: theme
+                                            visible: parent.truncated && pathHover.hovered
+                                            text: parent.text
+                                        }
+                                    }
+                                    Label {
+                                        Layout.fillWidth: true
+                                        text: modelData.details
+                                        font.pixelSize: theme.tokens.font.small
+                                        color: theme.highContrast ? theme.tokens.colors.text : theme.tokens.colors.muted
+                                        wrapMode: Text.WordWrap
+                                    }
+                                    ScrollView {
+                                        id: compareScroll
+                                        visible: compareText.checked && conflictDialog.texts?.length === 2
+                                        Layout.fillWidth: true
+                                        Layout.fillHeight: true
+                                        Layout.minimumWidth: 0
+                                        Layout.preferredHeight: Math.min(6 * Math.ceil(previewMetrics.height), previewText.implicitHeight)
+                                        FontMetrics { id: previewMetrics; font: previewText.font }
+                                        contentWidth: availableWidth
+                                        clip: true
+                                        Label {
+                                            id: previewText
+                                            width: compareScroll.availableWidth
+                                            text: conflictDialog.texts?.[index] || ""
+                                            textFormat: Text.PlainText
+                                            wrapMode: Text.WrapAnywhere
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Label {
+                        Layout.fillWidth: true
+                        visible: compareText.checked && !conflictDialog.texts?.length
+                        text: conflictDialog.texts ? qsTr("Cannot compare text. A file changed or is not readable text.") : qsTr("Reading text…")
                         wrapMode: Text.WordWrap
                     }
-                }
-                GridLayout {
-                    columns: root.compactWidth ? 2 : 5
-                    Button { id: keepBoth; text: "Keep both"; onClicked: fileTasks.choose("keep_both", applyRemaining.checked) }
-                    Button {
-                        id: replaceTask
-                        text: "Replace"
-                        enabled: fileTasks.conflictCanReplace
-                        onClicked: fileTasks.choose("replace", applyRemaining.checked)
+                    Label {
+                        Layout.fillWidth: true
+                        visible: fileTasks.conflictBatch
+                        text: qsTr("Stop cancels the remaining items. Completed items stay in place.")
+                        wrapMode: Text.WordWrap
                     }
-                    Button { id: skipTask; text: "Skip"; onClicked: fileTasks.choose("skip", applyRemaining.checked) }
-                    Button { id: cancelConflict; text: "Cancel"; onClicked: fileTasks.choose("cancel", false) }
-                    Button { id: closeConflict; text: "Close Files…"; onClicked: root.close() }
+                    CheckBox {
+                        id: applyRemaining
+                        Layout.fillWidth: true
+                        text: fileTasks.conflictCanMerge ? qsTr("Apply to remaining conflicts of this kind (except Merge)")
+                                                       : qsTr("Apply to remaining conflicts of this kind")
+                        visible: fileTasks.conflictCanApplyRemaining
+                        contentItem: Label {
+                            text: applyRemaining.text
+                            font: applyRemaining.font
+                            color: applyRemaining.palette.windowText
+                            verticalAlignment: Text.AlignVCenter
+                            readonly property real inset: applyRemaining.indicator ? applyRemaining.indicator.width + applyRemaining.spacing : 0
+                            leftPadding: applyRemaining.mirrored ? 0 : inset
+                            rightPadding: applyRemaining.mirrored ? inset : 0
+                            wrapMode: Text.WordWrap
+                        }
+                    }
+                }
+            }
+            GridLayout {
+                // Pin actions below the details unless the entire panel needs to scroll.
+                parent: conflictDialog.shortPanel ? conflictScroll.body : conflictContent
+                Layout.fillWidth: true
+                columns: root.compactWidth ? (conflictDialog.offerSkip || fileTasks.conflictCanMerge ? 2 : 3) : 6
+                columnSpacing: theme.tokens.space.md
+                rowSpacing: theme.tokens.space.md
+                ToolButton {
+                    id: compareText
+                    Layout.columnSpan: root.compactWidth ? parent.columns : 1
+                    visible: fileTasks.conflictCanPreview
+                    checkable: true
+                    text: checked ? qsTr("Hide text") : qsTr("Compare text")
+                    contentItem: Label {
+                        text: (compareText.checked ? "▾ " : "▸ ") + compareText.text
+                        color: theme.tokens.colors.accent
+                        verticalAlignment: Text.AlignVCenter
+                    }
+                    background: Rectangle {
+                        radius: theme.tokens.radius.small
+                        color: compareText.hovered ? theme.tokens.colors.selection : "transparent"
+                        border.width: compareText.visualFocus ? 2 : 0
+                        border.color: theme.tokens.colors.focus
+                    }
+                    onCheckedChanged: {
+                        conflictDialog.texts = null
+                        fileTasks.previewConflict(checked)
+                    }
+                }
+                Item { visible: !root.compactWidth; Layout.fillWidth: true }
+                ConflictAction {
+                    id: keepBoth
+                    Layout.columnSpan: root.compactWidth && fileTasks.conflictCanMerge && conflictDialog.offerSkip ? 2 : 1
+                    text: qsTr("Keep Both")
+                    primary: true
+                    onClicked: fileTasks.choose("keep_both", applyRemaining.checked)
+                }
+                ConflictAction {
+                    id: mergeTask
+                    visible: fileTasks.conflictCanMerge
+                    enabled: visible && !applyRemaining.checked
+                    opacity: enabled || theme.highContrast ? 1 : 0.55
+                    text: qsTr("Merge")
+                    onClicked: fileTasks.choose("merge", false)
+                }
+                ConflictAction {
+                    id: skipTask
+                    visible: conflictDialog.offerSkip
+                    text: qsTr("Skip")
+                    onClicked: fileTasks.choose("skip", applyRemaining.checked)
+                }
+                ConflictAction {
+                    id: cancelConflict
+                    text: qsTr("Stop")
+                    Accessible.description: fileTasks.conflictBatch
+                        ? qsTr("Stop cancels the remaining items. Completed items stay in place.")
+                        : qsTr("Stop without changing either item.")
+                    onClicked: fileTasks.choose("cancel", false)
+                    Luma.WindowHint {
+                        appearance: theme
+                        visible: cancelConflict.hovered
+                        text: cancelConflict.Accessible.description
+                    }
+                }
+                ConflictAction {
+                    id: replaceTask
+                    text: qsTr("Replace")
+                    enabled: fileTasks.conflictCanReplace
+                    opacity: enabled || theme.highContrast ? 1 : 0.55
+                    onClicked: fileTasks.choose("replace", applyRemaining.checked)
                 }
             }
         }
     }
     Connections {
         target: fileTasks
+        function onConflictTextReady(texts) { conflictDialog.texts = texts }
         function onChanged() {
             if (fileTasks.conflict) {
                 conflictDialog.open();
             } else {
                 applyRemaining.checked = false;
+                compareText.checked = false;
                 conflictDialog.close();
             }
         }
@@ -2298,6 +2703,7 @@ ApplicationWindow {
                         }
                         Button { objectName: "resume-batch-" + modelData.id; text: "Resume unstarted"; visible: modelData.can_resume; enabled: !fileTasks.busy; onClicked: fileTasks.resumeBatch(modelData.id) }
                         Button { objectName: "undo-batch-" + modelData.id; text: "Undo completed"; visible: modelData.can_undo_completed && fileTasks.undoingBatch !== modelData.id; enabled: !fileTasks.busy; onClicked: fileTasks.undoBatch(modelData.id) }
+                        Button { objectName: "redo-batch-" + modelData.id; text: qsTr("Redo"); visible: fileTasks.redoBatchId === modelData.id; Accessible.name: fileTasks.redoLabel; onClicked: fileTasks.redoLatest() }
                         Button { text: "Stop undo"; visible: fileTasks.undoingBatch === modelData.id; onClicked: fileTasks.cancel() }
                     }
                     Label { Layout.columnSpan: queueDialog.shortPanel ? 2 : 1; Layout.fillWidth: true; text: "Completed " + (modelData.counts.completed || 0) + " · Skipped " + (modelData.counts.skipped || 0) + " · Failed " + (modelData.counts.failed || 0) + " · Cancelled " + (modelData.counts.cancelled || 0) + " · Undone " + (modelData.counts.undone || 0) + " · Recovered " + (modelData.counts.recovered || 0) + " · Needs attention " + (modelData.counts.needs_attention || 0); textFormat: Text.PlainText; wrapMode: Text.WrapAnywhere }
@@ -2541,7 +2947,12 @@ ApplicationWindow {
             else root.taskDialog("rename")
         }
     }
-    Action { id: trashAction; text: "Trash…"; enabled: copyAction.enabled; onTriggered: root.taskDialog("trash") }
+    Action {
+        id: trashAction
+        text: qsTr("Move to Trash…")
+        enabled: copyAction.enabled && browser.canCreateFolder && !browser.busy
+        onTriggered: root.taskDialog("trash")
+    }
     Action {
         id: browseTrashAction
         text: qsTr("Open Trash…")
@@ -2554,7 +2965,34 @@ ApplicationWindow {
             }
         }
     }
-    Action { id: undoAction; text: qsTr("Undo"); enabled: fileTasks.canUndo; onTriggered: fileTasks.undoLatest() }
+    // These commands act on the task history, independent of the rows
+    // being refreshed after the preceding Undo or Redo.
+    readonly property bool historyShortcutEnabled: active && listing.activeFocus && menuAvailable
+        && (!browser.busy || browser.refreshing)
+    Action {
+        id: undoAction
+        text: fileTasks.undoLabel || qsTr("Undo")
+        enabled: fileTasks.canUndo
+        onTriggered: fileTasks.undoLatest()
+    }
+    Shortcut {
+        sequences: ["Ctrl+Z", "Meta+Z"]
+        enabled: undoAction.enabled && root.historyShortcutEnabled
+        autoRepeat: false
+        onActivated: undoAction.trigger()
+    }
+    Action {
+        id: redoAction
+        text: fileTasks.redoLabel || qsTr("Redo")
+        enabled: fileTasks.canRedo
+        onTriggered: fileTasks.redoLatest()
+    }
+    Shortcut {
+        sequences: ["Ctrl+Shift+Z", "Meta+Shift+Z"]
+        enabled: redoAction.enabled && root.historyShortcutEnabled
+        autoRepeat: false
+        onActivated: redoAction.trigger()
+    }
     Action { id: historyAction; text: qsTr("History"); onTriggered: { fileTasks.reloadHistory(); historyDialog.open(); } }
     Action {
         id: queueAction
@@ -2564,7 +3002,7 @@ ApplicationWindow {
             queueDialog.open()
         }
     }
-    Action { id: newFolderAction; text: qsTr("New Folder…"); enabled: browser.canCreateFolder; onTriggered: root.taskDialog("mkdir") }
+    Action { id: newFolderAction; text: qsTr("New Folder…"); enabled: browser.canCreateFolder && !folderSearch.active; onTriggered: root.taskDialog("mkdir") }
     Action { id: openWithAction; text: qsTr("Open With…"); enabled: copyAction.enabled; onTriggered: fileOpener.showSelected() }
     Action { id: copyFilesAction; text: qsTr("Copy Files"); enabled: copyAction.enabled; onTriggered: fileTasks.copyFiles() }
     Action {
@@ -2580,7 +3018,7 @@ ApplicationWindow {
         onTriggered: browser.showOriginal()
     }
     Shortcut {
-        sequences: ["Alt+Return", "Alt+Enter"]
+        sequences: ["Alt+Return", "Alt+Enter", "Meta+I"]
         enabled: propertiesAction.enabled && root.listShortcutEnabled
         autoRepeat: false
         onActivated: propertiesAction.trigger()
@@ -2609,10 +3047,22 @@ ApplicationWindow {
         enabled: fileClipboard.available && browser.canCreateFolder && !browser.busy
         onTriggered: fileTasks.pasteFiles()
     }
+    Action {
+        id: moveHereAction
+        text: qsTr("Move Here")
+        enabled: pasteFilesAction.enabled
+        onTriggered: fileTasks.moveFilesHere()
+    }
+    Shortcut {
+        sequences: ["Ctrl+Alt+V", "Meta+Alt+V"]
+        enabled: moveHereAction.enabled && root.listShortcutEnabled && root.menuAvailable
+        autoRepeat: false
+        onActivated: moveHereAction.trigger()
+    }
     Action { id: newWindowAction; text: qsTr("New Window"); onTriggered: fileWindows.newWindow(browser) }
     // The native menu temporarily takes keyboard focus. Keep availability
     // tied to the owning window's dialogs and drags through that transition.
-    readonly property bool menuAvailable: !chromeBlocked && !root.previewVisible
+    readonly property bool menuAvailable: !chromeBlocked && !root.previewVisible && !folderSearch.active
         && !placesDrawer.visible && !actionsMenu.visible && !listing.Drag.active
         && !fileDrop.containsDrag && !tabs.Drag.active && !marquee.armed
 
@@ -2658,13 +3108,17 @@ ApplicationWindow {
     function commandHint(command) {
         if (command === newWindowAction) return "Ctrl+N"
         if (command === newFolderAction) return "Ctrl+Shift+N"
-        if (command === openWithAction) return "Ctrl+O"
+        if (command === openWithAction) return "Ctrl+Alt+O"
         if (command === propertiesAction) return "Alt+Enter"
+        if (command === undoAction) return "Ctrl+Z"
+        if (command === redoAction) return "Ctrl+Shift+Z"
         if (command === cutFilesAction) return "Ctrl+X"
         if (command === copyFilesAction) return "Ctrl+C"
         if (command === pasteFilesAction) return "Ctrl+V"
+        if (command === moveHereAction) return "Ctrl+Alt+V"
         if (command === duplicateAction) return "Ctrl+Shift+D"
-        if (command === renameAction) return "F2"
+        if (command === renameAction) return "Enter / F2"
+        if (command === trashAction) return "Super+Backspace"
         if (command === togglePathBar) return "Ctrl+Alt+P"
         if (command === toggleStatusBar) return "Ctrl+/"
         if (command === toggleSidebar) return "Ctrl+Alt+S"
@@ -2684,6 +3138,7 @@ ApplicationWindow {
     component PlaceCommand: FileCommand {
         id: destination
         required property string placeName
+        required property string commandKey
         readonly property int placeIndex: browser.places.findIndex(item =>
             item.standard && item.available && item.label === placeName)
         available: placeIndex >= 0 && !browser.busy && !browser.addressPending
@@ -2692,21 +3147,24 @@ ApplicationWindow {
             root.returnFromPlaces()
         }
         property Shortcut binding: Shortcut {
-            sequence: destination.hint
-            enabled: root.active && destination.enabled && destination.hint.length > 0
+            // Ctrl+Shift+D already duplicates files. Do not let the Desktop
+            // shortcut compete with that action or the system's Super+D.
+            sequences: destination.hint.startsWith("Ctrl+")
+                ? [destination.hint, destination.commandKey] : [destination.commandKey]
+            enabled: root.canChangeView && destination.enabled
             autoRepeat: false
             onActivated: destination.triggered()
         }
     }
 
     component ViewCommand: FileCommand {
-        required property bool icons
-        readonly property bool chosen: fileWindows.iconView === icons
+        required property string mode
+        readonly property bool chosen: fileWindows.viewMode === mode
         checkable: true
         Component.onCompleted: checked = chosen
         onChosenChanged: checked = chosen
         onTriggered: {
-            root.changeView(icons, true)
+            root.changeView(mode, true)
             // Qt toggles the native check even when reselecting the current mode.
             checked = chosen
         }
@@ -2725,6 +3183,8 @@ ApplicationWindow {
             FileCommand { command: openWithAction }
             FileCommand { command: propertiesAction }
             Platform.MenuSeparator {}
+            FileCommand { command: trashAction }
+            Platform.MenuSeparator {}
             FileCommand { label: qsTr("Reopen Closed Tab"); hint: "Ctrl+Shift+T"; available: root.canReopenTab; onTriggered: root.reopenTab(false) }
             FileCommand { label: root.closeCommandLabel; hint: "Ctrl+W"; onTriggered: root.closeCurrentTab() }
         }
@@ -2733,9 +3193,13 @@ ApplicationWindow {
             onAboutToShow: chrome.presentedMenu = exportedEditMenu
             onAboutToHide: if (chrome.presentedMenu === exportedEditMenu) chrome.presentedMenu = null
             title: qsTr("Edit")
+            FileCommand { command: undoAction }
+            FileCommand { command: redoAction }
+            Platform.MenuSeparator {}
             FileCommand { command: cutFilesAction }
             FileCommand { command: copyFilesAction }
             FileCommand { command: pasteFilesAction }
+            FileCommand { command: moveHereAction }
             Platform.MenuSeparator {}
             FileCommand { command: duplicateAction }
             FileCommand { command: renameAction }
@@ -2747,8 +3211,10 @@ ApplicationWindow {
             onAboutToShow: chrome.presentedMenu = exportedViewMenu
             onAboutToHide: if (chrome.presentedMenu === exportedViewMenu) chrome.presentedMenu = null
             title: qsTr("View")
-            ViewCommand { label: qsTr("As Icons"); hint: "Ctrl+1"; icons: true }
-            ViewCommand { label: qsTr("As List"); hint: "Ctrl+2"; icons: false }
+            ViewCommand { label: qsTr("As Icons"); hint: "Ctrl+1"; mode: "icons" }
+            ViewCommand { label: qsTr("As List"); hint: "Ctrl+2"; mode: "list" }
+            ViewCommand { label: qsTr("As Columns"); hint: "Ctrl+3"; mode: "columns" }
+            ViewCommand { label: qsTr("As Gallery"); hint: "Ctrl+4"; mode: "gallery" }
             Platform.MenuSeparator {}
             FileCommand {
                 label: qsTr("Show Hidden Files"); hint: "Ctrl+H"
@@ -2772,10 +3238,10 @@ ApplicationWindow {
             FileCommand { label: qsTr("Forward"); hint: "Alt+Right"; available: browser.canForward; onTriggered: browser.forward() }
             FileCommand { label: qsTr("Parent Folder"); hint: "Alt+Up"; onTriggered: browser.up() }
             Platform.MenuSeparator {}
-            PlaceCommand { placeName: "Home"; label: qsTr("Home"); hint: "Ctrl+Shift+H" }
-            PlaceCommand { placeName: "Desktop"; label: qsTr("Desktop"); hint: "" }
-            PlaceCommand { placeName: "Documents"; label: qsTr("Documents"); hint: "Ctrl+Shift+O" }
-            PlaceCommand { placeName: "Downloads"; label: qsTr("Downloads"); hint: "Ctrl+Alt+L" }
+            PlaceCommand { placeName: "Home"; label: qsTr("Home"); hint: "Ctrl+Shift+H"; commandKey: "Meta+Shift+H" }
+            PlaceCommand { placeName: "Desktop"; label: qsTr("Desktop"); hint: "Super+Shift+D"; commandKey: "Meta+Shift+D" }
+            PlaceCommand { placeName: "Documents"; label: qsTr("Documents"); hint: "Ctrl+Shift+O"; commandKey: "Meta+Shift+O" }
+            PlaceCommand { placeName: "Downloads"; label: qsTr("Downloads"); hint: "Ctrl+Alt+L"; commandKey: "Meta+Alt+L" }
             Platform.MenuSeparator {}
             FileCommand { label: qsTr("Go to Folder…"); hint: "Ctrl+Shift+G"; onTriggered: root.locate(true) }
             FileCommand { command: browseTrashAction }
@@ -3086,6 +3552,7 @@ ApplicationWindow {
                 FolderAddress {
                     id: address
                     Layout.fillWidth: true
+                    Keys.onPressed: event => Luma.TextCommands.handle(address, event)
                     // Only abbreviate the resting label. Keep the actual path for editing,
                     // copying, drag selection and accessibility.
                     readonly property bool abbreviate: !activeFocus && !edited && !selectedText.length
@@ -3163,7 +3630,7 @@ ApplicationWindow {
                             event.accepted = chrome.headerTabs && tabs.keyboardIndex >= 0
                             if (event.accepted) tabs.focusTab(tabs.keyboardIndex)
                         }
-                        enabled: root.canChangeView
+                        enabled: root.canSearch
                         hoverEnabled: true
                         text: root.nameFilterOpen ? (root.shortBrowser ? "×" : qsTr("Clear Filter"))
                                                   : (root.shortBrowser ? "⌕" : qsTr("Filter"))
@@ -4024,6 +4491,7 @@ ApplicationWindow {
             ToolbarSymbol {
                 glyph: "more"
                 id: actionsButton
+                enabled: !folderSearch.active
                 // Let the popup borrow focus from the list on pointer activation.
                 // Tab users still return to this button when the popup closes.
                 focusPolicy: Qt.TabFocus
@@ -4112,6 +4580,7 @@ ApplicationWindow {
                     CompactActionItem { objectName: "copyFiles"; command: copyFilesAction }
                     CompactActionItem { objectName: "cutFiles"; command: cutFilesAction }
                     CompactActionItem { objectName: "pasteFiles"; command: pasteFilesAction }
+                    CompactActionItem { objectName: "moveFilesHere"; command: moveHereAction; included: fileClipboard.available }
                     CompactActionItem { objectName: "duplicateFiles"; command: duplicateAction }
                     CompactActionItem { objectName: "fileProperties"; command: propertiesAction }
                     CompactActionItem { objectName: "showOriginal"; included: browser.canShowOriginal; command: showOriginalAction }
@@ -4123,6 +4592,7 @@ ApplicationWindow {
                     CompactActionItem { objectName: "openTrash"; command: browseTrashAction }
                     MenuSeparator { visible: root.compactWidth; height: visible ? implicitHeight : 0 }
                     CompactActionItem { objectName: "undoTask"; included: root.compactWidth; command: undoAction }
+                    CompactActionItem { objectName: "redoTask"; included: root.compactWidth || redoAction.enabled; command: redoAction }
                     CompactActionItem { objectName: "taskHistory"; included: root.compactWidth; command: historyAction }
                     MenuSeparator { visible: root.shortBrowser || chrome.packed; height: visible ? implicitHeight : 0 }
                     CompactMenuItem { objectName: "refresh"; hint: "Ctrl+R"; included: root.shortBrowser || chrome.packed; text: qsTr("Refresh"); onTriggered: browser.refresh() }
@@ -4152,22 +4622,36 @@ ApplicationWindow {
                     CompactMenuItem { included: root.shortBrowser; text: qsTr("Sort by Kind"); onTriggered: browser.setSort(3) }
                     CompactMenuItem { included: root.shortBrowser; text: browser.descending ? qsTr("Ascending Order") : qsTr("Descending Order"); onTriggered: browser.setDescending(!browser.descending) }
                     CompactMenuItem {
+                        objectName: "filesColumnsView"
+                        included: root.compactWidth && fileWindows.viewMode !== "columns"
+                        enabled: included && root.canChangeView
+                        text: qsTr("Show as Columns")
+                        onTriggered: root.changeView("columns")
+                    }
+                    CompactMenuItem {
+                        objectName: "filesGalleryView"
+                        included: root.compactWidth && fileWindows.viewMode !== "gallery"
+                        enabled: included && root.canChangeView
+                        text: qsTr("Show as Gallery")
+                        onTriggered: root.changeView("gallery")
+                    }
+                    CompactMenuItem {
                         objectName: "filesViewMode"
                         included: root.compactWidth
                         enabled: included && root.canChangeView
-                        text: fileWindows.iconView ? qsTr("Show as List") : qsTr("Show as Icons")
-                        onTriggered: root.changeView(!fileWindows.iconView)
+                        text: listing.listView ? qsTr("Show as Icons") : qsTr("Show as List")
+                        onTriggered: root.changeView(listing.listView ? "icons" : "list")
                     }
                     CompactMenuItem {
                         objectName: "filesSmallerIcons"
-                        included: root.compactWidth && listing.iconView
+                        included: root.compactWidth && fileWindows.iconView
                         enabled: included && root.canChangeView && fileWindows.iconSize > 0
                         text: qsTr("Smaller Icons")
                         onTriggered: root.changeIconSize(fileWindows.iconSize - 1)
                     }
                     CompactMenuItem {
                         objectName: "filesLargerIcons"
-                        included: root.compactWidth && listing.iconView
+                        included: root.compactWidth && fileWindows.iconView
                         enabled: included && root.canChangeView && fileWindows.iconSize < 2
                         text: qsTr("Larger Icons")
                         onTriggered: root.changeIconSize(fileWindows.iconSize + 1)
@@ -4204,7 +4688,13 @@ ApplicationWindow {
                 implicitWidth: undoTask.implicitWidth
                 implicitHeight: undoTask.implicitHeight
             }
-            ToolbarSymbol { glyph: "undo"; id: undoTask; visible: !root.compactWidth && undoAction.enabled; action: undoAction }
+            ToolbarSymbol {
+                glyph: "undo"
+                id: undoTask
+                visible: !root.compactWidth && undoAction.enabled
+                action: undoAction
+                hintText: text + " (" + root.commandHint(undoAction) + ")"
+            }
             ToolbarSymbol {
                 id: queueButton
                 glyph: "queue"
@@ -4937,6 +5427,7 @@ ApplicationWindow {
                 }
                 RowLayout {
                     id: viewTools
+                    enabled: !folderSearch.active
                     spacing: chrome.packed ? 0 : 5
                     readonly property bool inlineTools: !root.shortBrowser && root.width >= implicitWidth + (chrome.navigationOnly ? 250 : 460)
                     parent: inlineTools ? viewToolsSlot : separateViewToolsSlot
@@ -4966,7 +5457,7 @@ ApplicationWindow {
                         id: iconSizeControl
                         labelWidth: 136
                         sizePicker: true
-                        visible: listing.iconView && !root.compactWidth
+                        visible: fileWindows.iconView && !root.compactWidth
                         enabled: visible && root.canChangeView
                         Accessible.name: qsTr("Icon size")
                         model: [qsTr("Small Icons"), qsTr("Medium Icons"), qsTr("Large Icons")]
@@ -4975,13 +5466,13 @@ ApplicationWindow {
                         onVisibleChanged: if (!visible && popup) popup.close()
                     }
                     ToolbarSymbol {
-                        glyph: fileWindows.iconView ? "list" : "grid"
+                        glyph: listing.listView ? "grid" : "list"
                         id: changeViewButton
                         visible: !root.compactWidth
                         enabled: root.canChangeView
-                        text: fileWindows.iconView ? qsTr("List") : qsTr("Icons")
-                        Accessible.name: fileWindows.iconView ? qsTr("Show as List") : qsTr("Show as Icons")
-                        onClicked: root.changeView(!fileWindows.iconView)
+                        text: listing.listView ? qsTr("Icons") : qsTr("List")
+                        Accessible.name: listing.listView ? qsTr("Show as Icons") : qsTr("Show as List")
+                        onClicked: root.changeView(listing.listView ? "icons" : "list")
                     }
                 }
                 ListingWarning {
@@ -4994,11 +5485,48 @@ ApplicationWindow {
                     Layout.fillWidth: true
                     Layout.preferredHeight: nameFilterInput.implicitHeight
                     Layout.margins: 6
+                    component ScopeButton: ToolButton {
+                        height: nameFilterInput.implicitHeight
+                        leftPadding: 8
+                        rightPadding: 8
+                        background: Rectangle {
+                            radius: theme.tokens.radius.medium
+                            color: parent.checked ? theme.tokens.colors.selection
+                                : parent.hovered ? theme.tokens.colors.panel : "transparent"
+                            border.width: parent.activeFocus ? 2 : 0
+                            border.color: theme.tokens.colors.focus
+                        }
+                        contentItem: Label {
+                            text: parent.text
+                            color: theme.tokens.colors.text
+                            font.weight: parent.checked ? Font.DemiBold : Font.Normal
+                            horizontalAlignment: Text.AlignHCenter
+                            verticalAlignment: Text.AlignVCenter
+                        }
+                    }
+                    Row {
+                        id: searchScope
+                        spacing: 4
+                        visible: nameFilterSlot.width >= 242
+                        ScopeButton {
+                            visible: nameFilterSlot.width >= 420
+                            checked: !folderSearch.active
+                            text: qsTr("This Folder")
+                            onClicked: root.searchSubfolders(false)
+                        }
+                        ScopeButton {
+                            id: includeSubfolders
+                            text: nameFilterSlot.width >= 420 ? qsTr("Include Subfolders") : qsTr("Subfolders")
+                            checked: folderSearch.active
+                            Accessible.description: qsTr("Toggle search scope with ⌘↩ or Ctrl+Enter")
+                            onClicked: root.searchSubfolders(!folderSearch.active)
+                        }
+                    }
                     TextField {
                         id: nameFilterInput
                         parent: root.shortBrowser ? addressToolbar : nameFilterSlot
                         anchors.right: parent === nameFilterSlot ? parent.right : undefined
-                        width: Math.min(304, parent.width)
+                        width: Math.min(304, parent.width - (parent === nameFilterSlot && searchScope.visible ? searchScope.width + 8 : 0))
                         implicitHeight: root.shortBrowser ? 24 : 30
                         leftPadding: width >= 140 ? 30 : 6
                         rightPadding: clearQuery.visible ? 30 : 8
@@ -5044,21 +5572,33 @@ ApplicationWindow {
                         }
                         Layout.fillWidth: true
                         visible: root.nameFilterOpen
-                        placeholderText: qsTr("Filter folder names")
+                        placeholderText: folderSearch.active ? qsTr("Search subfolders by name") : qsTr("Filter folder names")
                         Accessible.name: placeholderText
                         maximumLength: 256
                         selectByMouse: true
                         text: browser.nameFilter
                         onTextEdited: browser.setNameFilter(text)
-                        onAccepted: root.focusFiles()
-                        Keys.onEscapePressed: root.closeNameFilter(true)
+                        onAccepted: folderSearch.active ? searchResults.revealCurrent() : root.focusFiles()
+                        Keys.onPressed: event => {
+                            if (!inputMethodComposing && (event.key === Qt.Key_Return || event.key === Qt.Key_Enter)
+                                && (event.modifiers === Qt.ControlModifier || event.modifiers === Qt.MetaModifier)) {
+                                if (!event.isAutoRepeat) root.searchSubfolders(!folderSearch.active)
+                                event.accepted = true
+                            } else if (!inputMethodComposing && event.key === Qt.Key_Down && folderSearch.active && !event.modifiers) {
+                                searchResults.focusResults()
+                                event.accepted = true
+                            } else {
+                                Luma.TextCommands.handle(nameFilterInput, event)
+                            }
+                        }
+                        Keys.onEscapePressed: folderSearch.active ? root.searchSubfolders(false) : root.closeNameFilter(true)
                     }
                 }
                 Rectangle {
                     id: sortHeadings
                     Layout.fillWidth: true
                     implicitHeight: 28
-                    visible: listing.detailedColumns
+                    visible: listing.detailedColumns && !folderSearch.active
                     color: theme.highContrast ? theme.tokens.colors.panel : listing.listBase
                     Rectangle {
                         anchors.bottom: parent.bottom
@@ -5194,9 +5734,93 @@ ApplicationWindow {
                         }
                     }
                 }
+                FileSearchResults {
+                    id: searchResults
+                    visible: folderSearch.active
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    listBase: listing.listBase
+                    alternateRow: listing.alternateRow
+                    onBackToFilter: root.searchSubfolders(false)
+                    onEditRequested: nameFilterInput.forceActiveFocus(Qt.OtherFocusReason)
+                }
+                Item {
+                    id: browsingArea
+                    visible: !folderSearch.active
+                    enabled: visible
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    readonly property int parentWidth: listing.columnsView && width >= 600
+                        && !browser.atHome && browser.path !== "/" ? Math.min(248, Math.floor(width / 3)) : 0
+                    readonly property int detailWidth: listing.columnsView && width >= 288
+                        ? width - parentWidth - Math.min(288, Math.ceil((width - parentWidth) / 2)) : 0
+                    readonly property int previewHeight: listing.gallery && listing.count
+                        && height >= listing.rowHeight + 100 ? height - listing.rowHeight : 0
+                    readonly property string demand: !visible || !root.visible || root.visibility === Window.Minimized
+                        || root.showingTrash || root.previewVisible ? ""
+                        : previewHeight ? "gallery" : parentWidth ? "columns-wide" : detailWidth ? "columns" : ""
+                    readonly property bool showChild: !!detailWidth && !!browseViews.selection.directory
+                        && !!browseViews.selection.readable
+                    onDemandChanged: browseViews.configure(demand)
+                    Component.onCompleted: browseViews.configure(demand)
+                    Loader {
+                        id: parentColumn
+                        active: browsingArea.demand === "columns-wide"
+                        width: Math.max(0, browsingArea.parentWidth - 1)
+                        height: parent.height
+                        sourceComponent: FileColumn {
+                            ancestor: true
+                            rowHeight: listing.rowHeight
+                            selectionColor: root.passiveSelection
+                            onNavigated: root.focusFiles()
+                        }
+                    }
+                    Loader {
+                        id: childColumn
+                        active: !!browsingArea.demand && browsingArea.showChild
+                        anchors.right: parent.right
+                        width: Math.max(0, browsingArea.detailWidth - 1)
+                        height: parent.height
+                        sourceComponent: FileColumn {
+                            ancestor: false
+                            rowHeight: listing.rowHeight
+                            selectionColor: root.passiveSelection
+                            onNavigated: root.focusFiles()
+                        }
+                    }
+                    Loader {
+                        id: viewPreview
+                        active: !!browsingArea.demand && !browsingArea.showChild
+                        anchors.right: parent.right
+                        width: listing.gallery ? parent.width : Math.max(0, browsingArea.detailWidth - 1)
+                        height: listing.gallery ? browsingArea.previewHeight : parent.height
+                        sourceComponent: FileSelectionPreview { sidebar: listing.columnsView }
+                    }
+                    Rectangle {
+                        visible: browsingArea.parentWidth > 0
+                        x: parentColumn.width
+                        width: 1
+                        height: parent.height
+                        color: theme.tokens.colors.border
+                    }
+                    Rectangle {
+                        visible: browsingArea.detailWidth > 0 || browsingArea.previewHeight > 0
+                        x: listing.gallery ? 0 : parent.width - browsingArea.detailWidth
+                        y: listing.gallery ? browsingArea.previewHeight - 1 : 0
+                        width: listing.gallery ? parent.width : 1
+                        height: listing.gallery ? 1 : parent.height
+                        color: theme.tokens.colors.border
+                    }
+                }
                 GridView {
                     id: listing
                     objectName: "files-list"
+                    parent: browsingArea
+                    anchors.fill: parent
+                    anchors.leftMargin: browsingArea.parentWidth
+                    anchors.rightMargin: browsingArea.detailWidth
+                    anchors.topMargin: browsingArea.previewHeight
+                    flow: gallery ? GridView.FlowTopToBottom : GridView.FlowLeftToRight
                     // Recycle the metadata controls as rows leave the viewport.
                     // Icon tiles keep their own thumbnail lifetime.
                     reuseItems: !iconView
@@ -5207,23 +5831,72 @@ ApplicationWindow {
                         id: listingScroll
                         stretchLimit: 10
                         view: listing
-                        enabled: listing.interactive && bottom > listing.originY
+                        enabled: listing.interactive && !listing.gallery && bottom > listing.originY
                         reduceMotion: theme.reduceMotion
                     }
-                    Layout.fillWidth: true
-                    Layout.fillHeight: true
+                    WheelHandler {
+                        target: null
+                        enabled: listing.gallery && listing.interactive && listing.contentWidth > listing.width
+                        acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
+                        onWheel: event => {
+                            if (event.pixelDelta.x || event.angleDelta.x) {
+                                event.accepted = false
+                                return
+                            }
+                            const delta = event.pixelDelta.y || event.angleDelta.y / 120 * listing.cellWidth
+                            const left = listing.originX - listing.leftMargin
+                            listing.cancelFlick()
+                            listing.contentX = Math.max(left, Math.min(left + listing.contentWidth - listing.width,
+                                                                    listing.contentX - delta))
+                            event.accepted = true
+                        }
+                    }
                     clip: true
                     focus: true
                     activeFocusOnTab: true
                     model: browser
                     currentIndex: browser.selectedRow
                     keyNavigationEnabled: false
-                    readonly property bool iconView: fileWindows.iconView
-                    readonly property bool detailedColumns: !iconView && root.width >= 760 && !root.compactHeight
-                    readonly property bool bandedRows: !iconView && !theme.highContrast
+                    function renameAnchor() {
+                        if (root.compactWidth || !currentItem?.entrySelected || currentItem.pooled || moving) return null
+                        const label = currentItem.nameLabel
+                        const point = label.mapToItem(listing, 0, 0)
+                        if (point.y < 0 || point.y + label.height > height) return null
+                        const span = iconView ? cellWidth - 2 : label.width + 8
+                        if (span < 90) return null
+                        const left = iconView ? point.x + (label.width - span) / 2 : point.x - 4
+                        const anchor = mapToItem(root.contentItem, Math.max(0, Math.min(width - span, left)),
+                                                 point.y + label.height / 2)
+                        return { generation: browser.generation, row: browser.selectedRow, scroll: contentY,
+                                 width: root.width, height: root.height,
+                                 left: Math.round(anchor.x), center: anchor.y, span: span, labelHeight: label.height }
+                    }
+                    // A second click on the selected name may still be the first half
+                    // of a double-click. Defer editing until that gesture has expired.
+                    Timer {
+                        id: nameClick
+                        interval: Qt.styleHints.mouseDoubleClickInterval
+                        property string revision
+                        property int generation
+                        onTriggered: {
+                            if (generation === browser.generation && revision === browser.selectionRevision
+                                    && root.listShortcutEnabled && root.menuAvailable && renameAction.enabled
+                                    && browser.selectedCount === 1 && listing.renameAnchor())
+                                renameAction.trigger()
+                        }
+                    }
+                    onContentYChanged: nameClick.stop()
+                    Keys.onShortcutOverride: event => { nameClick.stop(); event.accepted = false }
+                    readonly property string viewMode: fileWindows.viewMode
+                    readonly property bool listView: viewMode === "list"
+                    readonly property bool columnsView: viewMode === "columns"
+                    readonly property bool gallery: viewMode === "gallery"
+                    readonly property bool iconView: viewMode === "icons" || gallery
+                    readonly property bool detailedColumns: listView && root.width >= 760 && !root.compactHeight
+                    readonly property bool bandedRows: listView && !theme.highContrast
                     readonly property bool roundedRows: !iconView && (detailedColumns || !theme.highContrast)
                     readonly property int columnPadding: 8
-                    readonly property int columnGap: 10
+                    readonly property int columnGap: columnsView ? 8 : 10
                     // Keep the list canvas continuous with the dark status bar.
                     // Real rows and the unoccupied area share the same two fills.
                     readonly property color listBase: theme.scheme === "dark"
@@ -5234,7 +5907,7 @@ ApplicationWindow {
                     // this selection. Keep the highlight only for the focused pane.
                     readonly property bool vividSelection: !theme.highContrast
                         && ((root.active && activeFocus) || (chrome.presentedMenu !== null && focus))
-                    readonly property int listIconWidth: root.shortBrowser ? 18 : detailedColumns ? 18 : 25
+                    readonly property int listIconWidth: root.shortBrowser || columnsView || detailedColumns ? 18 : 25
                     Rectangle {
                         parent: listing
                         anchors.fill: parent
@@ -5278,7 +5951,7 @@ ApplicationWindow {
                     readonly property int kindColumnWidth: metadataWidth(0)
                     readonly property int modifiedColumnWidth: metadataWidth(1)
                     readonly property int sizeColumnWidth: metadataWidth(2)
-                    readonly property int iconSize: fileWindows.iconSize
+                    readonly property int iconSize: gallery ? 1 : fileWindows.iconSize
                     readonly property var iconMetrics: [
                         { columnWidth: 94, iconWidth: 34, rowHeight: 78, shortIconWidth: 24, shortRowHeight: 56 },
                         { columnWidth: 112, iconWidth: 44, rowHeight: 96, shortIconWidth: 30, shortRowHeight: 68 },
@@ -5286,18 +5959,22 @@ ApplicationWindow {
                     ][iconSize]
                     readonly property int iconWidth: root.shortBrowser ? iconMetrics.shortIconWidth : iconMetrics.iconWidth
                     readonly property int tileGutter: iconView ? 8 : 0
-                    readonly property int columnCount: iconView
+                    readonly property int columnCount: fileWindows.iconView
                         ? Math.max(1, Math.floor(width / iconMetrics.columnWidth)) : 1
-                    readonly property int rowHeight: iconView
+                    readonly property int rowHeight: columnsView ? (theme.highContrast ? 34 : 28) : iconView
                         ? (root.shortBrowser ? iconMetrics.shortRowHeight : iconMetrics.rowHeight) : (root.shortBrowser ? 30 : detailedColumns ? (theme.highContrast ? 34 : 26) : 48)
-                    cellWidth: iconView ? Math.max(1, Math.floor(width / columnCount)) : Math.max(1, width)
-                    cellHeight: rowHeight
+                    cellWidth: gallery ? iconMetrics.columnWidth
+                        : iconView ? Math.max(1, Math.floor(width / columnCount)) : Math.max(1, width)
+                    cellHeight: gallery ? Math.max(1, height) : rowHeight
                     // Split the trailing gutter and the remainder of integer cell widths.
-                    leftMargin: iconView ? Math.floor((width - columnCount * cellWidth + tileGutter) / 2) : 0
+                    leftMargin: gallery ? Math.max(4, Math.floor((width - count * cellWidth + tileGutter) / 2))
+                        : iconView ? Math.floor((width - columnCount * cellWidth + tileGutter) / 2) : 0
                     rightMargin: -leftMargin
-                    readonly property bool thumbnailsEnabled: iconView && root.visible && root.visibility !== Window.Minimized
-                    readonly property int firstVisibleIndex: Math.max(0, Math.floor((contentY - originY) / rowHeight)) * columnCount
-                    readonly property int endVisibleIndex: Math.min(count, Math.ceil((contentY - originY + height) / rowHeight) * columnCount)
+                    readonly property bool thumbnailsEnabled: visible && iconView && root.visible && root.visibility !== Window.Minimized
+                    readonly property int firstVisibleIndex: gallery ? Math.max(0, Math.floor((contentX - originX) / cellWidth))
+                        : Math.max(0, Math.floor((contentY - originY) / rowHeight)) * columnCount
+                    readonly property int endVisibleIndex: gallery ? Math.min(count, Math.ceil((contentX - originX + width) / cellWidth))
+                        : Math.min(count, Math.ceil((contentY - originY + height) / rowHeight) * columnCount)
                     onFirstVisibleIndexChanged: thumbnailDemand.restart()
                     onEndVisibleIndexChanged: thumbnailDemand.restart()
                     onThumbnailsEnabledChanged: {
@@ -5323,7 +6000,7 @@ ApplicationWindow {
                     Connections {
                         target: fileWindows
                         function onIconSizeChanging() {
-                            if (!listing.iconView || listing.iconSizeAnchor) return
+                            if (!fileWindows.iconView || listing.iconSizeAnchor) return
                             listing.cancelFlick()
                             marquee.cancel()
                             fileDrop.resetDrag()
@@ -5350,8 +6027,11 @@ ApplicationWindow {
                         forceLayout()
                         positionViewAtIndex(currentIndex, GridView.Contain)
                     }
-                    onIconViewChanged: {
+                    onViewModeChanged: {
                         if (browser.diagnostics) uiDiagnostics.layoutPending = true
+                        cancelFlick()
+                        nameClick.stop()
+                        marquee.cancel()
                         fileDrop.resetDrag()
                         fileMenu.close()
                         Qt.callLater(revealCurrent)
@@ -5374,6 +6054,20 @@ ApplicationWindow {
                         navigateRows(direction * columnCount, modifiers)
                     }
                     function moveHorizontally(direction, event) {
+                        if (gallery) {
+                            nameJump.clear()
+                            navigateRows(direction, event.modifiers)
+                            event.accepted = true
+                            return
+                        }
+                        if (columnsView && event.modifiers === Qt.NoModifier && !browser.busy) {
+                            nameJump.clear()
+                            if (direction < 0) browser.up()
+                            else if (browser.selectedCount === 1 && currentItem?.entrySelected
+                                     && currentItem.entryInfo.directory) browser.activate(currentIndex)
+                            event.accepted = true
+                            return
+                        }
                         if (!iconView) { event.accepted = false; return }
                         nameJump.clear()
                         const current = browser.selectedRow
@@ -5389,7 +6083,7 @@ ApplicationWindow {
                     onHeightChanged: {
                         const before = previousViewportHeight
                         previousViewportHeight = height
-                        if (!currentItem || moving || height >= before) return
+                        if (gallery || !currentItem || moving || height >= before) return
                         const offset = contentY
                         const bottom = currentItem.y + currentItem.height
                         if (currentItem.y < offset || bottom > offset + before || bottom <= offset + height) return
@@ -5490,13 +6184,14 @@ ApplicationWindow {
                             background: Rectangle { color: theme.tokens.colors.surface }
                         }
                     }
-                    ScrollBar.vertical: ScrollBar { id: gridScrollBar; z: 4 }
+                    ScrollBar.vertical: ScrollBar { id: gridScrollBar; z: 4; visible: !listing.gallery }
+                    ScrollBar.horizontal: ScrollBar { z: 4; visible: listing.gallery }
                     FileGridMarquee {
                         id: marquee
                         parent: listing
                         anchors.fill: parent
                         z: 2
-                        enabled: listing.iconView && root.active && !browser.busy && !root.chromeBlocked
+                        enabled: fileWindows.iconView && root.active && !browser.busy && !root.chromeBlocked
                             && !root.previewVisible && !listing.Drag.active && !fileDrop.containsDrag
                         view: listing
                         scrollBar: gridScrollBar
@@ -5507,7 +6202,7 @@ ApplicationWindow {
                         dragDistance: fileTasks.dragDistance
                         accent: theme.tokens.colors.focus
                         onBackgroundPressed: {
-                            listing.keyboardOpen = null
+                            listing.keyboardAction = null
                             fileOpener.cancelDefault()
                             nameJump.clear()
                             listing.forceActiveFocus(Qt.MouseFocusReason)
@@ -5518,6 +6213,7 @@ ApplicationWindow {
                     TapHandler {
                         parent: listing
                         acceptedButtons: Qt.LeftButton
+                        onPressedChanged: if (pressed) nameClick.stop()
                         onTapped: point => {
                             const p = listing.contentItem.mapFromItem(null, point.scenePosition)
                             if (listing.indexAt(p.x, p.y) < 0) listing.forceActiveFocus(Qt.MouseFocusReason)
@@ -5536,8 +6232,31 @@ ApplicationWindow {
                             fileMenu.openAt(listing.indexAt(contentPoint.x, contentPoint.y), viewportPoint)
                         }
                     }
-                    Keys.onDownPressed: event => { nameJump.clear(); listing.moveVertically(1, event.modifiers); event.accepted = true; }
-                    Keys.onUpPressed: event => { nameJump.clear(); listing.moveVertically(-1, event.modifiers); event.accepted = true; }
+                    function commandModifier(event) {
+                        return event.modifiers === Qt.ControlModifier || event.modifiers === Qt.MetaModifier
+                    }
+                    // Commit on a matching release. A held Enter must not submit a
+                    // dialog it just opened, or leak in from another text field.
+                    property var keyboardAction: null
+                    function beginKeyboardAction(event, rename) {
+                        if (event.isAutoRepeat || !root.listShortcutEnabled || !root.menuAvailable) return
+                        const row = browser.selectedRow
+                        if (row < 0 || (rename && !renameAction.enabled)) return
+                        keyboardAction = {
+                            key: event.key, generation: browser.generation, row: row, rename: rename,
+                            revision: browser.selectionRevision,
+                            handle: rename ? "" : fileOpener.beginDefault(row, fileOpener.inputReceipt())
+                        }
+                    }
+                    function verticalKey(event, direction) {
+                        nameJump.clear()
+                        event.accepted = true
+                        if (!commandModifier(event)) listing.moveVertically(direction, event.modifiers)
+                        else if (direction > 0) beginKeyboardAction(event, false)
+                        else if (!event.isAutoRepeat && root.listShortcutEnabled && root.menuAvailable) browser.up()
+                    }
+                    Keys.onDownPressed: event => verticalKey(event, 1)
+                    Keys.onUpPressed: event => verticalKey(event, -1)
                     Keys.onLeftPressed: event => listing.moveHorizontally(-1, event)
                     Keys.onRightPressed: event => listing.moveHorizontally(1, event)
                     Keys.onPressed: event => {
@@ -5553,26 +6272,29 @@ ApplicationWindow {
                         }
                         else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
                             event.accepted = true
-                            if (!event.isAutoRepeat) {
-                                const row = browser.selectedRow
-                                keyboardOpen = {
-                                    key: event.key, generation: browser.generation, row: row,
-                                    handle: fileOpener.beginDefault(row, fileOpener.inputReceipt())
-                                }
-                            }
+                            if (!(event.modifiers & ~Qt.KeypadModifier)) beginKeyboardAction(event, true)
+                        }
+                        else if (event.key === Qt.Key_O && commandModifier(event)) {
+                            event.accepted = true
+                            beginKeyboardAction(event, false)
+                        }
+                        else if ((event.key === Qt.Key_J || event.key === Qt.Key_K) && event.modifiers === Qt.ControlModifier) {
+                            event.accepted = true
+                            listing.moveVertically(event.key === Qt.Key_J ? 1 : -1, Qt.ControlModifier)
                         }
                         else if (event.key === Qt.Key_Home || event.key === Qt.Key_End) {
                             listing.navigateRows(event.key === Qt.Key_Home ? -count : count, event.modifiers)
                             event.accepted = true
                         }
                         else if (event.key === Qt.Key_PageUp || event.key === Qt.Key_PageDown) {
-                            const rowsPerPage = Math.max(1, Math.floor(height / rowHeight)) * columnCount
+                            const rowsPerPage = gallery ? Math.max(1, Math.floor(width / cellWidth))
+                                : Math.max(1, Math.floor(height / rowHeight)) * columnCount
                             listing.navigateRows(event.key === Qt.Key_PageUp ? -rowsPerPage : rowsPerPage,
                                                  event.modifiers)
                             event.accepted = true
                         }
-                        else if (event.key === Qt.Key_A && (event.modifiers & Qt.ControlModifier)) { browser.selectAll(); event.accepted = true; }
-                        else if (event.matches(StandardKey.Copy)) {
+                        else if (event.key === Qt.Key_A && commandModifier(event)) { browser.selectAll(); event.accepted = true; }
+                        else if (event.matches(StandardKey.Copy) || (event.key === Qt.Key_C && event.modifiers === Qt.MetaModifier)) {
                             if (!event.isAutoRepeat) fileTasks.copyFiles()
                             event.accepted = true
                         }
@@ -5580,7 +6302,7 @@ ApplicationWindow {
                             if (!event.isAutoRepeat) fileTasks.cutFiles()
                             event.accepted = true
                         }
-                        else if (event.matches(StandardKey.Paste)) {
+                        else if (event.matches(StandardKey.Paste) || (event.key === Qt.Key_V && event.modifiers === Qt.MetaModifier)) {
                             if (!event.isAutoRepeat) fileTasks.pasteFiles()
                             event.accepted = true
                         }
@@ -5594,27 +6316,27 @@ ApplicationWindow {
                         else event.accepted = false;
                         nameJump.clear()
                     }
-                    property var keyboardOpen: null
                     onActiveFocusChanged: {
-                        if (!activeFocus && keyboardOpen) {
-                            keyboardOpen = null
+                        if (!activeFocus) nameClick.stop()
+                        if (!activeFocus && keyboardAction) {
+                            keyboardAction = null
                             fileOpener.cancelDefault()
                         }
                     }
                     Keys.onReleased: event => {
-                        if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
-                            event.accepted = true
-                            // Address submission transfers focus before the key is released.
-                            const press = keyboardOpen
-                            if (event.isAutoRepeat || !press || press.key !== event.key) return
-                            keyboardOpen = null
-                            if (press.generation !== browser.generation || press.row !== browser.selectedRow) {
-                                fileOpener.cancelDefault()
-                                return
-                            }
-                            if (press.handle.length) fileOpener.finishDefault(press.handle, fileOpener.inputReceipt())
-                            else fileOpener.activateFolder(press.row)
+                        const press = keyboardAction
+                        if (!press || press.key !== event.key) return
+                        event.accepted = true
+                        if (event.isAutoRepeat) return
+                        keyboardAction = null
+                        if (!root.listShortcutEnabled || !root.menuAvailable || press.generation !== browser.generation
+                                || press.revision !== browser.selectionRevision || press.row !== browser.selectedRow) {
+                            fileOpener.cancelDefault()
+                            return
                         }
+                        if (press.rename) renameAction.trigger()
+                        else if (press.handle.length) fileOpener.finishDefault(press.handle, fileOpener.inputReceipt())
+                        else fileOpener.activateFolder(press.row)
                     }
                     onCurrentIndexChanged: if (currentIndex >= 0) positionViewAtIndex(currentIndex, GridView.Contain)
                     delegate: ItemDelegate {
@@ -5662,8 +6384,8 @@ ApplicationWindow {
                         readonly property bool moveTarget: dropTarget && fileDrop.mode === "move"
                         width: listing.cellWidth - listing.tileGutter
                         height: listing.rowHeight - listing.tileGutter
-                        Binding on topPadding { when: listing.detailedColumns || row.twoLineCaption; value: listing.iconView ? 4 : 1 }
-                        Binding on bottomPadding { when: listing.detailedColumns || row.twoLineCaption; value: listing.iconView ? 2 : 1 }
+                        Binding on topPadding { when: listing.detailedColumns || listing.columnsView || row.twoLineCaption; value: listing.iconView ? 4 : 1 }
+                        Binding on bottomPadding { when: listing.detailedColumns || listing.columnsView || row.twoLineCaption; value: listing.iconView ? 2 : 1 }
                         // Keep the icon and size aligned when metadata folds below the name.
                         Binding on leftPadding { when: !listing.iconView; value: listing.columnPadding }
                         Binding on rightPadding { when: !listing.iconView; value: listing.columnPadding }
@@ -5708,6 +6430,14 @@ ApplicationWindow {
                             property point pressPoint
                             property int pressGeneration
                             property int pressModifiers
+                            property bool namePressed: false
+                            function overName(mouse) {
+                                const point = fileName.mapFromItem(rowPointer, mouse.x, mouse.y)
+                                const width = Math.min(fileName.width, fileName.contentWidth)
+                                const left = listing.iconView ? (fileName.width - width) / 2 : 0
+                                return point.y >= 0 && point.y < fileName.height
+                                    && point.x >= left && point.x < left + width
+                            }
                             onPressed: mouse => {
                                 detailHint.dismiss()
                                 nameJump.clear()
@@ -5718,6 +6448,8 @@ ApplicationWindow {
                                 dragAttempted = false
                                 awaitingRefresh = false
                                 preserveSelection = mouse.modifiers === Qt.NoModifier && row.entrySelected
+                                namePressed = preserveSelection && browser.selectedCount === 1
+                                    && root.listShortcutEnabled && overName(mouse)
                                 // A Shift click selects a range on release. A Shift drag
                                 // starts with just the pressed row or the existing selection.
                                 if (!preserveSelection && mouse.modifiers !== Qt.ShiftModifier)
@@ -5750,7 +6482,7 @@ ApplicationWindow {
                                 listing.startFileDrag(moving, rowPointer)
                             }
                             onClicked: mouse => { listing.forceActiveFocus(); }
-                            onDoubleClicked: mouse => { doubleActivation = true; mouse.accepted = false; }
+                            onDoubleClicked: mouse => { nameClick.stop(); doubleActivation = true; mouse.accepted = false; }
                             onReleased: mouse => {
                                 awaitingRefresh = false
                                 const original = activationHandle; activationHandle = ""
@@ -5760,7 +6492,15 @@ ApplicationWindow {
                                 if (!dragAttempted && doubleActivation && containsMouse) {
                                     if (original.length) fileOpener.finishDefault(original,fileOpener.inputReceipt())
                                     else fileOpener.activateFolder(index)
-                                } else fileOpener.cancelDefault()
+                                } else {
+                                    fileOpener.cancelDefault()
+                                    if (namePressed && !dragAttempted && containsMouse && mouse.modifiers === Qt.NoModifier
+                                            && pressGeneration === browser.generation && overName(mouse)) {
+                                        nameClick.revision = browser.selectionRevision
+                                        nameClick.generation = pressGeneration
+                                        nameClick.restart()
+                                    }
+                                }
                                 doubleActivation = false
                             }
                             onCanceled: { awaitingRefresh = false; activationHandle = ""; doubleActivation = false; fileOpener.cancelDefault(); }
@@ -5803,7 +6543,7 @@ ApplicationWindow {
                                 id: entryArtwork
                                 Layout.preferredWidth: listing.iconView ? listing.iconWidth : listing.listIconWidth
                                 Layout.preferredHeight: listing.iconView ? listing.iconWidth + (root.shortBrowser ? 1 : 2)
-                                                                        : (root.shortBrowser ? 20 : listing.detailedColumns ? 22 : 29)
+                                                                        : (root.shortBrowser ? 20 : listing.detailedColumns || listing.columnsView ? 22 : 29)
                                 Rectangle {
                                     visible: row.iconSelection
                                     anchors.fill: parent
@@ -5936,6 +6676,15 @@ ApplicationWindow {
                                 }
                             }
                             Text {
+                                Layout.row: 0
+                                Layout.column: 2
+                                visible: listing.columnsView && row.entryInfo.directory && !row.moveTarget
+                                text: "›"
+                                font.pixelSize: 18
+                                color: row.metadataInk
+                                Accessible.ignored: true
+                            }
+                            Text {
                                 id: fileType
                                 DetailHover {}
                                 parent: listing.detailedColumns ? rowColumns : fileNameStack
@@ -5943,7 +6692,7 @@ ApplicationWindow {
                                 Layout.column: listing.detailedColumns ? 2 : 0
                                 Layout.fillWidth: !listing.detailedColumns
                                 Layout.preferredWidth: listing.detailedColumns ? listing.kindColumnWidth : -1
-                                visible: !root.shortBrowser && !listing.iconView
+                                visible: !root.shortBrowser && listing.listView
                                 text: listing.detailedColumns || !row.accessLabel ? row.kind : row.kind + " · " + row.accessLabel
                                 textFormat: Text.PlainText
                                 elide: Text.ElideRight
@@ -5958,7 +6707,7 @@ ApplicationWindow {
                                 Layout.row: 0
                                 Layout.column: listing.detailedColumns ? 3 : 2
                                 Layout.preferredWidth: listing.detailedColumns ? listing.modifiedColumnWidth : -1
-                                visible: !listing.iconView && root.width >= 760
+                                visible: listing.listView && root.width >= 760
                                 // Fit against the assigned column, independent of the text's implicit width.
                                 // Double-click sizing and accessibility still use the complete timestamp.
                                 readonly property string fullLabel: visible
@@ -5985,7 +6734,7 @@ ApplicationWindow {
                                 id: fileSize
                                 Layout.row: 0
                                 Layout.column: 4
-                                visible: !listing.iconView
+                                visible: listing.listView
                                 Layout.preferredWidth: listing.detailedColumns ? listing.sizeColumnWidth : 70
                                 text: row.entryInfo.size_label
                                 elide: Text.ElideRight
@@ -6046,6 +6795,18 @@ ApplicationWindow {
                                 ? qsTr("No matching names") : qsTr("This folder is empty")
                             color: theme.highContrast ? theme.tokens.colors.text : theme.tokens.colors.muted
                             font.weight: emptyFolderArt.visible ? Font.DemiBold : Font.Normal
+                        }
+                        Luma.ActionButton {
+                            id: searchBelow
+                            appearance: theme
+                            primary: true
+                            horizontalPadding: 14
+                            verticalPadding: 6
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            visible: browser.nameFilter.trim().length > 0 && !browser.busy
+                                && listing.height >= (emptyFolderArt.visible ? 158 : 72)
+                            text: qsTr("Search Subfolders")
+                            onClicked: root.searchSubfolders(true)
                         }
                     }
                 }
@@ -6259,7 +7020,7 @@ ApplicationWindow {
                     horizontalAlignment: Text.AlignHCenter
                     font.pixelSize: theme.tokens.font.caption
                     id: listingStatus
-                    text: !listing.iconView && !browser.addressPending && !browser.busy
+                    text: !folderSearch.active && !listing.iconView && !browser.addressPending && !browser.busy
                         ? browser.selectionSummary : root.browsingStatus
                     Accessible.description: text !== root.browsingStatus ? root.browsingStatus : ""
                     HoverHandler { id: statusHover }
@@ -6349,6 +7110,7 @@ ApplicationWindow {
             }
             ProgressBar {
                 id: taskProgress
+                readonly property bool animate: indeterminate && !theme.reduceMotion && !fileTasks.conflict
                 padding: 0
                 background: Rectangle {
                     implicitHeight: 6
@@ -6364,10 +7126,10 @@ ApplicationWindow {
                         color: theme.tokens.colors.accent
                         width: parent.width * (taskProgress.indeterminate ? 0.32 : taskProgress.position)
                         property real phase: 0
-                        x: taskProgress.indeterminate ? (parent.width - width) * (theme.reduceMotion ? 0.5 : phase)
+                        x: taskProgress.indeterminate ? (parent.width - width) * (taskProgress.animate ? phase : 0.5)
                             : taskProgress.mirrored ? parent.width - width : 0
                         SequentialAnimation on phase {
-                            running: taskProgress.visible && taskProgress.indeterminate && !theme.reduceMotion
+                            running: taskProgress.visible && taskProgress.animate
                             loops: Animation.Infinite
                             NumberAnimation { from: 0; to: 1; duration: 850; easing.type: Easing.InOutSine }
                             NumberAnimation { from: 1; to: 0; duration: 850; easing.type: Easing.InOutSine }
@@ -6399,7 +7161,7 @@ ApplicationWindow {
                 Layout.row: 0
                 Layout.column: 2
                 visible: fileTasks.showProgress
-                text: "Cancel"
+                text: qsTr("Cancel")
                 Accessible.name: qsTr("Cancel file task")
                 enabled: fileTasks.state !== "committing" && fileTasks.state !== "undoing" && fileTasks.state !== "recovering"
                 onClicked: fileTasks.cancel()
@@ -6659,6 +7421,13 @@ ApplicationWindow {
             addressPending: browser.addressPending, addressError: browser.addressError,
             addressVisible: address.visible, nameFilterOpen: root.nameFilterOpen, nameFilterText: browser.nameFilter,
             nameFilterInput: nameFilterInput.visible ? box(nameFilterInput) : ({}), nameFilterButton: box(nameFilterButton),
+            includeSubfolders: includeSubfolders.visible ? box(includeSubfolders) : ({}),
+            searchBelow: searchBelow.visible ? box(searchBelow) : ({}),
+            subfolderSearch: folderSearch.active ? {
+                state: folderSearch.state, status: searchResults.status, current: searchResults.view.currentIndex,
+                results: folderSearch.rows.map(row => ({name: row.name, detail: row.detail, folder: row.folder})),
+                reveal: box(searchResults.showButton), viewport: box(searchResults.view)
+            } : null,
             clearQuery: clearQuery.visible ? box(clearQuery) : ({}),
             nameFilterSelection: nameFilterInput.selectedText, nameFilterHovered: nameFilterButton.hovered,
             emptyFolderArtVisible: emptyFolderArt.visible,
@@ -6706,7 +7475,15 @@ ApplicationWindow {
             listingStatus: listingStatus.visible ? listingStatus.text : "",
             listingStatusDetail: listingStatus.visible ? listingStatus.Accessible.description : "",
             viewWarning: fileWindows.viewWarning,
-            iconView: listing.iconView, iconSize: listing.iconSize, columns: listing.columnCount,
+            viewMode: listing.viewMode, iconView: fileWindows.iconView, iconSize: listing.iconSize, columns: listing.columnCount,
+            viewWorkers: browseViews.diagnostics(),
+            parentColumn: parentColumn.active ? Object.assign(box(parentColumn), { count: parentColumn.item?.count ?? 0,
+                index: browseViews.parentIndex }) : {},
+            childColumn: childColumn.active ? Object.assign(box(childColumn), { count: childColumn.item?.count ?? 0,
+                ready: !!browseViews.childColumn && !browseViews.childColumn.busy && !browseViews.childColumn.error }) : {},
+            viewPreview: viewPreview.active ? Object.assign(box(viewPreview), { status: selectionPreview.status,
+                kind: selectionPreview.kind, image: !!viewPreview.item?.imageReady, text: !!viewPreview.item?.hasText }) : {},
+            stripX: listing.gallery ? listing.contentX - listing.originX : 0,
             iconSizeControl: iconSizeControl.visible ? box(iconSizeControl) : ({}),
             iconSizePopup: iconSizeControl.popup.opened,
             firstVisibleIndex: listing.firstVisibleIndex, endVisibleIndex: listing.endVisibleIndex,
@@ -6788,7 +7565,10 @@ ApplicationWindow {
             closeTaskFrame: closeTask.visible ? box(closeTask.background) : ({}),
             closeConflict: box(closeConflict), recoveryVisible: recoveryDialog.visible, recoveryAccept: box(recoveryDialog.standardButton(Dialog.Ok)), recoveryReject: box(recoveryDialog.standardButton(Dialog.Cancel)),
             recoveryPlan: fileTasks.recoveryPlan,
-            operationVisible: operationDialog.visible, operationOpening: operationOpening, operationKind: operationDialog.operation, operationAccept: box(operationDialog.standardButton(Dialog.Ok)), destination: box(destination), destinationText: destination.text,
+            operationVisible: operationDialog.visible, operationOpening: operationOpening, operationKind: operationDialog.operation,
+            inlineRename: operationDialog.visible && operationDialog.inlineRename,
+            operationAccept: box(operationDialog.inlineRename ? renameSubmit : operationDialog.standardButton(Dialog.Ok)),
+            destination: box(destination), destinationText: destination.text,
             batchRenameVisible: batchRenameDialog.visible,
             batchRenameMethod: batchRenameDialog.visible ? box(renameMethod) : ({}),
             batchRenameMethodOpen: batchRenameDialog.visible && renameMethod.popup.visible,
@@ -6800,10 +7580,11 @@ ApplicationWindow {
             batchRenameAccept: batchRenameDialog.visible ? box(batchRenameDialog.standardButton(Dialog.Ok)) : ({}),
             batchRenamePreview: batchRenameDialog.visible ? batchRenameDialog.preview : ({}),
             operationFrame: operationDialog.visible ? box(operationDialog.background) : ({}),
-            operationCancel: operationDialog.visible ? box(operationDialog.standardButton(Dialog.Cancel)) : ({}),
+            operationCancel: operationDialog.visible && !operationDialog.inlineRename ? box(operationDialog.standardButton(Dialog.Cancel)) : ({}),
             operationHeading: operationDialog.shortPanel ? operationDialog.shortHeading : operationDialog.title,
             destinationSelection: destination.selectedText,
             conflictVisible: conflictDialog.visible, keepBoth: box(keepBoth), replaceTask: box(replaceTask), skipTask: box(skipTask), cancelConflict: box(cancelConflict),
+            mergeTask: mergeTask.visible ? box(mergeTask) : null,
             conflictOpened: conflictDialog.opened,
             conflictFrame: conflictDialog.visible ? box(conflictDialog.background) : ({}),
             conflictViewport: conflictDialog.visible ? box(conflictScroll) : ({}),

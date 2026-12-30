@@ -732,7 +732,7 @@ if sys.argv[0].endswith('/files/task_worker.py'):
                     if speech:
                         wait(lambda: files()['selected'] == step, 'the previous row selection reached Files')
                 wait(lambda:0<=files()['selected']<len(files()['rows']) and files()['rows'][files()['selected']]['name']==name,'actual row selection '+name)
-                if open_folder:ev('key','Return')
+                if open_folder:ev('key','ctrl+Down')
             def reader_view(value):
                 return dict(reader=value['worker_pid'], generation=value['generation'],
                             selection=[value['rows'][i]['name'] for i in value['selected_rows']])
@@ -1961,9 +1961,9 @@ if sys.argv[0].endswith('/files/task_worker.py'):
                        summary=summary, detail=detail)
                 ev('key', 'ctrl+space')
                 expect_list(63, [0, 63])
-                ev('key', 'ctrl+Up', 'ctrl+space')
+                ev('key', 'ctrl+k', 'ctrl+space')
                 expect_list(62, [0, 62, 63])
-                ev('key', 'ctrl+Down', 'ctrl+space')
+                ev('key', 'ctrl+j', 'ctrl+space')
                 ui = expect_list(63, [0, 62])
                 assert not ui['previewOpened']
                 ev('key', 'ctrl+shift+Up')
@@ -2047,11 +2047,11 @@ if sys.argv[0].endswith('/files/task_worker.py'):
                     ev('key', 'Return')
                     return loaded(path)
 
-                def open_rename(display_name, keyboard=True):
+                def open_rename(display_name, keyboard='F2'):
                     choose(display_name, False)
                     opening = files()['ui']['operationOpening']
                     if keyboard:
-                        ev('key', 'F2')
+                        ev('key', keyboard)
                     else:
                         click('renameTask')
                     value = wait(lambda: ui if (ui := files()['ui'])['operationVisible']
@@ -2083,7 +2083,8 @@ if sys.argv[0].endswith('/files/task_worker.py'):
                     loaded(rename_folder)
 
                 show_path(rename_folder)
-                result['rename_editor'] = dict(ordinary=open_rename(ordinary.name))
+                result['rename_editor'] = dict(ordinary=open_rename(ordinary.name, keyboard='Return'))
+                assert files()['ui']['inlineRename']
                 cancel_rename()
                 result['rename_editor']['raw'] = open_rename('raw-�.txt', keyboard=False)
                 cancel_rename()
@@ -2405,7 +2406,7 @@ if sys.argv[0].endswith('/files/task_worker.py'):
                 record(f"Quick Preview opens and reopens a.txt in {result['preview_open_ms']} ms")
 
                 choose('b.txt', False)
-                ev('key', 'ctrl+Down')
+                ev('key', 'ctrl+j')
                 wait(lambda: (value := files())['rows'][value['selected']]['name'] == 'c.txt'
                      and [value['rows'][index]['name'] for index in value['selected_rows']] == ['b.txt'],
                      'move keyboard focus independently of the selected file')
@@ -2427,7 +2428,7 @@ if sys.argv[0].endswith('/files/task_worker.py'):
                 record('Quick Preview navigates from the displayed file and stops at the file bounds without selecting folders')
 
                 choose('a.txt', False)
-                ev('key', 'ctrl+Down', 'ctrl+Down', 'ctrl+space')
+                ev('key', 'ctrl+j', 'ctrl+j', 'ctrl+space')
                 def pair_selected():
                     value = files()
                     return [value['rows'][i]['name'] for i in value['selected_rows']] == ['a.txt', 'c.txt']
@@ -2451,7 +2452,7 @@ if sys.argv[0].endswith('/files/task_worker.py'):
                 record('arrow keys and buttons visit only selected documents and preserve both selections')
 
                 choose('Folder link', False)
-                ev('key', 'shift+Down', 'ctrl+Up')
+                ev('key', 'shift+Down', 'ctrl+k')
                 wait(lambda: (value := files())['rows'][value['selected']]['name'] == 'Folder link'
                      and len(value['selected_rows']) == 2, 'select a folder link and a text file with the folder focused')
                 ev('key', 'space')
@@ -4383,12 +4384,12 @@ if sys.argv[0].endswith('/files/task_worker.py'):
                      'real directory watch lists the new folder')
                 ev('key', 'k')
                 chosen(child.name)
-                ev('key', 'Return')
+                ev('key', 'ctrl+o')
                 loaded(child)
                 wait(lambda: files()['ui']['listingFocused'], 'opening a typed folder restores list focus')
                 ev('key', 'z')
                 chosen('Zen.txt')
-                record('Enter opens the folder selected by typing and the new directory accepts a fresh prefix')
+                record('Ctrl+O opens the folder selected by typing and the new directory accepts a fresh prefix')
 
                 ev('key', 'ctrl+l', 'ctrl+a')
                 ev('type', '--clearmodifiers', '--', str(fixture))
@@ -4793,7 +4794,7 @@ if sys.argv[0].endswith('/files/task_worker.py'):
 
                 accessible_selection({'m.txt'}, 'm.txt')
                 mark = event_mark()
-                ev('key', 'ctrl+Down')
+                ev('key', 'ctrl+j')
                 accessible_selection({'m.txt'}, 'y.txt')
                 assert not selection_events(mark)
                 ev('key', 'shift+Home')
@@ -5579,7 +5580,7 @@ if sys.argv[0].endswith('/files/task_worker.py'):
                 def row_click(name,modifier=None):
                     value=files();index=next(i for i,r in enumerate(value['rows'])if r['name']==name)
                     distance=index-value['selected']
-                    for _ in range(abs(distance)):ev('key','ctrl+Down'if distance>0 else'ctrl+Up')
+                    for _ in range(abs(distance)):ev('key','ctrl+j'if distance>0 else'ctrl+k')
                     point = focused_row_point(index)
                     if modifier: ev('keydown', modifier)
                     try:
@@ -5666,18 +5667,32 @@ if sys.argv[0].endswith('/files/task_worker.py'):
                 ev('key','Escape');wait(lambda:not files()['ui'].get('batchDetailsVisible'),'actual batch detail close')
                 ev('key','Escape');wait(lambda:not files()['ui'].get('queueVisible'),'actual queue close')
                 record('actual three-item Copy preserves all source bytes and Queue Details displays all original item results')
-                for name in reversed(names):
-                    click('undoTask');wait(lambda:not files()['task_busy'] and not(out/name).exists(),'actual independent copied item Undo')
+                copied = {n: ((out/n).read_bytes(), (out/n).stat().st_ino) for n in names}
+                def undo_copies():
+                    click('undoTask')
+                    wait(lambda: not files()['task_busy'] and not any((out/n).exists() for n in names),
+                         'one Undo removes all three copies')
+                undo_copies()
+                list_focus()
+                ev('key', 'ctrl+shift+z')
+                wait(lambda: not files()['task_busy'] and all((out/n).exists() for n in names),
+                     'one Redo restores all three copies')
+                assert copied == {n: ((out/n).read_bytes(), (out/n).stat().st_ino) for n in names}
+                undo_copies()
+                record('one Undo and Redo restores three copies with the same contents and inodes')
                 assert all((batch_folder/n).exists()for n in names)
                 select_three();submit_batch('move',out);batch_settled()
                 assert all((out/n).exists() and not(batch_folder/n).exists()for n in names)
-                for name in reversed(names):
-                    click('undoTask');wait(lambda:not files()['task_busy'] and(batch_folder/name).exists(),'actual independent moved item Undo')
+                click('undoTask')
+                wait(lambda: not files()['task_busy'] and all((batch_folder/n).exists() and not (out/n).exists()
+                                                               for n in names), 'Undo moves all items back')
                 select_three();submit_batch('trash');batch_settled()
                 assert all(not(batch_folder/n).exists()for n in names)
-                for name in reversed(names):
-                    click('undoTask');wait(lambda:not files()['task_busy'] and(batch_folder/name).exists(),'actual independent trashed item Undo')
-                record('actual three-item Move and Trash retain per-item Undo and restore each original file')
+                click('undoTask')
+                wait(lambda: not files()['task_busy'] and all((batch_folder/n).exists() for n in names),
+                     'Undo restores all trashed files')
+                assert all((batch_folder/n).read_bytes() == copied[n][0] for n in names)
+                record('three-item Move and Trash each restore every original in one Undo')
                 (out/names[0]).write_text('old first');(out/names[2]).write_text('old third')
                 if args.batch_status and args.orca_runtime and not orca:
                     from validation_orca import OrcaSpeech

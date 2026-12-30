@@ -239,8 +239,10 @@ ApplicationWindow {
     readonly property bool stackedArtwork: !verticalDock && !iconStrip && !theme.highContrast && !switcherState.active
     readonly property bool shortTools: stackedArtwork && height < 66
     readonly property bool toolArtworkEnabled: dockArtwork || stackedArtwork
+    // Keep the application group ahead of utilities on either edge.
     // Without pins the first running app must not take the launcher hit target.
-    readonly property bool launcherFirst: iconStrip && !desktop.applications.hasPins
+    readonly property bool applicationsBeforeTools: iconStrip || verticalDock
+    readonly property bool launcherFirst: applicationsBeforeTools && !desktop.applications.hasPins
     // Fit the first four pins beside the six fixed controls before
     // scrolling. Keep their pitch stable when additional applications open.
     // Retire closed apps immediately but keep the original launcher pitch.
@@ -765,9 +767,9 @@ ApplicationWindow {
         return entries
     }
     function dockControls() {
-        const controls = !iconStrip ? [...toolStrip] : launcherFirst ? [launcherButton] : []
+        const controls = !applicationsBeforeTools ? [...toolStrip] : launcherFirst ? [launcherButton] : []
         for (const entry of dockEntries()) controls.push(entry.activationButton, entry.chooserButton)
-        if (iconStrip) controls.push(...toolStrip.slice(launcherFirst ? 1 : 0))
+        if (applicationsBeforeTools) controls.push(...toolStrip.slice(launcherFirst ? 1 : 0))
         controls.push(trashButton)
         return controls.filter(control => control && control.visible && control.enabled)
     }
@@ -832,7 +834,7 @@ ApplicationWindow {
         if (!controls.length) return false
         // Preserve Home (Applications) and End (last app) across layouts.
         // Arrow and Tab traversal follow the visual order.
-        if (current === null && direction < 0 && betweenRows && iconStrip) {
+        if (current === null && direction < 0 && betweenRows && applicationsBeforeTools) {
             const last = controls.filter(control => control.dockEntry).pop()
             if (last) return focusDockControl(last, direction)
         }
@@ -843,7 +845,7 @@ ApplicationWindow {
         if (current === null && direction > 0) {
             dockApplications.cancelFlick()
             dockApplications.scrollTo(0)
-            if (betweenRows && iconStrip) return focusDockControl(launcherButton, direction)
+            if (betweenRows && applicationsBeforeTools) return focusDockControl(launcherButton, direction)
         }
         return focusDockControl(controls[next], direction)
     }
@@ -2033,7 +2035,7 @@ ApplicationWindow {
         }
         Repeater {
             // Draw across the existing gaps without adding cells to the sidebar.
-            model: shellWindow.spaciousSidebar ? [dockApplications, trashButton] : []
+            model: shellWindow.spaciousSidebar ? [shellWindow.launcherFirst ? switchApps.parent : launcherButton, trashButton] : []
             delegate: StripDivider {
                 required property Item modelData
                 visible: modelData === trashButton || dockApplications.contentHeight > 0
@@ -2134,7 +2136,7 @@ ApplicationWindow {
                 readonly property real toolScale: launcherButtonArtwork.scale
                 readonly property real artworkSpread: launcherButtonArtwork.spread
                 Layout.column: shellWindow.iconStrip && !shellWindow.launcherFirst ? 1 : 0
-                Layout.row: 0
+                Layout.row: shellWindow.verticalDock && !shellWindow.launcherFirst ? 1 : 0
                 dockKey: "launcher"
                 cancelDockPress: function() { cancelPopupPress() }
                 visible: !shellWindow.compactSwitcher
@@ -2267,9 +2269,11 @@ ApplicationWindow {
                 }
                 property Component launcherComponent: WorkspaceMenu {
                     id: applicationDirectory
+                    readonly property Item settingsActionItem: fileSettings
+                    readonly property Item calculationCopyItem: calculation.copyButton
                     // Keep the compositor mask on the same arc as the search surface.
                     readonly property bool roundedLauncher: !barMenu && !theme.highContrast
-                        && !compactLayout && (height >= 420 || fitAppResults)
+                        && !compactLayout && (height >= 420 || fitResults)
                     readonly property int launcherRadius: visible && roundedLauncher ? theme.tokens.radius.dock : 0
                     readonly property bool previewGrid: desktop.headlessPreview && roundedLauncher
                         && !fromPanel && wideSearch && searchMode === "app"
@@ -2515,14 +2519,16 @@ ApplicationWindow {
                     readonly property int searchWidth: fromPanel ? shellWindow.dockPopupWidth(600) : shellWindow.launcherPopupWidth
                     // Keep the full-size anchor while filtering so the search
                     // field stays under the pointer as the list contracts.
-                    readonly property bool fitAppResults: !fromPanel && !barMenu && !theme.highContrast
+                    readonly property bool fitResults: !barMenu && !theme.highContrast
                         && shellWindow.launcherPopupHeight >= 420 && searchWidth >= 360
-                        && !showingActions && searchMode === "app" && applicationSearch.length > 0
-                    readonly property int searchRowStep: 60
-                    readonly property int searchHeight: fitAppResults
+                        && !showingActions && applicationSearch.length > 0
+                        && (searchMode === "app" || (fromPanel && searchMode === "file"))
+                    readonly property bool fitAppResults: fitResults && searchMode === "app"
+                    readonly property int searchRowStep: searchMode === "file" ? 62 + theme.tokens.space.xs : 60
+                    readonly property int searchHeight: fitResults
                         ? Math.min(shellWindow.launcherPopupHeight, 124 + searchRowStep * Math.max(1, desktop.directory.count))
                         : shellWindow.launcherPopupHeight
-                    onSearchHeightChanged: if (opened && !fromPanel) Qt.callLater(fitLauncher)
+                    onSearchHeightChanged: if (opened && !barMenu) Qt.callLater(fitLauncher)
                     // Float Search slightly above the work area center. Keep
                     // the full search surface clear of a side or bottom Dock.
                     function searchPosition() {
@@ -2530,7 +2536,7 @@ ApplicationWindow {
                         const left = desktop.dockPosition === "left" ? dock.x + dock.width + theme.tokens.space.md : 0
                         const right = desktop.dockPosition === "right" ? dock.x - theme.tokens.space.md : topPanel.width
                         // The native popup can still report its previous size when reopened.
-                        const gap = shellWindow.availableDockPopupHeight - searchHeight
+                        const gap = shellWindow.availableDockPopupHeight - shellWindow.launcherPopupHeight
                         return Qt.point(Math.round((left + right - searchWidth) / 2),
                             topPanel.height + Math.max(theme.tokens.space.xs, Math.round(gap * 0.4)))
                     }
@@ -2550,10 +2556,10 @@ ApplicationWindow {
                     // A scale or contrast change can move the Dock layout
                     // while Qt reuses the last native popup window.
                     function fitLauncher() {
-                        if (opened && !fromPanel)
+                        if (opened && !barMenu)
                             desktop.repositionPopup(applicationDirectory, width, height)
                     }
-                    onParentPositionChanged: if (opened && !fromPanel) Qt.callLater(fitLauncher)
+                    onParentPositionChanged: if (opened && !barMenu) Qt.callLater(fitLauncher)
                     function fitMenuFrame() {
                         const target = workspacePage ? workspaceHeight : catalogHeight
                         if (!barMenu || !opened || nativeMenuWindow?.height !== target) return
@@ -2616,7 +2622,7 @@ ApplicationWindow {
                     }
                     readonly property bool compactLayout: width < 360
                     readonly property bool narrowHeading: width < 240
-                    readonly property bool shortLayout: !fitAppResults && height < 260
+                    readonly property bool shortLayout: !fitResults && height < 260
                     readonly property bool veryShortLayout: height < 140
                     readonly property bool shortActions: shortLayout && showingActions
                     readonly property bool shortAppResults: veryShortLayout && searchMode === "app"
@@ -2659,10 +2665,14 @@ ApplicationWindow {
                     onAutomationChanged: if (opened) Qt.callLater(shellWindow.recordSwitcherUi)
                     function focusAfterSearch() {
                         if (reviewPlan.visible && reviewPlan.enabled) reviewPlan.forceActiveFocus()
+                        else if (calculation.visible) calculation.copyButton.forceActiveFocus(Qt.TabFocusReason)
+                        else if (fileSettings.visible && fileSettings.enabled && !applicationList.count)
+                            fileSettings.forceActiveFocus(Qt.TabFocusReason)
                         else if (assistantDraft.visible) assistantDraft.forceActiveFocus()
                         else if (olderPlan.visible && olderPlan.enabled) olderPlan.forceActiveFocus()
                         else if (newerPlan.visible && newerPlan.enabled) newerPlan.forceActiveFocus()
                         else if (applicationList.count > 0) applicationList.focusResult(applicationList.currentIndex)
+                        else if (tryFiles.visible) tryFiles.forceActiveFocus(Qt.TabFocusReason)
                         else directoryClose.forceActiveFocus()
                     }
                     function browseHistory(offset, button) {
@@ -2670,7 +2680,19 @@ ApplicationWindow {
                         planPreview.contentItem.contentY = 0
                         if (!button.enabled) focusAfterSearch()
                     }
-                    readonly property string fileSearchName: desktop.directory.contentSearch ? "Search document text" : "Search filenames"
+                    readonly property string fileSearchName: desktop.directory.contentSearch ? qsTr("Search document text") : qsTr("Search filenames")
+                    readonly property string locationSummary: {
+                        if (desktop.directory.searchLocationsError) return qsTr("Search settings unavailable")
+                        const folders = desktop.directory.searchLocations.map(key =>
+                            key === "desktop" ? qsTr("Desktop") : key === "documents" ? qsTr("Documents") : qsTr("Downloads"))
+                        return folders.length ? qsTr("Folders: %1").arg(folders.join(qsTr(", "))) : qsTr("No search folders selected")
+                    }
+                    readonly property string fileSummary: emptyFiles.visible || desktop.directory.searchLocationsError || !desktop.directory.searchLocations.length
+                        ? locationSummary : desktop.directory.fileFeedback + " · " + locationSummary
+                    readonly property bool offerFileHelp: applicationSearch.emptyResults && !desktop.directory.systemMode
+                        && !applicationSearch.composing && applicationSearch.text.trim().length && !desktop.directory.message
+                    readonly property string fileHelp: qsTr("Type ? to search files") + " · " + locationSummary
+                    onLocationSummaryChanged: if (opened) Qt.callLater(shellWindow.recordSwitcherUi)
                     readonly property string fileAnnouncement: opened && desktop.directory.fileMode && !desktop.directory.fileBusy
                         ? fileSearchName + ". " + desktop.directory.fileFeedback : ""
                     property string fileNotice: ""
@@ -2750,6 +2772,13 @@ ApplicationWindow {
                             clear_search: headerSurface && opened
                                 ? shellWindow.buttonGeometry(clearSearch, true, headerSurface) : null,
                             scope_hint: scopeHint.visible ? scopeHint.text : "",
+                            file_scope: desktop.directory.fileMode || offerFileHelp ? locationSummary : "",
+                            file_settings: headerSurface && opened && fileSettings.visible
+                                ? shellWindow.buttonGeometry(fileSettings, true, headerSurface) : null,
+                            file_settings_focused: fileSettings.activeFocus,
+                            calculation_copy: headerSurface && opened && calculation.visible
+                                ? shellWindow.buttonGeometry(calculation.copyButton, true, headerSurface) : null,
+                            calculation_feedback: calculation.feedback,
                             search_scopes: headerSurface && opened && scopes.visible && scopes.enabled
                                 ? Array.from({length: scopeButtons.count}, (_, i) =>
                                     shellWindow.buttonGeometry(scopeButtons.itemAt(i), true, headerSurface)) : [],
@@ -2873,7 +2902,7 @@ ApplicationWindow {
                         // Search updates the model immediately. A following Return
                         // can arrive before ListView has applied the row changes.
                         const typedApp = applicationSearch.activeFocus && applicationSearch.length > 0
-                            && searchMode === "app" && !fromPanel && !showingActions
+                            && searchMode === "app" && (!fromPanel || fitAppResults) && !showingActions
                         if (typedApp) {
                             if (switchingCatalogPage || gridMode) return
                             // The grid can still own the layout's entire result area.
@@ -3005,7 +3034,7 @@ ApplicationWindow {
                     onOpened: {
                         if (workspacePage) Qt.callLater(fitWorkspacePage)
                         else startDirectory()
-                        if (!fromPanel) Qt.callLater(fitLauncher)
+                        if (!barMenu) Qt.callLater(fitLauncher)
                     }
                     function startDirectory() {
                         confirmationStage = "idle"
@@ -3193,6 +3222,7 @@ ApplicationWindow {
                                     else if (olderPlan.visible && olderPlan.enabled) olderPlan.forceActiveFocus()
                                     else if (catalogPinButton.visible && catalogPinButton.enabled) catalogPinButton.forceActiveFocus()
                                     else if (catalogActionsButton.visible && catalogActionsButton.enabled) catalogActionsButton.forceActiveFocus()
+                                    else if (tryFiles.visible) tryFiles.forceActiveFocus(Qt.BacktabFocusReason)
                                     else applicationList.focusResult(applicationList.currentIndex)
                                 }
                             }
@@ -3364,7 +3394,7 @@ ApplicationWindow {
                                         ? "Edit the instructions to update the preview. Use Page Up and Page Down to scroll the steps."
                                         : "Edit the instructions to update the preview. Clear the instructions after the two greater-than signs to see saved plans.")
                                     : "Type two greater-than signs for automation, one for desktop actions, one question mark for filenames, or two for document text."
-                                readonly property bool emptyResults: applicationDirectory.opened && !applicationDirectory.automationMode
+                                readonly property bool emptyResults: applicationDirectory.opened && !applicationDirectory.automationMode && !calculation.visible
                                     && !desktop.directory.fileMode && !applicationDirectory.showingActions
                                     && (desktop.directory.systemMode ? desktop.ready : desktop.directory.ready)
                                     && desktop.directory.count === 0
@@ -3404,6 +3434,8 @@ ApplicationWindow {
                                 onTextChanged: {
                                     if (applicationDirectory.opened) applicationDirectory.identifyLauncher()
                                     applicationDirectory.cancelAttempt()
+                                    if (calculation) calculation.reset()
+                                    if (fileSettings?.pressHandle.length || fileSettings?.pending.length) fileSettings.invalidate()
                                     applicationDirectory.actionError = ""
                                     if (applicationDirectory.confirmationStage === "layout_changed")
                                         applicationDirectory.confirmationStage = "idle"
@@ -3426,6 +3458,22 @@ ApplicationWindow {
                                 }
                                 Keys.priority: Keys.BeforeItem
                                 Keys.onPressed: event => {
+                                    if (scopes.handleShortcut(event)) return
+                                    if (!composing && event.key === Qt.Key_C && (event.modifiers === Qt.MetaModifier
+                                            || event.modifiers === Qt.ControlModifier) && (selectedText.length || calculation.visible)) {
+                                        event.accepted = true
+                                        if (!event.isAutoRepeat) {
+                                            if (selectedText.length) copy()
+                                            else calculation.copyResult(text)
+                                        }
+                                        return
+                                    }
+                                    if (event.key === Qt.Key_Space && event.modifiers === Qt.MetaModifier
+                                            && !inputMethodComposing) {
+                                        event.accepted = true
+                                        if (!event.isAutoRepeat) applicationDirectory.close()
+                                        return
+                                    }
                                     if (viewToggle.visible && event.modifiers === Qt.ControlModifier && event.key === Qt.Key_G) {
                                         event.accepted = true
                                         if (!event.isAutoRepeat) applicationDirectory.toggleView()
@@ -3904,7 +3952,9 @@ ApplicationWindow {
                                     default: return catalogInfo.desktop_id
                                     }
                                 }
-                                readonly property string detailText: catalogInfo.detail || (launchDesktopAction || systemAction
+                                readonly property string detailText: catalogInfo.state === "running" && catalogInfo.detail === "Running"
+                                    ? qsTr("Running") : catalogInfo.state === "starting" && catalogInfo.detail === "Starting…"
+                                    ? qsTr("Starting…") : catalogInfo.detail || (launchDesktopAction || systemAction
                                     ? "" : catalogInfo.duplicate_name ? catalogInfo.desktop_id : catalogInfo.comment || appSummary)
                                 readonly property string menuShortcut: {
                                     if (!applicationDirectory.systemMenu) return ""
@@ -3976,7 +4026,8 @@ ApplicationWindow {
                                     && (!trashReview || (trashButton.hasItems && !desktop.dockTrash.busy)))
                                 focus: currentResult
                                 highlighted: activeFocus || (applicationSearch.activeFocus && currentResult
-                                    && applicationDirectory.wideSearch && !desktop.directory.fileMode)
+                                    && applicationDirectory.wideSearch
+                                    && (applicationDirectory.fromPanel || !desktop.directory.fileMode))
                                 Accessible.checkable: systemAction.startsWith("system:desktop_order.")
                                 Accessible.checked: systemAction === "system:desktop_order." + theme.desktopItemOrder
                                 Accessible.role: applicationDirectory.systemMenu ? Accessible.MenuItem : Accessible.ListItem
@@ -4109,6 +4160,7 @@ ApplicationWindow {
                                     else if (applicationDirectory.showingActions) applicationDirectory.showApplications()
                                 }
                                 Keys.onPressed: event => {
+                                    if (scopes.handleShortcut(event)) return
                                     if (offersContextActions && (event.key === Qt.Key_Menu ||
                                             (event.key === Qt.Key_F10 && event.modifiers === Qt.ShiftModifier))) {
                                         event.accepted = true
@@ -4132,7 +4184,8 @@ ApplicationWindow {
                                 }
                                 Keys.onTabPressed: {
                                     if (applicationDirectory.systemMenu) return resultList.nextResult(true)
-                                    if (applicationDirectory.canShowActions) catalogActionsButton.forceActiveFocus()
+                                    if (fileSettings.visible && fileSettings.enabled) fileSettings.forceActiveFocus()
+                                    else if (applicationDirectory.canShowActions) catalogActionsButton.forceActiveFocus()
                                     else if (catalogPinButton.visible && catalogPinButton.enabled) catalogPinButton.forceActiveFocus()
                                     else if (cancelPlan.visible) cancelPlan.forceActiveFocus()
                                     else directoryClose.forceActiveFocus()
@@ -4143,7 +4196,7 @@ ApplicationWindow {
                                     else applicationSearch.forceActiveFocus()
                                 }
                                 readonly property bool searchHighlight: !tile && applicationDirectory.wideSearch
-                                    && !applicationDirectory.systemMenu && applicationDirectory.searchMode === "app"
+                                    && !applicationDirectory.systemMenu && !desktop.directory.systemMode
                                     && !theme.highContrast && highlighted && enabled
                                     && !launchError.length && catalogInfo.state !== "failed"
                                 readonly property bool solidHighlight: searchHighlight || (applicationDirectory.systemMenu
@@ -4274,8 +4327,9 @@ ApplicationWindow {
                                     MenuShortcutLabel {
                                         id: resultAction
                                         shortcut: applicationResult.menuShortcut
-                                        fallback: applicationResult.searchHighlight && applicationResult.actionText === qsTr("Open")
-                                            ? qsTr("Open") + "  ↵" : applicationResult.actionText
+                                        fallback: applicationResult.searchHighlight && (applicationResult.fileResult.length
+                                            || applicationResult.actionText === qsTr("Open"))
+                                            ? applicationResult.actionText + "  ↵" : applicationResult.actionText
                                         visible: applicationResult.tile ? false : applicationDirectory.systemMenu ? applicationResult.menuShortcut.length > 0
                                             : (!applicationDirectory.wideSearch || text !== qsTr("Open")
                                             || applicationResult.highlighted || applicationResult.showHover)
@@ -4303,13 +4357,78 @@ ApplicationWindow {
                                 }
                             }
                             Label {
+                                id: emptyFiles
+                                parent: resultList
                                 anchors.centerIn: parent
-                                visible: !desktop.directory.fileMode && !applicationDirectory.automationMode
-                                    && !catalogPinButton.visible && desktop.directory.count === 0
-                                text: applicationDirectory.showingActions ? qsTr("No actions available")
-                                    : desktop.directory.systemMode ? "No desktop actions found" : applicationDirectory.emptyMessage
-                                color: theme.tokens.colors.muted
+                                visible: desktop.directory.fileMode && !desktop.directory.count
+                                    && !applicationSearch.composing && parent.height >= 44
+                                width: Math.max(0, parent.width - 24)
+                                horizontalAlignment: Text.AlignHCenter
+                                wrapMode: Text.Wrap
+                                maximumLineCount: 2
+                                elide: Text.ElideRight
+                                text: desktop.directory.fileFeedback
+                                color: theme.tokens.colors.text
                                 Accessible.ignored: true
+                            }
+                            SearchCalculation {
+                                id: calculation
+                                parent: resultList
+                                anchors.centerIn: parent
+                                width: Math.max(0, parent.width - 24)
+                                bridge: desktop
+                                popup: applicationDirectory
+                                field: applicationSearch
+                                appearance: theme
+                                nextFocus: directoryClose
+                                answer: applicationDirectory.opened && applicationDirectory.searchMode === "app"
+                                    && !applicationDirectory.showingActions && !applicationSearch.composing
+                                    && desktop.directory.ready && desktop.directory.count === 0
+                                    ? desktop.directory.calculation(applicationSearch.text) : ({})
+                                visible: value.length > 0
+                                onFeedbackChanged: Qt.callLater(shellWindow.recordSwitcherUi)
+                                onVisibleChanged: if (applicationDirectory.opened) Qt.callLater(shellWindow.recordSwitcherUi)
+                            }
+                            Row {
+                                anchors.centerIn: parent
+                                spacing: theme.tokens.space.md
+                                visible: !desktop.directory.fileMode && !applicationDirectory.automationMode
+                                    && !catalogPinButton.visible && !calculation.visible && desktop.directory.count === 0
+                                Label {
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    text: applicationDirectory.showingActions ? qsTr("No actions available")
+                                        : desktop.directory.systemMode ? "No desktop actions found" : applicationDirectory.emptyMessage
+                                    color: theme.tokens.colors.muted
+                                    Accessible.ignored: true
+                                }
+                                ToolButton {
+                                    id: tryFiles
+                                    visible: applicationDirectory.wideSearch && applicationSearch.emptyResults
+                                        && !desktop.directory.systemMode && !desktop.directory.message
+                                        && applicationSearch.text.trim().length && !applicationSearch.composing
+                                        && resultList.width >= 410 && resultList.height >= 36
+                                    text: qsTr("Search filenames")
+                                    Accessible.name: text
+                                    Accessible.description: "Super+2"
+                                    hoverEnabled: true
+                                    contentItem: Row {
+                                        spacing: theme.tokens.space.md
+                                        Label { text: tryFiles.text; color: theme.tokens.colors.accent }
+                                        MenuShortcutLabel { shortcut: "Super+2"; color: theme.tokens.colors.muted }
+                                    }
+                                    background: Rectangle {
+                                        radius: 8
+                                        color: tryFiles.down ? theme.tokens.colors.selection : theme.tokens.colors.surface
+                                        border.width: tryFiles.visualFocus ? 2 : tryFiles.hovered || theme.highContrast ? 1 : 0
+                                        border.color: theme.tokens.colors.focus
+                                    }
+                                    onClicked: scopes.switchTo("?")
+                                    Keys.onTabPressed: directoryClose.forceActiveFocus()
+                                    Keys.onBacktabPressed: applicationSearch.forceActiveFocus(Qt.BacktabFocusReason)
+                                    Keys.onReturnPressed: scopes.switchTo("?")
+                                    Keys.onEnterPressed: scopes.switchTo("?")
+                                    Keys.onPressed: event => scopes.handleShortcut(event)
+                                }
                             }
                         }
                         RowLayout {
@@ -4322,6 +4441,23 @@ ApplicationWindow {
                                 applicationSearch.text = options[index].prefix + " "
                                 applicationSearch.cursorPosition = applicationSearch.length
                                 applicationSearch.forceActiveFocus()
+                            }
+                            // Change the scope without discarding what the user typed.
+                            // Never reinterpret a literal leading marker as a plan.
+                            function switchTo(prefix) {
+                                const query = applicationSearch.text.replace(/^\s*(?:\?\??|>)\s*/, "")
+                                if (!prefix && /^[?>]/.test(query)) return
+                                applicationSearch.text = (prefix ? prefix + " " : "") + query
+                                applicationSearch.cursorPosition = applicationSearch.length
+                                applicationSearch.forceActiveFocus()
+                            }
+                            function handleShortcut(event) {
+                                if (event.modifiers !== Qt.MetaModifier || event.key < Qt.Key_1 || event.key > Qt.Key_3
+                                        || applicationSearch.composing || applicationDirectory.automationMode
+                                        || applicationDirectory.showingActions || applicationDirectory.barMenu) return false
+                                event.accepted = true
+                                if (!event.isAutoRepeat) switchTo(["", "?", ">"][event.key - Qt.Key_1])
+                                return true
                             }
                             Layout.row: applicationDirectory.fromPanel ? 2 : 4
                             Layout.columnSpan: 2
@@ -4426,7 +4562,9 @@ ApplicationWindow {
                                         ? qsTr("%1 of %2 steps applied.").arg(applicationDirectory.automation.applied)
                                             .arg(applicationDirectory.automation.steps.length)
                                         : applicationDirectory.automationMode ? applicationDirectory.automation.summary
-                                        : desktop.directory.fileMode ? desktop.directory.fileFeedback
+                                        : desktop.directory.fileMode ? applicationDirectory.fileSummary
+                                        : calculation.visible ? calculation.feedback || qsTr("Copy result with ⌘C or Ctrl+C")
+                                        : applicationDirectory.offerFileHelp ? applicationDirectory.fileHelp
                                         : desktop.directory.systemMode ? desktop.directory.systemFeedback
                                         : desktop.directory.message || (applicationDirectory.confirmationStage === "layout_changed"
                                         && desktop.directory.count > 0 && !applicationDirectory.showingActions
@@ -4457,10 +4595,12 @@ ApplicationWindow {
                                     width: parent.width
                                     visible: text.length > 0
                                     text: applicationDirectory.actionError || (applicationDirectory.unavailableItem ? applicationDirectory.unavailableItem.launchErrorMessage
-                                        : applicationDirectory.fileNotice.length ? desktop.directory.fileFeedback
-                                        : applicationSearch.settledEmpty ? applicationDirectory.emptyMessage : "")
+                                        : applicationDirectory.fileNotice.length ? applicationDirectory.fileSummary
+                                        : applicationSearch.settledEmpty ? (applicationDirectory.offerFileHelp
+                                            ? applicationDirectory.fileHelp : applicationDirectory.emptyMessage) : "")
                                     readonly property string speechText: applicationDirectory.actionError || (applicationDirectory.unavailableItem
-                                        ? text : applicationDirectory.fileNotice || text)
+                                        ? text : applicationDirectory.fileNotice || (applicationDirectory.offerFileHelp
+                                            ? applicationDirectory.emptyMessage : text))
                                     textFormat: Text.PlainText
                                     wrapMode: Text.Wrap
                                     color: applicationDirectory.actionError.length || applicationDirectory.unavailableItem
@@ -4475,6 +4615,24 @@ ApplicationWindow {
                                     sourceVisible: applicationDirectory.opened
                                     announcement: catalogFeedback.speechText
                                 }
+                            }
+                            SettingsLaunchButton {
+                                id: fileSettings
+                                popup: applicationDirectory
+                                bridge: desktop
+                                appearance: theme
+                                launchDesktopAction: "OpenSearch"
+                                text: applicationDirectory.compactLayout ? qsTr("Settings…") : qsTr("File Search Settings…")
+                                visible: desktop.directory.fileMode && !applicationDirectory.barMenu
+                                enabled: available && !applicationSearch.composing && !applicationDirectory.pendingAction.length
+                                Accessible.name: qsTr("File Search Settings…")
+                                Accessible.description: applicationDirectory.locationSummary
+                                onAvailableChanged: if (applicationDirectory.opened) Qt.callLater(shellWindow.recordSwitcherUi)
+                                onRejected: applicationDirectory.actionError = qsTr("Could not open Search settings. Try again.")
+                                onActiveFocusChanged: if (applicationDirectory.opened) Qt.callLater(shellWindow.recordSwitcherUi)
+                                onVisibleChanged: if (applicationDirectory.opened) Qt.callLater(shellWindow.recordSwitcherUi)
+                                Keys.onTabPressed: directoryClose.forceActiveFocus()
+                                Keys.onBacktabPressed: applicationSearch.forceActiveFocus()
                             }
                             Luma.ActionButton {
                                 id: assistantDraft
@@ -4648,7 +4806,7 @@ ApplicationWindow {
                 Layout.alignment: shellWindow.verticalDock ? Qt.AlignHCenter : Qt.AlignVCenter
                 Layout.minimumWidth: shellWindow.dockUtilityWidth
                 Layout.column: shellWindow.verticalDock ? 0 : shellWindow.iconStrip ? 2 : 1
-                Layout.row: shellWindow.verticalDock ? 1 : 0
+                Layout.row: shellWindow.verticalDock ? 2 : 0
                 Layout.preferredWidth: shellWindow.dockUtilityWidth
                 Layout.maximumWidth: shellWindow.dockUtilityWidth
                 Layout.preferredHeight: shellWindow.dockGroupHeight
@@ -4703,7 +4861,7 @@ ApplicationWindow {
                 Layout.alignment: shellWindow.verticalDock ? Qt.AlignHCenter : Qt.AlignVCenter
                 Layout.minimumWidth: shellWindow.dockUtilityWidth
                 Layout.column: shellWindow.verticalDock ? 0 : shellWindow.iconStrip ? 3 : shellWindow.switcherState.active ? 1 : 2
-                Layout.row: shellWindow.verticalDock ? 2 : 0
+                Layout.row: shellWindow.verticalDock ? 3 : 0
                 Layout.preferredWidth: shellWindow.dockUtilityWidth
                 Layout.maximumWidth: shellWindow.dockUtilityWidth
                 Layout.preferredHeight: shellWindow.dockGroupHeight
@@ -4746,8 +4904,8 @@ ApplicationWindow {
             }
             Flickable {
                 id: dockApplications
-                Layout.column: shellWindow.launcherFirst ? 1 : shellWindow.verticalDock || shellWindow.iconStrip ? 0 : 3
-                Layout.row: shellWindow.verticalDock ? 3 : 0
+                Layout.column: shellWindow.verticalDock ? 0 : shellWindow.launcherFirst ? 1 : shellWindow.iconStrip ? 0 : 3
+                Layout.row: shellWindow.verticalDock && shellWindow.launcherFirst ? 1 : 0
                 // Keep the whole lower margin interactive without covering
                 // any application, menu or drag handle in the clipped strip.
                 ScrollBar.horizontal: ScrollBar {
@@ -5914,7 +6072,11 @@ ApplicationWindow {
                                     anchors.horizontalCenterOffset: pinGrip.markInset / 2
                                     columns: 2
                                     spacing: 2
-                                    opacity: shellWindow.iconStrip ? (pinGrip.showGrip ? 1 : 0) : applicationEntry.showTools ? 1 : shellWindow.toolArtworkEnabled ? 0 : 0.35
+                                    // On the left edge the inset dots overlap the keyboard focus ring.
+                                    // Keep the drag target active without painting over the selection.
+                                    opacity: shellWindow.iconStrip || (applicationButton.sideArtwork && applicationEntry.keyboardSelection)
+                                        ? (pinGrip.showGrip ? 1 : 0)
+                                        : applicationEntry.showTools ? 1 : shellWindow.toolArtworkEnabled ? 0 : 0.35
                                     Repeater {
                                         model: 6
                                         Rectangle {

@@ -18,7 +18,7 @@ GridLayout {
     rowSpacing: 2
     // Mirror apply_window_shortcut in the compositor. Corner tiles have no chord.
     readonly property var layoutKeys: ({
-        center: "Ctrl+Super+C", maximize: "Ctrl+Super+F",
+        minimize: "Super+M", center: "Ctrl+Super+C", maximize: "Ctrl+Super+F",
         unmaximize: "Ctrl+Super+R", untile: "Ctrl+Super+R",
         tile_left: "Ctrl+Super+Left", tile_right: "Ctrl+Super+Right",
         tile_top: "Ctrl+Super+Up", tile_bottom: "Ctrl+Super+Down",

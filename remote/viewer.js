@@ -1,6 +1,7 @@
 import ZStream from '/novnc/vendor/pako/lib/zlib/zstream.js';
 import { inflateInit, inflate, inflateEnd, Z_STREAM_END, Z_OK } from '/novnc/vendor/pako/lib/zlib/inflate.js';
 import { clientToElement } from '/novnc/core/util/element.js';
+import { isMac } from '/novnc/core/util/browser.js';
 import RFB from '/novnc/core/rfb.js';
 import { encodings } from '/novnc/core/encodings.js';
 import GestureHandler from '/novnc/core/input/gesturehandler.js';
@@ -14,7 +15,9 @@ import { RemoteMicrophone } from '/microphone.js';
 import { RemoteFiles } from '/files.js';
 import { arrangeToolbar } from '/toolbar.js';
 import { Collaboration } from '/collaboration.js';
-import { needsPeriodFallback, TextInputPanel, ViewerKeyGuard } from '/text-input.js';
+import {
+  macCommandKeysym, macOptionCommand, needsPeriodFallback, restoreMacOption, TextInputPanel, ViewerKeyGuard,
+} from '/text-input.js';
 
 const modifierFlags = new Map([
   ['ControlLeft', 'ctrlKey'], ['ControlRight', 'ctrlKey'],
@@ -1080,6 +1083,22 @@ class ClearRFB extends RFB {
     // both modifiers, so one request cannot split the input batch.
     this.requestKeyboardFrame();
   }
+  sendDockShortcut() {
+    // Explicit toolbar action only. A physical Option must still support
+    // international text entry. Release every attempted edge in reverse.
+    const keys = [[0xffeb, 'MetaLeft'], [0xffe9, 'AltLeft'], [0x64, 'KeyD']];
+    const send = index => {
+      const [symbol, code] = keys[index];
+      try {
+        this.sendKey(symbol, code, true);
+        if (index + 1 < keys.length) send(index + 1);
+      } finally {
+        this.sendKey(symbol, code, false);
+      }
+    };
+    send(0);
+    this.requestKeyboardFrame();
+  }
   requestInputFrame() {
     // The final pull from this update (or its existing overlap) will
     // request current pixels. Don't stack speculative pulls behind it.
@@ -2007,7 +2026,9 @@ class ClearRFB extends RFB {
     const currentModifier = modifierFlags.get(event.code);
     const altGraph = event.getModifierState('AltGraph');
     const freshPress = event.type === 'keydown' && !event.repeat;
-    const stale = [];
+    const wasCompanion = freshPress && viewerKeys.commandKeys.has(event.code);
+    const stale = (freshPress || viewerKeys.commandKeys.size) && isMac() ?
+      viewerKeys.missingCommandUps(event, this._canvas, keys, currentModifier) : [];
     for (const code of Object.keys(keys)) {
       const flag = modifierFlags.get(code);
       if (altGraph && (flag === 'ctrlKey' || flag === 'altKey')) continue;
@@ -2027,10 +2048,18 @@ class ClearRFB extends RFB {
         (buttons & 8 ? backMask : 0);
       mask &= observed | this.touchButtonMask | ~heldMouseMask;
     }
-    if (!stale.length && mask === this._mouseButtonMask) return;
-    if (!this.health?.check()) return;
     const pointerChanged = mask !== this._mouseButtonMask;
-    this.sendInputCleanup(Boolean(this._mouseButtonMask & 1) && !(mask & 1), () => {
+    const recoverOption = event.target === this._canvas && event.altKey && !event.metaKey &&
+      keys.AltLeft === 0xffe9 && isMac();
+    if (!stale.length && !pointerChanged && !recoverOption) return;
+    if (!this.health?.check()) return;
+    if (isMac() && viewerKeys.completesMacShortcut(event, this._canvas, keys, stale, wasCompanion)) {
+      // Drain just the companion before noVNC forwards this physical event.
+      // A later keyup after Command is suppressed by the guard.
+      this._keyboard._sendKeyEvent(keys[stale[0]], stale[0], false);
+      return;
+    }
+    if (stale.length || pointerChanged) this.sendInputCleanup(Boolean(this._mouseButtonMask & 1) && !(mask & 1), () => {
       for (const code of stale) this._keyboard._sendKeyEvent(keys[code], code, false);
       if (pointerChanged) {
         this.clearPendingMouseMove();
@@ -2039,6 +2068,9 @@ class ClearRFB extends RFB {
         if (this.lastPointer) RFB.messages.pointerEvent(this._sock, ...this.lastPointer, mask);
       }
     });
+    // Cleanup only releases keys. Restore Option outside the cancellation
+    // bracket, before noVNC forwards the next character or pointer event.
+    if (recoverOption) restoreMacOption(this._keyboard);
     if (pointerChanged) {
       if (mask === 0) {
         this.releaseMouseCapture();
@@ -2263,7 +2295,7 @@ const lastConnectionKey = 'luma.previousConnectionDigest';
 let lastConnection = performance.getEntriesByType('navigation')[0]?.type === 'reload'
   ? history.state?.[lastConnectionKey] ?? null : null;
 let connected = false;
-let shortcutClient = null;
+let shortcutTarget = null;
 let imeEnabled = false;
 let audioFormat = null;
 let audioVoiceFormat = null;
@@ -2399,7 +2431,7 @@ function state(name, text, canCancelConnect = false) {
   ime.disabled = !connected || !imeEnabled;
   shortcutOpen.disabled = !connected;
   if (!connected && shortcutPanel.open) {
-    shortcutClient = null;
+    shortcutTarget = null;
     shortcutPanel.close();
   }
   audio.update(activeLease, audioFormat, audioVoiceFormat, audioHandoff);
@@ -2816,14 +2848,23 @@ async function connect(recovering = false) {
     client.resizeSession = false;
     client._canvas.setAttribute('aria-label', '远端桌面，按 Ctrl+Alt+Shift+P 进入本机工具栏');
     client._canvas.setAttribute('aria-keyshortcuts', 'Control+Alt+Shift+P');
-    client._canvas.addEventListener('keydown', event => {
-      if (rfb !== client || !client.inputConnected()) return;
-      if (needsPeriodFallback(event)) {
+    const optionCommand = event => {
+      if (rfb !== client || !client.inputConnected() || !isMac()) return;
+      if (macOptionCommand(event, client._keyboard, viewerKeys.commandKeys)) {
         event.preventDefault();
         event.stopImmediatePropagation();
-        // Use noVNC's held-key bookkeeping so repeats, keyup and focus
-        // loss all use the same keysym, even if the host IME changes.
-        client._keyboard._sendKeyEvent(0x2e, event.code, true);
+      }
+    };
+    client._canvas.addEventListener('keyup', optionCommand, true);
+    client._canvas.addEventListener('keydown', optionCommand, true);
+    client._canvas.addEventListener('keydown', event => {
+      if (rfb !== client || !client.inputConnected()) return;
+      const command = isMac() && macCommandKeysym(event);
+      if (command || needsPeriodFallback(event)) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        // Keep the keysym in noVNC so keyup and blur release the same key.
+        if (!event.repeat) client._keyboard._sendKeyEvent(command || 0x2e, event.code, true);
         return;
       }
       if (event.code !== 'KeyP' ||
@@ -3709,20 +3750,32 @@ ime.addEventListener('click', () => {
 });
 shortcutOpen.addEventListener('click', () => {
   if (shortcutPanel.open || !release()) return;
-  shortcutClient = rfb;
+  shortcutTarget = { client: rfb, lease };
   shortcutPanel.showModal();
 });
 shortcutPanel.addEventListener('close', () => {
-  if (!shortcutPanel.open) shortcutClient = null;
+  if (!shortcutPanel.open) shortcutTarget = null;
 });
 for (const button of shortcutPanel.querySelectorAll('[data-shortcut]')) {
   button.addEventListener('click', event => {
-    const client = shortcutClient;
-    if (!event.isTrusted || !shortcutPanel.open || !connected ||
+    const target = shortcutTarget;
+    const client = target?.client;
+    if (!event.isTrusted || !shortcutPanel.open || !connected || !lease || target?.lease !== lease ||
         client !== rfb || !client?.inputConnected() || !client.health.check()) return;
-    shortcutClient = null;
-    shortcutPanel.close();
     const chord = button.dataset.shortcut;
+    const dock = chord === 'super+alt+d';
+    if (dock && (document.hidden || !document.hasFocus() || client.inputInProgress ||
+        event.ctrlKey || event.metaKey || event.altKey || event.shiftKey ||
+        event.isComposing || event.getModifierState('AltGraph'))) return;
+    shortcutTarget = null;
+    shortcutPanel.close();
+    if (dock) {
+      focusDesktop();
+      if (target.lease === lease && client === rfb && connected && client.inputConnected() &&
+          !client.inputInProgress && !document.hidden && document.hasFocus() &&
+          document.activeElement === client._canvas && client.health.check()) client.sendDockShortcut();
+      return;
+    }
     const shift = chord.startsWith('shift+');
     const key = shift ? chord.slice(6) : chord;
     if (key === 'Tab') client.sendControlKey(0xff09, 'Tab', shift);

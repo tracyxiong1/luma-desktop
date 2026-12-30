@@ -193,7 +193,7 @@ def exercise(desk, home, record, *, screenshot, artwork, folder_sorts, worktree,
 
         wait(lambda: corners(True), 'only the outside corners of the selection are rounded')
         compare_viewer('joined')
-        desk.send('key', 'ctrl+Up', 'key', 'ctrl+space')
+        desk.send('key', 'ctrl+k', 'key', 'ctrl+space')
         wait(lambda: state()['selected_rows'] == [0, 2], 'remove the middle row')
         wait(lambda: corners(False), 'separate rows regain their rounded corners')
         compare_viewer('split')

@@ -1,4 +1,5 @@
 """Qt state for isolated file workers; filesystem work stays in task_worker.py."""
+from datetime import datetime
 import json
 import os
 from pathlib import Path
@@ -12,8 +13,9 @@ from file_clipboard import MAX_FILES
 from file_clipboard_formats import bind_desktop_item, desktop_binding
 from file_names import copy_path
 from file_queue import batch_pending
-from scan import display
-from task_worker import FOLDER_EXISTS, REQUEST_SIZE_LIMIT, latest_undo, valid_entry_name
+from preview_worker import CONFLICT_TEXT_BYTES
+from scan import display, size_label
+from task_worker import FOLDER_EXISTS, REQUEST_SIZE_LIMIT, latest_redo, latest_undo, valid_entry_name
 from trash_entries import display_name
 
 
@@ -24,6 +26,16 @@ def operation_name(operation):
     return {'mkdir': 'New folder', 'restore_trash': 'Restore from Trash',
             'purge_trash': 'Delete permanently', 'purge_selected_trash': 'Delete selected from Trash',
             'empty_trash': 'Empty Trash'}.get(operation, operation)
+
+
+def task_text(text):
+    return QGuiApplication.translate('FilesTask', text)
+
+
+def task_operation(operation):
+    name = {'undo': 'Undo', 'undo_batch': 'Undo', 'undo_latest': 'Undo',
+            'redo_latest': 'Redo'}.get(operation, operation_name(operation))
+    return task_text(name[:1].upper() + name[1:])
 
 
 def can_restore_to(item):
@@ -40,12 +52,14 @@ class FileTasks(QObject):
     trashSelectionChanged = Signal()
     batchResultRevealed = Signal()
     batchDetailFocusRequested = Signal(str, str)
+    conflictTextReady = Signal('QVariantList')
 
     def __init__(self,browser,clipboard):
         super().__init__(browser)
         self.browser=browser
         self.clipboard=clipboard
         self._drop_hover = None
+        self._conflict_reader = None
         self.process=None
         self._task={};self._history=[];self._draft={};self._message='';self.closing=False
         self._history_pages = 1
@@ -55,6 +69,7 @@ class FileTasks(QObject):
         self._feedback_batch_id = ''
         self._operation = self._operation_result = self._operation_revision = None
         self._decision = self._decision_result = self._decision_revision = None
+        self._pasted_item = None
         self._result_selection = None
         self._batch_rename = None
         self._journal_ns = 0
@@ -601,11 +616,17 @@ class FileTasks(QObject):
 
     @Property(str,notify=changed)
     def progress(self):
-        task=self._task
-        if not task:return ''
-        total=task.get('bytes_total',0)
-        count=f" · {task.get('bytes_done',0)} / {total} bytes" if total else ''
-        return operation_name(task.get('operation','')).title()+' · '+task.get('state','').replace('_',' ')+count
+        if not self._task:
+            return ''
+        operation = task_operation(self._task.get('operation', ''))
+        if self.conflict:
+            return task_text('{operation} paused. Waiting for your choice.').format(operation=operation)
+        total = self._task.get('bytes_total', 0)
+        status = operation + ' · ' + task_text(self.state.replace('_', ' '))
+        if total:
+            status += ' · ' + task_text('{done} / {total} bytes').format(
+                done=self._task.get('bytes_done', 0), total=total)
+        return status
 
     @Property(str, notify=changed)
     def taskAnnouncement(self):
@@ -616,29 +637,40 @@ class FileTasks(QObject):
             batch = next((row for row in self._batches if row['id'] == self._feedback_batch_id), None)
         if self.process is not None and self._request_operation == 'run_batch':
             if batch and batch['total'] > 1:
-                operation = operation_name(batch['operation']).capitalize()
-                return f"{operation} batch. {batch['finished']} of {batch['total']} processed."
-            operation = operation_name(self._task.get('operation', '')).capitalize()
-            return f'{operation} in progress.' if operation else ''
+                # Retain the processed count for the progress bar while the
+                # visible footer describes the current item's conflict.
+                return task_text('{operation} batch. {finished} of {total} processed.').format(
+                    operation=task_operation(batch['operation']), finished=batch['finished'], total=batch['total'])
+            if self.conflict:
+                return self.progress
+            operation = task_operation(self._task.get('operation', ''))
+            return task_text('{operation} in progress.').format(operation=operation) if operation else ''
         if self.mutating:
             return ''
         if batch:
-            operation = operation_name(batch['operation']).capitalize()
+            operation = task_operation(batch['operation'])
             if batch['total'] > 1 and batch['state'] in ('completed', 'partial', 'failed', 'skipped', 'cancelled', 'needs_attention'):
                 counts = batch['counts']
-                labels = (('completed', 'completed'), ('skipped', 'skipped'), ('failed', 'failed'),
-                          ('cancelled', 'cancelled'), ('needs_attention', 'awaiting review'),
-                          ('queued', 'unstarted'), ('recovered', 'recovered'), ('undone', 'undone'))
-                outcomes = ', '.join(f'{counts[state]} {label}' for state, label in labels if counts.get(state))
+                labels = (('completed', '{count} completed'), ('skipped', '{count} skipped'), ('failed', '{count} failed'),
+                          ('cancelled', '{count} cancelled'), ('needs_attention', '{count} awaiting review'),
+                          ('queued', '{count} unstarted'), ('recovered', '{count} recovered'), ('undone', '{count} undone'))
+                outcomes = task_text(', ').join(task_text(label).format(count=counts[state])
+                                                for state, label in labels if counts.get(state))
                 if outcomes:
-                    summary = f'{operation} batch. {outcomes}.'
+                    summary = task_text('{operation} batch. {outcomes}.').format(operation=operation, outcomes=outcomes)
                     if self.message not in ('', BATCH_REVIEW_MESSAGE, display(self._task.get('message', ''))):
                         summary += ' ' + self.message
                     return summary
             if batch['state'] == 'cancelled' and self.message in ('', 'Cancelled'):
-                return f'{operation} cancelled.'
+                return task_text('{operation} cancelled.').format(operation=operation)
             if batch['state'] == 'completed' and not self.message:
-                return f'{operation} completed.'
+                if (batch['operation'] == 'copy' and batch['total'] == 1
+                        and self._task.get('state') == 'completed' and self._task.get('destination')
+                        and self._task.get('id') == self._pasted_item):
+                    label = ('Merged “{name}”.' if self._task.get('merged') else
+                             'Replaced “{name}”.' if self._task.get('replaced') else 'Created “{name}”.')
+                    return QGuiApplication.translate('Files', label).format(name=display(Path(self._task['destination']).name))
+                return task_text('{operation} completed.').format(operation=operation)
         return self.message
 
     @Property(float,notify=changed)
@@ -657,9 +689,83 @@ class FileTasks(QObject):
     @Property(str,notify=changed)
     def conflictName(self):return display(self._task.get('conflict',{}).get('name',''))
 
+    @Property(str, notify=changed)
+    def conflictOperation(self):
+        return self._task.get('operation', '') if self.conflict else ''
+
+    @Property('QVariantList', notify=changed)
+    def conflictFiles(self):
+        if not self.conflict:
+            return []
+        conflict = self._task['conflict']
+        files = []
+        for side, path in (('incoming', self._task['source']), ('existing', conflict['path'])):
+            entry = conflict[side]
+            mode = entry['mode']
+            size = (size_label(entry['size']) if stat.S_ISREG(mode)
+                    else QGuiApplication.translate('FilesKind', 'Folder') if stat.S_ISDIR(mode)
+                    else QGuiApplication.translate('Files', 'Link' if stat.S_ISLNK(mode) else 'Other'))
+            try:
+                modified = datetime.fromtimestamp(entry['mtime'] // 1_000_000_000).strftime('%Y-%m-%d %H:%M:%S')
+            except (OverflowError, OSError, ValueError):
+                modified = '—'
+            details = f'{size}  ·  {modified}'
+            if (count := conflict.get(side + '_count')) is not None:
+                items = QGuiApplication.translate('Files', '1 item' if count == 1 else '{total} items')
+                summary = [size, items.format(total=count)]
+                if side + '_bytes' in conflict:
+                    summary.append(size_label(conflict[side + '_bytes']))
+                date = QGuiApplication.translate('Files', 'Modified %1').replace('%1', modified)
+                details = '  ·  '.join(summary) + '\n' + date
+            files.append(dict(path=self.browser.location_label(path), details=details,
+                              folder=stat.S_ISDIR(mode)))
+        return files
+
+    @Property(bool, notify=changed)
+    def conflictBatch(self):
+        return self.conflict and any(row['id'] == self._request_target and row['total'] > 1
+                                     for row in self._batches)
+
+    @Property(bool, notify=changed)
+    def conflictCanPreview(self):
+        conflict = self._task.get('conflict', {})
+        return self.conflict and all(stat.S_ISREG(item['mode']) and item['size'] <= CONFLICT_TEXT_BYTES
+                                     for item in (conflict['incoming'], conflict['existing']))
+
+    @Slot(bool)
+    def previewConflict(self, show):
+        if self._conflict_reader:
+            self._conflict_reader.kill()
+            self._conflict_reader = None
+        if self.closing or not show or not self.conflictCanPreview:
+            return
+        # Keep the preview out of task receipts, diagnostic snapshots and the
+        # mutating worker. Its existing timeout must not hold up a user choice.
+        reader = self._conflict_reader = QProcess(self)
+        item_id = self.conflictItemId
+        conflict = self._task['conflict']
+
+        def complete(value, error):
+            if self._conflict_reader is reader:
+                self._conflict_reader = None
+                if item_id == self.conflictItemId and not self.closing:
+                    self.conflictTextReady.emit(value.get('texts', []) if not error else [])
+
+        row = dict(_path=self._task['source'], _identity=conflict['incoming'])
+        other = dict(path=conflict['path'], identity=conflict['existing'])
+        self.browser.preview.launch_worker(reader, row, dict(compare_with=other), complete)
+
     @Property(bool, notify=changed)
     def conflictCanReplace(self):
         return self.conflict and self._task.get('conflict', {}).get('can_replace', True)
+
+    @Property(bool, notify=changed)
+    def conflictCanMerge(self):
+        return self.conflict and self._task['conflict'].get('can_merge', False)
+
+    @Property(str, notify=changed)
+    def conflictMergeError(self):
+        return self._task.get('conflict', {}).get('merge_error', '')
 
     @Property(str, notify=changed)
     def conflictReplaceError(self):
@@ -669,8 +775,107 @@ class FileTasks(QObject):
     def conflictCanApplyRemaining(self):
         return self.conflict and self._task.get('conflict', {}).get('can_apply_remaining', False)
 
-    @Property(bool,notify=changed)
-    def canUndo(self):return not self.busy and latest_undo(self._history) is not None
+    def _undo_target(self):
+        if not self.busy and not self.closing:
+            return latest_undo(self._history)
+
+    @Property(bool, notify=changed)
+    def canUndo(self):
+        return self._undo_target() is not None
+
+    @Property(str, notify=changed)
+    def undoLabel(self):
+        task_id = self._undo_target()
+        if not task_id:
+            return ''
+        # Use the committed destination (including Keep both's suffix), not
+        # the current selection or the name proposed before resolving a conflict.
+        task = next(row for row in self._history if row['id'] == task_id)
+        return self._history_label(task)
+
+    def _redo_target(self):
+        if not self.busy and not self.closing:
+            return latest_redo(self._history)
+
+    @Property(bool, notify=changed)
+    def canRedo(self):
+        return self._redo_target() is not None
+
+    @Property(str, notify=changed)
+    def redoLabel(self):
+        task = self._redo_target()
+        return self._history_label(task, redo=True) if task else ''
+
+    @Property(str, notify=changed)
+    def redoBatchId(self):
+        task = self._redo_target()
+        return task['batch_id'] if task and task.get('redo_group') else ''
+
+    def _undo_count(self, task):
+        batch_id = task.get('batch_id')
+        if batch_id and task['operation'] in ('copy', 'move', 'rename', 'trash'):
+            return next((b['counts']['completed'] for b in self._batches
+                         if b['id'] == batch_id and b['can_undo_completed']), 1)
+        return 1
+
+    def _history_label(self, task, redo=False):
+        operation = task['operation']
+        count = task.get('redo_count', 1) if redo else self._undo_count(task)
+        if count > 1:
+            label = {'copy': 'Undo Copy of {count} Items', 'move': 'Undo Move of {count} Items',
+                     'rename': 'Undo Rename of {count} Items',
+                     'trash': 'Undo Move of {count} Items to Trash'}[operation]
+            if redo:
+                label = label.replace('Undo', 'Redo', 1)
+            return QGuiApplication.translate('Files', label).format(count=count)
+        path = task['source'] if operation == 'trash' else task['destination']
+        name = display(Path(path).name)
+        if len(name) > 36:
+            name = name[:17] + '…' + name[-18:]
+        label = {
+            'copy': 'Undo Copy “{name}”',
+            'move': 'Undo Move “{name}”',
+            'rename': 'Undo Rename “{name}”',
+            'mkdir': 'Undo New Folder “{name}”',
+            'trash': 'Undo Move to Trash “{name}”',
+            'restore_trash': 'Undo Restore “{name}”',
+        }.get(operation, 'Undo “{name}”')
+        if task.get('replaced'):
+            label = 'Undo Merge “{name}”' if task.get('merged') else 'Undo Replace “{name}”'
+        if redo:
+            label = label.replace('Undo', 'Redo', 1)
+        return QGuiApplication.translate('Files', label).format(name=name)
+
+    def _history_result(self, context, redo):
+        task = self._task
+        operation = task['operation']
+        name = Path(task['source'] if operation == 'trash' else task['destination']).name
+        entry = None
+        if task.get('replaced'):
+            name = Path(task['destination']).name
+            if redo:
+                message = 'Merged “{name}”.' if task.get('merged') else 'Replaced “{name}”.'
+                entry = task['destination'], task['output_identity']
+            else:
+                message = 'Restored original “{name}”.'
+                entry = task['destination'], task['mutations'][-1]['result_identity']
+        elif redo:
+            message = {'copy': 'Copied “{name}”.', 'mkdir': 'Created “{name}”.',
+                       'rename': 'Renamed to “{name}”.', 'move': 'Moved “{name}”.',
+                       'trash': 'Moved “{name}” to Trash.'}[operation]
+            if operation != 'trash':
+                entry = task['destination'], task['output_identity']
+        elif operation in ('rename', 'move', 'trash'):
+            name = Path(task['source']).name
+            message = 'Renamed back to “{name}”.' if operation == 'rename' else 'Restored “{name}”.'
+            step = task['mutations'][task['undo_start']]
+            entry = step['destination'], step['result_identity']
+        else:
+            message = {'copy': 'Undid copy of “{name}”.', 'mkdir': 'Undid creation of “{name}”.',
+                       'restore_trash': 'Moved “{name}” to Trash.'}.get(operation, 'Undid “{name}”.')
+        self._message = QGuiApplication.translate('Files', message).format(name=name)
+        if entry and Path(entry[0]).parent == Path(self.browser.current.path):
+            self.browser.follow_task_entry(context, Path(entry[0]).name, entry[1])
 
     @Property('QVariantList',notify=changed)
     def history(self):
@@ -880,6 +1085,10 @@ class FileTasks(QObject):
     def pasteFiles(self):
         self.transfer_into_folder(-1)
 
+    @Slot()
+    def moveFilesHere(self):
+        self.transfer_into_folder(-1, move_here=True)
+
     @Slot(int, int)
     def pasteIntoFolder(self, index, generation):
         if index >= 0 and self.browser.generation == generation and self.browser.selectedRows == [index]:
@@ -1042,7 +1251,7 @@ class FileTasks(QObject):
             return dict(path=tab.path, identity=tab.directory_identity)
         return None
 
-    def transfer_into_folder(self, index):
+    def transfer_into_folder(self, index, *, move_here=False):
         if self.closing or not self.clipboard:
             return False
         tab = self.browser.current
@@ -1060,7 +1269,10 @@ class FileTasks(QObject):
                     or (index >= 0 and (self.browser.generation != generation
                                        or self.browser.selectedRows != [index]))):
                 raise ValueError('The paste destination changed.')
-            pending_cut = self.clipboard.reserve_move(offer, items) if operation == 'move' else None
+            pending_cut = None
+            if move_here or operation == 'move':
+                pending_cut = self.clipboard.reserve_move(offer, items, operation)
+                operation = 'move'
         except ValueError as error:
             self.reject_operation('paste', 'paste_unavailable')
             self._message = str(error)
@@ -1076,7 +1288,7 @@ class FileTasks(QObject):
         if index >= 0:
             folder['paste'] = True
         self.enqueue(operation, items, on_admitted=admitted, clipboard_destination=folder,
-                     select_move=index < 0 and operation == 'move' and len(items) == 1)
+                     select_paste=index < 0 and len(items) == 1)
         return True
 
     @Slot(str)
@@ -1110,11 +1322,11 @@ class FileTasks(QObject):
         self._draft={}
         self.enqueue(operation,items)
 
-    def enqueue(self, operation, items, *, on_admitted=None, select_move=False, **options):
+    def enqueue(self, operation, items, *, on_admitted=None, select_paste=False, **options):
         request=dict(operation='enqueue_batch',file_operation=operation,items=items,**options)
-        self.admit_batch(request, on_admitted, select_move=select_move)
+        self.admit_batch(request, on_admitted, select_paste=select_paste)
 
-    def admit_batch(self, request, on_admitted, *, select_move=False):
+    def admit_batch(self, request, on_admitted, *, select_paste=False):
         batch_id = str(uuid.uuid4())
         self.begin_operation(request.get('file_operation', request['operation']), batch_id)
         request['id'] = batch_id
@@ -1131,9 +1343,13 @@ class FileTasks(QObject):
             item = request['items'][0]
             if item.get('original') and str(Path(item['original']).parent) == self.browser.current.path:
                 self._result_selection = batch_id, self.browser.result_selection_context(), item['identity']
-        elif select_move:
+        elif select_paste:
             identity = request['items'][0].get('source_identity')
-            if identity:
+            if request['file_operation'] == 'copy':
+                # A copy has a new inode. Follow only the worker's actual output,
+                # and only if the original view and selection are still current.
+                self._result_selection = batch_id, self.browser.result_selection_context(), None
+            elif identity:
                 self._result_selection = batch_id, self.browser.result_selection_context(), identity
         def admitted(events):
             batch = next((e['batch'] for e in events if e.get('event') == 'batch_accepted'
@@ -1284,7 +1500,7 @@ class FileTasks(QObject):
                 self._history_view = event
             self._history_page_request = None
         elif kind=='recovery_plan':self._recovery=event['plan']
-        elif kind=='error':self._message=event['message']
+        elif kind=='error':self._message=QGuiApplication.translate('Files', event['message'])
         elif kind=='batches':self._batches=event['batches']
         elif kind=='batch_details' and self._details_request is not None and event.get('request_id') == self._details_request:
             batch = event['batch']
@@ -1301,6 +1517,12 @@ class FileTasks(QObject):
             self._batch_details = dict(batch, items=items)
         elif kind in ('batch','batch_accepted','batch_resumed'):
             value=event['batch'];self._batches=[value]+[b for b in self._batches if b['id']!=value['id']]
+            if kind == 'batch' and self._request_operation in ('undo_batch', 'redo_latest'):
+                self._message = value.get('message', '')
+                for action in ('Undid', 'Redid'):
+                    count = value['counts'].get('undone' if action == 'Undid' else 'completed', 0)
+                    if self._message == f'{action} {count} items.':
+                        self._message = QGuiApplication.translate('Files', action + ' {count} items.').format(count=count)
             if kind=='batch' and value['state'] in ('partial','failed','needs_attention') and not self._message:
                 self._message=BATCH_REVIEW_MESSAGE
             if kind=='batch_resumed':
@@ -1374,8 +1596,18 @@ class FileTasks(QObject):
 
     @Slot()
     def undoLatest(self):
-        if not self.busy and not self.closing and (task_id := latest_undo(self._history)):
-            self.launch(dict(operation='undo_latest', target_id=task_id))
+        if task_id := self._undo_target():
+            task = next(t for t in self._history if t['id'] == task_id)
+            count = self._undo_count(task)
+            if count > 1:
+                self.launch(dict(operation='undo_batch', target_id=task['batch_id'], latest_id=task_id, count=count))
+            else:
+                self.launch(dict(operation='undo_latest', target_id=task_id))
+
+    @Slot()
+    def redoLatest(self):
+        if task := self._redo_target():
+            self.launch(dict(operation='redo_latest', target_id=task['id'], redo_token=task['redo_token']))
 
     @Slot(str)
     def undo(self,task_id):
@@ -1393,6 +1625,8 @@ class FileTasks(QObject):
 
     @Slot(str, bool)
     def choose(self, choice, apply_remaining):
+        if choice == 'merge' and (not self.conflictCanMerge or apply_remaining):
+            return
         if self.conflict and (choice != 'replace' or self.conflictCanReplace):
             self.clear_operation_result()
             self._decision_revision = self.browser.navigationRevision
@@ -1411,6 +1645,7 @@ class FileTasks(QObject):
         elif self.process:self.send(dict(command='cancel'))
 
     def shutdown(self):
+        self.previewConflict(False)
         self.closing=True;self.cancel()
         self.cancel_result_lookup()
         self.discardRestoreTrashTo()
@@ -1426,6 +1661,9 @@ class FileTasks(QObject):
         process=QProcess(self);self.process=process;self._request_operation=request['operation']
         self._request_target = request.get('target_id', '')
         result_selection = None
+        history_action = self._request_operation in ('undo_latest', 'redo_latest')
+        if history_action:
+            history_context = self.browser.result_selection_context()
         if (self._request_operation == 'run_batch' and self._result_selection is not None
                 and self._result_selection[0] == self._request_target):
             result_selection, self._result_selection = self._result_selection, None
@@ -1487,10 +1725,16 @@ class FileTasks(QObject):
                 self.handle_event(history)
             self.flush_journal()
             if not self.closing and request['operation'] not in READ_ONLY_TASK_REQUESTS:
+                if (history_action and not code and not errors and self._task.get('id') == request['target_id']
+                        and self._task.get('state') == ('completed' if request['operation'] == 'redo_latest' else 'undone')):
+                    self._history_result(history_context, request['operation'] == 'redo_latest')
                 if result_selection is not None and not code and self._task.get('state') == 'completed':
                     _, context, source_identity = result_selection
                     result = self._task.get('output_identity')
-                    if result and all(result[key] == source_identity[key] for key in ('dev', 'ino')):
+                    if result and source_identity is None and self._task.get('operation') == 'copy':
+                        self._pasted_item = self._task['id']
+                        self.browser.follow_task_entry(context, Path(self._task['destination']).name, result)
+                    elif result and source_identity and all(result[key] == source_identity[key] for key in ('dev', 'ino')):
                         self.browser.follow_task_entry(context, Path(self._task['destination']).name, result)
                 self.browser.refresh()
             self.changed.emit();self.settled.emit()

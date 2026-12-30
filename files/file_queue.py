@@ -258,7 +258,7 @@ def history_view(directory, idle=False, page=None):
         if idle:
             for row in rows:
                 with transaction(db):
-                    for item in db.execute('SELECT id,state FROM items WHERE batch=? AND state IN ("running","needs_attention","completed")',(row['id'],)).fetchall():
+                    for item in db.execute('SELECT id,state FROM items WHERE batch=? AND state IN ("running","needs_attention","completed","undone")',(row['id'],)).fetchall():
                         reconcile_item(db, directory, item)
                     row.update(summary(db,row['id']))
                     if row['cancel_requested']:
@@ -269,7 +269,7 @@ def history_view(directory, idle=False, page=None):
                     elif row['state']=='running' and row['counts'].keys()<={'completed','failed','skipped','cancelled'}:
                         row['state']=finished_run_state(row)
                         db.execute('UPDATE batches SET state=? WHERE id=?',(row['state'],row['id']))
-                if row['state'] in ('running','needs_attention','partial','completed'):
+                if row['state'] in ('running','needs_attention','partial','completed','undone'):
                     row['state'] = settled_state(row)
                 elif row['counts'].get('needs_attention'):
                     row['state'] = 'needs_attention'
@@ -647,15 +647,18 @@ def run(request,channel,directory):
         sampled = request.get('sample_progress') and value['total'] >= SAMPLED_BATCH_MIN_ITEMS
         remaining = value['remaining']
         protect_batch_sources = value['total'] > 1 or bool(value.get('retry_of'))
+        batch_outputs = set()
         conflict_rules = {}
         renamed_sources = {}
         unlinked = {} if (value['operation'] in ('empty_trash', 'purge_trash', 'purge_selected_trash', 'restore_trash')
                           and value['total'] > 1) else None
-        if value['operation'] == 'rename' and value['total'] > 1:
+        if value['operation'] in ('copy', 'move', 'rename') and value['total'] > 1:
             for row in db.execute('SELECT id,request FROM items WHERE batch=? AND state="completed" ORDER BY position',
                                   (batch_id,)):
                 child = json.loads(row['request'])
                 receipt = item_receipt(directory, row['id'])
+                if receipt.get('state') == 'completed' and receipt.get('destination'):
+                    batch_outputs.add(receipt['destination'])
                 if child.get('batch_rename') and receipt.get('state') == 'completed':
                     source_identity = child['source_identity']
                     key = source_identity['dev'], source_identity['ino']
@@ -744,9 +747,14 @@ def run(request,channel,directory):
                 try:
                     task=w.Task(child,channel,directory,conflict_rules=conflict_rules,has_remaining=remaining > 0,
                                 batch_uses_source=batch_uses_source if protect_batch_sources else None,
+                                batch_outputs=batch_outputs,
                                 unlinked=unlinked)
+                    if value['total'] > 1:
+                        task.value['batch_id'] = batch_id
                     task.execute(child)
                     state=task.value['state']
+                    if protect_batch_sources and state == 'completed' and task.value.get('destination'):
+                        batch_outputs.add(task.value['destination'])
                     if state == 'completed' and child.get('batch_rename'):
                         renamed_sources[key] = (source_identity, task.value['output_identity'])
                 except BaseException as error:
@@ -778,7 +786,7 @@ def undo_batch(request, channel, directory):
     with connect(directory) as db:
         with transaction(db):
             tracked = db.execute('SELECT id,state FROM items WHERE batch=? '
-                                 'AND state IN ("running","needs_attention","completed")', (batch_id,)).fetchall()
+                                 'AND state IN ("running","needs_attention","completed","undone")', (batch_id,)).fetchall()
             for item in tracked:
                 reconcile_item(db, directory, item)
             if not summary(db, batch_id)['can_undo_completed']:
@@ -786,12 +794,31 @@ def undo_batch(request, channel, directory):
             items = db.execute('SELECT id,position,state FROM items WHERE batch=? AND state="completed" '
                                'ORDER BY position DESC', (batch_id,)).fetchall()
 
+        # A toolbar gesture is bound to the entire operation advertised in
+        # Edit. Queue's explicit "Undo completed" keeps its per-item recovery.
+        stack = []
+        if latest_id := request.get('latest_id'):
+            tasks = w.history(directory)
+            if (w.latest_undo(tasks) != latest_id or latest_id not in {item['id'] for item in items}
+                    or len(items) != request.get('count')):
+                raise ValueError('Task history changed. Review the latest result before undoing.')
+            if w.latest_redo(tasks):
+                stack = tasks[0]['redo_stack']
+            for item in items:
+                w.undo(dict(target_id=item['id']), channel, directory, check_only=True)
+
+        group_id = uuid.uuid4().hex
+        # A cross-volume retirement cannot be replayed. Never present a
+        # subset of such an operation as a complete Redo.
+        if any(item_receipt(directory, item['id']).get('source_trash') for item in items):
+            stack = None
         undone = 0
         problem = ''
         for item in items:
             try:
                 channel.poll()
-                w.undo(dict(target_id=item['id']), channel, directory)
+                group = dict(batch_id=batch_id, redo_group=group_id, redo_count=undone + 1)
+                w.undo(dict(target_id=item['id']), channel, directory, redo_stack=stack, group=group)
             except w.Cancelled:
                 problem = 'Undo cancelled.'
             except Exception as error:
@@ -814,6 +841,57 @@ def undo_batch(request, channel, directory):
         channel.emit(event='batch', batch=summary(db, batch_id))
 
 
+def redo_batch(first, stack, channel, directory):
+    """Replay just this Undo, in the original order, under the worker lock."""
+    batch_id = valid_id(first['batch_id'])
+    with connect(directory) as db:
+        rows = db.execute('SELECT id,position,state FROM items WHERE batch=? ORDER BY position',
+                          (batch_id,)).fetchall()
+        items = []
+        for row in rows:
+            channel.poll()
+            receipt = item_receipt(directory, row['id'])
+            if receipt.get('redo_group') != first['redo_group']:
+                continue
+            if (receipt.get('state') != 'undone' or receipt.get('id') != row['id']
+                    or receipt.get('batch_id') != batch_id):
+                raise ValueError('Task history changed. Review the latest result before redoing.')
+            w.check_redo(receipt, channel, directory, preflight=True)
+            items.append(row)
+        if not items or items[0]['id'] != first['id'] or len(items) != first['redo_count']:
+            raise ValueError('Task history changed. Review the latest result before redoing.')
+
+        done = 0
+        problem = ''
+        for index, item in enumerate(items):
+            receipt = item_receipt(directory, item['id'])
+            remaining = stack + ([items[index + 1]['id']] if index + 1 < len(items) else [])
+            try:
+                channel.poll()
+                if (receipt.get('id') != item['id'] or receipt.get('state') != 'undone'
+                        or receipt.get('redo_group') != first['redo_group'] or receipt.get('batch_id') != batch_id):
+                    raise ValueError('Task history changed. Review the latest result before redoing.')
+                w.redo_item(receipt, remaining, channel, directory)
+            except w.Cancelled:
+                problem = 'Redo cancelled.'
+            except Exception as error:
+                problem = f'Redo stopped at item {item["position"] + 1}. {error}'
+            else:
+                done += 1
+            finally:
+                with transaction(db):
+                    reconcile_item(db, directory, item)
+            if problem:
+                break
+        message = f'Redid {done} ' + ('item.' if done == 1 else 'items.')
+        if problem:
+            message += ' ' + problem
+        with transaction(db):
+            db.execute('UPDATE batches SET state=?,message=?,updated_ns=? WHERE id=?',
+                       (settled_state(summary(db, batch_id)), message, time.time_ns(), batch_id))
+        channel.emit(event='batch', batch=summary(db, batch_id))
+
+
 def published_result(receipt):
     if (receipt.get('state') == 'completed'
             and receipt.get('operation') in ('copy', 'move', 'rename', 'mkdir', 'restore_trash')
@@ -833,7 +911,7 @@ def search_detail_rows(rows, query, review_only, reveal_item, channel, directory
         child = json.loads(row['request'])
         if matches(child.get('source', '')) or matches(child.get('destination', '')):
             found.append(row)
-        elif not review_only and row['state'] in ('running', 'needs_attention', 'completed'):
+        elif not review_only and row['state'] in ('running', 'needs_attention', 'completed', 'undone'):
             result = published_result(item_receipt(directory, row['id']))
             if result and matches(result['path']):
                 found.append(row)

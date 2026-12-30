@@ -45,21 +45,24 @@ class FileSearch(QObject):
 
     @property
     def message(self):
+        return self.feedback(lambda message: message)
+
+    def feedback(self, translate):
         if self.locations.message:
-            return 'Search locations could not be read. Review System Settings → Search.'
+            return translate('Search locations could not be read. Review System Settings → Search.')
         if not self.locations.enabled:
-            return 'Choose folders in System Settings → Search to search files.'
+            return translate('Choose folders in System Settings → Search to search files.')
         if not self.query:
             if self.contents:
-                return 'Search plain text, PDF, Office and OpenDocument files.'
-            return 'Search filenames or type ?? to search document text.'
+                return translate('Search plain text, PDF, Office and OpenDocument files.')
+            return translate('Search filenames or type ?? to search document text.')
         if self.error:
-            return 'File search is unavailable. Close and reopen the Launcher to retry.'
+            return translate('File search is unavailable. Close and reopen the Launcher to retry.')
         if self.busy:
-            return 'Searching document text…' if self.contents else 'Searching files…'
+            return translate('Searching document text…' if self.contents else 'Searching files…')
         count = len(self.rows)
-        label = f'{count} results' if count > 1 else '1 result' if count else 'No files found'
-        return label + (' · Search limits reached' if self.limited else '')
+        label = translate('%1 results' if count > 1 else '1 result' if count else 'No files found')
+        return label.replace('%1', str(count)) + (' · ' + translate('Search limits reached') if self.limited else '')
 
     def search(self, query, *, contents=False):
         if query is not None:

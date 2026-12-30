@@ -1,6 +1,7 @@
 """Presentation only. Menu actions always retain the compositor's window target."""
 
 import os
+from collections import Counter
 
 
 BROWSER_EXECUTABLES = {
@@ -48,6 +49,31 @@ def external_browser_entry(window, application, catalog, *, process_start=None):
     return browser_entry(window, catalog, process_start=process_start)
 
 
+def launched_browser_icon(window, application, launch, catalog):
+    """Artwork for a browser run by another launcher. Preserve its actual target."""
+    if (not launch or application.get('identity_source') != 'window' or application.get('desktop_id')
+            or window.get('backend') != 'wayland' or not window.get('launch_instance_generation')
+            or window['launch_instance_generation'] != launch.get('instance_generation')
+            or launch.get('state') not in ('starting', 'running_no_window', 'running')
+            or not window.get('pid') or window['pid'] != launch.get('pid')
+            or window.get('app_id_truncated')):
+        return ''
+    # Never replace a declared icon or infer one from the page title. An app
+    # ID alone is a client claim, so require a matching package executable.
+    source = catalog.get(launch.get('desktop_id'))
+    package = (window.get('app_id') or '') + '.desktop'
+    if (not source or source.get('icon') or source.get('launch_blocked')
+            or package not in BROWSER_EXECUTABLES.values()):
+        return ''
+    # The Dock refreshes on every snapshot. Only check the live executable
+    # when this catalog has a usable icon for the requested package.
+    entry = catalog.get(package)
+    if (not entry or entry.get('desktop_id') != package or not entry.get('system_browser_launcher')
+            or entry.get('launch_blocked') or not entry.get('icon')):
+        return ''
+    return entry['icon'] if browser_entry(window, catalog) is entry else ''
+
+
 BUILTIN_NAMES = {
     'org.luma.Files.desktop': 'Files',
     'org.luma.Terminal.desktop': 'Luma Terminal',
@@ -60,6 +86,34 @@ def application_label(desktop_id, name, translate):
     if translate and name and BUILTIN_NAMES.get(desktop_id) == name:
         return translate('BuiltinApplication', name)
     return name
+
+
+def workspace_summaries(state, translate=None):
+    """Count open root windows across displays. Only launch names are safe to show."""
+    overview = state.get('overview') or {}
+    if overview.get('scope') != 'workspace':
+        return {}
+    counts = {key: 0 for key in overview.get('workspaces', ())}
+    labels = {key: Counter() for key in counts}
+    windows = {w['id']: w for w in state.get('windows', ())
+               if w.get('role') == 'application' and w.get('mapped') and w.get('workspace') in counts}
+    for app in state.get('applications', ()):
+        # A window-sourced application name can be a document or tab title.
+        trusted = (app.get('identity_source') in ('session_launch', 'portal_launch')
+                   and app.get('desktop_id') and app.get('name'))
+        for root in app.get('root_window_ids', ()):
+            window = windows.pop(root, None)
+            if not window:
+                continue
+            key = window['workspace']
+            counts[key] += 1
+            # Windows on other desktops are naturally invisible. Do not name
+            # minimized windows or those hidden on the current desktop.
+            if (trusted and not window.get('minimized')
+                    and (key != overview.get('active_workspace') or window.get('visible'))):
+                labels[key][application_label(app['desktop_id'], app['name'], translate)] += 1
+    return {key: dict(count=count, primary=max(labels[key], key=labels[key].get, default=''))
+            for key, count in counts.items()}
 
 
 def launcher_entry(entry, translate):

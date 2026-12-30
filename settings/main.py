@@ -23,6 +23,7 @@ from power_status import PowerStatus
 from audio_output import AudioOutput
 from desktop_preferences import DesktopVisibilityPreference
 from search_locations import SearchLocations
+from settings_sections import startup_section
 from usage_settings import UsageTime
 from keyboard_settings import KeyboardSettings
 from shortcut_settings import ShortcutSettings
@@ -613,6 +614,8 @@ def main():
     engine.rootContext().setContextProperty('usageTime', usage)
     engine.rootContext().setContextProperty('keyboardSettings', displays.keyboard)
     engine.rootContext().setContextProperty('shortcutSettings', displays.shortcuts)
+    if section := startup_section(sys.argv[1:]):
+        engine.setInitialProperties(dict(section=section, sectionTrail=[section]))
     engine.load(QUrl.fromLocalFile(str(Path(__file__).with_name('Displays.qml'))))
     if not engine.rootObjects():
         return 1

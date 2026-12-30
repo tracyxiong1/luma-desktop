@@ -504,6 +504,7 @@ impl Luma {
                 let next = grab.current_grab().filter(IsAlive::alive).filter(|focus| {
                     self.space.elements().any(|window| {
                         self.mapped_windows.contains(window)
+                            && !self.is_wallpaper(window)
                             && (!self.is_desktop_items(window)
                                 || self.desktop_items_keyboard_active())
                             && window
@@ -732,7 +733,15 @@ impl Luma {
             if let Some(id) = self.window_ids.get(window) {
                 self.switcher.withdraw_window(*id);
             }
+            // Removing the last desktop item can unmap the grid while the
+            // wallpaper's own menu still has the seat. Retire the grid's
+            // receipts without stranding that unrelated grab behind an app.
+            let grid_under_menu = self.is_desktop_items(window)
+                && self
+                    .shell_popup_return(|root| self.is_wallpaper(root))
+                    .is_some();
             if self.is_wallpaper(window)
+                || grid_under_menu
                 || self.is_notification(window)
                 || self.is_screencast_indicator(window)
                 || self.is_overview_status(window)

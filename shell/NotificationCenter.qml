@@ -53,7 +53,10 @@ Popup {
     property bool monthOpen: false
     onMonthOpenChanged: if (!monthOpen) monthOffset = 0
     onCanExpandChanged: if (!canExpand) monthOpen = false
-    readonly property int preferredHeight: controller.hasNotices || searchOpen ? 500 : 204 + (monthOpen ? monthExtra : 0)
+    // Keep the full history viewport while filtering existing notices. Opening
+    // search in an empty inbox needs just one more row.
+    readonly property int preferredHeight: controller.hasNotices ? 500
+        : 204 + (searchOpen ? 32 + theme.tokens.space.sm : monthOpen ? monthExtra : 0)
     readonly property real heightLimit: Math.max(1, Math.min(preferredHeight, popupHeightBudget))
     height: heightLimit
     readonly property bool scrollHeader: heightLimit < 180
@@ -228,7 +231,7 @@ Popup {
     }
 
     function searchShortcut(event) {
-        if (event.key === Qt.Key_F && event.modifiers === Qt.ControlModifier) {
+        if (event.key === Qt.Key_F && (event.modifiers === Qt.ControlModifier || event.modifiers === Qt.MetaModifier)) {
             openSearch()
             return true
         }
@@ -767,20 +770,67 @@ Popup {
                 color: theme.tokens.colors.muted
                 wrapMode: Text.WordWrap
             }
-            TextField {
-                id: searchField
+            Rectangle {
                 visible: center.searchOpen
                 Layout.fillWidth: true
-                placeholderText: qsTr("Filter notifications")
-                Accessible.name: placeholderText
-                maximumLength: 256
-                selectByMouse: true
-                onTextChanged: center.controller.filterHistory(text)
-                Keys.onPressed: event => {
-                    if (center.searchShortcut(event)) event.accepted = true
-                    else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Down) {
-                        center.focusHistoryRow(0)
-                        event.accepted = true
+                implicitHeight: 32
+                radius: height / 2
+                color: theme.tokens.colors.surface
+                border.width: searchField.activeFocus ? 2 : 1
+                border.color: searchField.activeFocus ? theme.tokens.colors.focus : theme.tokens.colors.border
+                PanelSymbol {
+                    anchors.left: parent.left
+                    anchors.leftMargin: 10
+                    anchors.verticalCenter: parent.verticalCenter
+                    glyph: "search"
+                    ink: theme.tokens.colors.muted
+                }
+                TextField {
+                    id: searchField
+                    anchors.fill: parent
+                    anchors.leftMargin: 29
+                    anchors.rightMargin: clearQuery.visible ? 32 : 10
+                    background: null
+                    color: theme.tokens.colors.text
+                    placeholderTextColor: theme.tokens.colors.muted
+                    placeholderText: qsTr("Filter notifications")
+                    Accessible.name: placeholderText
+                    maximumLength: 256
+                    selectByMouse: true
+                    onTextChanged: center.controller.filterHistory(text)
+                    Keys.onPressed: event => {
+                        if (center.searchShortcut(event)) event.accepted = true
+                        else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Down) {
+                            center.focusHistoryRow(0)
+                            event.accepted = true
+                        }
+                    }
+                }
+                ToolButton {
+                    id: clearQuery
+                    visible: searchField.length > 0
+                    anchors.verticalCenter: parent.verticalCenter
+                    anchors.right: parent.right
+                    anchors.rightMargin: 3
+                    width: 26
+                    height: 26
+                    Accessible.name: qsTr("Clear search")
+                    onClicked: {
+                        searchField.clear()
+                        searchField.forceActiveFocus(Qt.ShortcutFocusReason)
+                    }
+                    background: Rectangle {
+                        radius: height / 2
+                        color: clearQuery.hovered || clearQuery.down ? theme.tokens.colors.selection : "transparent"
+                        border.width: clearQuery.visualFocus ? 2 : 0
+                        border.color: theme.tokens.colors.focus
+                    }
+                    contentItem: Item {
+                        PanelSymbol {
+                            anchors.centerIn: parent
+                            glyph: "close"
+                            ink: theme.tokens.colors.muted
+                        }
                     }
                 }
             }

@@ -1,9 +1,12 @@
 """Notes windows, with independent document checkpoints when a profile is active."""
+import os
+from pathlib import Path
 import re
+import stat
 import sys
 import uuid
 
-from PySide6.QtCore import QObject, Property, QTimer, QUrl, Signal, Slot
+from PySide6.QtCore import QEvent, QObject, Property, Qt, QTimer, QUrl, Signal, Slot
 from PySide6.QtQml import QQmlApplicationEngine
 import shiboken6
 
@@ -85,6 +88,8 @@ class NotesWindows(QObject):
         self.probe_factory = probe_factory
         self.opened = {}
         self.closing = set()
+        self._close_key_window = None
+        self._save_folder = None
         self.error = ''
         self.placement = None
         self.placement_error = ''
@@ -107,17 +112,75 @@ class NotesWindows(QObject):
     def hasOtherWindows(self):
         return self.book.writable and any(slot not in self.opened for slot in self.book.windows)
 
-    def start(self, restore):
+    @Slot(str)
+    def rememberSaveFolder(self, folder):
+        # Shared by this session's windows, never persisted in a profile.
+        try:
+            self._save_folder = folder, os.stat(folder)
+        except OSError:
+            self._save_folder = None
+
+    @Slot(str, result=str)
+    def initialSaveFolder(self, current):
+        def available(path, previous=None):
+            try:
+                info = os.stat(path)
+                return (stat.S_ISDIR(info.st_mode) and (previous is None or os.path.samestat(info, previous))
+                        and os.access(path, os.R_OK | os.W_OK | os.X_OK))
+            except OSError:
+                return False
+
+        if self._save_folder:
+            folder, previous = self._save_folder
+            if available(folder, previous):
+                return folder
+            self._save_folder = None
+            if current == folder:
+                return str(Path.home())
+        return current if available(current) else str(Path.home())
+
+    def start(self, restore, *, document=None):
+        if document is not None:
+            if restore or self.book.path is not None:
+                return False
+            return self.open(1, '', restore=False, document=document)
         slots = tuple(self.book.windows)
         if not slots:
             return self.open(1, '', restore=False)
         return all(self.open(slot, self.book.windows[slot], restore=restore)
                    for slot in (slots if restore else slots[:1]))
 
-    def open(self, slot, identity, *, restore):
+    def eventFilter(self, window, event):
+        # Closing on the Meta+W press can transfer focus before Wayland delivers
+        # the release. Keep both halves on the original window, including when
+        # Qt arms key repeat after dispatching the press.
+        kind = event.type()
+        if kind == QEvent.KeyPress:
+            if event.isAutoRepeat():
+                return window is self._close_key_window and event.key() == Qt.Key_W
+            self._close_key_window = None
+            if (event.key() == Qt.Key_W and event.modifiers() == Qt.MetaModifier
+                    and window.isActive() and window.property('documentReady')):
+                self._close_key_window = window
+                return True
+        elif window is self._close_key_window:
+            if kind in (QEvent.FocusOut, QEvent.WindowDeactivate, QEvent.Hide, QEvent.Close,
+                        QEvent.UngrabKeyboard, QEvent.MouseButtonPress, QEvent.TouchBegin):
+                self._close_key_window = None
+            elif kind == QEvent.KeyRelease and event.key() == Qt.Key_W and not event.isAutoRepeat():
+                self._close_key_window = None
+                if window.isActive() and window.property('documentReady'):
+                    window.close()
+                return True
+        return False
+
+    def open(self, slot, identity, *, restore, document=None):
         notes = NoteDocument(self.book.record_path(identity), restore=restore)
+        if document is not None:
+            notes.openNote(QUrl.fromLocalFile(document))
         probe = self.probe_factory(notes, slot)
         engine = QQmlApplicationEngine()
+        engine.addImageProvider('note-print', notes.printPreview.provider())
         context = engine.rootContext()
         context.setContextProperty('theme', self.appearance)
         context.setContextProperty('noteDocument', notes)
@@ -135,6 +198,7 @@ class NotesWindows(QObject):
             return False
         self.opened[slot] = (engine, probe, notes)
         window = roots[0]
+        window.installEventFilter(self)
         if self.book.path and (not self.placement or not self.placement.tag(window, slot, identity)):
             self.placement_error = 'Notes window positions could not be restored.'
         notes.start()

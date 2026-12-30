@@ -46,6 +46,7 @@ enum PrefixScope {
     Ordinary,
     // A live drag may be interrupted by Lock, never by a window action.
     DragLock,
+    DockToggle,
     ModalHandoff,
     LaunchShellEntry,
 }
@@ -57,6 +58,10 @@ pub struct SystemKeys {
     // Shift can reach the application before it becomes part of a shortcut.
     // Its release still belongs on the ordinary input path.
     forwarded_shifts: HashSet<Keycode>,
+    // An Alt pressed before Super already belongs to the client. Never take
+    // its release or treat a held AltGr as an Option key.
+    left_alt: Option<KeyEvent>,
+    pub(crate) dock_toggle: Option<crate::shell_identity::ShellRegistration>,
     prefix: Vec<KeyEvent>,
     // A buffered chord may finish through a verified modal handoff, but its
     // original key edges must never be flushed to the new application surface.
@@ -172,6 +177,8 @@ impl SystemKeys {
         self.physical.clear();
         self.consumed.clear();
         self.forwarded_shifts.clear();
+        self.left_alt = None;
+        self.dock_toggle = None;
         self.clear_prefix();
         self.passthrough = false;
         self.gesture = false;
@@ -200,7 +207,9 @@ impl SystemKeys {
         if !self.prefix.is_empty() {
             self.gesture = self.physical.iter().any(|key| prefix_modifier(*key));
             for pending in &self.prefix {
-                if control(pending.code) && self.physical.contains(&pending.code) {
+                if (control(pending.code) || pending.code.raw() == LEFT_ALT)
+                    && self.physical.contains(&pending.code)
+                {
                     self.consumed.insert(pending.code);
                 }
             }
@@ -251,6 +260,7 @@ impl Luma {
     pub(crate) fn cancel_switcher_on_focus_change(&mut self, previous: Option<&Window>) {
         let modal_handoff = !self.system_keys.prefix.is_empty()
             && !self.system_keys.drag_lock_pending()
+            && self.system_keys.prefix_scope != PrefixScope::DockToggle
             && previous
                 .zip(self.active_window.as_ref())
                 .is_some_and(|(previous, next)| {
@@ -265,7 +275,10 @@ impl Luma {
     }
 
     pub fn flush_system_prefix(&mut self) {
-        if self.system_keys.drag_lock_pending() {
+        if matches!(
+            self.system_keys.prefix_scope,
+            PrefixScope::DragLock | PrefixScope::DockToggle
+        ) {
             self.system_keys.prefix_scope = PrefixScope::Ordinary;
         } else if self.system_keys.prefix_scope != PrefixScope::Ordinary {
             self.system_keys.cancel_prefix();
@@ -325,7 +338,42 @@ impl Luma {
         self.system_keys.clear_prefix();
         self.system_keys.gesture = true;
         self.system_keys.consumed.insert(event.code);
-        self.enter_dock_keyboard(event, kind);
+        self.enter_dock_keyboard(event, kind, false);
+        true
+    }
+
+    // Super gives the menu bar focus. The original Space pair then opens
+    // Search through the normal popup-receipt path (never a synthetic click).
+    fn start_panel_search(&mut self, event: KeyEvent) -> bool {
+        if event.code.raw() != 65
+            || event.state != KeyState::Pressed
+            || self.system_keys.prefix_scope != PrefixScope::Ordinary
+            || self.system_keys.prefix.len() != 1
+            || self.system_keys.physical.len() != 2
+            || self.remote_text_input.composing()
+        {
+            return false;
+        }
+        let Some(prefix) = self.system_keys.held_logo_prefix() else {
+            return false;
+        };
+        let origin = self.capture_shell_input_origin();
+        let panel = ShellEntryTarget::MenuBar;
+        if !self.shell_input.fresh_key_press(prefix, origin)
+            || !self.shell_input.fresh_key_press(event, origin)
+            || !self.dock_entry_ready(panel)
+        {
+            return false;
+        }
+        self.system_keys.clear_prefix();
+        self.enter_dock_keyboard(prefix, panel, true);
+        if self.panel_keyboard_active(panel) && self.focused_dock_return().is_some() {
+            self.system_keys.passthrough = true;
+            self.forward_ordinary_key(prefix);
+            self.forward_ordinary_key(event);
+        } else {
+            self.system_keys.consumed.extend([prefix.code, event.code]);
+        }
         true
     }
 
@@ -369,6 +417,46 @@ impl Luma {
             }
             Action::ShowDesktop | Action::Overview(_) => false,
         }
+    }
+
+    fn dock_toggle_available(&self) -> bool {
+        self.switcher_pointer_ready()
+            && self.popup_grab.is_none()
+            && self.active_shell_popup().is_none()
+            && !self.remote_text_input.composing()
+            && !self.system_keys.remote_input_cleanup
+            && self.shell_identity.current().is_some()
+    }
+
+    fn finish_dock_toggle(&mut self, event: KeyEvent) -> bool {
+        let origin = self.capture_shell_input_origin();
+        let keys = &self.system_keys;
+        let fresh = |edge| self.shell_input.fresh_key_press(edge, origin);
+        if event.state == KeyState::Pressed
+            && keys.physical.len() == 3
+            && keys.held_logo_prefix().is_some()
+            && keys.left_alt.is_some_and(fresh)
+            && keys.prefix.iter().copied().all(fresh)
+            && fresh(event)
+            && self.dock_toggle_available()
+            && self.shortcut_letter(event.code) == Some(b'd')
+        {
+            // Two toggles before the next control pump cancel each other.
+            // Neither a new connection nor a later state snapshot can replay one.
+            let owner = self.shell_identity.current();
+            let keys = &mut self.system_keys;
+            keys.dock_toggle = if keys.dock_toggle == owner {
+                None
+            } else {
+                owner
+            };
+            keys.cancel_prefix();
+            keys.consumed.insert(event.code);
+            return true;
+        }
+        // Includes ordinary combinations such as Move Here (Super+Alt+V).
+        self.flush_system_prefix();
+        false
     }
 
     fn system_key(&mut self, event: KeyEvent) -> bool {
@@ -435,6 +523,9 @@ impl Luma {
             .iter()
             .any(|key| prefix_modifier(*key));
         let reverse = self.system_keys.shift_held();
+        if event.code.raw() == LEFT_ALT {
+            self.system_keys.left_alt = pressed.then_some(event);
+        }
 
         if self.system_keys.consumed.contains(&event.code) {
             if !pressed {
@@ -454,6 +545,9 @@ impl Luma {
                 self.system_keys.passthrough = false;
             }
             return false;
+        }
+        if self.system_keys.prefix_scope == PrefixScope::DockToggle {
+            return self.finish_dock_toggle(event);
         }
         if pressed
             && event.code.raw() == 9
@@ -733,6 +827,24 @@ impl Luma {
             self.system_keys.prefix.push(event);
             return true;
         }
+        if pressed
+            && self.system_keys.physical.len() == 2
+            && self.system_keys.prefix_scope == PrefixScope::Ordinary
+            && ((event.code.raw() == LEFT_ALT
+                && self.system_keys.prefix.len() == 1
+                && self.system_keys.held_logo_prefix().is_some())
+                || (logo(event.code)
+                    && self.system_keys.prefix.is_empty()
+                    && self.system_keys.left_alt.is_some_and(|alt| {
+                        self.system_keys.physical_input_held(alt.code)
+                            && self.shell_input.fresh_key_press(alt, origin)
+                    })))
+            && self.dock_toggle_available()
+        {
+            self.system_keys.prefix_scope = PrefixScope::DockToggle;
+            self.system_keys.prefix.push(event);
+            return true;
+        }
         let fresh_logo = pressed
             && logo(event.code)
             && self
@@ -828,7 +940,25 @@ impl Luma {
                 return true;
             }
         }
-        if self.claim_shell_entry_key(event) {
+        if self.start_panel_search(event) || self.claim_shell_entry_key(event) {
+            return true;
+        }
+        if pressed
+            && configured.is_none()
+            && self.system_keys.physical.len() == 2
+            && self.system_keys.prefix.len() == 1
+            && self
+                .system_keys
+                .held_logo_prefix()
+                .is_some_and(|edge| self.shell_input.fresh_key_press(edge, origin))
+            && self.switcher_pointer_ready()
+            && self.shell_input.fresh_key_press(event, origin)
+            && self.minimize_shortcut(event.code)
+        {
+            self.system_keys.clear_prefix();
+            self.system_keys.gesture = true;
+            self.system_keys.consumed.insert(event.code);
+            self.note_input_focus_choice(event.gesture);
             return true;
         }
         if pressed

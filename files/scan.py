@@ -418,6 +418,10 @@ def main():
 
     try:
         path = request['path']
+        if request.get('folder_search'):
+            from folder_search_worker import search_folder
+            emit(search_folder(request))
+            return 0
         if request.get('folder_matches'):
             import heapq
             prefix = request['prefix'].casefold()

@@ -726,6 +726,11 @@ impl Luma {
         let desktop_items = root_parent && self.is_desktop_items(root);
         let dock_root = root_parent && self.is_dock(root);
         let menu_bar = root_parent && self.is_menu_bar(root);
+        if self.is_wallpaper(root)
+            && !(root_parent && matches!(binding.trigger, Trigger::Input { kind: 4, .. }))
+        {
+            return Err("unsupported_trigger");
+        }
         if &binding.seat != seat
             || Seat::<Luma>::from_resource(seat).as_ref() != Some(&self.seat)
             || popup.get_parent_surface().as_ref() != Some(&binding.parent)

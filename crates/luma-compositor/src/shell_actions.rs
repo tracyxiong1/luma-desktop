@@ -1203,7 +1203,12 @@ impl Luma {
                 release,
                 popup_context,
             } => {
-                let p = if matches!(
+                let p = if request.content_source.is_some()
+                    && matches!(request.action, Action::OpenApplication(_))
+                {
+                    self.shell_input
+                        .inspect_content_pair(press, release, origin, &self.seat)?
+                } else if matches!(
                     request.action,
                     Action::ActivateWindow(_)
                         | Action::SetWindowState { .. }

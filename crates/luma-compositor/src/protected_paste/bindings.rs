@@ -19,16 +19,24 @@ fn chromium_clipboard_id(id: &str) -> bool {
 // Wayland does not declare the meaning of Ctrl+V. Only preflight a
 // sensitive offer on a known paste binding. A terminal's quoted insert
 // or an editor's Ctrl+Shift+V preview must not consume a one-shot source.
-pub(crate) fn paste_binding(focus: &KeyboardFocus, shift: bool) -> bool {
+pub(crate) fn paste_binding(focus: &KeyboardFocus, shift: bool, command: bool) -> bool {
     match focus {
-        KeyboardFocus::Wayland(_) => focus.wayland_app_matches(|id| text_paste_binding(id, shift)),
+        KeyboardFocus::Wayland(_) => {
+            focus.wayland_app_matches(|id| text_paste_binding(id, shift, command))
+        }
         KeyboardFocus::X11(_, window) => {
-            !shift && window.instance() == "xfw" && window.class() == "Xfe"
+            !command && !shift && window.instance() == "xfw" && window.class() == "Xfe"
         }
     }
 }
 
-fn text_paste_binding(id: &str, shift: bool) -> bool {
+fn text_paste_binding(id: &str, shift: bool, command: bool) -> bool {
+    if command {
+        return !shift && matches!(id, "org.luma.Probe" | "org.luma.Terminal");
+    }
+    if id == "org.luma.Terminal" {
+        return shift;
+    }
     chromium_clipboard_id(id)
         || matches!(id, "epiphany" | "org.gnome.Epiphany" | "org.kde.falkon")
         || (!shift
@@ -75,7 +83,8 @@ mod tests {
             "epiphany",
             "org.kde.falkon",
         ] {
-            assert!(text_paste_binding(id, true) && text_paste_binding(id, false));
+            assert!(text_paste_binding(id, true, false) && text_paste_binding(id, false, false));
+            assert!(!text_paste_binding(id, false, true));
         }
         for id in [
             "org.luma.Probe",
@@ -85,17 +94,23 @@ mod tests {
             "gedit",
             "geany",
         ] {
-            assert!(text_paste_binding(id, false) && !text_paste_binding(id, true));
+            assert!(text_paste_binding(id, false, false) && !text_paste_binding(id, true, false));
         }
+        for id in ["org.luma.Terminal", "org.luma.Probe"] {
+            assert!(text_paste_binding(id, false, true));
+            assert!(!text_paste_binding(id, true, true));
+        }
+        assert!(text_paste_binding("org.luma.Terminal", true, false));
+        assert!(!text_paste_binding("org.luma.Terminal", false, false));
         for id in [
             "org.gnome.Terminal",
             "xterm",
-            "org.luma.Terminal",
             "",
             "xyz-code",
             "com.microsoft.VSCode.UrlHandler",
         ] {
-            assert!(!text_paste_binding(id, false) && !text_paste_binding(id, true));
+            assert!(!text_paste_binding(id, false, false) && !text_paste_binding(id, true, false));
+            assert!(!text_paste_binding(id, false, true));
         }
     }
 }

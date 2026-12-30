@@ -250,10 +250,17 @@ def exercise(base, home, desk, fixture, record):
     wait(lambda: all(undo_visible(slot, True) for slot in (1, 2)), 'both windows expose Undo')
     files.activate(desk, first)
     click_action(1, first, 'undoTask')
-    wait(lambda: len(list(source.iterdir())) == 1 and state(1)['task'].get('state') == 'undone'
-         and not state(1)['task_busy'] and move_counts(2, {'completed': 1, 'undone': 1}),
-         'undo in the other window restores one original and updates the destination window')
+    wait(lambda: len(list(source.iterdir())) == 2 and state(1)['task'].get('state') == 'undone'
+         and not state(1)['task_busy'] and move_counts(2, {'undone': 2}),
+         'Undo in the source window restores both originals and updates the destination window')
     files.activate(desk, second)
+    focus_listing(2)
+    desk.send('key', 'ctrl+shift+z')
+    wait(lambda: not list(source.iterdir()) and not state(2)['task_busy'] and move_counts(1, {'completed': 2}),
+         'Redo in the other window moves both originals back')
+    for path, (data, inode) in originals.items():
+        item = target/path.name
+        assert (item.read_bytes(), item.stat().st_ino) == (data, inode)
     click_action(2, second, 'undoTask')
     wait(lambda: len(list(source.iterdir())) == 2 and not state(2)['task_busy']
          and move_counts(1, {'undone': 2}) and not state(1)['ui']['undoTask']['enabled'],
@@ -326,9 +333,14 @@ def exercise(base, home, desk, fixture, record):
         return [current['rows'][i]['name'] for i in current['selected_rows']]
 
     focus_listing(2)
-    desk.send('key', 'End' if state(2)['rows'][0]['name'] == existing.name else 'Home')
-    before_conflict = wait(lambda: names if len(names := selection()) == 1 and names != [existing.name] else None,
-                           'an unrelated destination file is selected before the conflict')
+    # The previous paste already selected a different file. Wait for the exact
+    # endpoint, not a snapshot that may still predate the navigation key.
+    rows = state(2)['rows']
+    index = -1 if rows[0]['name'] == existing.name else 0
+    before_conflict = [rows[index]['name']]
+    assert before_conflict != [existing.name]
+    desk.send('key', 'End' if index else 'Home')
+    wait(lambda: selection() == before_conflict, 'the requested destination row is selected before the conflict')
     files.activate(desk, first)
     navigate(conflict, 1)
     cut(1, click=lambda: click_action(1, first, 'cutFiles'))

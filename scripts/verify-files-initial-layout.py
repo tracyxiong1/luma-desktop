@@ -929,9 +929,9 @@ def exercise_compact_primary(desk, folder, tokens, result, orca, cleanup):
         screenshot = desk.run/'places-expanded.png'
         capture(desk.session['display'], desk.session['xauthority'], screenshot, desk.session['host_window'])
         result['expanded_screenshot'] = str(screenshot.relative_to(ROOT))
-    desk.send('key', 'Return')
-    wait(lambda: at(created) and ui()['listingFocused'], 'the first Enter after expansion opens the originally selected folder')
-    result['checks'].append('expanding with Places open restores keyboard focus and opens the original selection with Enter')
+    desk.send('key', 'ctrl+Down')
+    wait(lambda: at(created) and ui()['listingFocused'], 'Ctrl+Down after expansion opens the originally selected folder')
+    result['checks'].append('expanding with Places open restores keyboard focus and opens the original selection with Ctrl+Down')
     if speech_error is not None:
         raise speech_error
 

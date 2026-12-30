@@ -24,7 +24,7 @@ ScrollView {
     component LocationToggle: PreferenceToggle {
         required property string location
         checked: searchLocations.enabledLocations.includes(location)
-        Accessible.description: "Include this folder when searching for filenames and document text."
+        Accessible.description: qsTr("Include this folder when searching for filenames and document text.")
         nextCheckState: function() {
             searchLocations.setIncluded(location, !checked)
             return searchLocations.enabledLocations.includes(location) ? Qt.Checked : Qt.Unchecked
@@ -37,7 +37,7 @@ ScrollView {
         Item { Layout.preferredHeight: theme.tokens.space.xs }
         Label {
             Layout.leftMargin: theme.tokens.space.page
-            text: "Search"
+            text: qsTr("Search")
             visible: settingsWindow.compactNavigation
             Accessible.role: Accessible.Heading
             font.pixelSize: theme.tokens.font.page
@@ -47,21 +47,21 @@ ScrollView {
             Layout.fillWidth: true
             Layout.leftMargin: theme.tokens.space.page
             Layout.rightMargin: theme.tokens.space.page
-            text: "Choose the folders Launcher searches for filenames and document text."
+            text: qsTr("Choose the folders Launcher searches for filenames and document text.")
             wrapMode: Text.WordWrap
             color: theme.tokens.colors.muted
         }
         PreferenceGroup {
-            LocationToggle { id: desktopLocation; location: "desktop"; text: "Desktop" }
-            LocationToggle { id: documentsLocation; location: "documents"; text: "Documents" }
-            LocationToggle { id: downloadsLocation; location: "downloads"; text: "Downloads" }
+            LocationToggle { id: desktopLocation; location: "desktop"; text: qsTr("Desktop") }
+            LocationToggle { id: documentsLocation; location: "documents"; text: qsTr("Documents") }
+            LocationToggle { id: downloadsLocation; location: "downloads"; text: qsTr("Downloads") }
         }
         PreferenceGroup {
             PreferenceToggle {
                 id: keepIndex
-                text: "Keep a document index between searches"
+                text: qsTr("Keep a document index between searches")
                 checked: searchLocations.keepIndex
-                Accessible.description: "Save document text in this session profile to speed up future searches."
+                Accessible.description: qsTr("Save document text in this session profile to speed up future searches.")
                 nextCheckState: function() {
                     searchLocations.setKeepIndex(!checked)
                     return searchLocations.keepIndex ? Qt.Checked : Qt.Unchecked
@@ -72,7 +72,7 @@ ScrollView {
             Layout.fillWidth: true
             Layout.leftMargin: theme.tokens.space.page
             Layout.rightMargin: theme.tokens.space.page
-            text: "Stores searchable document text in this session profile. Turn this off to remove the saved index."
+            text: qsTr("Stores searchable document text in this session profile. Turn this off to remove the saved index.")
             wrapMode: Text.WordWrap
             color: theme.tokens.colors.muted
         }
@@ -81,7 +81,7 @@ ScrollView {
             Layout.fillWidth: true
             Layout.leftMargin: theme.tokens.space.page
             Layout.rightMargin: theme.tokens.space.page
-            text: searchLocations.message
+            text: searchLocations.message ? qsTranslate("Search", searchLocations.message) : ""
             wrapMode: Text.WordWrap
             color: theme.tokens.colors.errorStrong
             Accessible.role: Accessible.AlertMessage

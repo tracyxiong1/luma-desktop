@@ -6,7 +6,7 @@ from pathlib import Path
 import re
 import stat
 
-from PySide6.QtCore import QFileSystemWatcher, QObject, Property, QIODevice, QSaveFile, QTimer, QUrl, Signal, Slot
+from PySide6.QtCore import QFileSystemWatcher, QObject, Property, QIODevice, QSaveFile, QStandardPaths, QTimer, QUrl, Signal, Slot
 from PySide6.QtGui import QTextDocument
 from PySide6.QtQuick import QQuickTextDocument
 
@@ -88,11 +88,14 @@ def revision(info):
     return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
 
 
-def disk_revision(path):
+def disk_revision(path, *, single_link=False):
     try:
-        return revision(path.lstat())
+        info = path.lstat()
     except FileNotFoundError:
         return None
+    if single_link and (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1):
+        raise ValueError('Choose a regular file with no other links.')
+    return revision(info)
 
 
 def read_document(path):
@@ -124,11 +127,14 @@ def file_path(url):
 class NoteDocument(QObject):
     changed = Signal()
     replaceText = Signal(str, 'QVariantMap')
+    saved = Signal()
 
     def __init__(self, record, *, restore):
         super().__init__()
         self.record = record
         self.path = self.version = None
+        self._replace_candidate = None
+        self._print_preview = None
         self.original_encoding = self.encoding = 'utf-8'
         self.original = self.editor_text = ''
         self.base_sha256 = text_digest('')
@@ -191,6 +197,13 @@ class NoteDocument(QObject):
     @Property(str, constant=True)
     def initialText(self):
         return self.editor_text
+
+    @Property(QObject, constant=True)
+    def printPreview(self):
+        if self._print_preview is None:
+            from note_print import NotePrint
+            self._print_preview = NotePrint(self)
+        return self._print_preview
 
     @Property('QVariantMap', constant=True)
     def initialView(self):
@@ -261,9 +274,139 @@ class NoteDocument(QObject):
             return '\n'.join(filter(None, ('A draft from the previous session is available.', self.record_error)))
         return '\n'.join(filter(None, (self.error, self.record_error, self.recovery_notice)))
 
-    @Property(QUrl, notify=changed)
+    @Property(str, notify=changed)
     def folder(self):
-        return QUrl.fromLocalFile(str(self.path.parent if self.path else Path.home()))
+        return str(self.path.parent if self.path else Path.home())
+
+    @Property('QVariantList', constant=True)
+    def places(self):
+        places = []
+        for label, location in (
+                ('Home', QStandardPaths.HomeLocation), ('Desktop', QStandardPaths.DesktopLocation),
+                ('Downloads', QStandardPaths.DownloadLocation), ('Documents', QStandardPaths.DocumentsLocation),
+                ('Music', QStandardPaths.MusicLocation), ('Pictures', QStandardPaths.PicturesLocation),
+                ('Movies', QStandardPaths.MoviesLocation)):
+            path = QStandardPaths.writableLocation(location)
+            if path and not any(p['path'] == path for p in places):
+                places.append(dict(label=self.tr(label), icon=label, path=path))
+        return places
+
+    @Slot(str, bool, result='QVariantMap')
+    def inspectFolder(self, location, create):
+        self._replace_candidate = None
+        path = Path(os.path.abspath(os.path.expanduser(location)))
+        result = dict(path=str(path), parent=str(path.parent), url=QUrl.fromLocalFile(str(path)))
+        try:
+            if create:
+                path.mkdir(exist_ok=True)
+            if not stat.S_ISDIR(path.stat().st_mode):
+                return dict(result, error=self.tr('Choose a folder, not a file.'))
+            if not os.access(path, os.R_OK | os.X_OK):
+                return dict(result, error=self.tr('You do not have permission to browse this folder.'))
+        except FileNotFoundError:
+            return dict(result, missing=not create, error=self.tr('Folder not found. Choose another location.'))
+        except (OSError, ValueError):
+            return dict(result, error=self.tr('Cannot access this folder. Check the location and permissions.'))
+        return result
+
+    @Slot(str, str, result='QVariantMap')
+    def createFolder(self, directory, name):
+        self._replace_candidate = None
+        parent = Path(directory)
+        if not parent.is_absolute() or '..' in parent.parts or '\0' in directory:
+            return dict(error=self.tr('Cannot access this folder. Check the location and permissions.'))
+        if not name.strip() or name in ('.', '..') or '/' in name or '\0' in name:
+            return dict(error=self.tr('Enter a folder name without a slash.'))
+        path = parent / name
+        try:
+            path.mkdir()
+        except FileExistsError:
+            return dict(error=self.tr('A file or folder with that name already exists.'))
+        except FileNotFoundError:
+            return dict(error=self.tr('Folder not found. Choose another location.'))
+        except (OSError, UnicodeError):
+            return dict(error=self.tr('Could not create the folder. Check permissions and available space.'))
+        result = self.inspectFolder(str(path), False)
+        return dict(error=result['error']) if 'error' in result else result
+
+    @Slot()
+    def cancelReplace(self):
+        self._replace_candidate = None
+
+    @Slot(str, str, str, bool, result='QVariantMap')
+    def saveAs(self, text, directory, name, replace):
+        return self._submit(directory, name, replace, text=text)
+
+    @Slot(str, str, bool, result='QVariantMap')
+    def exportPdf(self, directory, name, replace):
+        return self._submit(directory, name, replace, preview=self.printPreview)
+
+    def _pdf_destination(self, path):
+        self.check_document_path(path)
+        # Never replace a hard link, including aliases of private session
+        # records. Protect both the opened inode and its name after a move.
+        before = disk_revision(path, single_link=True)
+        if self.path is not None and (
+                os.path.realpath(path) == os.path.realpath(self.path)
+                or (before and self.version and before[:2] == self.version[:2])):
+            raise ValueError('Choose a different name to keep the original note.')
+        parent = path.parent.stat()
+        return before, (parent.st_dev, parent.st_ino)
+
+    def _submit(self, directory, name, replace, *, text='', preview=None):
+        # The submitted target is always the pair shown in the picker. A folder
+        # selection, a previous attempt or a focus change cannot supply the name.
+        def failure(message, code='invalid_note', **fields):
+            if preview is None:
+                self._finish_save(code)
+            return dict(error=message, **fields)
+
+        confirmed, self._replace_candidate = self._replace_candidate, None
+        if not Path(directory).is_absolute() or '..' in Path(directory).parts or '\0' in directory:
+            return failure(self.tr('Cannot access this folder. Check the location and permissions.'))
+        if not name.strip() or name in ('.', '..') or '/' in name or '\0' in name:
+            return failure(self.tr('Enter a file name without a slash.'))
+        path = Path(directory) / name
+        try:
+            generation = folder_id = None
+            if preview is None:
+                before = disk_revision(path)
+            else:
+                if path.suffix.lower() != '.pdf' or not path.stem.strip():
+                    raise ValueError('Use a file name ending in .pdf.')
+                generation = preview.generation
+                if self.pending or not generation or not preview.matches(self.editor_text):
+                    raise ValueError('Reopen the print preview and try again.')
+                before, folder_id = self._pdf_destination(path)
+            candidate = path, before, folder_id, generation
+            if replace and candidate != confirmed:
+                # A cancelled prompt or a PDF decision is not a document save.
+                if preview is None and confirmed and confirmed[0] == path and confirmed[3] is None:
+                    self._finish_save('save_conflict')
+                return dict(error=self.tr('The destination changed. Check it and save again.'))
+            if before is not None and not replace:
+                self._replace_candidate = candidate
+                return dict(confirm=True)
+            if preview is None:
+                self.save_to(path, text, expected=before)
+                self._finish_save('saved')
+            else:
+                data = preview.pdf_bytes()
+                if not isinstance(data, bytes) or not data.startswith(b'%PDF-'):
+                    raise ValueError('Could not create the PDF. Try again.')
+                if generation != preview.generation or not preview.matches(self.editor_text):
+                    raise ValueError('Reopen the print preview and try again.')
+                self._write_bytes(path, data, before, pdf_folder=folder_id)
+        except OSError:
+            # QSaveFile may only report a generic open failure when a directory
+            # disappears after the picker was opened.
+            folder = self.inspectFolder(directory, False)
+            if 'error' in folder:
+                return failure(folder['error'], 'save_failed', refresh=True)
+            return failure(self.tr('Could not write the file. Check permissions and available space.'), 'save_failed')
+        except ValueError as error:
+            return failure(self.tr(str(error)), 'save_conflict' if isinstance(error, SaveConflict) else 'invalid_note')
+        return dict(saved=True)
 
     def remember(self, state):
         if self.record is None:
@@ -393,6 +536,22 @@ class NoteDocument(QObject):
         if self.modified != previously_dirty:
             self.changed.emit()
 
+    @Slot(QObject, str, result='QVariantList')
+    def findStarts(self, editor, query):
+        """Bound the live counter, using the same Qt matching and UTF-16 offsets as Find Next."""
+        if not query or not isinstance(editor, QQuickTextDocument):
+            return []
+        document = editor.textDocument()
+        starts = []
+        position = 0
+        while len(starts) < 100:
+            cursor = document.find(query, position)
+            if cursor.isNull() or cursor.selectionEnd() <= position:
+                break
+            starts.append(cursor.selectionStart())
+            position = cursor.selectionEnd()
+        return starts
+
     @Slot(QObject, str, int, bool, result='QVariantMap')
     def findText(self, editor, query, position, backwards):
         if not query or not isinstance(editor, QQuickTextDocument):
@@ -404,6 +563,17 @@ class NoteDocument(QObject):
         if cursor.isNull():
             cursor = document.find(query, end if backwards else 0, flags)
         return {} if cursor.isNull() else dict(start=cursor.selectionStart(), end=cursor.selectionEnd())
+
+    @Slot(QObject, str, int, int, str, result=int)
+    def replaceMatch(self, editor, query, start, end, replacement):
+        """Recheck the selected literal and replace it as one undoable Qt edit."""
+        if self.pending or not query or not isinstance(editor, QQuickTextDocument):
+            return -1
+        cursor = editor.textDocument().find(query, start)
+        if cursor.isNull() or cursor.selectionStart() != start or cursor.selectionEnd() != end:
+            return -1
+        cursor.insertText(replacement)
+        return cursor.position()
 
     @Slot(int, int, float)
     def recordView(self, anchor, cursor, scroll_y):
@@ -417,23 +587,48 @@ class NoteDocument(QObject):
             if self.record and (self.path is not None or self.modified) and not self.checkpoint.isActive():
                 self.checkpoint.start()
 
-    def save_to(self, path, text):
+    def _write_bytes(self, path, data, before, *, pdf_folder=None):
+        def check_target():
+            if pdf_folder is not None:
+                unchanged = self._pdf_destination(path) == (before, pdf_folder)
+            else:
+                unchanged = disk_revision(path) == before
+            if not unchanged:
+                raise SaveConflict('The destination changed. Check it and save again.')
+
+        check_target()
+        target = QSaveFile(str(path))
+        if not target.open(QIODevice.OpenModeFlag.WriteOnly):
+            if (before is not None and disk_revision(path) == before
+                    and os.access(path, os.R_OK, effective_ids=True)
+                    and not os.access(path, os.W_OK, effective_ids=True)):
+                raise ValueError(self.tr('This file is read-only. Use Save As to keep your changes.'))
+            raise OSError(target.errorString())
+        try:
+            if target.write(data) != len(data):
+                raise OSError(target.errorString())
+            check_target()
+        except (OSError, ValueError):
+            target.cancelWriting()
+            raise
+        if not target.commit():
+            raise OSError(target.errorString())
+
+    def save_to(self, path, text, *, expected=...):
         self.check_document_path(path)
         data = plain_text_bytes(text, self.encoding)
         before = disk_revision(path)
-        if path == self.path and (self.conflict or before != self.version):
-            raise SaveConflict('The note changed on disk. Reopen it or save a copy.')
+        if expected is not ... and before != expected:
+            raise SaveConflict('The destination changed. Check it and save again.')
+        if self.path is not None and (self.conflict or before != self.version):
+            # Save As may reach the original through a folder symlink. Compare
+            # locations even after an external editor has replaced the inode.
+            if path == self.path or os.path.realpath(path) == os.path.realpath(self.path):
+                raise SaveConflict('The note changed on disk. Reopen it or save a copy.')
         if self.checkpoint.isActive():
             self.checkpoint.stop()
             self.write_checkpoint()
-        target = QSaveFile(str(path))
-        if not target.open(QIODevice.OpenModeFlag.WriteOnly):
-            raise OSError(target.errorString())
-        if target.write(data) != len(data) or disk_revision(path) != before:
-            target.cancelWriting()
-            raise OSError('The destination changed or the write failed.')
-        if not target.commit():
-            raise OSError(target.errorString())
+        self._write_bytes(path, data, before)
         self.path, self.version = path, disk_revision(path)
         self.original_encoding = self.encoding
         self.original = self.editor_text = text
@@ -443,11 +638,11 @@ class NoteDocument(QObject):
         self.checkDisk()
         self.checkpoint.stop()
         self.write_checkpoint()
+        self.saved.emit()
 
     @Slot(str)
     @Slot(str, QUrl)
     def save(self, text, url=None):
-        self.save_sequence += 1
         try:
             path = file_path(url) if url is not None else self.path
             if path is None:
@@ -461,6 +656,10 @@ class NoteDocument(QObject):
             code = 'save_conflict' if isinstance(error, SaveConflict) else 'invalid_note'
         else:
             code = 'saved'
+        self._finish_save(code)
+
+    def _finish_save(self, code):
+        self.save_sequence += 1
         self.save_result = dict(id=self.save_sequence, status='success' if code == 'saved' else 'error', code=code)
         self.changed.emit()
 

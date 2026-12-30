@@ -1318,10 +1318,10 @@ def exercise(desk, source, external, record, xwayland=False, xwayland_source=Fal
         assert control.request('metrics')['clipboard_generation'] == generation
         record('another Files window in the same process moves into the original directory link')
         activate(files_id)
-        desk.send('key', 'Home', 'key', 'Return')
+        desk.send('key', 'Home', 'key', 'ctrl+Down')
         application.expect_tabs(run, [folder], 0)
         assert not files()['open_message']
-        record('a complete Return key gesture in the listing still opens the selected directory')
+        record('a complete Ctrl+Down gesture in the listing still opens the selected directory')
         return
 
     if folder_row:

@@ -10,12 +10,13 @@ use std::{
 use crate::shell_gestures::{
     EdgePhase, GestureEdge, GestureError, GestureKind, GestureTracker, HOST_TTL,
 };
+use crate::shell_panel::ShellPanel;
 use crate::{remote_input::InputSource, shell_identity::ShellRegistration, Luma};
 use serde_json::{json, Value};
 use smithay::{
     backend::input::{ButtonState, KeyState},
     input::{
-        keyboard::KeyboardHandle,
+        keyboard::{keysyms, KeyboardHandle, Keysym, ModifiersState},
         pointer::{ButtonEvent, PointerHandle},
         Seat,
     },
@@ -74,6 +75,39 @@ pub enum InputKind {
     Button,
 }
 
+// A Files shortcut cannot authorize a window command or a Shell launch.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ActionTrigger {
+    Standard,
+    Window,
+    FilesContent,
+}
+
+impl ActionTrigger {
+    fn accepts(self, kind: InputKind, code: u32, files_open: bool) -> bool {
+        match kind {
+            InputKind::Button => code == 0x110,
+            InputKind::Key => {
+                code == 57
+                    || (self != Self::Standard && matches!(code, 28 | 96))
+                    || (self == Self::FilesContent && files_open)
+            }
+        }
+    }
+}
+
+pub(crate) fn files_open_shortcut(mods: &ModifiersState, symbol: Option<Keysym>) -> bool {
+    mods.ctrl != mods.logo
+        && !mods.alt
+        && !mods.shift
+        && !mods.iso_level3_shift
+        && !mods.iso_level5_shift
+        && matches!(
+            symbol.map(|s| s.raw()),
+            Some(keysyms::KEY_o | keysyms::KEY_Down)
+        )
+}
+
 /// Present only around the synchronous seat input call; actual target handlers
 /// must match the entire event before issuing a receipt. Nested calls restore
 /// the outer context; queues store InputOrigin, not this transient frame.
@@ -83,6 +117,7 @@ pub struct InputDelivery {
     pub gesture: Option<GestureEdge<InputOrigin>>,
     pub event: InputEvent,
     pub shift_f10: bool,
+    pub(crate) files_open: bool,
     pub(crate) selection_modifiers: SelectionModifiers,
 }
 
@@ -217,6 +252,7 @@ struct Receipt {
     event: InputEvent,
     gesture: GestureEdge<InputOrigin>,
     shift_f10: bool,
+    files_open: bool,
 }
 
 struct ContentPlanBinding {
@@ -398,6 +434,7 @@ impl ShellInput {
                 event,
                 gesture,
                 shift_f10: delivery.shift_f10,
+                files_open: delivery.files_open,
             });
             feed.send(surface, event, id, selection_modifiers);
         }
@@ -461,7 +498,7 @@ impl ShellInput {
         current: InputOrigin,
         seat: &Seat<Luma>,
     ) -> Result<GesturePermit, &'static str> {
-        self.inspect_action_pair(press, release, current, seat, false)
+        self.inspect_action_pair(press, release, current, seat, ActionTrigger::Standard)
     }
 
     pub(crate) fn inspect_window_pair(
@@ -471,7 +508,17 @@ impl ShellInput {
         current: InputOrigin,
         seat: &Seat<Luma>,
     ) -> Result<GesturePermit, &'static str> {
-        self.inspect_action_pair(press, release, current, seat, true)
+        self.inspect_action_pair(press, release, current, seat, ActionTrigger::Window)
+    }
+
+    pub(crate) fn inspect_content_pair(
+        &mut self,
+        press: u64,
+        release: u64,
+        current: InputOrigin,
+        seat: &Seat<Luma>,
+    ) -> Result<GesturePermit, &'static str> {
+        self.inspect_action_pair(press, release, current, seat, ActionTrigger::FilesContent)
     }
 
     fn inspect_action_pair(
@@ -480,7 +527,7 @@ impl ShellInput {
         release: u64,
         current: InputOrigin,
         seat: &Seat<Luma>,
-        window: bool,
+        trigger: ActionTrigger,
     ) -> Result<GesturePermit, &'static str> {
         self.prune(Some(current), seat);
         let press = self
@@ -503,13 +550,7 @@ impl ShellInput {
         {
             return Err("gesture_mismatch");
         }
-        if !matches!(
-            (press.event.kind, press.event.code),
-            (InputKind::Button, 0x110) | (InputKind::Key, 57)
-        ) && !(window
-            && press.event.kind == InputKind::Key
-            && matches!(press.event.code, 28 | 96))
-        {
+        if !trigger.accepts(press.event.kind, press.event.code, press.files_open) {
             return Err("unsupported_trigger");
         }
         let record = self
@@ -752,15 +793,27 @@ impl Luma {
             self.note_window_menu_escape(order);
             self.cancel_popup_context(surface);
         }
-        let selection_modifiers = (expected.kind == InputKind::Button
-            && expected.code == 0x110
-            && pid == Some(origin.shell.pid)
-            && self.space.elements().any(|window| {
+        // An implicit grab can deliver other buttons to the wallpaper while
+        // the secondary button is held. Only that button may open a menu.
+        // The menu itself has its own surface and uses ordinary receipts.
+        let panel = if pid == Some(origin.shell.pid)
+            && !(expected.kind == InputKind::Button && expected.code == 0x111)
+        {
+            self.space.elements().find_map(|window| {
                 window
                     .toplevel()
-                    .is_some_and(|top| top.wl_surface() == surface)
-                    && (self.is_desktop_items(window) || self.is_dock(window))
-            }))
+                    .filter(|top| top.wl_surface() == surface)?;
+                self.shell_panel(window)
+            })
+        } else {
+            None
+        };
+        if panel == Some(ShellPanel::Wallpaper) {
+            return;
+        }
+        let selection_modifiers = (expected.kind == InputKind::Button
+            && expected.code == 0x110
+            && matches!(panel, Some(ShellPanel::DesktopItems | ShellPanel::Dock)))
         .then_some(event.selection_modifiers);
         self.shell_input
             .issue(surface, event, current, seat, selection_modifiers);
@@ -970,6 +1023,37 @@ mod shortcut_tests {
             source: origin.map(|origin| origin.source),
             origin,
             gesture: input.observe(origin, GestureKind::Key, code, pressed),
+        }
+    }
+
+    #[test]
+    fn files_open_requires_exact_shortcut_and_content_source() {
+        use ActionTrigger::{FilesContent, Standard, Window};
+        for (code, sym) in [(24, keysyms::KEY_o), (108, keysyms::KEY_Down)] {
+            for mask in 0u8..64 {
+                let mods = ModifiersState {
+                    ctrl: mask & 1 != 0,
+                    logo: mask & 2 != 0,
+                    alt: mask & 4 != 0,
+                    shift: mask & 8 != 0,
+                    iso_level3_shift: mask & 16 != 0,
+                    iso_level5_shift: mask & 32 != 0,
+                    ..Default::default()
+                };
+                let open = files_open_shortcut(&mods, Some(Keysym::new(sym)));
+                assert_eq!(open, matches!(mask, 1 | 2));
+                assert_eq!(FilesContent.accepts(InputKind::Key, code, open), open);
+                assert!(!Standard.accepts(InputKind::Key, code, open));
+                assert!(!Window.accepts(InputKind::Key, code, open));
+                assert!(!files_open_shortcut(
+                    &mods,
+                    Some(Keysym::new(keysyms::KEY_Up))
+                ));
+                assert!(!files_open_shortcut(
+                    &mods,
+                    Some(Keysym::new(keysyms::KEY_v))
+                ));
+            }
         }
     }
 

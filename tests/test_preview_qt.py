@@ -17,6 +17,36 @@ with patch.object(sys, 'path', [str(ROOT/'files'), str(ROOT/'scripts'), *sys.pat
 
 
 class PreviewQtTests(unittest.TestCase):
+    def test_conflict_text_checks_both_items_and_skips_media_decoders(self):
+        def entry(path):
+            return dict(path=str(path), identity=preview_worker.identity(path.lstat()))
+
+        with TemporaryDirectory() as directory, patch.object(preview_worker, 'image_reader') as decoder:
+            source = Path(directory)/'Budget.txt'
+            existing = Path(directory)/'Briefs'/source.name
+            existing.parent.mkdir()
+            source.write_text('Sample cost: 42')
+            existing.write_text('Sample cost: 25')
+            os.utime(existing, ns=(source.stat().st_atime_ns, source.stat().st_mtime_ns))
+            request = dict(entry(source), compare_with=entry(existing))
+            self.assertEqual(preview_worker.preview(request)['texts'], ['Sample cost: 42', 'Sample cost: 25'])
+            existing.write_text('Sample cost: 241')
+            with self.assertRaises(ValueError):
+                preview_worker.preview(request)
+            for data in (b'x' * (preview_worker.CONFLICT_TEXT_BYTES + 1), b'a\0b', b'\xff'):
+                existing.write_bytes(data)
+                with self.assertRaises(ValueError):
+                    preview_worker.preview(dict(entry(source), compare_with=entry(existing)))
+            existing.unlink()
+            existing.symlink_to(source)
+            with self.assertRaises(ValueError):
+                preview_worker.preview(dict(entry(source), compare_with=entry(existing)))
+            existing.unlink()
+            os.mkfifo(existing)
+            with self.assertRaises(ValueError):
+                preview_worker.preview(dict(entry(existing), compare_with=entry(source)))
+            decoder.assert_not_called()
+
     def test_preview_and_thumbnail_do_not_inherit_the_gui_selection(self):
         app = QCoreApplication.instance() or QCoreApplication([])
         before = app.libraryPaths()

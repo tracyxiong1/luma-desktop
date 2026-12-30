@@ -25,7 +25,92 @@ CONTROL = 0xffe3
 CANCEL = 0xffd5
 
 
-def exercise(base, session, run, home, result, record, extended):
+def check_command_keys(page, frames, clean):
+    # Trusted Chromium events exercise noVNC's Mac translation on this Linux
+    # fixture. An actual Mac can still reserve shortcuts before the viewer.
+    def edges(start, expected):
+        assert page.evaluate("document.hasFocus() && document.activeElement.tagName === 'CANVAS'")
+        assert frames[start:] == expected, frames[start:]
+        wait(clean, 'all physical and forwarded shortcut keys released')
+
+    def chord(code, sym):
+        start = len(frames)
+        page.keyboard.press(f'{code}+i')
+        edges(start, [(sym, True), (ord('i'), True), (ord('i'), False), (sym, False)])
+
+    chord('MetaLeft', 0xffeb)
+    chord('MetaRight', 0xffec)
+    chord('AltLeft', 0xffe9)
+    chord('AltRight', 0xffea)
+    page.evaluate("Object.defineProperty(navigator, 'platform', {value:'MacIntel', configurable:true})")
+    try:
+        chord('MetaLeft', 0xffeb)
+        chord('MetaRight', 0xffec)
+        chord('AltLeft', 0xff7e)
+        chord('AltRight', 0xfe03)
+        # Option before Command must switch back to Mode_switch while
+        # Option is still held. Right Option remains a level selector.
+        start = len(frames)
+        page.keyboard.down('AltLeft')
+        page.keyboard.press('MetaRight+v')
+        page.keyboard.press('i')
+        page.keyboard.up('AltLeft')
+        edges(start, [(0xff7e, True), (0xff7e, False), (0xffe9, True), (0xffec, True),
+                      (ord('v'), True), (ord('v'), False), (0xffec, False), (0xffe9, False),
+                      (0xff7e, True), (ord('i'), True), (ord('i'), False), (0xff7e, False)])
+        for option, symbol in [('AltLeft', 0xffe9), ('AltRight', 0xfe03)]:
+            start = len(frames)
+            page.keyboard.press(f'MetaLeft+{option}+i')
+            edges(start, [(0xffeb, True), (symbol, True), (ord('i'), True),
+                          (ord('i'), False), (symbol, False), (0xffeb, False)])
+        # Keep Command down between Copy and Move Here. Simulate the C
+        # release omitted by the host until after Command has gone up.
+        start = len(frames)
+        page.keyboard.down('MetaLeft')
+        page.keyboard.down('c')
+        page.keyboard.press('AltLeft+v')
+        page.keyboard.up('MetaLeft')
+        page.keyboard.up('c')
+        edges(start, [(0xffeb, True), (ord('c'), True), (0xffe9, True),
+                      (ord('v'), True), (ord('v'), False), (0xffe9, False),
+                      (CANCEL, True), (ord('c'), False), (CANCEL, False), (0xffeb, False)])
+        # A trusted next character carries Option alone after a lost
+        # Command release. The restore must be outside the cleanup pair.
+        start = len(frames)
+        page.keyboard.down('MetaLeft')
+        page.keyboard.down('AltLeft')
+        cdp = page.context.new_cdp_session(page)
+        try:
+            for kind in ('rawKeyDown', 'keyUp'):
+                cdp.send('Input.dispatchKeyEvent', dict(type=kind, code='KeyI', key='i',
+                                                       windowsVirtualKeyCode=73, modifiers=1))
+        finally:
+            cdp.detach()
+            page.keyboard.up('MetaLeft')
+            page.keyboard.up('AltLeft')
+        edges(start, [(0xffeb, True), (0xffe9, True), (CANCEL, True), (0xffeb, False),
+                      (CANCEL, False), (0xffe9, False), (0xff7e, True), (ord('i'), True),
+                      (ord('i'), False), (0xff7e, False)])
+        # Release Command before its companion. The companion keyup can be
+        # absent on macOS. Late repeats and keyup must stay local.
+        start = len(frames)
+        page.keyboard.down('MetaLeft')
+        page.keyboard.down('i')
+        page.keyboard.up('MetaLeft')
+        expected = [(0xffeb, True), (ord('i'), True), (CANCEL, True),
+                    (ord('i'), False), (CANCEL, False), (0xffeb, False)]
+        edges(start, expected)
+        page.keyboard.down('i')
+        page.keyboard.up('i')
+        edges(start, expected)
+        start = len(frames)
+        page.keyboard.press('i')
+        edges(start, [(ord('i'), True), (ord('i'), False)])
+    finally:
+        page.evaluate('delete navigator.platform')
+
+
+def exercise(base, session, run, home, result, record, extended, command_support):
     direct = result['direct_desktop']
     profile = base/'remote-browser'
     env = dict(os.environ, HOME=str(home), XDG_RUNTIME_DIR=session['runtime'],
@@ -157,10 +242,20 @@ def exercise(base, session, run, home, result, record, extended):
                 focus()
                 record('physical Ctrl+T opens a local tab and retires remote modifiers without sending T')
 
+                if command_support:
+                    check_command_keys(page, frames, clean)
+                    record('Linux and simulated Mac preserve left/right Super and Option mappings, cancel lost keyup')
+
                 opener.focus()
                 drive('key', 'Return')
                 panel.wait_for(state='visible')
                 assert page.evaluate("document.activeElement.textContent.trim()") == '取消'
+                if command_support:
+                    description = '以浏览器为例，操作因应用而异。'
+                    expect(panel).to_have_accessible_description(
+                        'Ctrl 快捷键' + description if result['dock_shortcut'] else description)
+                    expect(panel.locator('[data-shortcut="w"]')).to_have_accessible_name('Ctrl+W 关闭标签页或窗口')
+                    record('the viewer identifies the key sent and qualifies its browser-specific example')
                 page.screenshot(path=base/'shortcuts.png')
                 start = len(frames)
                 drive('key', 'Escape')
@@ -168,6 +263,62 @@ def exercise(base, session, run, home, result, record, extended):
                 wait(clean, 'closing the dialog left the remote seat idle')
                 assert all(x == CANCEL for x, _ in frames[start:]) and len(remote_context.pages) == 1
                 record('keyboard opening and Escape are local to the viewer dialog')
+
+                if result['dock_shortcut']:
+                    dock = panel.locator('[data-shortcut="super+alt+d"]')
+                    preference = run/'config/luma/appearance.json'
+
+                    def dock_applied(hidden):
+                        state = control.state()['state']
+                        return (state.get('dock_auto_hide') is hidden and preference.exists()
+                                and SESSION['read'](preference).get('dock_auto_hide', False) is hidden
+                                and any(w['shell_panel'] == 'dock' and w['buffer'] and w['visible'] is not hidden
+                                        for w in state['windows']))
+
+                    assert not control.state()['state']['dock_auto_hide']
+                    page.evaluate("Object.defineProperty(navigator, 'platform', {value:'MacIntel', configurable:true})")
+                    try:
+                        opener.click()
+                        expect(dock).to_have_accessible_name('Super+Alt+D 切换 Dock 自动隐藏（⌥⌘D）')
+                        start = len(frames)
+                        dock.evaluate('button => button.click()')
+                        dock.click(modifiers=['Shift'])
+                        expect(panel).to_be_visible()
+                        assert all(sym == CANCEL for sym, _ in frames[start:]) and clean()
+                        assert not control.state()['state']['dock_auto_hide']
+                        record('Untrusted or modified clicks cannot send a Dock shortcut')
+                        for hidden in (True, False):
+                            start = len(frames)
+                            if hidden:
+                                # Only the simulated host platform changed. The shortcut
+                                # must still reach the guest as left Super and left Alt.
+                                panel.locator('[autofocus]').focus()
+                                for _ in range(9):
+                                    page.keyboard.press('Tab')
+                                expect(dock).to_be_focused()
+                                page.screenshot(path=base/'dock-focus.png')
+                            else:
+                                opener.click()
+                            if hidden:
+                                page.keyboard.press('Enter')
+                            else:
+                                dock.click()
+                            expect(panel).to_be_hidden()
+                            expect(page.locator('#desktop canvas')).to_be_focused()
+                            wait(lambda: dock_applied(hidden) and clean(), 'Dock preference and visibility match')
+                            expected = [0xffeb, 0xffe9, ord('d')]
+                            # Opening the dialog drains held input with paired F24 markers.
+                            # No marker or other key may split the actual six-edge chord.
+                            edges = frames[start:]
+                            while edges[:2] == [(CANCEL, True), (CANCEL, False)]:
+                                edges = edges[2:]
+                            assert edges == [(k, True) for k in expected] + [
+                                (k, False) for k in reversed(expected)], frames[start:]
+                            assert desk.owner()['browser_lease'] == lease and guest_window()['active']
+                            assert remote_context.pages == [original_tab] and not desk.errors
+                        record('Simulated Mac Enter and click each toggle the Dock once through one paired Super+Alt+D')
+                    finally:
+                        page.evaluate('delete navigator.platform')
 
                 opener.click()
                 start = len(frames)
@@ -218,7 +369,10 @@ def exercise(base, session, run, home, result, record, extended):
                     expect(panel.locator('[autofocus]')).to_be_focused()
                     expect(panel.locator('[autofocus]')).to_be_in_viewport(ratio=1)
                     result['compact_shortcuts'] = []
-                    for chord in ('t', 'w', 'Tab', 'shift+Tab', 'shift+t', 'l', 'f', 'r'):
+                    chords = ['t', 'w', 'Tab', 'shift+Tab', 'shift+t', 'l', 'f', 'r']
+                    if result['dock_shortcut']:
+                        chords.append('super+alt+d')
+                    for chord in chords:
                         page.keyboard.press('Tab')
                         action = panel.locator(f'[data-shortcut="{chord}"]')
                         expect(action).to_be_focused()
@@ -232,7 +386,7 @@ def exercise(base, session, run, home, result, record, extended):
                         result['compact_shortcuts'].append(bounds)
                         assert bounds['fully_visible'] and not bounds['overflow'], bounds
                         expect(action).to_be_in_viewport(ratio=1)
-                    for _ in range(4):
+                    for _ in range(len(chords) - 1 - chords.index('shift+Tab')):
                         page.keyboard.press('Shift+Tab')
                     previous = panel.locator('[data-shortcut="shift+Tab"]')
                     expect(previous).to_be_focused()
@@ -253,7 +407,7 @@ def exercise(base, session, run, home, result, record, extended):
                     resize_viewer(*wide)
                     shortcut('Tab')
                     wait(lambda: remote_extra.evaluate('!document.hidden'), 'return to the second remote tab')
-                    record('all eight shortcuts are fully visible on focus at 220×125 and Enter sends one Ctrl+Shift+Tab')
+                    record(f'all {len(chords)} shortcuts are visible on focus at 220×125 and Enter sends one Ctrl+Shift+Tab')
 
                     # Enter activates a button on keydown. Keep it held when focus
                     # moves to the default Cancel button, then to the remote canvas.
@@ -672,7 +826,10 @@ def main():
             if args.direct_desktop:
                 result['capture'] = check_capture(session, 'headless', product, target.manifest)
             result['compositor_sha256'] = session['compositor_build']['sha256']
-            exercise(base, session, run, home, result, record, 'shift+Tab' in (product/'remote/index.html').read_text())
+            html = (product/'remote/index.html').read_text()
+            result['dock_shortcut'] = not args.installed_bundle or 'data-shortcut="super+alt+d"' in html
+            exercise(base, session, run, home, result, record, 'shift+Tab' in html,
+                     not args.installed_bundle or 'shortcut-hint' in html)
         assert process.returncode == 0 and tuple(map(path_identity, reference)) == original
         record('both isolated browsers and the session stop with the reference display intact')
         assert not (run/'remote-url').exists()

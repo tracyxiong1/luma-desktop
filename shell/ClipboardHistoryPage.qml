@@ -95,8 +95,9 @@ ColumnLayout {
     Label {
         visible: !page.history.loaded || !page.history.available
         Layout.fillWidth: true
-        text: page.history.loaded ? qsTr("Available in local sessions.")
-            : page.history.failed ? qsTr("Clipboard history is unavailable.") : qsTr("Loading…")
+        text: page.history.failed ? qsTr("Clipboard history is unavailable.")
+            : page.history.loaded ? qsTr("History is only available in local sessions. You can still copy and paste between apps on this desktop.")
+            : qsTr("Loading…")
         color: theme.tokens.colors.muted
         wrapMode: Text.WordWrap
     }

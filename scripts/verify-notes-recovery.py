@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Save and reopen a real Notes document across compositor failure."""
+import argparse
 import hashlib
 import importlib.util
 import json
@@ -23,8 +24,9 @@ APP, DESKTOP = 'org.luma.Probe', 'org.luma.Notes.desktop'
 
 def sources():
     values = application.sources()
-    for name in ('scripts/verify-notes-recovery.py', 'shell/main.py', 'shell/Probe.qml',
-                 'shell/note_document.py', 'shell/notes_windows.py'):
+    for name in ('scripts/verify-notes-recovery.py', 'shell/main.py', 'shell/Probe.qml', 'shell/NoteFileDialog.qml',
+                 'shell/NoteSaveLocation.qml', 'shell/note_document.py', 'shell/notes_windows.py',
+                 'shell/NotePrintDialog.qml', 'shell/note_print.py'):
         values[name] = hashlib.sha256((ROOT/name).read_bytes()).hexdigest()
     return values
 
@@ -62,16 +64,16 @@ def note_state(run, window, text, *, dirty=False, name=None, reopened=None, slot
 
 
 def click_fraction(desk, window, x, y):
-    # The locked Qt Quick FileDialog uses its fixed-size default layout on this output.
+    # Notes uses the full-sized picker layout on this output.
     desk.click(window, dict(x=window['width']*x, y=window['height']*y, width=0, height=0))
 
 
 def save_dialog(desk, path):
-    window = wait(lambda: named_window(desk.control, 'Save Note'), 'real Qt Quick Save Note dialog')
-    click_fraction(desk, window, .43, .865)
+    # Both the compact save sheet and the expanded browser start in Save As.
+    wait(lambda: (named_window(desk.control, 'Save Note') or {}).get('active'), 'active Save Note dialog')
     desk.send('key', 'ctrl+a')
     desk.send('type', '--clearmodifiers', '--', path.name)
-    click_fraction(desk, window, .77, .94)
+    desk.send('key', 'Return')
 
 
 def draft_state(path, text, base):
@@ -94,6 +96,9 @@ def click_button(desk, window, action, *, slot=1):
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
+    args = parser.parse_args()
     base = ROOT/'.local/verification'/f'notes-recovery-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     home, profile = base/'home', base/'profile'
     home.mkdir(parents=True, mode=0o700)
@@ -102,7 +107,8 @@ def main():
     pointer = profile/'state/notes-document.json'
     intent = profile/'state/applications.json'
     note_pointer = dict(version=1, document=str(note))
-    options = dict(demo=False, extra_env={'LUMA_VERIFY_NOTE_DIGEST': '1'})
+    options = dict(demo=False, extra_args=('--profile', args.profile),
+                   extra_env={'LUMA_VERIFY_NOTE_DIGEST': '1'})
     references = lambda: [path_identity(Path(p)) for p in ('/tmp/.X11-unix/X1', '/tmp/.X1-lock')]
     original_references = references()
     result = dict(passed=False, checks=[], source_sha256=sources(), core_builds=[])
@@ -137,6 +143,10 @@ def main():
                 click_fraction(desk, dialog, .38, .135)
                 desk.send('key', 'Return')
                 note_state(run, window, 'First saved version', name=note.name)
+                # The document change can reach diagnostics before the modal
+                # window closes and the editor regains keyboard focus.
+                wait(lambda: not named_window(control, 'Open Note')
+                     and (named_window(control, 'Luma Notes') or {}).get('active'), 'Notes active after Open')
                 assert document_checkpoint(pointer) == note_pointer
                 record('New clears the recovery location and the real Open Note dialog records it again')
 

@@ -836,7 +836,7 @@ def exercise(desk, home, record, screenshot, check_hints, scheme, contrast):
             click(view()['listing'])
             key('Home')
             wait(lambda: state()['selected_rows'] == [0], 'the folder is selected on the fractional output')
-            key('ctrl+o')
+            key('ctrl+alt+o')
             def placed_notice():
                 ui = view()
                 message = ui['openFeedbackGeometry']
