@@ -102,6 +102,28 @@ class RemoteLogoutTest(unittest.TestCase):
         self.addCleanup(connection.stop.set)
         return connection, viewer
 
+    def test_idle_only_counts_authorized_transfers(self):
+        from gateway import GatewayServer, IdlePolicy, TransferPermissions
+
+        now = 0
+        server = self.server
+        server.idle = IdlePolicy(10, 3, lambda: now)
+        server.activity = GatewayServer.activity.__get__(server)
+        server.files = object()
+        server.input_owner.clipboard.return_value = {}
+        cookie = self.login()
+        connection, _ = self.connect(cookie)
+        request = dict(lease=connection.browser_lease)
+        now = 7
+        server.transfers = TransferPermissions(False, True, True, False)
+        self.request('/files/upload', cookie, request, status=403)
+        self.request('/clipboard', cookie, dict(request, operation='receive'), status=403)
+        server.transfers = TransferPermissions(True, False, True, False)
+        self.request('/files/list', cookie, request, status=403)
+        self.assertEqual(server.idle.remaining(), 3000)
+        self.request('/clipboard', cookie, dict(request, operation='send', sequence=1, text='fixture'))
+        self.assertEqual(server.idle.remaining(), 10000)
+
     def test_idle_continuation_requires_live_controller_and_login(self):
         from gateway import IdlePolicy
 
