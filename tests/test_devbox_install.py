@@ -1,5 +1,6 @@
 """Exercise the real release store and the publisher without uploading anything."""
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -107,6 +108,153 @@ class InstallerTest(unittest.TestCase):
             launcher.install(self.releases, self.command, assets/package.LAUNCHER, payload, expected, VERSION)
         self.assertFalse(os.path.lexists(self.command))
         self.assertIsNone(self.releases.state()['active'])
+
+
+class RuntimeTest(unittest.TestCase):
+    """Run the published shell flow with a private terminal and package manager."""
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.log = self.root/'events'
+        self.tools = self.root/'bin'
+        self.tools.mkdir()
+        for name in (package.LAUNCHER, package.ARCHIVE):
+            (self.root/name).write_text(name)
+        package.write_installer(self.root, NEXT)
+        self.script = (self.root/package.INSTALLER).read_text()
+        self.tool('id', 'echo 1000')
+        self.tool('dpkg', 'echo amd64')
+        self.tool('dpkg-query', 'test "$3" != libegl1 && echo installed')
+        self.tool('apt-cache', 'echo "  Candidate: $CANDIDATE"')
+        self.tool('sudo', """
+            test "$1" = -- && test "$2" = "$TOOLS/apt-get" || exit 10
+            shift
+            echo "sudo $2" >> "$LOG"
+            exec "$@"
+        """)
+        self.tool('apt-get', """
+            echo "$*" >> "$LOG"
+            test "$FAIL" != "$1" || exit 11
+            if [ "$1" = install ]; then touch "$HOME/installed"; fi
+        """)
+        self.tool('python3', """
+            if [ "$2" != -S ]; then
+                test "$3" = --install
+                echo launcher >> "$LOG"
+            elif [ "$3" = - ]; then
+                cat >/dev/null
+                echo probe >> "$LOG"
+                if [ ! -f "$HOME/installed" ] || [ "$FAIL" = recheck ]; then echo "$NEED"; fi
+            elif [ "$FAIL" = version ]; then
+                exit 1
+            elif [ "$FAIL" = minimal ] && [ ! -f "$HOME/installed" ]; then
+                case "$4" in *ctypes*) exit 1 ;; esac
+            fi
+        """)
+        self.tool('curl', """
+            case " $* " in
+                *" --http1.1 "*" --retry 3 --retry-all-errors "*" --speed-limit 1024 --speed-time 120 --max-time 7200 "*) ;;
+                *) exit 12 ;;
+            esac
+            for arg in "$@"; do
+                case "$arg" in https://*) name=${arg##*/} ;; esac
+            done
+            echo "$name" >> "$LOG"
+            cp "$HOME/$name" "$arg"
+        """)
+
+    def tool(self, name, content):
+        path = self.tools/name
+        path.write_text('#!/bin/sh\nset -eu\n'+textwrap.dedent(content))
+        path.chmod(0o755)
+
+    def run_script(self, *args, answer='y', need='libegl1', fail='', candidate='3.11.2-1', success=False):
+        self.log.write_text('')
+        tty = self.root/'tty'
+        if answer is not None:
+            tty.write_text(answer+'\n')
+        else:
+            tty.unlink(missing_ok=True)
+        env = dict(PATH=f'{self.tools}:/usr/bin:/bin', HOME=str(self.root), TOOLS=str(self.tools),
+                   LOG=str(self.log), TTY=str(tty), NEED=need, FAIL=fail, CANDIDATE=candidate)
+        # Preserve stdin for the script, exactly as in curl | sh. Never use
+        # the calling user's terminal, sudo, Python environment or APT.
+        source = self.script.replace('/usr/bin/', '"$TOOLS"/').replace('/dev/tty', '"$TTY"')
+        result = subprocess.run(['sh', '-s', '--', *args], input=source, cwd=self.root, env=env,
+                                capture_output=True, text=True, timeout=8, start_new_session=True)
+        self.assertEqual(result.returncode == 0, success, result.stderr)
+        return self.log.read_text().splitlines(), result.stderr
+
+    def test_confirm_recheck_then_download_and_skip_apt_on_repeat(self):
+        events, err = self.run_script(need='libegl1 xkb-data', success=True)
+        self.assertIn('Missing Debian runtime packages: libegl1 xkb-data', err)
+        self.assertEqual(events, ['probe', 'sudo update', 'update', 'sudo install',
+                                  'install --no-install-recommends --no-remove --no-upgrade -y libegl1 xkb-data',
+                                  'probe', package.LAUNCHER, package.ARCHIVE, 'launcher'])
+        events, err = self.run_script(answer=None, success=True)
+        self.assertEqual(events, ['probe', package.LAUNCHER, package.ARCHIVE, 'launcher'])
+        self.assertNotIn('[y/N]', err)
+
+    def test_probes_cover_the_image_manifest_and_skip_network_tools_offline(self):
+        probe = self.script.split("<<'PYTHON'\n")[1].split('\nPYTHON\n')[0]
+        packages = set((ROOT/'.github/ci/devbox-runtime.txt').read_text().split())
+        for offline in ('', '/assets'):
+            with patch.object(sys, 'argv', ['-', offline]), patch('ctypes.CDLL', side_effect=OSError), \
+                    patch('shutil.which', return_value=None), patch.object(Path, 'is_file', return_value=False), \
+                    patch.object(sys, 'stdout', io.StringIO()) as output:
+                exec(probe, {})
+            expected = packages - {'python3'}
+            if offline:
+                expected -= {'curl', 'ca-certificates'}
+            self.assertCountEqual(output.getvalue().split(), expected)
+
+    def test_package_list_rejects_shell_syntax_and_apt_options_at_build_time(self):
+        manifest = self.root/'.github/ci/devbox-runtime.txt'
+        manifest.parent.mkdir(parents=True)
+        for invalid in ('', '--allow-downgrades', 'libegl1-', "a'b", 'curl python3'):
+            manifest.write_text(invalid+'\n')
+            with patch.object(package, 'ROOT', self.root), self.assertRaises(ValueError):
+                package.write_installer(self.root, NEXT)
+
+    def test_cancel_no_terminal_offline_and_no_sudo_never_modify_or_download(self):
+        for answer in ('', 'n', None):
+            with self.subTest(answer=answer):
+                events, err = self.run_script(answer=answer)
+                self.assertEqual(events, ['probe'])
+                self.assertIn('apt-get install', err)
+        events, err = self.run_script('--offline', str(self.root))
+        self.assertEqual(events, ['probe'])
+        self.assertNotIn('[y/N]', err)
+        self.assertEqual(self.run_script('--offline', str(self.root), need='', success=True)[0], ['probe', 'launcher'])
+        (self.tools/'sudo').unlink()
+        events, err = self.run_script()
+        self.assertEqual(events, ['probe'])
+        self.assertIn('administrator', err)
+
+    def test_failed_apt_or_incomplete_install_stops_before_downloading(self):
+        for failure, last in [('update', 'update'), ('install', 'install '), ('recheck', 'probe')]:
+            with self.subTest(failure=failure):
+                events, err = self.run_script(fail=failure)
+                self.assertTrue(events[-1].startswith(last), events)
+                if failure == 'recheck':
+                    self.assertIn('Still missing', err)
+                self.assertNotIn(package.LAUNCHER, events)
+
+    def test_invalid_arguments_and_unknown_packages_never_reach_apt(self):
+        self.assertEqual(self.run_script('--bad')[0], [])
+        for invalid in ('--allow-downgrades', 'libegl1-', 'another-package'):
+            self.assertEqual(self.run_script(need=invalid)[0], ['probe'])
+
+    def test_incompatible_interpreter_or_wrong_apt_candidate(self):
+        self.assertEqual(self.run_script(fail='version')[0], [])
+        events, err = self.run_script(fail='minimal', candidate='3.12.0')
+        self.assertEqual(events, ['sudo update', 'update'])
+        self.assertIn('Python 3.11', err)
+        events, _ = self.run_script(fail='minimal', success=True)
+        self.assertTrue(events[3].endswith(' python3 libegl1'), events)
+        self.assertEqual(events[-1], 'launcher')
 
 
 class PublisherTest(unittest.TestCase):

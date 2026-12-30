@@ -16,8 +16,10 @@ Luma is a Linux desktop you can run in an isolated session and access from a bro
 
 ## Install on a Devbox
 
-On an x86-64 Debian 12 compatible Devbox with system Python 3.11 and the
-[desktop runtime libraries](.github/ci/devbox-runtime.txt), run this once under your own account.
+On an x86-64 Debian 12 compatible Devbox, run this once under your own account.
+With system Python 3.11 and the [desktop runtime libraries](.github/ci/devbox-runtime.txt)
+in place, installation needs neither sudo nor a compiler.
+See [missing dependencies](docs/devbox.md#缺少系统依赖时) if the installer reports any.
 
 ```sh
 curl -fsSL https://github.com/tracyxiong1/luma-desktop/releases/download/v0.1.0-beta.1/install.sh | sh
@@ -25,7 +27,7 @@ curl -fsSL https://github.com/tracyxiong1/luma-desktop/releases/download/v0.1.0-
 
 Start with `~/.local/bin/luma start`. Keep the terminal open and use the private
 `remote-url` in the printed session directory. For another computer, [forward the port over SSH](docs/guide.md#浏览器连接)
-and open the link in a browser. No client app, sudo or compiler is required.
+and open the link in a browser. No client app is required.
 This [headless package](docs/devbox.md) includes VTE, the built-in apps and
 the browser gateway. XWayland, Fcitx and audio forwarding are outside this package.
 
