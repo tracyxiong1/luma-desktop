@@ -2313,6 +2313,8 @@ let outputAbort = null;
 let connectAbort = null;
 let linkAbort = null;
 let clipboardMax = 0;
+let clipboardCanSend = false;
+let clipboardCanReceive = false;
 let clipboardHtmlSend = false;
 let clipboardHtmlReceive = false;
 let clipboardPngMax = 0;
@@ -2792,7 +2794,9 @@ async function connect(recovering = false) {
     }
     imeEnabled = session.ime;
     textInputCapability = session.text_input;
-    clipboardMax = session.clipboard?.max_bytes || 0;
+    clipboardCanSend = session.clipboard?.send === true;
+    clipboardCanReceive = session.clipboard?.receive === true;
+    clipboardMax = clipboardCanSend || clipboardCanReceive ? session.clipboard.max_bytes : 0;
     clipboardHtmlSend = session.clipboard?.html_send === true;
     clipboardHtmlReceive = session.clipboard?.html_receive === true &&
       !!(window.ClipboardItem && navigator.clipboard?.write);
@@ -2801,10 +2805,12 @@ async function connect(recovering = false) {
     audioVoiceFormat = session.audio_voice;
     audioHandoff = session.audio_handoff === true;
     microphoneFormat = session.microphone;
-    fileCapability = session.files && { ...session.files, reveal: session.file_reveal };
+    fileCapability = session.files?.upload === true || session.files?.download === true
+      ? { ...session.files, reveal: session.file_reveal } : null;
     fileSource = session.remote_input?.source_epoch;
     videoConfig = session.video;
-    clipboardOpen.title = clipboardMax ? '手动传输文本' : '此会话未启用剪贴板传输';
+    clipboardOpen.title = !clipboardMax ? '此会话未启用剪贴板传输' : !clipboardCanSend ? '仅读取远端剪贴板' :
+      !clipboardCanReceive ? '仅发送到远端剪贴板' : '手动传输文本';
     clipboardSequence = 0;
     inputHint.textContent = imeEnabled
       ? '中文输入请点“中 / 英”。'
@@ -3346,12 +3352,16 @@ function updateClipboardButtons() {
     ? `PNG · ${png.size} / ${clipboardPngMax} 字节`
     : `${bytes} / ${clipboardMax} 字节${html ? '（含格式）' : ''}`;
   const transferring = clipboardAbort !== null;
-  clipboardText.readOnly = transferring;
-  clipboardSend.disabled = !connected || transferring || (png ? png.size > clipboardPngMax : !bytes || bytes > clipboardMax);
-  clipboardReceive.disabled = !connected || transferring;
-  clipboardReceiveImage.hidden = !clipboardPngMax;
-  clipboardReceiveImage.disabled = !connected || transferring;
-  clipboardCopy.disabled = transferring || (png ? !(window.ClipboardItem && navigator.clipboard?.write) : !clipboardText.value);
+  clipboardText.readOnly = transferring || !clipboardCanSend;
+  clipboardSend.hidden = !clipboardCanSend;
+  clipboardReceive.hidden = clipboardCopy.hidden = !clipboardCanReceive;
+  clipboardReceiveImage.hidden = !clipboardCanReceive || !clipboardPngMax;
+  clipboardSend.disabled = !clipboardCanSend || !connected || transferring ||
+    (png ? png.size > clipboardPngMax : !bytes || bytes > clipboardMax);
+  clipboardReceive.disabled = !clipboardCanReceive || !connected || transferring;
+  clipboardReceiveImage.disabled = clipboardReceive.disabled || !clipboardPngMax;
+  clipboardCopy.disabled = !clipboardCanReceive || transferring ||
+    (png ? !(window.ClipboardItem && navigator.clipboard?.write) : !clipboardText.value);
 }
 
 function clipboardSize(text, html) {
@@ -3379,6 +3389,7 @@ function setClipboardImage(edit, png) {
 }
 
 async function transferClipboard(operation, receiveImage = false) {
+  if (operation === 'send' ? !clipboardCanSend : !clipboardCanReceive) return;
   const edit = clipboardEdit;
   if (!connected || !edit || !clipboardPanel.open || !clipboardMax || clipboardAbort || !rfb?.health.check()) return;
   const controller = new AbortController();
@@ -3474,7 +3485,7 @@ clipboardOpen.addEventListener('click', () => {
   clipboardEdit = { lease };
   updateClipboardButtons();
   clipboardPanel.showModal();
-  clipboardText.focus();
+  (clipboardCanSend ? clipboardText : clipboardReceive).focus();
 });
 clipboardPanel.addEventListener('close', () => { if (!clipboardPanel.open) clearClipboardPanel(); });
 clipboardText.addEventListener('input', () => {
@@ -3486,7 +3497,7 @@ clipboardText.addEventListener('input', () => {
 });
 clipboardText.addEventListener('paste', event => {
   const edit = clipboardEdit;
-  if (!edit || clipboardAbort || clipboardText.selectionStart !== 0 ||
+  if (!clipboardCanSend || !edit || clipboardAbort || clipboardText.selectionStart !== 0 ||
       clipboardText.selectionEnd !== clipboardText.value.length) return;
   const png = clipboardPngMax && Array.from(event.clipboardData?.items ?? [])
     .find(item => item.kind === 'file' && item.type === 'image/png')?.getAsFile();
@@ -3523,7 +3534,7 @@ clipboardReceive.addEventListener('click', () => transferClipboard('receive'));
 clipboardReceiveImage.addEventListener('click', () => transferClipboard('receive', true));
 clipboardCopy.addEventListener('click', async () => {
   const edit = clipboardEdit;
-  if (!edit || !clipboardPanel.open || (!edit.png && !clipboardText.value)) return;
+  if (!clipboardCanReceive || !edit || !clipboardPanel.open || (!edit.png && !clipboardText.value)) return;
   const text = clipboardText.value;
   const html = edit.html;
   const png = edit.png;

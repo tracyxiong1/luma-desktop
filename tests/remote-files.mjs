@@ -20,15 +20,17 @@ function panel(t, fetch) {
   const previous = {window: globalThis.window, document: globalThis.document, fetch: globalThis.fetch};
   t.after(() => Object.assign(globalThis, previous));
   const control = () => Object.assign(new EventTarget(), {
-    querySelector: control, querySelectorAll: () => [], classList: {remove() {}},
+    querySelector: control, querySelectorAll: () => [], classList: {remove() {}, toggle() {}},
     setAttribute() {}, append() {}, replaceChildren() {}, contains: () => false,
+    showModal() { this.open = true; },
     close() { this.open = false; },
   });
-  globalThis.document = {querySelector: control, createElement: control};
+  const desktop = control();
+  globalThis.document = {querySelector: selector => selector === '#desktop' ? desktop : control(), createElement: control};
   globalThis.window = {};
   globalThis.fetch = fetch;
   const files = new RemoteFiles();
-  const limits = {batch_files: 4, max_bytes: 1024, batch_bytes: 4096};
+  const limits = {upload: true, download: true, batch_files: 4, max_bytes: 1024, batch_bytes: 4096};
   files.update('first', limits, 'desktop');
   files.panel.open = true;
   files.input.files = ['conflict', 'interrupted', 'last'].map(name => Object.assign(new Blob([name]), {name}));
@@ -72,3 +74,57 @@ for (const complete of [false, true]) {
     assert.equal(files.uploadAttempt, null);
   });
 }
+
+test('upload-only opening, searching and stale download controls never contact the Outbox', async t => {
+  const requests = [];
+  const files = panel(t, async path => { requests.push(path); });
+  files.partial = {name: 'part', received: 1, buffer: new Uint8Array(2)};
+  files.update('second', {...files.capability, download: false}, 'desktop');
+  files.button.dispatchEvent(new Event('click'));
+  assert.equal(files.panel.open, true);
+  assert.equal(files.partial, null);
+  assert.equal(files.resumeButton.hidden, true);
+  assert.equal(files.input.disabled, false);
+  assert.equal(files.downloadSection.hidden, true);
+  assert.equal(files.refresh.disabled, true);
+  assert.equal(files.searchInput.disabled, true);
+  const file = {name: 'first', bytes: 1};
+  await files.load('one');
+  await files.receive(file);
+  await files.receiveFolder({name: 'folder'});
+  files.setSelected(file, true);
+  files.setSelected({name: 'second', bytes: 2}, true);
+  await files.receiveArchive();
+  assert.deepEqual(requests, []);
+});
+
+test('download-only reconnect forgets interrupted uploads, blocks drops and still lists files', async t => {
+  const requests = [];
+  const files = panel(t, async path => {
+    requests.push(path);
+    return Response.json({files: []});
+  });
+  const queued = files.queue;
+  files.uploadAttempt = {file: queued[0], ticket: 'pending'};
+  files.folderAttempt = {ticket: 'folder'};
+  files.update('second', {...files.capability, upload: false}, 'desktop');
+  assert.equal(files.uploadAttempt, null);
+  assert.equal(files.folderAttempt, null);
+  assert.deepEqual(files.queue, []);
+  assert.equal(files.uploadSection.hidden, true);
+  assert.equal(files.input.disabled, true);
+  assert.equal(files.folderInput.disabled, true);
+  assert.equal(files.downloadSection.hidden, false);
+  files.folderDrop.hidden = false;
+  const drag = Object.assign(new Event('dragover'), {dataTransfer: {types: ['Files']}});
+  document.querySelector('#desktop').dispatchEvent(drag);
+  assert.equal(drag.dataTransfer.dropEffect, 'none');
+  files.panel.open = true;
+  files.pickFiles();
+  assert.deepEqual(files.queue, []);
+  files.queue = queued;
+  await files.send();
+  assert.deepEqual(requests, []);
+  await files.load();
+  assert.deepEqual(requests, ['/files/list']);
+});
