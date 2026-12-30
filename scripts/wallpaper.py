@@ -81,6 +81,10 @@ class Wallpaper(QObject):
         identity = None
         try:
             info = self.path.lstat()
+            # An atomic replacement can unlink the old inode during lookup.
+            # Recheck the path once before falling back to the default image.
+            if info.st_nlink == 0:
+                info = self.path.lstat()
             if (stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid()
                     and stat.S_IMODE(info.st_mode) == 0o600 and info.st_nlink == 1
                     and 0 < info.st_size <= MAX_BYTES):
