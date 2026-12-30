@@ -1531,7 +1531,7 @@ def exercise(desk, commands, downloads, playwright, record):
     (inbox/'limit.bin').rename(changing)
     _,listing = desk.post('/files/list')
     info = next(row for row in listing['files'] if row['name']==changing.name)
-    with desk.raw(receive_buffer=32768) as (connection, headers):
+    with desk.raw(receive_buffer=256 * 1024) as (connection, headers):
         request = json.dumps({'lease':desk.leases[-1],'name':info['name'],'revision':info['revision']}).encode()
         connection.request('POST','/files/download',body=request,
                            headers=dict(headers,**{'Content-Type':'application/json'}))
