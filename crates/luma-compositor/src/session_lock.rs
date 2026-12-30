@@ -44,6 +44,7 @@ use smithay::{
 
 use crate::{focus::KeyboardFocus, state::ClientState, Luma};
 
+mod leave;
 mod panel;
 
 const LOCKER_RESTART_LIMIT: usize = 3;
@@ -159,6 +160,7 @@ enum SleepProtection {
 }
 
 pub(crate) struct SessionProtection {
+    pub(crate) leave: leave::LeaveLock,
     pub(crate) frame_hint: crate::logind_lock::FrameHint,
     pub(crate) generation: u64,
     manager: SessionLockManagerState,
@@ -180,6 +182,7 @@ pub(crate) struct SessionProtection {
 impl SessionProtection {
     pub(crate) fn new(display: &DisplayHandle) -> Self {
         Self {
+            leave: leave::LeaveLock::new(),
             frame_hint: Default::default(),
             generation: 1,
             manager: SessionLockManagerState::new::<Luma, _>(display, |client| {
@@ -306,6 +309,7 @@ impl Luma {
     }
 
     fn seal_session(&mut self) {
+        self.session_lock.leave.sealed();
         // A disconnected seat already saved its focus before clearing the keyboard.
         let disconnected_focus = self.remote_return_target.take();
         self.session_lock.restore_focus = self.remote_focus_target().or(disconnected_focus);
@@ -442,7 +446,14 @@ impl Luma {
         }
     }
 
+    pub(crate) fn check_remote_leave_lock(&mut self) {
+        if self.session_lock.leave.pending() && self.session_lock.leave.due(Instant::now()) {
+            self.start_session_lock();
+        }
+    }
+
     pub(crate) fn refresh_session_lock(&mut self) {
+        self.check_remote_leave_lock();
         let locked = self.session_locked();
         self.session_lock.frame_hint.publish(locked);
         let exited = self
@@ -545,6 +556,10 @@ impl Luma {
         }
         if locked && matches!(self.session_lock.retry, LockerRetry::WaitingFrame) {
             self.session_lock.retry = LockerRetry::Scheduled(Instant::now() + LOCKER_RESTART_DELAY);
+        }
+        if locked {
+            // Keep unrelated viewers waiting until the first protected repaint.
+            self.session_lock.leave.protected_frame();
         }
         self.session_lock.frame_hint.submitted(locked);
     }

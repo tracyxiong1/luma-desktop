@@ -411,7 +411,8 @@ class Handler(ProxyRequestHandler):
                 if authenticated and not self.server.logins.active(login):
                     authenticated = False
                 viewer = self.headers.get('X-Luma-Viewer')
-                reserved = authenticated and self.server.room.reserved(browser_viewer(login, viewer))
+                reserved = authenticated and self.server.room.reserved(
+                    browser_viewer(login, viewer), lock_pending=input_state['remote_input'].get('lock_pending'))
                 state = {'authenticated': authenticated, 'busy': connection is not None or reserved,
                          'ime': self.server.ime}
                 if not authenticated and self.server.password_login:
@@ -696,7 +697,8 @@ class Handler(ProxyRequestHandler):
                 if not self.server.logins.active(login):
                     result = dict(role='waiting')
                 elif self.server.connection is None:
-                    result = room.idle(viewer, ready, action, data.get('event'))
+                    result = room.idle(viewer, ready, action, data.get('event'),
+                                       lock_pending=status['remote_input'].get('lock_pending'))
                 else:
                     result = room.transitioning(viewer)
                 if status['input_state'] in ('blocked', 'unavailable'):
@@ -1258,6 +1260,15 @@ class Handler(ProxyRequestHandler):
         lease = None
         retirement_started = False
         stats = {'reason': 'client_disconnect'}
+
+        def begin_retire():
+            # A delegated connection also reserves a return to its supervisor
+            # on loss of transport. Never take this hint from the HTTP client.
+            with self.server.state_lock:
+                room = self.server.room
+                handoff = not connection.expired() and (room.handoff is not None or room.delegated)
+            owner.begin_retire(lease, stats['reason'], handoff=handoff)
+
         delivery = DeliveryTrace() if os.getenv('LUMA_TRACE_DELIVERY') == 'segments' else None
         try:
             with self.server.state_lock:
@@ -1288,7 +1299,7 @@ class Handler(ProxyRequestHandler):
                     if connection.stop.is_set() and not retirement_started:
                         if lease is None:
                             break
-                        owner.begin_retire(lease, stats['reason'])
+                        begin_retire()
                         retirement_started = True
                         if control_input:
                             break
@@ -1346,7 +1357,7 @@ class Handler(ProxyRequestHandler):
                 if lease is not None:
                     try:
                         if not retirement_started:
-                            owner.begin_retire(lease, stats['reason'])
+                            begin_retire()
                         stats['retire_acknowledged'] = True
                     except OwnerError as error:
                         # An unavailable controller never certifies a normal drain.
@@ -1545,7 +1556,8 @@ class Handler(ProxyRequestHandler):
             with self.server.state_lock:
                 # Logout can race a slow readiness or lock check. Admission and
                 # the logout scan share state_lock, so neither can miss the other.
-                reserved = not self.server.logins.active(login) or not self.server.room.may_join(viewer, resume, lock)
+                reserved = not self.server.logins.active(login) or not self.server.room.may_join(
+                    viewer, resume, lock, lock_pending=readiness['remote_input'].get('lock_pending'))
                 if not reserved and connection.idle:
                     recovery = params.get('recovery', [None])[0]
                     reserved = not connection.idle.start(lease, viewer, recovery)
@@ -1560,7 +1572,7 @@ class Handler(ProxyRequestHandler):
                 with self.server.state_lock:
                     if self.server.connection is connection:
                         self.server.connection = None
-                        self.server.room.closed(timed_out=connection.expired())
+                        self.server.room.closed(timed_out=connection.expired(), granted=connection.lease is not None)
                         self.server.attention(self.server.room.assistance)
                 connection.done.set()
             self.server.connection_lock.release()

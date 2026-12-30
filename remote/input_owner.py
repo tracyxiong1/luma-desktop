@@ -327,10 +327,11 @@ class InputOwner:
             self._retiring = True
             self._retire_reason = self._retire_reason or reason
 
-    def begin_retire(self, lease, reason):
+    def begin_retire(self, lease, reason, *, handoff=False):
         self.mark_retiring(lease, reason)
         with self._serial() as deadline:
-            reply = self._rpc('remote_input_begin_retire', deadline, **lease.command_fields())
+            reply = self._rpc('remote_input_begin_retire', deadline, **lease.command_fields(),
+                              **({'handoff': True} if handoff else {}))
             value = self._store(reply)
             if (reply.get('status') != 'accepted' or not lease.matches(value) or
                     value['phase'] not in ('draining', 'fenced')):
