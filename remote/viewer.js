@@ -8,14 +8,17 @@ import GestureHandler from '/novnc/core/input/gesturehandler.js';
 import { releaseCapture, setCapture, stopEvent } from '/novnc/core/util/events.js';
 import { installCanvasDamage, copyVisibleStrip, largeScrollBand, scrollCopySamples } from '/canvas-damage.js';
 import { ConnectionHealth } from '/connection-health.js';
+import { IdleWarning, readIdle } from '/idle.js';
 import { connectionPanel } from '/quality.js';
 import { wholePixels, wheelBurst, wheelUnit } from '/wheel-input.js';
 import { RemoteVideo } from '/video.js';
 import { RemoteAudio } from '/audio.js';
 import { RemoteMicrophone } from '/microphone.js';
 import { RemoteFiles } from '/files.js';
+import { bindShortcuts, sendChord } from '/shortcuts.js';
 import { normalizeTransferCapabilities } from '/transfer-capabilities.js';
 import { browserLogout, loginRequest } from '/logout.js';
+import { QuickClipboard, clipboardShortcut } from '/quick-clipboard.js';
 import { arrangeToolbar } from '/toolbar.js';
 import { Collaboration } from '/collaboration.js';
 import {
@@ -1069,38 +1072,6 @@ class ClearRFB extends RFB {
   }
   inputConnected() {
     return this.transportConnected && this._rfbConnectionState === 'connected' && !this.viewOnly;
-  }
-  sendControlKey(keysym, code, shift = false) {
-    this.sendKey(0xffe3, 'ControlLeft', true);
-    try {
-      if (shift) this.sendKey(0xffe1, 'ShiftLeft', true);
-      try {
-        this.sendKey(keysym, code);
-      } finally {
-        if (shift) this.sendKey(0xffe1, 'ShiftLeft', false);
-      }
-    } finally {
-      this.sendKey(0xffe3, 'ControlLeft', false);
-    }
-    // Toolbar chords bypass _handleKeyEvent. Pull only after releasing
-    // both modifiers, so one request cannot split the input batch.
-    this.requestKeyboardFrame();
-  }
-  sendDockShortcut() {
-    // Explicit toolbar action only. A physical Option must still support
-    // international text entry. Release every attempted edge in reverse.
-    const keys = [[0xffeb, 'MetaLeft'], [0xffe9, 'AltLeft'], [0x64, 'KeyD']];
-    const send = index => {
-      const [symbol, code] = keys[index];
-      try {
-        this.sendKey(symbol, code, true);
-        if (index + 1 < keys.length) send(index + 1);
-      } finally {
-        this.sendKey(symbol, code, false);
-      }
-    };
-    send(0);
-    this.requestKeyboardFrame();
   }
   requestInputFrame() {
     // The final pull from this update (or its existing overlap) will
@@ -2298,7 +2269,6 @@ const lastConnectionKey = 'luma.previousConnectionDigest';
 let lastConnection = performance.getEntriesByType('navigation')[0]?.type === 'reload'
   ? history.state?.[lastConnectionKey] ?? null : null;
 let connected = false;
-let shortcutTarget = null;
 let imeEnabled = false;
 let audioFormat = null;
 let audioVoiceFormat = null;
@@ -2314,6 +2284,7 @@ let outputTimer = null;
 let outputAbort = null;
 let connectAbort = null;
 let linkAbort = null;
+let quickClipboardCapability = null;
 let clipboardMax = 0;
 let clipboardCanSend = false;
 let clipboardCanReceive = false;
@@ -2325,7 +2296,10 @@ let clipboardEdit = null;
 let clipboardAbort = null;
 let textInputCapability = null;
 const viewerKeys = new ViewerKeyGuard();
+const dismissShortcuts = bindShortcuts(shortcutOpen, shortcutPanel,
+  () => connected && rfb && lease ? { client: rfb, lease } : null, release, focusDesktop);
 const textInput = new TextInputPanel(release, () => rfb?.focus(), () => rfb?.health.check());
+const quickClipboard = new QuickClipboard(textInput, () => ++clipboardSequence, focusDesktop);
 const collaboration = new Collaboration(() => rfb, state, () => disconnectViewer(true));
 // The local JSON-lines client may draw on this viewer's live board only.
 export function annotate(command) {
@@ -2467,10 +2441,7 @@ function state(name, text, canCancelConnect = false) {
   showContinuousUpdates(rfb);
   ime.disabled = !connected || !imeEnabled;
   shortcutOpen.disabled = !connected;
-  if (!connected && shortcutPanel.open) {
-    shortcutTarget = null;
-    shortcutPanel.close();
-  }
+  if (!connected && shortcutPanel.open) dismissShortcuts();
   audio.update(activeLease, audioFormat, audioVoiceFormat, audioHandoff);
   microphone.update(activeLease, microphoneFormat);
   files.update(activeLease, fileCapability, fileSource, name === 'resizing');
@@ -2497,6 +2468,7 @@ function state(name, text, canCancelConnect = false) {
   previewOutput.disabled = !connected || previewOutputControl.hidden;
   clipboardOpen.disabled = !connected || !clipboardMax;
   textInput.update(activeLease, textInputCapability, connected);
+  quickClipboard.update(connected ? rfb : null, activeLease, quickClipboardCapability);
   if (clipboardEdit && clipboardEdit.lease !== activeLease) clearClipboardPanel();
   else if (clipboardPanel.open) updateClipboardButtons();
   desktop.inert = !connected;
@@ -2510,6 +2482,7 @@ function stopClient(client) {
   clearTimeout(client.restoreTextTimer);
   clearTimeout(client.motionTimer);
   clearTimeout(client.scrollEnd);
+  client.idleWarning?.stop();
   client.health?.stop();
   client.transportConnected = false;
   // Stop sends before ungrabbing: noVNC clears its pressed-key state while
@@ -2654,6 +2627,27 @@ window.addEventListener('offline', () => {
 });
 window.addEventListener('online', resumePreview);
 
+function stopIdleRecovery(unknown = false) {
+  clearTimeout(recoveryTimer);
+  recoverable = false;
+  document.body.dataset.healthReason = unknown ? 'transport_closed' : 'idle_timeout';
+  state('disconnected', unknown ? '上一次连接已失效，请重新连接。' : '因长时间未操作，连接已断开。桌面应用仍在运行。');
+  offerReconnect();
+}
+
+// A closed socket or failed output request may preempt the next warning.
+// Standard viewers and delegated controllers do not automatically recover.
+async function checkIdleDisconnect(client, connectionLease) {
+  if (!client.idleEnabled) return;
+  const generation = connectGeneration;
+  try {
+    const result = await readIdle(connectionLease, connectAbort.signal);
+    if (generation === connectGeneration && lease === connectionLease && result.error === 'idle_timeout') {
+      stopIdleRecovery();
+    }
+  } catch { /* Automatic recovery checks again after a network outage. */ }
+}
+
 function connectionLost(client, connectionLease, reason, details) {
   if (rfb !== client) return;
   const delegated = collaboration.delegated || Boolean(collaboration.assistance);
@@ -2665,12 +2659,14 @@ function connectionLost(client, connectionLease, reason, details) {
   stopClient(client);
   document.body.dataset.healthReason = reason;
   if (details) document.body.dataset.healthDetails = JSON.stringify(details);
+  if (reason === 'idle_timeout') return stopIdleRecovery();
   state(delegated ? 'busy' : reason === 'peer_closed' ? 'disconnected' : 'lost',
     CONNECTION_END_MESSAGES[reason] ?? '连接已失去响应，已暂停操作。请重新连接。');
   offerReconnect();
   // Closing a browser WebSocket may flush bytes it already queued. Revoke
   // only this lease when the independent control request can still arrive.
   const retirement = retireLease(connectionLease);
+  void checkIdleDisconnect(client, connectionLease);
   if (!delegated && ['transport_closed', 'probe_timeout', 'graphics_timeout', 'handshake_closed',
        'connect_timeout', 'send_timeout'].includes(reason)) retryPreview(retirement);
 }
@@ -2738,6 +2734,7 @@ async function connect(recovering = false) {
       sessionUnavailable = false;
       if (!current()) return;
       if (!logout.accept(session)) return;
+      if (recovering && session.idle?.expired) return stopIdleRecovery(session.idle.unknown);
       document.body.dataset.inputState = session.input_state || 'unavailable';
       busyElsewhere = session.busy && session.previous_connection !== true;
       // The gateway may precede the first Shell. Never delay a handoff,
@@ -2814,6 +2811,7 @@ async function connect(recovering = false) {
     textInputCapability = session.text_input;
     clipboardCanSend = session.clipboard?.send === true;
     clipboardCanReceive = session.clipboard?.receive === true;
+    quickClipboardCapability = session.clipboard;
     clipboardMax = session.clipboard?.max_bytes || 0;
     clipboardHtmlSend = session.clipboard?.html_send === true;
     clipboardHtmlReceive = session.clipboard?.html_receive === true &&
@@ -2836,6 +2834,9 @@ async function connect(recovering = false) {
     const connectionLease = crypto.randomUUID();
     const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(connectionLease));
     if (!current()) return;
+    // Keep the previous digest through all failed /session checks. The
+    // gateway rechecks the deadline during the actual WebSocket upgrade.
+    const recovery = recovering && session.idle?.timeout && lastConnection;
     lastConnection = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
     // Reload can identify its own connection without persisting the lease used for control requests.
     try {
@@ -2844,6 +2845,7 @@ async function connect(recovering = false) {
     lease = connectionLease;
     outputSequence = 0;
     const parameters = new URLSearchParams({lease});
+    if (recovery) parameters.set('recovery', recovery);
     if (resumeEvent) parameters.set('resume', resumeEvent);
     if (collaboration.supported) parameters.set('viewer', collaboration.viewer);
     if (session.transport.browser.receipt_window_bytes) parameters.set('receipt', '1');
@@ -2888,6 +2890,7 @@ async function connect(recovering = false) {
     client.automaticBandwidthSaving = isNarrowDownload(startupBitsPerSecond);
     client.bandwidthSaving = bandwidthPreference ?? client.automaticBandwidthSaving;
     client.health = health;
+    client.idleEnabled = session.idle?.timeout > 0;
     // Only use measured module transfers on cold opens. A cached page
     // without a usable rate keeps the lossless first frame.
     const slowOpen = startupBitsPerSecond > 0 && startupBitsPerSecond < SLOW_FRAME_BITS_PER_MS * 1000;
@@ -2901,6 +2904,17 @@ async function connect(recovering = false) {
     client.resizeSession = false;
     client._canvas.setAttribute('aria-label', '远端桌面，按 Ctrl+Alt+Shift+P 进入本机工具栏');
     client._canvas.setAttribute('aria-keyshortcuts', 'Control+Alt+Shift+P');
+    client._canvas.addEventListener('keydown', event => {
+      if (!clipboardMax || rfb !== client || !connected || !client.inputConnected()) return;
+      const operation = clipboardShortcut(event);
+      if (!operation || !quickClipboard.allowed(operation)) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      viewerKeys.takeLocal(event.code);
+      if (client.touchInputInProgress || (client._mouseButtonMask & heldMouseMask) ||
+          Object.keys(client._keyboard._keyDownList).some(code => !modifierFlags.has(code))) return;
+      quickClipboard.start(operation);
+    }, true);
     const optionCommand = event => {
       if (rfb !== client || !client.inputConnected() || !isMac()) return;
       if (macOptionCommand(event, client._keyboard, viewerKeys.commandKeys)) {
@@ -2963,6 +2977,11 @@ async function connect(recovering = false) {
     client.addEventListener('connect', () => {
       if (rfb !== client) return;
       client.transportConnected = true;
+      if (client.idleEnabled && session.idle.warning > 0) {
+        client.idleWarning = new IdleWarning(connectionLease, collaboration.viewer,
+          () => connectionLost(client, connectionLease, 'idle_timeout'), focusDesktop);
+        void client.idleWarning.check();
+      }
       showBandwidthSelection(client);
       health.start(() => client.requestHealthFrame(), interactive ? delayed => {
         if (rfb !== client || lease !== connectionLease || !connected || document.hidden) return;
@@ -3311,6 +3330,7 @@ async function updateOutput(client, connectionLease, secondaryChange = null, ref
     state('failed', refreshOnForeground ? '无法恢复桌面画面，请重新连接。' : '无法调整桌面，请重新连接。');
     offerReconnect();
     void retireLease(connectionLease);
+    void checkIdleDisconnect(client, connectionLease);
   } finally {
     if (client.pendingViewport?.generation === generation) client.pendingViewport = null;
     if (outputAbort === controller) outputAbort = null;
@@ -3803,44 +3823,9 @@ secondaryRotation.addEventListener('change', () => {
 ime.addEventListener('click', () => {
   const client = rfb;
   if (!connected || !client?.health.check()) return;
-  client.sendControlKey(0x20, 'Space');
+  sendChord(client, ['ctrl'], 'Space');
   if (rfb === client) client.focus();
 });
-shortcutOpen.addEventListener('click', () => {
-  if (shortcutPanel.open || !release()) return;
-  shortcutTarget = { client: rfb, lease };
-  shortcutPanel.showModal();
-});
-shortcutPanel.addEventListener('close', () => {
-  if (!shortcutPanel.open) shortcutTarget = null;
-});
-for (const button of shortcutPanel.querySelectorAll('[data-shortcut]')) {
-  button.addEventListener('click', event => {
-    const target = shortcutTarget;
-    const client = target?.client;
-    if (!event.isTrusted || !shortcutPanel.open || !connected || !lease || target?.lease !== lease ||
-        client !== rfb || !client?.inputConnected() || !client.health.check()) return;
-    const chord = button.dataset.shortcut;
-    const dock = chord === 'super+alt+d';
-    if (dock && (document.hidden || !document.hasFocus() || client.inputInProgress ||
-        event.ctrlKey || event.metaKey || event.altKey || event.shiftKey ||
-        event.isComposing || event.getModifierState('AltGraph'))) return;
-    shortcutTarget = null;
-    shortcutPanel.close();
-    if (dock) {
-      focusDesktop();
-      if (target.lease === lease && client === rfb && connected && client.inputConnected() &&
-          !client.inputInProgress && !document.hidden && document.hasFocus() &&
-          document.activeElement === client._canvas && client.health.check()) client.sendDockShortcut();
-      return;
-    }
-    const shift = chord.startsWith('shift+');
-    const key = shift ? chord.slice(6) : chord;
-    if (key === 'Tab') client.sendControlKey(0xff09, 'Tab', shift);
-    else client.sendControlKey(key.charCodeAt(0), 'Key' + key.toUpperCase(), shift);
-    if (client === rfb && client.inputConnected()) client.focus();
-  });
-}
 // A finished drag can leave the desktop selection active while the browser
 // drops canvas focus onto the page. Recover only that unclaimed focus. Never
 // redirect a key from a local control or carry a drag across a session change.

@@ -38,6 +38,20 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
   z-index: 1; pointer-events: none; width: max-content; max-width: 94vw; box-sizing: border-box; }
 #response-notice:not(:empty) { padding: 4px 8px; background: #fff6df; color: #643e05;
   border: 1px solid #e2c78f; border-radius: 7px; }
+#idle-warning:not([hidden]) {
+  position: fixed; z-index: 4; inset: auto auto 16px 50%; transform: translateX(-50%);
+  display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 8px;
+  width: max-content; max-width: calc(100vw - 24px); padding: 8px 10px;
+  border: 1px solid #e2c78f; border-radius: 12px; background: #fff6df; color: #643e05;
+  box-shadow: 0 4px 20px #14234330; font-variant-numeric: tabular-nums;
+}
+/* A modal owns the top layer. Leave its last row reachable even in landscape. */
+dialog > #idle-warning:not([hidden]) {
+  position: static; transform: none; flex: none; width: 100%; max-width: 100%;
+  margin-top: 8px; padding: 4px; gap: 6px; box-shadow: none;
+}
+dialog[open]:has(> #idle-warning:not([hidden])) { overflow: auto; }
+#idle-continue { min-height: 40px; background: #244fbc; color: white; border: 0; }
 #desktop { flex: 1; min-height: 0; overflow: auto; background: #191919; }
 #desktop.file-drop-ready::after {
   content: "松开后确认上传到远端收件箱";
@@ -119,13 +133,48 @@ dialog::backdrop { background: rgb(24 29 44 / 55%); }
 .dialog-heading { flex: none; justify-content: space-between; margin-bottom: 14px; }
 .dialog-heading h2 { margin: 0; font-size: 18px; }
 .dialog-body { min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 5px; margin: -5px; }
-.shortcut-actions { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(200px, 100%), 1fr)); gap: 8px; }
-#shortcut-hint { grid-column: 1 / -1; margin: 0 0 4px; color: #526079; font-size: 13px; }
-.shortcut-actions button { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap;
-  gap: 4px; padding: 9px; font-size: 13px; color: #526079; }
-.shortcut-actions button:is(:hover, :focus-visible) { border-color: #6c7ee8; background: #f1f5ff; }
+/* Keep the mode switch in place as the keyboard expands. */
+#shortcut-panel { height: 700px; }
+.shortcut-mode { flex: none; display: flex; margin-bottom: 14px; background: #e9edf6; border-radius: 8px; }
+.shortcut-mode label { flex: 1; position: relative; padding: 11px 0; text-align: center; border-radius: 8px; }
+.shortcut-mode input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
+.shortcut-mode label:has(:checked), #shortcut-keypad button[aria-pressed="true"] {
+  background: #4354ce; border-color: #4354ce; color: white; font-weight: 600;
+}
+.shortcut-mode label:has(:focus-visible) { outline: 2px solid #5364e8; outline-offset: 2px; }
+#shortcut-panel:has(#shortcut-keys:checked) .shortcut-actions,
+#shortcut-panel:has(#shortcut-presets:checked) #shortcut-keypad { display: none; }
+.shortcut-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.shortcut-actions h3 { grid-column: 1 / -1; margin: 0; font-size: 14px; }
+#shortcut-hint, #shortcut-keypad-hint { grid-column: 1 / -1; margin: 6px 0 0; color: #526079; font-size: 13px; }
+.shortcut-actions button { display: flex; flex-direction: column; align-items: flex-start; text-align: start;
+  gap: 4px; padding: 9px; font-size: 13px; color: #526079; overflow-wrap: anywhere; }
+#shortcut-panel button:where(:hover, :focus-visible) { border-color: #6c7ee8; background: #f1f5ff; }
+#shortcut-panel button:focus-visible { outline-offset: -2px; }
+#shortcut-keypad button[aria-pressed="true"]:focus-visible { outline-color: white; outline-offset: -4px; }
 .shortcut-actions kbd { color: #263047; font: 600 14px system-ui, sans-serif; }
-.shortcut-actions [data-shortcut="super+alt+d"] { grid-column: 1 / -1; }
+#shortcut-keypad { min-height: 0; display: flex; flex-direction: column; gap: 10px; }
+#shortcut-keypad-hint { margin: 0; }
+.keypad-row { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
+.keypad-row + .keypad-row, #shortcut-letters .keypad-row {
+  grid-template-columns: repeat(6, minmax(0, 1fr)); margin-top: 10px;
+}
+.keypad-row button { min-height: 44px; padding: 4px 0; color: #263047; font-weight: 600; }
+.keypad-row [data-key="Backspace"] { grid-column: span 2; }
+.keypad-row [data-key^="Arrow"] { font-size: 20px; }
+#shortcut-letters summary { padding-block: 12px; cursor: pointer; color: #2647ad; }
+@media (min-height: 720px) {
+  .keypad-row { gap: 8px; }
+  .keypad-row button { min-height: 56px; }
+  #shortcut-keypad { gap: 16px; }
+}
+@media (width < 360px) {
+  .shortcut-actions { grid-template-columns: minmax(0, 1fr); }
+  .shortcut-actions button { flex-direction: row; align-items: center; justify-content: space-between; flex-wrap: wrap; }
+  #shortcut-panel { padding: 10px; }
+  .shortcut-mode, .keypad-row { font-size: 12px; }
+  .keypad-row + .keypad-row, #shortcut-letters .keypad-row { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+}
 #fixed-size-form { display: flex; flex-direction: column; min-height: 0; }
 #fixed-size-form .dialog-body { margin-block: 0; padding-block: 2px; }
 #local-text-panel .dialog-body, #clipboard-panel .dialog-body { margin-block: 0; }
@@ -139,6 +188,8 @@ dialog::backdrop { background: rgb(24 29 44 / 55%); }
 #clipboard-text, #local-text { display: block; width: 100%; margin-top: 5px; padding: 9px;
   font: inherit; border: 1px solid #cdd4e0; border-radius: 7px; resize: vertical; }
 #clipboard-limit, #clipboard-status, #local-text-count, #local-text-status { color: #526079; font-size: 13px; }
+#clipboard-quick-hint { margin: 8px 0 0; color: #526079; font-size: 13px; line-height: 1.6; }
+#clipboard-quick-hint kbd { color: #263047; font: 600 13px system-ui, sans-serif; white-space: nowrap; }
 #clipboard-image { max-width: 100%; max-height: 132px; margin: 10px auto 0; object-fit: contain; }
 #clipboard-image:not([hidden]) { display: block; }
 #clipboard-status, #local-text-status { min-height: 1.25em; margin-bottom: 0; }
@@ -227,7 +278,13 @@ dialog::backdrop { background: rgb(24 29 44 / 55%); }
   #shortcut-panel { max-width: 100%; }
   #shortcut-panel button { padding: 4px 6px; font-size: 12px; line-height: 1.25; }
   #shortcut-hint, .shortcut-actions kbd { font-size: 12px; }
-  #shortcut-panel .shortcut-actions { margin-block: 0; }
+  #shortcut-panel .dialog-body { margin-block: 0; padding-block: 0; }
+  .shortcut-mode { margin-bottom: 3px; font-size: 12px; }
+  .shortcut-mode label { padding-block: 2px; }
+  #shortcut-keypad { gap: 3px; }
+  #shortcut-panel .keypad-row button { padding: 2px 0; min-height: 0; }
+  .keypad-row { gap: 3px; }
+  #shortcut-letters summary { padding-block: 4px; }
   #clipboard-panel button { padding: 2px 4px; font-size: 12px; line-height: 1.25; }
   #clipboard-text { max-height: 30dvh; margin-top: 2px; padding: 4px 6px; }
   #clipboard-image { max-height: 28dvh; margin-top: 4px; }
@@ -248,6 +305,10 @@ dialog::backdrop { background: rgb(24 29 44 / 55%); }
   #files-progress { flex-basis: 42px; }
   .files-feedback { margin-top: 8px; }
   #files-status { max-height: 25dvh; overflow: auto; overscroll-behavior: contain; }
+}
+@media (max-height: 190px) {
+  #shortcut-panel { padding-block: 3px; }
+  #shortcut-keypad-hint { display: none; }
 }
 .visually-hidden { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
   overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
@@ -417,7 +478,7 @@ body.interactive-preview .actions {
 }
 .interactive-preview header .actions > #display-options[hidden] ~ #toggle-fit { display: none; }
 .interactive-preview header #toggle-fit { white-space: nowrap; }
-#connection-panel, #pan-hint, #file-reveal-notice:not(:empty) {
+#connection-panel, #pan-hint, :is(#file-reveal-notice, #clipboard-quick-status):not(:empty) {
   position: fixed; z-index: 1; inset: 53% auto auto 50%; transform: translate(-50%, -50%);
   padding: 16px 20px; width: max-content; max-width: min(440px, 94vw); max-height: calc(100dvh - 56px);
   overflow: auto; border-radius: 14px; background: #f9fafc; color: #263047; line-height: 1.6;
@@ -568,7 +629,7 @@ body:is([data-state=connecting], [data-state=resizing], [data-state=validating])
   #connection-detail::before { animation: waiting .9s linear infinite; }
   @keyframes waiting { to { transform: rotate(1turn); } }
 }
-#pan-hint, #file-reveal-notice:not(:empty) {
+#pan-hint, :is(#file-reveal-notice, #clipboard-quick-status):not(:empty) {
   inset-block: auto 12px; transform: translateX(-50%); padding: 6px 10px; font-size: 12px; pointer-events: none;
 }
 /* Share the status cell. A floating button would intercept the first menu
@@ -653,7 +714,7 @@ body[data-state=watching] {
 }
 body[data-state=watching] > header:has(.actions),
 body[data-state=watching] #connection-panel { display: contents; text-align: start; color: inherit; }
-body[data-state=watching] :is(#desktop,.actions,.session-actions,.fullscreen-control,footer,#file-reveal-notice:empty) {
+body[data-state=watching] :is(#desktop,.actions,.session-actions,.fullscreen-control,footer,#file-reveal-notice:empty,#clipboard-quick-status:empty) {
   display: none;
 }
 body[data-state=watching] header > strong {

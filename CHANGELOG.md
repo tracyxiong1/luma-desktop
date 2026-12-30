@@ -14,6 +14,9 @@
 - 从源码启动独立远程桌面时，配置锁屏器后可选择[控制者离开后自动锁屏](https://github.com/tracyxiong1/luma-desktop/blob/main/docs/guide.md#控制者离开后自动锁屏)。默认关闭，启用后保留应用和未保存的内容，并为重连和交接留出时间。
 - 远程桌面支持单独上传或下载最大 128 MiB 的文件。连接中断后可在原页面继续传输。批量传输和文件夹内每个文件仍限 32 MiB。
 - 启动远程桌面时，可以[分别允许上传、下载、发送或读取剪贴板](https://github.com/tracyxiong1/luma-desktop/blob/main/docs/guide.md#文件与剪贴板传输权限)。默认仍关闭传输，`--files` 和 `--clipboard` 继续开启双向传输。
+- 远程桌面的「发送快捷键」可切换应用、打开窗口总览和启动器。手机上也能点按 Esc、Tab、方向键和 F1 至 F12，或先选修饰键再发送一次组合键。
+- 开启[远程剪贴板](https://github.com/tracyxiong1/luma-desktop/blob/main/docs/guide.md#远程剪贴板)后，可以用工具栏按钮或快捷键把本机纯文本粘贴到远端，也可以一键取回远端已复制的文本。支持直接插入的文本框会保留远端原有的剪贴板内容。
+- 从源码启动远程桌面时，可设置[空闲自动断开](https://github.com/tracyxiong1/luma-desktop/blob/main/docs/guide.md#空闲自动断开)。倒计时期间可点「继续使用」。超时会结束控制与共享，手动重连后可继续使用原来的应用。默认关闭。
 
 ### 修复
 
