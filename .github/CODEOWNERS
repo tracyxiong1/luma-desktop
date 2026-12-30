@@ -5,6 +5,8 @@
 /scripts/check_changes.py                  @tracyxiong1
 /scripts/check_source.py                   @tracyxiong1
 /scripts/ci_desktop.py                     @tracyxiong1
+/scripts/release.py                        @tracyxiong1
+/scripts/release_channels.py               @tracyxiong1
 /scripts/releasectl.py                     @tracyxiong1
 /scripts/verify-codex-collaboration.py     @tracyxiong1
 /scripts/verify-desktop-handoff.py         @tracyxiong1
