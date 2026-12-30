@@ -110,6 +110,19 @@ def probe():
         assert selected(14) == title
         assert results.hasActiveFocus()
 
+        # A refresh with unchanged results must not snap a partially visible
+        # selection to the nearest edge of the viewport.
+        for top in (-15, results.height() - 15):
+            row = results.property('currentItem')
+            results.setProperty('contentY', row.y() - top)
+            QTest.qWait(50)
+            offset = row.mapToItem(results, QPointF()).y()
+            assert -row.height() < offset < 0 or 0 < results.height() - offset < row.height()
+            displays.publish()
+            QTest.qWait(50)
+            row = results.property('currentItem')
+            assert row.mapToItem(results, QPointF()).y() == offset
+
         # Scroll away from the selected row. Resizing must preserve the
         # browse position until the next navigation key.
         results.setProperty('contentY', results.property('originY'))
@@ -120,6 +133,32 @@ def probe():
         assert results.property('contentY') == results.property('originY')
         QTest.keyClick(window, Qt.Key_Down)
         selected(16)
+        QTest.keyClick(window, Qt.Key_Escape)
+
+        # Empty search terms can also have a selection in Recent Settings.
+        for section in ('appearance', 'displays', 'sound'):
+            QTest.keyClick(window, Qt.Key_F, Qt.ControlModifier)
+            for char in section:
+                QTest.keyClick(window, char)
+            selected(0)
+            QTest.keyClick(window, Qt.Key_Return)
+            wait(lambda: window.property('section') == section and not finder.property('searching'))
+            QTest.qWait(20)
+        QTest.keyClick(window, Qt.Key_F, Qt.ControlModifier)
+        wait(lambda: finder.property('showingRecent') and results.property('count') == 3)
+        QTest.keyClick(window, Qt.Key_Down)
+        QTest.keyClick(window, Qt.Key_Down)
+        recent = selected(2)
+        displays.disconnected()
+        assert selected(2) == recent
+        QTest.keyClick(window, Qt.Key_Return)
+        wait(lambda: window.property('section') == 'appearance' and not finder.property('searching'))
+        QTest.qWait(20)
+        QTest.keyClick(window, Qt.Key_F, Qt.ControlModifier)
+        QTest.keyClick(window, Qt.Key_Down)
+        selected(1)
+        QTest.keyClick(window, Qt.Key_A)
+        selected(0)
         QTest.keyClick(window, Qt.Key_Escape)
 
         # No desktop catalog, MIME lookups or changes to the user's defaults.

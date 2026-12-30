@@ -267,14 +267,16 @@ ColumnLayout {
         property var incoming: root.matches
         property string displayedQuery
         onIncomingChanged: {
-            const previous = root.query && displayedQuery === root.query ? model?.[currentIndex] : null
+            // An empty query can contain selectable Recent Settings.
+            const previous = displayedQuery === root.query ? model?.[currentIndex] : null
             const index = previous ? incoming.findIndex(entry =>
                 entry.section === previous.section && entry.title === previous.title) : -1
             const offset = contentY - originY
-            const scrolledAway = currentItem && (currentItem.y + currentItem.height <= contentY
-                                                || currentItem.y >= contentY + height)
+            const row = currentItem
+            const scrolledAway = row && (row.y < contentY || row.y + row.height > contentY + height)
             displayedQuery = root.query
             model = incoming
+            if (index >= 0 && currentIndex === index && row && row === currentItem) return
             currentIndex = index >= 0 ? index : count ? 0 : -1
             if (index < 0) positionViewAtBeginning()
             else if (scrolledAway) contentY = originY + Math.max(0, Math.min(offset, contentHeight - height))
