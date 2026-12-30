@@ -97,11 +97,15 @@ class PreferenceHints(unittest.TestCase):
         self.changed.assert_called_once()
         self.bus.send.assert_not_called()
 
-    def test_wallpaper_replace_never_emits_the_unlinked_image_as_a_reset(self):
+    def wallpaper(self):
         path = self.root/'wallpaper.png'
         path.write_bytes(b'old')
         path.chmod(0o600)
-        wallpaper = Wallpaper(self.owner, dict(name='winit'))
+        return Wallpaper(self.owner, dict(name='winit'))
+
+    def test_wallpaper_replacement_emits_only_the_new_image(self):
+        wallpaper = self.wallpaper()
+        path = wallpaper.path
         initial = wallpaper.source
         changes = []
         wallpaper.changed.connect(lambda: changes.append(wallpaper.source))
@@ -121,11 +125,22 @@ class PreferenceHints(unittest.TestCase):
         wallpaper.reload()  # The following directory notification is a no-op.
         self.assertEqual(changes, [wallpaper.source])
 
+    def test_wallpaper_keeps_current_image_if_both_lookups_race(self):
+        wallpaper = self.wallpaper()
+        path = wallpaper.path
+        initial = wallpaper.source
+        with path.open('rb') as old:
+            path.unlink()
+            stale = os.fstat(old.fileno())
+            with patch.object(Path, 'lstat', side_effect=[stale, stale]):
+                wallpaper.reload()
+            self.assertEqual(wallpaper.source, initial)
+        wallpaper.watcher.notice(str(self.root))
+        self.assertTrue(wallpaper.source.isEmpty())
+
     def test_wallpaper_rechecks_the_replacement_before_accepting_it(self):
-        path = self.root/'wallpaper.png'
-        path.write_bytes(b'old')
-        path.chmod(0o600)
-        wallpaper = Wallpaper(self.owner, dict(name='winit'))
+        wallpaper = self.wallpaper()
+        path = wallpaper.path
         with path.open('rb') as old:
             path.unlink()
             stale = os.fstat(old.fileno())
