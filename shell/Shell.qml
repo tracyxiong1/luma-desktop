@@ -1301,8 +1301,52 @@ ApplicationWindow {
             border.color: theme.tokens.colors.border
         }
         Keys.priority: Keys.BeforeItem
-        Keys.onPressed: event => shellWindow.handleDockKey(dockButton, event, dockButton.keyboardMenu)
+        // Only the application and minimized-window buttons use Return.
+        // Keep the physical press and release separate, just as for Space.
+        property int returnKey: 0
+        signal prepareActivation(int key)
+        signal finishActivation()
+        down: pressed || returnKey !== 0
+        function isReturn(event) {
+            return dockEntry && (event.key === Qt.Key_Return || event.key === Qt.Key_Enter)
+        }
+        function canUseReturn(event) {
+            return desktop.rootFocused && activeFocus && !pressed && !shellWindow.switcherState.active
+                && !dockApplications.pinDragActive && !(event.modifiers & ~Qt.KeypadModifier)
+        }
+        Keys.onPressed: event => {
+            if (isReturn(event)) {
+                event.accepted = true
+                if (event.isAutoRepeat) return
+                dockJump.clear()
+                if (returnKey || pressed) cancelDockPress()
+                else if (canUseReturn(event)) {
+                    shellWindow.revealDockEntry(dockButton)
+                    prepareActivation(event.key)
+                }
+                return
+            }
+            if (returnKey) {
+                cancelDockPress()
+                // Overlapping activation keys revoke both presses, in either order.
+                if (event.key === Qt.Key_Space) {
+                    event.accepted = true
+                    return
+                }
+            }
+            shellWindow.handleDockKey(dockButton, event, dockButton.keyboardMenu)
+        }
         Keys.onReleased: event => {
+            if (isReturn(event)) {
+                event.accepted = true
+                if (event.isAutoRepeat || !returnKey) return
+                if (returnKey !== event.key || !canUseReturn(event)) cancelDockPress()
+                else {
+                    returnKey = 0
+                    finishActivation()
+                }
+                return
+            }
             event.accepted = event.key === Qt.Key_Space && event.isAutoRepeat
         }
         property int artworkFocusInset: 0
@@ -1436,6 +1480,7 @@ ApplicationWindow {
             }
             cancelDockPress: function() { cancelActivation() }
             function cancelActivation() {
+                returnKey = 0
                 if (restoreHandle.length) desktop.cancelDockActivation(restoreHandle)
                 restoreHandle = ""
                 if (menuPress) menuPress.cancel()
@@ -1444,11 +1489,14 @@ ApplicationWindow {
                 cancelActivation()
                 desktop.restoreDockWindowAccessible(minimizedEntry.windowTarget)
             }
-            onPressed: {
+            onPressed: prepareActivation(0)
+            onClicked: if (!returnKey) finishActivation()
+            onPrepareActivation: key => {
                 cancelActivation()
+                returnKey = key
                 restoreHandle = desktop.beginDockWindowRestore(minimizedEntry.windowTarget, desktop.captureInput())
             }
-            onClicked: {
+            onFinishActivation: {
                 const handle = restoreHandle
                 restoreHandle = ""
                 if (handle.length) desktop.completeDockActivation(handle, desktop.captureInput())
@@ -5524,6 +5572,7 @@ ApplicationWindow {
                                 PopupPress { id: applicationPopupPress }
                                 PopupPress { id: rightPopupPress }
                                 function cancelActivation() {
+                                    returnKey = 0
                                     if (activationHandle.length)
                                         desktop.cancelDockActivation(activationHandle)
                                     activationHandle = ""
@@ -5868,16 +5917,21 @@ ApplicationWindow {
                                 readonly property bool pressInside: pressX >= 0 && pressX < width
                                     && pressY >= 0 && pressY < height
                                 onPressed: {
-                                    if (!pressInside) return
+                                    if (pressInside) prepareActivation(0)
+                                    else if (returnKey) cancelActivation()
+                                }
+                                onClicked: if (!returnKey) finishActivation()
+                                onPrepareActivation: key => {
                                     cancelActivation()
-                                    applicationPopupPress.begin()
+                                    returnKey = key
+                                    if (!key) applicationPopupPress.begin()
                                     if (applicationTarget.length)
                                         activationHandle = desktop.beginDockActivation(applicationTarget, desktop.captureInput())
                                     else if (launchFingerprint.length)
                                         launchHandle = desktop.beginLaunchActivation(null, applicationButton,
-                                        launchTarget, desktop.captureInput())
+                                            launchTarget, desktop.captureInput())
                                 }
-                                onClicked: {
+                                onFinishActivation: {
                                     const handle = activationHandle
                                     const launch = launchHandle
                                     const popupPress = applicationPopupPress.take()

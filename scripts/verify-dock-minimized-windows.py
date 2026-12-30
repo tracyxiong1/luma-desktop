@@ -476,6 +476,28 @@ def exercise(desk, preference, record, card_menu=False, cross_workspace=False, m
     record('clicking the first item restores exactly its original geometry and draft', reply=first_reply)
 
     focus_dock(second)
+    previous = shell()['dock_actions']['last']
+    desk.send('keydown', 'KP_Enter')
+    try:
+        wait(lambda: shell()['dock_actions']['pending'] == 1, 'keypad Enter prepares a card restore')
+        desk.send('key', 'Home')
+        wait(lambda: ui().get('dock_focus') == 'launcher' and not shell()['dock_actions']['pending'],
+             'moving off the minimized card cancels the held restore')
+    finally:
+        desk.send('keyup', 'KP_Enter')
+    desk.send('key', 'End')
+    wait(lambda: (row := entries().get(key(second))) and row['focused'] and row['in_view'],
+         'the original card is still reachable after releasing keypad Enter')
+    assert window(second['id'])['minimized'] and shell()['dock_actions']['last'] == previous
+    record('releasing keypad Enter after moving focus leaves the second Notes window minimized')
+
+    reply = restore(second, lambda: desk.send('key', 'Return'))
+    assert reply['actor'] == 'input'
+    NOTES.note_state(desk.run, second, 'Second dock draft', dirty=True, slot=2)
+    record('Return on the separate card restores the exact second Notes window and draft', reply=reply)
+    second = minimize(second)
+
+    focus_dock(second)
     old, _, _, generation = wait(lambda: presented_shell(desk.control, desk.run), 'original Shell is ready')
     desk.send('keydown', 'space')
     try:

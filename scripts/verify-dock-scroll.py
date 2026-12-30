@@ -466,15 +466,17 @@ def exercise_keyboard_pages(desk, record, result, position, medium):
         page_size = max(1, int((initial['dock_area'][extent] + spacing) // (boxes[0][extent] + spacing)))
         return [row['key'] for row in rows], page_size
 
-    def release_after_navigation(key, selected):
-        desk.send('keydown', 'space')
+    def release_after_navigation(key, selected, *, held='space'):
+        desk.send('keydown', held)
         try:
             wait(lambda: SESSION['read'](desk.run/'shell-state.json')['dock_actions']['pending'] == 1,
-                 'held Space prepares an activation for the focused application')
+                 f'held {held} prepares an activation for the focused application')
             desk.send('key', key)
             focus(selected)
         finally:
-            desk.send('keyup', 'space')
+            desk.send('keyup', held)
+        wait(lambda: SESSION['read'](desk.run/'shell-state.json')['dock_actions']['pending'] == 0,
+             f'no pending activation after releasing {held}')
 
     def check_pages(width, height, scale):
         initial = geometry_ready(width, height, scale, 5 if medium else 4)
@@ -513,6 +515,13 @@ def exercise_keyboard_pages(desk, record, result, position, medium):
         focus(second)
         assert desk.state()['dock_keyboard']['generation'] == generation
         record('typing reveals Notes, cancels held Space and cycles the two GTK probes', scale=scale)
+        previous = SESSION['read'](desk.run/'shell-state.json')['dock_actions']['last']
+        release_after_navigation('space', second, held='Return')
+        release_after_navigation('Return', second)
+        release_after_navigation('Home', 'launcher', held='KP_Enter')
+        assert SESSION['read'](desk.run/'shell-state.json')['dock_actions']['last'] == previous
+        assert desk.state()['dock_keyboard']['active'] and desk.state()['dock_keyboard']['generation'] == generation
+        record('overlapping activation keys and moving away from held keypad Enter cancel the press', scale=scale)
         desk.send('key', 'Home')
         focus('launcher')
         desk.send('key', 'Page_Up')
@@ -563,6 +572,19 @@ def exercise_keyboard_pages(desk, record, result, position, medium):
             w['id'] == original and w['active'] for w in desk.state()['windows']),
             'Space activates the exact application selected in the Dock')
         record('the paged Dock still activates the original application', scale=scale, window=original)
+        key = 'Return' if scale == 1 else 'KP_Enter'
+        target = next(row['application'] for row in initial['dock_buttons'] if row['key'] == notes)
+        window, = [w['id'] for w in desk.state()['windows']
+                   if w['role'] == 'application' and w['application'] == target]
+        desk.send('key', 'Super_L+F6')
+        focus('launcher')
+        desk.send('key', 'n')
+        focus(notes)
+        desk.send('key', key)
+        wait(lambda: not desk.state()['dock_keyboard']['active'] and any(
+            w['id'] == window and w['active'] for w in desk.state()['windows']),
+            f'{key} activates the window selected by name')
+        record('Return activates the original Notes window after typing', key=key, scale=scale, window=window)
         return page_size
 
     subprocess.run(['xdotool','windowsize','--sync',str(desk.session['host_window']),'320','240'],
