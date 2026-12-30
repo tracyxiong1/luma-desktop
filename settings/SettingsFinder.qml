@@ -1,7 +1,6 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
-import "../ui/Luma" as Luma
 
 ColumnLayout {
     id: root
@@ -203,8 +202,6 @@ ColumnLayout {
             }
             KeyNavigation.tab: list.visible ? list : null
             onAccepted: if (!inputMethodComposing) root.choose(root.matches[list.currentIndex])
-            Keys.priority: Keys.BeforeItem
-            Keys.onPressed: event => Luma.TextCommands.handle(field, event)
             Keys.onDownPressed: event => {
                 event.accepted = !inputMethodComposing && list.count > 0
                 if (event.accepted) root.navigate(1)
@@ -268,6 +265,23 @@ ColumnLayout {
         onModelChanged: {
             currentIndex = count > 0 ? 0 : -1
             positionViewAtBeginning()
+        }
+        // Enter acts on the highlighted row even while the field has focus.
+        // Keep that row in view on resize unless the user scrolled away.
+        property real previousHeight: 0
+        onHeightChanged: {
+            const before = previousHeight
+            previousHeight = height
+            if (!visible || !currentItem || moving || height >= before) return
+            const top = currentItem.y - contentY
+            const bottom = top + currentItem.height
+            if (top < 0 || bottom > before || bottom <= height) return
+            const index = currentIndex
+            const offset = contentY
+            Qt.callLater(function() {
+                if (visible && !moving && currentIndex === index && contentY === offset)
+                    positionViewAtIndex(index, ListView.Contain)
+            })
         }
         clip: true
         activeFocusOnTab: visible

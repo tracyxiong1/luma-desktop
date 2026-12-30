@@ -814,7 +814,18 @@ impl Luma {
         let selection_modifiers = (expected.kind == InputKind::Button
             && expected.code == 0x110
             && matches!(panel, Some(ShellPanel::DesktopItems | ShellPanel::Dock)))
-        .then_some(event.selection_modifiers);
+        .then(|| {
+            let mut modifiers = event.selection_modifiers;
+            // Reuse the desktop's additive selection bit. Never project Super
+            // onto the seat or the Dock, where Control-click opens a menu.
+            if panel == Some(ShellPanel::DesktopItems) && self.system_keys.desktop_command_held() {
+                modifiers.insert(SelectionModifiers::Control);
+                if self.system_keys.shift_held() {
+                    modifiers.insert(SelectionModifiers::Shift);
+                }
+            }
+            modifiers
+        });
         self.shell_input
             .issue(surface, event, current, seat, selection_modifiers);
     }

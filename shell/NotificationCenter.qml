@@ -617,7 +617,19 @@ Popup {
         }
         ColumnLayout {
             id: header
-            parent: center.scrollHeader ? scrollingHeader : fixedHeader
+            readonly property Item slot: center.scrollHeader ? scrollingHeader : fixedHeader
+            onSlotChanged: {
+                // Moving the editor across the ScrollView focus scope can
+                // leave keyboard input on the empty popup or scroll view.
+                const target = center.opened && center.searchOpen ? center.nativeMenuWindow?.activeFocusItem : null
+                const editing = target === searchField || target === clearQuery
+                const reason = editing && target.visualFocus ? Qt.TabFocusReason : Qt.OtherFocusReason
+                parent = slot
+                if (!editing) return
+                const current = center.nativeMenuWindow?.activeFocusItem
+                if ((current === centerContent.parent || current === scroll) && center.bridge.windowMenuFocused(center))
+                    target.forceActiveFocus(reason)
+            }
             anchors.fill: parent
             spacing: theme.tokens.space.sm
             RowLayout {
@@ -801,6 +813,7 @@ Popup {
                         Qt.callLater(center.reveal, searchField)
                     Keys.onPressed: event => {
                         if (center.searchShortcut(event)) event.accepted = true
+                        else if (event.modifiers & Qt.MetaModifier) Luma.TextCommands.handle(searchField, event)
                         else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Down) {
                             center.focusHistoryRow(0)
                             event.accepted = true

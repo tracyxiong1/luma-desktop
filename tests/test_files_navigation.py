@@ -25,6 +25,9 @@ class FilesNavigationTest(unittest.TestCase):
     def test_address_returns_keyboard_to_search_results(self):
         self.run_probe('search')
 
+    def test_history_and_tab_search_text_commands(self):
+        self.run_probe('popup-search')
+
     def test_places_loses_window_focus(self):
         self.run_probe('places')
 
@@ -85,6 +88,41 @@ def probe(scenario):
             QTest.keyClick(window, Qt.Key_Down)
             QTest.keyClick(window, Qt.Key_Down)
             return results
+
+        if scenario == 'popup-search':
+            ctrl, meta, shift = Qt.ControlModifier, Qt.MetaModifier, Qt.ShiftModifier
+            QTest.keyClick(window, Qt.Key_T, ctrl)
+            wait(lambda: len(browser.tabs) == 2 and browser.rowCount() == 60 and not browser.busy)
+            QTest.keyClick(window, Qt.Key_Up, ctrl)
+            wait(lambda: Path(browser.path) == Path.home() and browser.canBack and not browser.busy)
+
+            def edit(field):
+                wait(field.hasActiveFocus)
+                QTest.keyClick(window, Qt.Key_F)
+                QTest.keyClick(window, Qt.Key_I)
+                QTest.keyClick(window, Qt.Key_A, meta)
+                assert field.property('text') == field.property('selectedText') == 'fi'
+                QTest.keyClick(window, Qt.Key_X, meta)
+                assert app.clipboard().text() == 'fi' and not field.property('text')
+                QTest.keyClick(window, Qt.Key_V, meta)
+                QTest.keyClick(window, Qt.Key_A, ctrl)
+                assert field.hasActiveFocus() and field.property('selectedText') == 'fi'
+                app.clipboard().clear()
+
+            history = context.objectForName('navigationHistory')
+            QTest.keyClick(window, Qt.Key_Left, Qt.AltModifier | shift)
+            wait(lambda: history.property('opened'))
+            QTest.keyClick(window, Qt.Key_Tab)
+            edit(context.objectForName('historyFilter'))
+            QTest.keyClick(window, Qt.Key_Down)
+            assert not context.objectForName('historyFilter').hasActiveFocus()
+            QTest.keyClick(window, Qt.Key_Escape)
+            wait(lambda: not history.property('visible'))
+            QTest.keyClick(window, Qt.Key_F, ctrl | shift)
+            edit(context.objectForName('tabSearch'))
+            QTest.keyClick(window, Qt.Key_Return)
+            wait(lambda: Path(browser.path) == folder and not browser.busy)
+            return
 
         if scenario == 'places':
             window.resize(475, 460)

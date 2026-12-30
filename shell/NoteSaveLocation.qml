@@ -11,6 +11,8 @@ ComboBox {
     required property string otherLabel
     required property bool compact
     readonly property var colors: theme.tokens.colors
+    readonly property bool showHover: enabled && hovered && !down
+    hoverEnabled: true
     signal picked(string path)
     signal browse()
 
@@ -36,8 +38,10 @@ ComboBox {
     rightPadding: 32
     background: Rectangle {
         radius: theme.tokens.radius.medium
-        color: control.down ? control.colors.selection : control.colors.surface
-        border.color: control.visualFocus ? control.colors.focus : control.colors.border
+        color: control.down ? control.colors.selection
+            : control.showHover ? control.colors.header : control.colors.surface
+        border.color: control.visualFocus ? control.colors.focus
+            : control.showHover ? control.colors.muted : control.colors.border
         border.width: control.visualFocus || theme.highContrast ? 2 : 1
     }
     contentItem: RowLayout {
@@ -56,7 +60,9 @@ ComboBox {
         width: 20
         height: 20
         radius: 6
-        color: control.colors.accent
+        color: control.down ? control.colors.accentPressed
+            : control.showHover ? Qt.tint(control.colors.accent, Qt.alpha(control.colors.onAccent, 0.10))
+            : control.colors.accent
         Repeater {
             model: [-1, 1]
             Luma.SubmenuChevron {

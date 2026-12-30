@@ -521,6 +521,15 @@ impl Luma {
         } else {
             None
         };
+        // Check the borrowed root before registering the press: a button
+        // already down precludes a fresh keyboard handoff.
+        let desktop_command = pressed
+            && button == 0x110
+            && self.system_keys.desktop_command_held()
+            && self.focused_desktop_items().is_some_and(|desktop| {
+                self.window_under(pointer.current_location())
+                    .is_some_and(|(target, _)| target == desktop)
+            });
         if pressed {
             self.cancel_work_rail_keyboard();
             self.pressed_pointer_buttons.insert(button);
@@ -608,6 +617,11 @@ impl Luma {
             self.flush_system_prefix();
             self.cancel_switcher_input();
         } else if button_state == ButtonState::Pressed && !self.switcher.active {
+            // Keep Command held for a following C only when the desktop
+            // already owns both inputs. Never send its prefix to another app.
+            if desktop_command {
+                self.flush_system_prefix();
+            }
             self.cancel_switcher_input();
         }
 

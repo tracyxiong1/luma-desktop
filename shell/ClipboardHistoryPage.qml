@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import "../ui/Luma" as Luma
 
 ColumnLayout {
     id: page
@@ -168,6 +169,11 @@ ColumnLayout {
             page.cancelCopy()
         }
         Keys.onPressed: event => {
+            Luma.TextCommands.handle(search, event)
+            if (event.accepted || search.inputMethodComposing) {
+                page.pendingRowFocus = false
+                return
+            }
             if (event.key === Qt.Key_Down && event.modifiers === Qt.NoModifier
                     && (page.history.search_pending || results.count)) {
                 event.accepted = true

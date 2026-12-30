@@ -10,7 +10,7 @@ os.environ['QT_QPA_PLATFORM'] = 'offscreen'
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]/'shell'))
 
 from PySide6.QtCore import QObject, QUrl, Qt, Signal
-from PySide6.QtGui import QGuiApplication
+from PySide6.QtGui import QGuiApplication, QInputMethodEvent
 from PySide6.QtQml import QQmlApplicationEngine
 from PySide6.QtQuick import QQuickWindow
 from PySide6.QtTest import QTest
@@ -27,11 +27,15 @@ class HistoryTransport(QObject):
         self.ready = True
         self.sequence = 0
         self.requests = deque()
+        self.copies = []
 
-    def command(self, command, *, query, operation):
-        assert command == 'clipboard_history' and operation == 'list'
+    def command(self, command, *, query, operation, entry=None):
+        assert command == 'clipboard_history' and operation in ('list', 'copy')
         self.sequence += 1
-        self.requests.append((self.sequence, query))
+        if operation == 'copy':
+            self.copies.append(entry)
+        else:
+            self.requests.append((self.sequence, query))
         return self.sequence
 
     def answer(self, controller, query, entry=None, *, status='accepted'):
@@ -79,6 +83,7 @@ Window {
     back = window.property('backButton')
     window.requestActivate()
     controller.watch(True)
+    controller.timer.stop()  # All replies and refreshes in this probe are explicit.
     transport.answer(controller, '', 'initial')
 
     def search(query):
@@ -122,6 +127,33 @@ Window {
     transport.answer(controller, 'failed', 'later entry')
     assert editor.property('activeFocus'), 'a retry of the failed query replayed the old Down'
     print('a failed response cancels deferred focus before the next refresh', flush=True)
+
+    QTest.keyClick(window, Qt.Key_A, Qt.MetaModifier)
+    assert editor.property('selectedText') == 'failed' and not transport.requests
+    QTest.keyClick(window, Qt.Key_B)
+    transport.answer(controller, 'b', 'edited')
+    QTest.keyClick(window, Qt.Key_Z, Qt.MetaModifier)
+    transport.answer(controller, 'failed', 'restored')
+    assert editor.property('text') == 'failed'
+    QTest.keyClick(window, Qt.Key_End)
+    app.sendEvent(editor, QInputMethodEvent('p', []))
+    assert editor.property('inputMethodComposing')
+    QTest.keyClick(window, Qt.Key_A, Qt.MetaModifier)
+    assert not editor.property('selectedText') and not transport.requests
+    app.sendEvent(editor, QInputMethodEvent('', []))
+    editor.setProperty('readOnly', True)
+    QTest.keyClick(window, Qt.Key_Backspace, Qt.MetaModifier)
+    assert editor.property('text') == 'failed' and not transport.requests
+    editor.setProperty('readOnly', False)
+    QTest.keyClick(window, Qt.Key_Down)
+    assert window.activeFocusItem().property('entryId') == 'restored'
+    QTest.keyClick(window, Qt.Key_Up)
+    assert editor.hasActiveFocus()
+    QTest.keyPress(window, Qt.Key_Return)
+    assert not transport.copies
+    QTest.keyRelease(window, Qt.Key_Return)
+    assert transport.copies == ['restored']
+    print('Command edits preserve composition, result navigation and Enter release', flush=True)
     controller.watch(False)
     window.close()
 

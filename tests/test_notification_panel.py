@@ -86,19 +86,59 @@ ApplicationWindow {
         top = item.mapToItem(scroll, QPointF()).y()
         assert 0 <= top <= scroll.height() - item.height(), (name, top, item.height(), scroll.height())
 
+    def resize(width, height):
+        item = window.activeFocusItem()
+        host.resize(width, height)
+        QTest.qWait(70)
+        assert panel.property('scrollHeader') == (height == 240)
+        assert window.activeFocusItem() == item and item.isVisible()
+
     assert panel.property('scrollHeader')
     focused('Do Not Disturb')
     QTest.keyClick(window, Qt.Key_F, Qt.ControlModifier)
     QTest.keyClick(window, Qt.Key_X)
     focused('Filter notifications')
     assert panel.property('recentCount') == 1
+    # Reparent the header in both directions while editing.
+    resize(1280, 800)
+    QTest.keyClick(window, Qt.Key_Y)
+    assert service.query == 'xy'
+    resize(320, 240)
+    focused('Filter notifications')
+    QTest.keyClick(window, Qt.Key_Backspace)
+    assert service.query == 'x'
+    # The search shortcut has priority over standard Command editing.
+    editor = window.activeFocusItem()
+    QTest.keyClick(window, Qt.Key_A, Qt.MetaModifier)
+    assert editor.property('selectedText') == 'x'
+    QTest.keyClick(window, Qt.Key_C, Qt.MetaModifier)
+    assert app.clipboard().text() == 'x' and service.query == 'x'
+    QTest.keyClick(window, Qt.Key_X, Qt.MetaModifier)
+    assert not service.query
+    QTest.keyClick(window, Qt.Key_V, Qt.MetaModifier)
+    assert service.query == 'x'
+    QTest.keyClick(window, Qt.Key_Z, Qt.MetaModifier)
+    assert not service.query
+    QTest.keyClick(window, Qt.Key_Z, Qt.MetaModifier | Qt.ShiftModifier)
+    QTest.keyClick(window, Qt.Key_Q, Qt.MetaModifier)
+    assert service.query == 'x'
+    QTest.keyClick(window, Qt.Key_F, Qt.MetaModifier)
+    assert editor.property('selectedText') == 'x'
+    # Leaving the field deliberately must keep focus on the message.
     QTest.keyClick(window, Qt.Key_Down)
     QTest.qWait(40)
+    assert window.activeFocusItem() != context.objectForName('searchField')
+    resize(1280, 800)
+    resize(320, 240)
     # Scroll to the end of the message, then tab backwards into the header.
     flick = scroll.property('contentItem')
     flick.setProperty('contentY', flick.property('contentHeight') - flick.height())
     QTest.keyClick(window, Qt.Key_Backtab, Qt.ShiftModifier)
     focused('Clear search')
+    resize(1280, 800)
+    resize(320, 240)
+    focused('Clear search')
+    assert window.activeFocusItem().property('visualFocus')
     QTest.keyClick(window, Qt.Key_Backtab, Qt.ShiftModifier)
     focused('Filter notifications')
     QTest.keyClick(window, Qt.Key_Down)

@@ -21,6 +21,16 @@ QtObject {
             case Qt.Key_X: if (!field.readOnly) field.cut(); break
             case Qt.Key_V: if (!field.readOnly && field.canPaste) field.paste(); break
             case Qt.Key_Z: if (!field.readOnly && field.canUndo) field.undo(); break
+            case Qt.Key_Backspace:
+                // Delete to the start only in a single-line editor. A
+                // multi-line document must never lose previous paragraphs.
+                if (!field.readOnly && field instanceof TextInput) {
+                    // Qt knows the actual selection after undo even when the
+                    // exposed selection bounds have not been refreshed yet.
+                    if (field.selectedText.length) event.accepted = false
+                    else field.remove(0, field.cursorPosition)
+                }
+                break
             }
         }
     }

@@ -559,6 +559,13 @@ impl Luma {
             .filter(|saved| self.dock_context_valid(saved) && saved.root_has_focus(focus.as_ref()))
     }
 
+    pub(crate) fn focused_desktop_items(&self) -> Option<&Window> {
+        let saved = self
+            .focused_dock_root()
+            .filter(|saved| saved.kind == ShellEntryTarget::DesktopItems)?;
+        Some(&saved.root.as_ref()?.window)
+    }
+
     /// A live borrowed root can hand off even when no application can regain focus.
     pub(crate) fn focused_dock_return(&self) -> Option<Option<Window>> {
         self.focused_dock_root()

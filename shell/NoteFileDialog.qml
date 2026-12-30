@@ -378,9 +378,9 @@ ApplicationWindow {
                     onBrowse: picker.expanded ? picker.editLocation() : picker.setExpanded(true)
                 }
             }
-            ToolButton {
-                id: disclosure
+            Luma.ActionButton {
                 objectName: "noteSaveDisclosure"
+                appearance: theme
                 Layout.preferredWidth: 29
                 Layout.preferredHeight: 29
                 Accessible.name: picker.expanded ? qsTr("Show fewer options") : qsTr("Show more options")
@@ -388,12 +388,6 @@ ApplicationWindow {
                 ToolTip.visible: hovered
                 ToolTip.delay: 550
                 onClicked: picker.setExpanded(!picker.expanded)
-                background: Rectangle {
-                    radius: theme.tokens.radius.medium
-                    color: disclosure.down ? picker.colors.selection : picker.colors.surface
-                    border.color: disclosure.visualFocus ? picker.colors.focus : picker.colors.border
-                    border.width: disclosure.visualFocus || theme.highContrast ? 2 : 1
-                }
                 Luma.SubmenuChevron {
                     anchors.centerIn: parent
                     rotation: picker.expanded ? -90 : 90

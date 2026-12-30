@@ -106,6 +106,18 @@ impl SystemKeys {
         self.physical.iter().any(|&key| shift(key))
     }
 
+    pub(crate) fn desktop_command_held(&self) -> bool {
+        // Super may still belong to the shortcut prefix, outside XKB. Only
+        // a held Super (optionally with Shift) modifies a desktop selection.
+        self.prefix_scope == PrefixScope::Ordinary
+            && self.prefix.iter().all(|event| prefix_modifier(event.code))
+            && self.physical.iter().any(|&key| logo(key))
+            && self
+                .physical
+                .iter()
+                .all(|&key| prefix_modifier(key) && !self.consumed.contains(&key))
+    }
+
     pub(crate) fn matches_physical_modifier(&self, modifier: crate::hot_corners::Modifier) -> bool {
         use crate::hot_corners::Modifier;
         if modifier == Modifier::None {

@@ -721,9 +721,17 @@ ApplicationWindow {
                     width: 26
                     symbol: "more"
                     text: qsTr("Note actions")
-                    onClicked: noteActions.open()
+                    onClicked: {
+                        noteActions.keyboardOpen = visualFocus
+                        noteActions.open()
+                    }
                     Menu {
                         id: noteActions
+                        property bool keyboardOpen: false
+                        onClosed: {
+                            if (keyboardOpen && actionsButton.activeFocus && root.documentReady)
+                                actionsButton.focusReason = Qt.TabFocusReason
+                        }
                         x: actionsButton.width - width
                         y: actionsButton.height
                         width: Math.min(220, root.width - 12)
@@ -861,12 +869,15 @@ ApplicationWindow {
             Keys.onEscapePressed: root.closeFind()
             NoteTool {
                 visible: root.width >= 240
+                Layout.preferredWidth: 26
+                Layout.preferredHeight: 30
                 symbol: "disclosure"
                 text: qsTr("Find and Replace")
                 hint: text + "  ⌥⌘F"
                 symbolRotation: root.replaceOpen ? 90 : 0
-                Accessible.checkable: true
-                Accessible.checked: root.replaceOpen
+                Accessible.role: Accessible.Button
+                checkable: true
+                checked: root.replaceOpen
                 onClicked: {
                     if (!root.replaceOpen) root.openReplace()
                     else {
@@ -914,7 +925,8 @@ ApplicationWindow {
                         : root.findStarts.length === 100 ? qsTr("99+ matches")
                         : root.findIndex ? qsTr("%1 of %2").arg(root.findIndex).arg(root.findStarts.length)
                         : root.findStarts.length === 1 ? qsTr("1 match") : qsTr("%1 matches").arg(root.findStarts.length)
-                    visible: text.length > 0 && findQuery.width >= implicitWidth + 128
+                    // Reserve 60 px of editable text beside the count and its 20 px padding.
+                    visible: text.length > 0 && findQuery.width >= implicitWidth + findQuery.leftPadding + 80
                     color: theme.tokens.colors.muted
                     font.pixelSize: theme.tokens.font.caption
                     onTextChanged: if (visible && root.findOpen && countHint.text.length)

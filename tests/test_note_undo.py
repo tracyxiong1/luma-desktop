@@ -19,6 +19,9 @@ class NoteUndoTest(unittest.TestCase):
     def test_replace_boundaries(self):
         self.run_probe('replace')
 
+    def test_compact_menu_and_find(self):
+        self.run_probe('compact')
+
     def test_close_key_cancellation(self):
         self.run_probe('close')
 
@@ -79,6 +82,37 @@ def print_destination_probe(window, note):
     assert source.read_text() == 'A test note' and note.path == source and not note.dirty
 
 
+def print_choices(panel):
+    from PySide6.QtCore import Qt
+    from PySide6.QtGui import QAccessible
+    from PySide6.QtQuick import QQuickItem
+    from PySide6.QtTest import QTest
+
+    choices = [panel.findChild(QQuickItem, 'notePrint' + name) for name in ('A4', 'Letter', 'All', 'Current')]
+
+    def check(paper, single):
+        assert panel.property('paper') == paper and panel.property('singlePage') == single
+        for item, selected in zip(choices, (paper == 'A4', paper == 'Letter', not single, single)):
+            interface = QAccessible.queryAccessibleInterface(item)
+            assert interface.role() == QAccessible.RadioButton and interface.state().checkable
+            assert interface.state().checked == selected and item.property('checked') == selected
+
+    check('A4', False)
+    for _ in range(10):
+        QTest.keyClick(panel, Qt.Key_Tab)
+        if choices[0].hasActiveFocus():
+            break
+    for item, paper, single in zip(choices, ('A4', 'Letter', 'Letter', 'Letter'), (False, False, False, True)):
+        assert item.property('visualFocus')
+        QTest.keyClick(panel, Qt.Key_Space)
+        check(paper, single)
+        QTest.keyClick(panel, Qt.Key_Return)
+        check(paper, single)
+        QTest.keyClick(panel, Qt.Key_Tab)
+    QTest.keyClick(panel, Qt.Key_Tab)
+    assert panel.activeFocusItem().objectName() == 'notePrintSave'
+
+
 def print_probe(window, note, editor):
     from PySide6.QtCore import Qt
     from PySide6.QtGui import QGuiApplication
@@ -100,6 +134,7 @@ def print_probe(window, note, editor):
     text = '\n'.join(f'Observation {i}' for i in range(100))
     panel = preview(text)
     assert panel.property('ready') and panel.property('pages') > 1
+    print_choices(panel)
     panel.resize(276, 250)
     QTest.qWait(60)
     viewport = panel.findChild(QQuickItem, 'notePrintViewport')
@@ -136,6 +171,42 @@ def print_probe(window, note, editor):
     QTest.keyClick(panel, Qt.Key_Return)
     assert QTest.qWaitForWindowActive(window) and editor.hasActiveFocus()
     assert note.dirty and editor.property('selectedText') == 'x' * (MAX_LINE + 1)
+
+
+def compact_probe(window, editor):
+    from PySide6.QtCore import QPoint, Qt
+    from PySide6.QtGui import QAccessible
+    from PySide6.QtTest import QTest
+
+    window.resize(336, 250)
+    QTest.qWait(60)
+    QTest.keyClick(window, Qt.Key_Backtab, Qt.ShiftModifier)
+    actions = window.activeFocusItem()
+    assert actions.property('visualFocus')
+    QTest.keyClick(window, Qt.Key_Space)
+    QTest.keyClick(window, Qt.Key_Down)
+    assert not actions.hasActiveFocus() and window.activeFocusItem().property('visualFocus')
+    QTest.keyClick(window, Qt.Key_Escape)
+    assert actions.property('visualFocus')
+    QTest.keyClick(window, Qt.Key_Tab)
+    assert editor.hasActiveFocus()
+
+    QTest.keyClick(window, Qt.Key_F, Qt.MetaModifier)
+    QTest.qWait(60)
+    QTest.keyClick(window, Qt.Key_Backtab, Qt.ShiftModifier)
+    toggle = window.activeFocusItem()
+    interface = QAccessible.queryAccessibleInterface(toggle)
+    assert toggle.property('visualFocus') and interface.state().checkable and not interface.state().checked
+    # The disclosure has a small glyph but must accept the surrounding click.
+    below = toggle.mapToScene(toggle.boundingRect().center()).toPoint() + QPoint(0, 9)
+    QTest.mouseClick(window, Qt.LeftButton, pos=below)
+    assert window.property('replaceOpen') and interface.state().checked
+    assert window.activeFocusItem().objectName() == 'noteFindQuery'
+    QTest.keyClick(window, Qt.Key_Backtab, Qt.ShiftModifier)
+    QTest.keyClick(window, Qt.Key_Space)
+    assert not window.property('replaceOpen') and not interface.state().checked
+    QTest.keyClick(window, Qt.Key_Escape)
+    assert editor.hasActiveFocus() and not window.property('findOpen')
 
 
 def replace_probe(window, note, editor):
@@ -234,12 +305,15 @@ def probe(scenario):
     from main import Appearance, OutputObserver, Probe
     from notes_windows import NotesWindows
     from PySide6.QtCore import Qt, QUrl
+    from PySide6.QtGui import QAccessible
     from PySide6.QtQuick import QQuickItem
     from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QApplication
 
     app = QApplication([])
     assert app.platformName() == 'offscreen'
+    if scenario in ('compact', 'print'):
+        QAccessible.setActive(True)
     outputs = OutputObserver(app)
     outputs.update_areas([dict(name='test', work_area=dict(x=0, y=0, width=800, height=600))])
     windows = NotesWindows(None, Appearance(app), outputs, shell/'Probe.qml', Probe)
@@ -250,6 +324,8 @@ def probe(scenario):
         editor = window.findChild(QQuickItem, 'editor')
         assert QTest.qWaitForWindowActive(window)
         editor.forceActiveFocus()
+        if scenario == 'compact':
+            return compact_probe(window, editor)
         if scenario == 'replace':
             return replace_probe(window, note, editor)
         if scenario == 'close':

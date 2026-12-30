@@ -9,6 +9,7 @@ MouseArea {
     required property int gutter
     required property int generation
     required property string selectionRevision
+    required property var selectionModifiers
     required property int dragDistance
     required property color accent
 
@@ -35,6 +36,7 @@ MouseArea {
     }
 
     signal backgroundPressed()
+    signal backgroundClicked()
     signal committed(int originalGeneration, string revision, var indices, int lead, int modifiers)
 
     function cancel() {
@@ -91,7 +93,7 @@ MouseArea {
         pressPoint = point
         pointer = point
         start = view.contentItem.mapFromItem(marquee, point)
-        pressModifiers = mouse.modifiers
+        pressModifiers = selectionModifiers(mouse.modifiers)
         pressGeneration = generation
         pressRevision = selectionRevision
         armed = true
@@ -111,7 +113,11 @@ MouseArea {
             const lead = indices.length ? indices[downward ? indices.length - 1 : 0] : -1
             cancel()
             committed(pressGeneration, pressRevision, indices, lead, pressModifiers)
-        } else cancel()
+        } else {
+            const clicked = armed && pressModifiers === Qt.NoModifier && mouse.modifiers === Qt.NoModifier
+            cancel()
+            if (clicked) backgroundClicked()
+        }
     }
 
     Timer {

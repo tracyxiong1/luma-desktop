@@ -3508,7 +3508,7 @@ ApplicationWindow {
                                         event.accepted = true
                                         if (!event.isAutoRepeat && !applicationDirectory.keyboardHandle.length)
                                             applicationDirectory.beginCurrent(event.key)
-                                    } else event.accepted = false
+                                    } else Luma.TextCommands.handle(applicationSearch, event)
                                 }
                                 Keys.onReleased: event => {
                                     if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
