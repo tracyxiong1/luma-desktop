@@ -12,6 +12,10 @@ use smithay::{
 
 impl Luma {
     pub(crate) fn apply_remote_input_effect(&mut self, effect: InputEffect) {
+        let locked = self.session_locked();
+        self.session_lock
+            .leave
+            .transition(effect, locked, std::time::Instant::now());
         match effect {
             InputEffect::None => {}
             InputEffect::Resume => {

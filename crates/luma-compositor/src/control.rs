@@ -681,6 +681,8 @@ impl Control {
                         | "remote_input_begin_retire"
                         | "remote_input_status" => {
                             if command == "remote_input_acquire" {
+                                // A delayed timer tick must not let a late grant cancel a due lock.
+                                state.check_remote_leave_lock();
                                 state.remote_input.check_capture_lock(
                                     state.session_lock.generation,
                                     state.session_locked(),
@@ -690,6 +692,12 @@ impl Control {
                                 .remote_input
                                 .command(peer.id, peer.pid, command, &request);
                             state.apply_remote_input_effect(effect);
+                            if result.is_ok()
+                                && command == "remote_input_begin_retire"
+                                && request["handoff"] == true
+                            {
+                                state.session_lock.leave.handoff();
+                            }
                             if result.is_ok()
                                 && command == "register_remote_owner"
                                 && state.remote_input.uses_control_events()
@@ -701,6 +709,9 @@ impl Control {
                                 Err(reason) => reply["reason"] = json!(reason),
                             }
                             reply["remote_input"] = state.remote_input.snapshot();
+                            if state.session_lock.leave.pending() {
+                                reply["remote_input"]["lock_pending"] = json!(true);
+                            }
                             // The browser can reach the gateway before there is a
                             // Shell to present desktop shortcuts. Keep this hint
                             // separate from lease admission and recovery.

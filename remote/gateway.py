@@ -306,7 +306,8 @@ class Handler(ProxyRequestHandler):
             previous_digest = query.get('previous_connection_digest', [''])[0]
             with self.server.state_lock:
                 connection = self.server.connection
-                reserved = authenticated and self.server.room.reserved(self.headers.get('X-Luma-Viewer'))
+                reserved = authenticated and self.server.room.reserved(
+                    self.headers.get('X-Luma-Viewer'), lock_pending=input_state['remote_input'].get('lock_pending'))
                 state = {'authenticated': authenticated, 'busy': connection is not None or reserved,
                          'ime': self.server.ime}
                 if not authenticated and self.server.password_login:
@@ -568,7 +569,8 @@ class Handler(ProxyRequestHandler):
             status = owner.refresh()
             with self.server.state_lock:
                 ready = (self.server.connection is None and status['input_ready'] and status['input_state'] == 'fenced')
-                result = (room.idle(viewer, ready, action, data.get('event')) if self.server.connection is None
+                result = (room.idle(viewer, ready, action, data.get('event'),
+                                    lock_pending=status['remote_input'].get('lock_pending')) if self.server.connection is None
                           else room.transitioning(viewer))
                 if status['input_state'] in ('blocked', 'unavailable'):
                     result = dict(role='blocked')
@@ -1061,6 +1063,15 @@ class Handler(ProxyRequestHandler):
         lease = None
         retirement_started = False
         stats = {'reason': 'client_disconnect'}
+
+        def begin_retire():
+            # A delegated connection also reserves a return to its supervisor
+            # on loss of transport. Never take this hint from the HTTP client.
+            with self.server.state_lock:
+                room = self.server.room
+                handoff = room.handoff is not None or room.delegated
+            owner.begin_retire(lease, stats['reason'], handoff=handoff)
+
         delivery = DeliveryTrace() if os.getenv('LUMA_TRACE_DELIVERY') == 'segments' else None
         try:
             with self.server.state_lock:
@@ -1091,7 +1102,7 @@ class Handler(ProxyRequestHandler):
                     if connection.stop.is_set() and not retirement_started:
                         if lease is None:
                             break
-                        owner.begin_retire(lease, stats['reason'])
+                        begin_retire()
                         retirement_started = True
                         if control_input:
                             break
@@ -1142,7 +1153,7 @@ class Handler(ProxyRequestHandler):
                 if lease is not None:
                     try:
                         if not retirement_started:
-                            owner.begin_retire(lease, stats['reason'])
+                            begin_retire()
                         stats['retire_acknowledged'] = True
                     except OwnerError as error:
                         # An unavailable controller never certifies a normal drain.
@@ -1336,7 +1347,8 @@ class Handler(ProxyRequestHandler):
                 except OwnerError:
                     return self.send_error(409)
             with self.server.state_lock:
-                reserved = not self.server.room.may_join(viewer, resume, lock)
+                reserved = not self.server.room.may_join(
+                    viewer, resume, lock, lock_pending=readiness['remote_input'].get('lock_pending'))
                 if not reserved:
                     self.server.room.joined(viewer)
                     self.server.connection = connection
@@ -1348,7 +1360,7 @@ class Handler(ProxyRequestHandler):
                 with self.server.state_lock:
                     if self.server.connection is connection:
                         self.server.connection = None
-                        self.server.room.closed()
+                        self.server.room.closed(granted=connection.lease is not None)
                 connection.done.set()
             self.server.connection_lock.release()
 

@@ -352,6 +352,8 @@ def session_options():
                          help="enable Super+L using the built-in PAM lock screen")
     locking.add_argument("--session-locker", type=Path,
                          help="enable Super+L using this trusted foreground Wayland lock program")
+    parser.add_argument("--remote-lock-on-leave", action="store_true",
+                        help="lock after the remote controller leaves (requires --with-lock-screen or --session-locker)")
     parser.add_argument("--with-logind-lock", action="store_true",
                         help="accept system lock requests for this process's logind session")
     parser.add_argument("--with-logind-sleep-lock", action="store_true",
@@ -506,6 +508,11 @@ def main():
         # Never reseed an existing profile with preview defaults.
         if args.session_profile is None:
             args.desktop_preview = True
+    if args.remote_lock_on_leave:
+        if not args.with_remote:
+            parser.error("--remote-lock-on-leave requires --with-remote or --direct-desktop")
+        if not args.with_lock_screen and args.session_locker is None:
+            parser.error("--remote-lock-on-leave requires --with-lock-screen or --session-locker PATH")
     if args.recover_exporter and not (args.headless and args.with_remote):
         parser.error("--recover-exporter requires a supervised Headless remote desktop")
     if args.desktop_preview and args.session_profile:
@@ -839,6 +846,7 @@ def launch_generation(parser, args, core_recovery=None):
     env.pop(VERIFIED_FONTS_FD_ENV, None)
     env.pop(FILES_FONTS_ENV, None)
     env.pop('LUMA_SESSION_LOCKER', None)
+    env.pop('LUMA_REMOTE_LOCK_ON_LEAVE', None)
     env.pop('LUMA_BUILTIN_LOCKER_WATCHDOG', None)
     env.pop('LUMA_RECOVERY_START_LOCKED', None)
     env.pop('LUMA_LOCK_ACCESSIBILITY_HELPER', None)
@@ -1275,6 +1283,8 @@ def launch_generation(parser, args, core_recovery=None):
             compositor_env['LUMA_REMOTE_CLIPBOARD'] = '1'
         if args.session_locker is not None:
             compositor_env['LUMA_SESSION_LOCKER'] = str(args.session_locker)
+            if args.remote_lock_on_leave:
+                compositor_env['LUMA_REMOTE_LOCK_ON_LEAVE'] = '1'
             if core_recovery and core_recovery.generation > 1:
                 compositor_env['LUMA_RECOVERY_START_LOCKED'] = (
                     'wait_for_logind' if args.with_logind_sleep_lock else '1')
@@ -2256,6 +2266,7 @@ def launch_generation(parser, args, core_recovery=None):
                     "wayland_display": env["WAYLAND_DISPLAY"], "compositor_pid": compositor.pid,
                     "session_lock": "pam" if args.with_lock_screen else
                                     "external" if args.session_locker else "disabled",
+                    "remote_lock_on_leave": args.remote_lock_on_leave,
                     "locker_retry_supported": args.session_locker is not None,
                     "logind_lock": args.with_logind_lock,
                     "logind_sleep_lock": args.with_logind_sleep_lock,

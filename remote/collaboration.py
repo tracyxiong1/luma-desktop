@@ -108,6 +108,7 @@ class Collaboration:
     def __init__(self, clock=time.monotonic):
         self.now = clock
         self.controller = None
+        self.last_controller = None
         self.handoff = None
         self.assistance = None
         self.annotations = None
@@ -170,9 +171,13 @@ class Collaboration:
     def retiring(self):
         return bool(self.handoff and self.handoff.retire and self.controller == self.handoff.sender)
 
-    def reserved(self, viewer):
+    def reserved(self, viewer, *, lock_pending=False):
         self.expire()
-        return self.handoff is not None and self.handoff.recipient != viewer
+        if self.handoff:
+            return self.handoff.recipient != viewer
+        # During reconnect grace, keep other authenticated viewers waiting
+        # until the compositor has sealed the desktop. No new authority here.
+        return bool(lock_pending) and (not viewer or viewer != self.last_controller)
 
     def joined(self, viewer):
         offer = self.handoff
@@ -187,7 +192,9 @@ class Collaboration:
             self.delegated = True
             self.generation = offer.generation
 
-    def closed(self):
+    def closed(self, *, granted=True):
+        if granted:
+            self.last_controller = None if self.handoff or self.delegated else self.controller
         if self.assistance and self.handoff and self.handoff.sender == self.controller:
             self.reset()
         else:
@@ -219,7 +226,7 @@ class Collaboration:
             return dict(role='waiting', waiting=job.event)
         return dict(role='waiting')
 
-    def idle(self, viewer, ready, action='status', event=None):
+    def idle(self, viewer, ready, action='status', event=None, *, lock_pending=False):
         self.expire()
         job = self.assistance
         if job and self.handoff and viewer == job.agent:
@@ -232,8 +239,8 @@ class Collaboration:
                 return dict(role='available' if ready else 'waiting', reserved=True,
                             delegated=True, resume=job.event)
             return dict(role='waiting', reserved=True, waiting=job.event)
-        if self.reserved(viewer):
-            if viewer == self.handoff.sender and self.handoff.delegate:
+        if self.reserved(viewer, lock_pending=lock_pending):
+            if self.handoff and viewer == self.handoff.sender and self.handoff.delegate:
                 if action in ('reclaim', 'stop'):
                     # Keep the original tab's place while the recipient is
                     # looking at a possibly out-of-date invitation.
@@ -246,9 +253,9 @@ class Collaboration:
         return dict(role='available' if ready else 'waiting', reserved=bool(self.handoff),
                     delegated=bool(self.handoff and self.handoff.delegate))
 
-    def may_join(self, viewer, resume, lock):
+    def may_join(self, viewer, resume, lock, *, lock_pending=False):
         """Check again at the socket upgrade, including an expired or withdrawn return."""
-        if self.reserved(viewer):
+        if self.reserved(viewer, lock_pending=lock_pending):
             return False
         job = self.assistance
         if job and job.stage == 'returning':

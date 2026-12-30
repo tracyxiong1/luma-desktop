@@ -102,6 +102,11 @@ static TEST_PROCESS_SPAWN: std::sync::RwLock<()> = std::sync::RwLock::new(());
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let remote_input = remote_input::RemoteInput::from_env()?;
+    if std::env::var("LUMA_REMOTE_LOCK_ON_LEAVE").as_deref() == Ok("1")
+        && (!remote_input.enabled() || std::env::var_os("LUMA_SESSION_LOCKER").is_none())
+    {
+        return Err("remote lock on leave requires a remote session and a locker".into());
+    }
     // Block handled signals before rendering libraries create worker threads.
     let signals = Signals::new(&[Signal::SIGTERM, Signal::SIGINT, Signal::SIGUSR1])?;
     if let Ok(env_filter) = tracing_subscriber::EnvFilter::try_from_default_env() {

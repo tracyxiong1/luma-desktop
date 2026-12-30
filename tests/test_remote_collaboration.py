@@ -320,7 +320,27 @@ class CollaborationTest(unittest.TestCase):
                 self.assertFalse(self.room.reserved(HOST))
                 self.clock += HANDOFF_SECONDS + 1
                 self.assertFalse(self.room.reserved(THIRD))
+                self.assertFalse(self.room.may_join(GUEST, None, None, lock_pending=True))
                 self.room.joined(HOST)
+
+    def test_only_controller_or_reserved_recipient_may_reconnect_before_lock(self):
+        self.share()
+        self.room.closed()
+        for viewer in (GUEST, THIRD, ''):
+            self.assertTrue(self.room.reserved(viewer, lock_pending=True))
+            self.assertFalse(self.room.may_join(viewer, None, None, lock_pending=True))
+            self.assertEqual(self.room.idle(viewer, True, lock_pending=True)['role'], 'waiting')
+            self.assertTrue(self.room.may_join(viewer, None, None))
+        self.assertTrue(self.room.may_join(HOST, None, None, lock_pending=True))
+        self.room.joined(HOST)
+        self.allow('control')
+        self.room.closed()
+        self.assertFalse(self.room.may_join(HOST, None, None, lock_pending=True))
+        self.assertTrue(self.room.may_join(GUEST, None, None, lock_pending=True))
+        self.room.joined(GUEST)
+        self.room.closed(granted=False)
+        self.clock += HANDOFF_SECONDS + 1
+        self.assertFalse(self.room.may_join(GUEST, None, None, lock_pending=True))
 
     def test_expired_offer_never_enables_sharing(self):
         self.allow('control')

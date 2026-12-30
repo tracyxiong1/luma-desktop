@@ -399,6 +399,22 @@ ssh -N -L "127.0.0.1:18080:127.0.0.1:${REMOTE_PORT}" "$SSH_HOST"
 
 不同桌面可用 `./luma password set --file PATH` 分别设置，在启动时指定 `./luma desktop --password-file PATH`。直接使用 `scripts/run-session.sh` 时传入 `--remote-password-file PATH`，并选择 `--with-remote` 或 `--direct-desktop`。请把校验文件保存在私有目录，勿将密码写入命令行。
 
+### 控制者离开后自动锁屏
+
+从源码启动的独立远程桌面默认不会在断开时锁屏。先在临时会话中用 **Super+L** 确认能锁定和解锁。管理员已配置 `/etc/pam.d/luma-lock` 时，可用以下命令为本次会话启用自动锁屏。
+
+```sh
+./luma desktop --with-lock-screen --remote-lock-on-leave
+```
+
+也可在 `scripts/run-session.sh --direct-desktop` 或 `scripts/run-session.sh --with-remote` 后加上这两个选项。使用可信的外部锁屏器时，用 `--session-locker /path/to/locker` 替换 `--with-lock-screen`。没有指定锁屏器、内置锁屏预检失败或外部程序不可执行时，启动器会报错并停止。外部锁屏器的认证和解锁能力需要自行验证。
+
+- 控制者断开、关闭标签页或掉线后，从桌面收回控制权起等待 **5 秒**。原窗口在这段时间内重新取得控制权即可继续操作。其他窗口需等桌面锁定后再接手。
+- 获批交接或归还控制权时，等待时间延长到 **20 秒**。成功接手会取消锁屏。仅观看的窗口离开、调整桌面尺寸都不会触发锁屏。
+- 锁定只影响当前 Luma 桌面，应用和未保存的内容继续保留。重新连接后用锁屏器解锁。浏览器访问密码和锁屏凭据相互独立。需要立即锁定时，先按 **Super+L** 再断开。
+
+下次启动时省略 `--remote-lock-on-leave` 即可关闭自动锁屏。
+
 ### 网络质量
 
 连接后点工具栏的「网络」。窗口较窄时从「更多」打开。面板每秒更新往返延迟、画面更新频率、下行速率和画面像素尺寸。折线图显示最近 30 秒内实测的延迟，刚连接时没有样本的区域会留空。数据来自当前 RFB 连接，不包含音频、文件传输或独立视频流。静态桌面的更新次数和流量很低，不能单凭帧率判断网络好坏。
