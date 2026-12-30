@@ -76,16 +76,18 @@ class GatewayIdleTests(unittest.TestCase):
         self.server = server = object.__new__(GatewayServer)
         server.state_lock = Lock()
         server.room = Collaboration(lambda: self.now)
-        server.room.joined(HOST)
+        server.room.joined('first/'+HOST)
         server.idle = IdlePolicy(10, 3, lambda: self.now)
-        server.idle.start(LEASE, HOST)
-        server.connection = Connection(LEASE, viewer=HOST, idle=server.idle, lease=object())
+        server.idle.start(LEASE, 'first/'+HOST)
+        server.connection = Connection(LEASE, viewer='first/'+HOST, login='first', idle=server.idle, lease=object())
         server.input_owner = Mock()
         server.input_owner.video_state.return_value = (1, 2, None)
+        server.logins = Mock()
         server.browser = None
         server.attention = Mock()
         self.handler = object.__new__(Handler)
         self.handler.server = server
+        self.handler.current_login = Mock(return_value='first')
         self.handler.json_response = lambda code, data, **_: (code, data)
 
     def test_continue_requires_current_controller_and_live_deadline(self):
@@ -98,6 +100,9 @@ class GatewayIdleTests(unittest.TestCase):
         self.assertEqual(check({'lease': LEASE, 'continue': True})[0], 409)
         self.assertEqual(self.server.idle.remaining(), 3000)
         resume = {'lease': LEASE, 'viewer': HOST, 'continue': True}
+        self.handler.current_login.return_value = 'other'
+        self.assertEqual(check(resume)[0], 409)
+        self.handler.current_login.return_value = 'first'
         self.assertEqual(check(resume)[1]['remaining_ms'], 10000)
         self.now = 17
         self.assertEqual(check(resume), (409, dict(error='idle_timeout')))
