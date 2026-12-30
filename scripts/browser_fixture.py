@@ -512,7 +512,9 @@ class BrowserFixture:
                     stdout=log, stderr=log, start_new_session=True))
             wait(lambda: (profile / 'DevToolsActivePort').exists(), 'measurement browser endpoint')
             port = int((profile / 'DevToolsActivePort').read_text().splitlines()[0])
-            self.browser = playwright.chromium.connect_over_cdp(f'http://127.0.0.1:{port}', no_defaults=True)
+            # The browser above shares this filesystem. Pass large file selections by path.
+            self.browser = playwright.chromium.connect_over_cdp(
+                f'http://127.0.0.1:{port}', no_defaults=True, is_local=True)
             viewport = {'width': size[0], 'height': size[1]}
             if device_scale_factor != 1 and not chromium_native_scale:
                 self.page = self.browser.new_context(viewport=viewport, device_scale_factor=device_scale_factor).new_page()
