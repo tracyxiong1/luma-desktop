@@ -8,6 +8,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT/'scripts'))
 
 from appearance import Appearance
+from dialog_translations import DialogTranslator
 from PySide6.QtCore import QObject, Property, QProcess, QProcessEnvironment, QTimer, QUrl, Signal, Slot
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtQml import QQmlApplicationEngine
@@ -161,12 +162,11 @@ def main():
     os.environ["QT_WAYLAND_DISABLE_WINDOWDECORATION"] = "1"
     app = QGuiApplication(sys.argv)
     app.setApplicationName('Luma Transfer')
-    app.setApplicationDisplayName('Luma Transfer')
     app.setDesktopFileName('org.luma.Continuity')
     engine = QQmlApplicationEngine()
     transfer = Transfer(app)
     engine.rootContext().setContextProperty('transfer', transfer)
-    engine.rootContext().setContextProperty('theme', Appearance(app))
+    Appearance(app, translator=DialogTranslator, display_name=('Continuity', 'Luma Transfer')).bind_engine(engine)
     engine.load(QUrl.fromLocalFile(str(Path(__file__).with_name('Continuity.qml'))))
     if not engine.rootObjects():
         return 1

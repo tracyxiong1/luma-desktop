@@ -79,6 +79,9 @@ BUILTIN_NAMES = {
     'org.luma.Terminal.desktop': 'Luma Terminal',
     'org.luma.Settings.desktop': 'System Settings',
     'org.luma.Notes.desktop': 'Luma Notes',
+    'org.luma.ScreenText.desktop': 'Screen Text',
+    'org.luma.ContextAssistant.desktop': 'Context Assistant',
+    'org.luma.Continuity.desktop': 'Luma Transfer',
 }
 
 

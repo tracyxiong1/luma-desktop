@@ -11,6 +11,7 @@ from PySide6.QtTest import QTest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'files'))
 from chooser import Appearance, Chooser, OutputObserver, QGuiApplication, load_chooser_window, shiboken6
+from menu_translations import FilesTranslator
 
 
 def wait(condition, description):
@@ -21,14 +22,16 @@ def wait(condition, description):
         QTest.qWait(15)
 
 
-def exercise(app, home, mode):
+def exercise(app, home, mode, appearance):
     folder = home / mode
     child = folder / 'sub'
     child.mkdir(parents=True)
     (child / '.hidden').touch()
-    chooser = Chooser(dict(mode=mode, current_folder=str(folder), current_name='Draft.txt'))
+    # The caller can supply the same words as the defaults, with its own mnemonic.
+    labels = dict(title='Open file', accept_label='_Open') if mode == 'open' else {}
+    chooser = Chooser(dict(mode=mode, current_folder=str(folder), current_name='Draft.txt', **labels))
     browser = chooser.browser
-    appearance, outputs = Appearance(app), OutputObserver(app)
+    outputs = OutputObserver(app)
     engine, window = load_chooser_window(chooser, appearance, outputs)
     ctrl, shifted = Qt.ControlModifier, Qt.ControlModifier | Qt.ShiftModifier
 
@@ -44,6 +47,15 @@ def exercise(app, home, mode):
         window.requestActivate()
         wait(window.isActive, 'active chooser')
         loaded(folder)
+        assert appearance.chooseLanguage('zh-CN')
+        wait(lambda: window.title().endswith(' — 文件选择器'), 'translate the open chooser')
+        if mode == 'open':
+            assert chooser.title == 'Open file' and chooser.acceptLabel == 'Open' and chooser.acceptShortcut
+        else:
+            assert chooser.title == '保存文件' and chooser.acceptLabel == '保存' and chooser.fileName == 'Draft.txt'
+        assert appearance.chooseLanguage('en')
+        wait(lambda: window.title().endswith(' — File Chooser'), 'return to English')
+        assert browser.path == str(folder) and chooser.result is None
         key(Qt.Key_H, shifted)
         loaded(home)
         key(Qt.Key_O, shifted)
@@ -54,6 +66,8 @@ def exercise(app, home, mode):
             key(Qt.Key_BracketLeft)
             loaded(previous)
         if mode == 'save':
+            # A retry against the absent compositor would clear the synthetic compact work area.
+            outputs.retry.stop()
             outputs.update_areas([dict(name='small', work_area=dict(x=0, y=0, width=320, height=240))])
             wait(lambda: window.width() == 320 and window.height() == 240, 'compact chooser')
             key(Qt.Key_F)
@@ -108,5 +122,6 @@ if __name__ == '__main__':
             (Path(directory) / name).mkdir()
         app = QGuiApplication(sys.argv)
         app.setQuitOnLastWindowClosed(False)
+        appearance = Appearance(app, translator=FilesTranslator)
         for mode in ('open', 'save'):
-            exercise(app, Path(directory), mode)
+            exercise(app, Path(directory), mode, appearance)

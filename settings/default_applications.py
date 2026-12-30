@@ -35,19 +35,31 @@ class DefaultApplications(QObject):
     @Property('QVariantList',notify=typesChanged)
     def types(self):
         query=self._query.casefold()
-        return [row for row in self._types if query in row['mime_type'].casefold()or query in row['label'].casefold()]
+        result = []
+        for row in self._types:
+            label = self.type_label(row)
+            if query in row['mime_type'].casefold() or query in row['label'].casefold() or query in label.casefold():
+                result.append(dict(row, label=label) if label != row['label'] else row)
+        return result
+
+    def type_label(self, row):
+        # Only the built-in link groups are our labels. Other descriptions come from GIO.
+        return self.tr(row['label']) if row.get('grouped') else row['label']
+
     @Property(str,notify=changed)
     def mimeType(self):return self._mime
     @Property('QStringList',notify=changed)
     def mimeTypes(self):return self._mime_types
     @Property(str,notify=changed)
-    def typeLabel(self):return next((row['label']for row in self._types if row['mime_type']==self._mime),'')
+    def typeLabel(self):
+        return next((self.type_label(row) for row in self._types if row['mime_type'] == self._mime), '')
     @Property('QVariantList',notify=changed)
     def handlers(self):return self._handlers
     @Property(int,notify=changed)
     def applicationIndex(self):return next((i for i,row in enumerate(self._handlers)if row['desktop_id']==self._chosen),-1)
     @Property(str,notify=changed)
-    def defaultName(self):return self._default_name
+    def defaultName(self):
+        return self._default_name if self._default else self.tr(self._default_name)
     @Property(str,notify=changed)
     def message(self):return self._message
     @Property(bool,notify=changed)

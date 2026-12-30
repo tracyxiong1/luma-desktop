@@ -141,7 +141,7 @@ ApplicationWindow {
         Label {
             Layout.fillWidth: true
             visible: reader.message.length > 0
-            text: reader.message
+            text: qsTr(reader.message)
             textFormat: Text.PlainText
             wrapMode: Text.WordWrap
             color: theme.tokens.colors.muted

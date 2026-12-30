@@ -561,7 +561,7 @@ ApplicationWindow {
         if (focusScrolledAway || section === "recovery" || section === "battery") return
         const controls = section === "appearance"
             ? [lightAppearance, darkAppearance, autoAppearance, lightStart, darkStart, saveSchedule, resetSchedule,
-               accentChoice, contrastCheck, reduceMotionCheck,
+               accentChoice, languageChoice, contrastCheck, reduceMotionCheck,
                menuBarAutoHideChoice, titleBarDoubleClickChoice, tileByDraggingCheck, fillByDraggingCheck, tileWithAltCheck, tileMarginsCheck,
                translucentMenuBarCheck, translucentDockCheck, dockAutoHideCheck, dockSizeChoice, dockPositionChoice,
                dockMagnificationCheck, dockSeparateMinimizedCheck, dockRecentAppsCheck, dockIndicatorsCheck, translucentPopupsCheck, applicationBlurCheck]
@@ -681,6 +681,8 @@ ApplicationWindow {
             scroll_limit: Math.max(0, activePage().contentItem.contentHeight - activePage().contentItem.height),
             scrolling: activePage().contentItem.moving, content_y: activePage().contentItem.contentY,
             reduce_motion: theme.reduceMotion, theme_error: theme.error, motion_control: box(reduceMotionCheck),
+            language: theme.language, language_choice: box(languageChoice),
+            language_displayed: languageChoice.currentText, language_popup: languageChoice.popup.opened,
             high_contrast: theme.highContrast, contrast_control: box(contrastCheck),
             menu_bar_auto_hide: theme.menuBarAutoHide, menu_bar_auto_hide_control: box(menuBarAutoHideChoice),
             menu_bar_auto_hide_popup: menuBarAutoHideChoice.popup.visible,
@@ -1208,6 +1210,8 @@ ApplicationWindow {
                     keywords: "theme schedule sunrise sunset automatic 定时 自动"},
                 {title: "Accent color", section: "appearance", navigation: appearanceNavigation, destination: accentChoice,
                     keywords: "theme highlight graphite 强调色 颜色 石墨色"},
+                {title: "Display language", section: "appearance", navigation: appearanceNavigation, destination: languageChoice,
+                    keywords: "language locale translation english chinese 简体中文 英语 英文 语言 界面语言"},
                 {title: "Increase contrast", section: "appearance", navigation: appearanceNavigation, destination: contrastCheck,
                     keywords: "accessibility high contrast 对比度 无障碍"},
                 {title: "Reduce motion", section: "appearance", navigation: appearanceNavigation, destination: reduceMotionCheck,
@@ -1620,12 +1624,41 @@ ApplicationWindow {
                         }
                     }
                 }
+                RowLayout {
+                    Layout.fillWidth: true
+                    Layout.leftMargin: theme.tokens.space.page
+                    Layout.rightMargin: theme.tokens.space.page
+                    spacing: theme.tokens.space.md
+                    Label {
+                        Layout.fillWidth: true
+                        wrapMode: Text.WordWrap
+                        text: qsTr("Display language")
+                    }
+                    PreferenceChoice {
+                        id: languageChoice
+                        Layout.preferredWidth: 142
+                        // Keep both language names recognizable in either interface.
+                        model: [{value: "system", label: qsTr("System default")},
+                                {value: "en", label: "English"}, {value: "zh-CN", label: "简体中文"}]
+                        textRole: "label"
+                        valueRole: "value"
+                        currentIndex: savedIndex(theme.language)
+                        Accessible.name: qsTr("Display language")
+                        Accessible.onPressAction: popup.open()
+                        onActivated: index => {
+                            if (!theme.chooseLanguage(valueAt(index))) {
+                                currentIndex = Qt.binding(() => savedIndex(theme.language))
+                                Qt.callLater(() => window.revealControl(appearanceError))
+                            }
+                        }
+                    }
+                }
                 Label {
                     id: appearanceError
                     Layout.fillWidth: true
                     Layout.leftMargin: theme.tokens.space.page; Layout.rightMargin: theme.tokens.space.page
                     visible: theme.error.length > 0
-                    text: theme.error
+                    text: qsTr(theme.error)
                     wrapMode: Text.WordWrap
                     color: theme.tokens.colors.error
                     Accessible.role: Accessible.AlertMessage
@@ -2268,9 +2301,9 @@ ApplicationWindow {
                     Layout.leftMargin: theme.tokens.space.page; Layout.rightMargin: theme.tokens.space.page
                     wrapMode: Text.WordWrap
                     text: window.displayState.remote && !window.displayState.error && window.displayState.ready
-                        ? qsTr("To resize, choose “桌面 %1×%2” or “桌面尺寸” under display options in your browser’s top toolbar. Fit only scales the preview.")
+                        ? qsTr("To resize, choose “Desktop %1×%2” or “Desktop size” under display options in your browser’s top toolbar. Fit only scales the preview.")
                             .arg(window.displayState.output.width).arg(window.displayState.output.height)
-                        : window.displayState.message
+                        : qsTr(window.displayState.message)
                     color: window.displayState.error ? theme.tokens.colors.error : theme.tokens.colors.muted
                     Accessible.role: Accessible.AlertMessage
                 }

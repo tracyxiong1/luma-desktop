@@ -6,7 +6,7 @@ import math
 import os
 import struct
 
-from PySide6.QtCore import QObject,Property,QProcess,QRegularExpression,Qt,QTimer,Signal,Slot
+from PySide6.QtCore import QCoreApplication,QObject,Property,QProcess,QRegularExpression,Qt,QTimer,Signal,Slot
 from PySide6.QtGui import QImage
 from PySide6.QtQuick import QQuickImageProvider
 from preview_worker import (CLIPBOARD_PNG_BYTES, MAX_ANIMATION_EDGE, MAX_ANIMATION_FRAMES,
@@ -162,9 +162,13 @@ class Preview(QObject):
     @Property(str,notify=changed)
     def details(self):
         value=self._result
-        if value.get('kind')=='pdf':return f"Page {self.page} of {self.pages}"
+        if value.get('kind') == 'pdf':
+            return QCoreApplication.translate('FilePreviewPanel', 'Page {page} of {pages}').format(
+                page=self.page, pages=self.pages)
         if value.get('kind')=='image':return f"{value.get('width',0)} × {value.get('height',0)} · {value.get('format','').upper()}"
-        if value.get('kind')=='text':return value.get('encoding','')+(' · Limited preview'if value.get('truncated')else '')
+        if value.get('kind') == 'text':
+            suffix = ' · ' + QCoreApplication.translate('FilePreviewPanel', 'Limited preview') if value.get('truncated') else ''
+            return value.get('encoding', '') + suffix
         return ''
 
     @Property(int, notify=findChanged)

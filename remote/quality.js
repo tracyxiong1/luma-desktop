@@ -1,3 +1,5 @@
+import { t } from './i18n.js';
+
 // Measure the existing transport, including compressed image-cache bytes.
 // An idle desktop does not continuously produce new frames.
 export function sampleQuality(client, previous, now) {
@@ -49,17 +51,17 @@ export function connectionPanel(currentClient) {
     const {health, now, rtt, fps, mbps} = previous;
     const status = element('quality-status');
     const level = rtt == null ? 'waiting' : rtt < 80 ? 'good' : rtt < 150 ? 'fair' : 'slow';
-    status.textContent = {waiting: '正在测量', good: '延迟较低', fair: '延迟适中', slow: '延迟较高'}[level];
+    status.textContent = {waiting: t('正在测量'), good: t('延迟较低'), fair: t('延迟适中'), slow: t('延迟较高')}[level];
     status.dataset.level = level;
     element('quality-rtt').textContent = rtt == null ? '—' : Math.round(rtt);
-    element('quality-fps').textContent = fps == null ? '—' : fps.toFixed(1) + ' 帧/秒';
+    element('quality-fps').textContent = fps == null ? '—' : t('{rate} 帧/秒', {rate: fps.toFixed(1)});
     element('quality-rate').textContent = mbps == null ? '—' :
       mbps < .1 ? (mbps * 1000).toFixed(1) + ' kbps' : mbps.toFixed(2) + ' Mbps';
     element('quality-size').textContent = client._canvas.width + ' × ' + client._canvas.height;
     const {line, area, end, seconds} = latencyChart(health.roundTrips, now);
     element('quality-trend').setAttribute('d', line);
     element('quality-area').setAttribute('d', area);
-    element('quality-history').textContent = seconds + ' 秒前';
+    element('quality-history').textContent = t('{seconds} 秒前', {seconds});
     const dot = element('quality-now');
     dot.style.visibility = end ? 'visible' : 'hidden';
     if (end) {

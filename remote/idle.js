@@ -1,3 +1,5 @@
+import { t } from './i18n.js';
+
 // The gateway owns the deadline. Reading it never counts as user activity.
 export async function readIdle(lease, signal, continueViewer = null) {
   const response = await fetch('/idle', {
@@ -65,7 +67,7 @@ export class IdleWarning {
       if (request.signal.aborted) return;
       // Never replay a Continue whose outcome is unknown.
       this.sending = false;
-      if (!this.panel.hidden) this.countdown.textContent = '正在确认…';
+      if (!this.panel.hidden) this.countdown.textContent = t('正在确认…');
       this.timer = setTimeout(() => this.check(), 1000);
       return;
     }
@@ -79,7 +81,8 @@ export class IdleWarning {
     const delay = remaining - result.warning * 1000;
     if (delay > 0) this.hide();
     else {
-      this.countdown.textContent = remaining > 0 ? Math.ceil(remaining / 1000) + ' 秒' : '正在确认…';
+      this.countdown.textContent = remaining > 0 ?
+        t('{seconds} 秒', {seconds: Math.ceil(remaining / 1000)}) : t('正在确认…');
       this.place();
     }
     this.timer = setTimeout(() => this.check(), delay > 0 ? Math.min(2147483647, delay) : 1000);

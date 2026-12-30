@@ -12,6 +12,7 @@ Luma is a Linux desktop you can run in an isolated session and access from a bro
 
 - **Organize windows.** Drag a window to a screen edge to tile it, or press **Alt+Space** in a built-in app to open its window menu.
 - **Explore the built-in apps.** Press **Space** in Files for a [quick preview](files/README.md#快速预览). Use **Ctrl+F** in System Settings to find a preference.
+- **Change the language.** Go to **System Settings → Appearance → Display language** to choose English, Simplified Chinese or the system default. The [browser toolbar](docs/guide.md#界面语言) follows the browser’s language preferences.
 - **Reconnect from a browser.** Close the tab and return to the same running desktop. Clipboard, file transfer and audio are opt-in.
 
 ## Install on a Devbox

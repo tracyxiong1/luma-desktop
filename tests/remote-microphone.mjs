@@ -1,9 +1,6 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import test from 'node:test';
-
-const source = readFileSync(new URL('../remote/microphone.js', import.meta.url));
-const { MicrophoneWindow } = await import(`data:text/javascript;base64,${source.toString('base64')}`);
+import { MicrophoneWindow } from '../remote/microphone.js';
 
 test('a full microphone window cannot recycle six simultaneous ACKs as a new burst', () => {
   const credits = new MicrophoneWindow(6, 40);

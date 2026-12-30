@@ -88,6 +88,7 @@ def check(desk, browser, scale):
     note = desk.run/'input.txt'
     wait(lambda: note.is_file() and note.read_text() == 'before', 'typed once in the original editor')
     expect(button).to_be_visible(timeout=8000)
+    expect(button).to_have_text('继续使用' if scale == 1 else 'Stay connected')
     expect(button).to_be_in_viewport(ratio=1)
     button.focus()
     page.keyboard.press('Enter')
@@ -112,6 +113,8 @@ def check(desk, browser, scale):
     expect(button).to_be_visible(timeout=8000)
     expect(body).to_have_attribute('data-health-reason', 'idle_timeout', timeout=6000)
     expect(body).to_have_attribute('data-state', 'disconnected')
+    expect(page.locator('#connection-detail')).to_contain_text(
+        '桌面应用仍在运行' if scale == 1 else 'Your desktop apps are still running')
     expect(peer.locator('#shared-frame')).to_be_hidden()
     expect(peer.locator('body')).to_have_attribute('data-state', 'available')
     page.keyboard.up('Control')
@@ -186,7 +189,8 @@ def main():
                 with FIXTURE['LAUNCH'](run, home, None, extra_args=flags) as (_, session), \
                         ControlClient(session['runtime']) as control:
                     assert session['remote']['idle'] == dict(timeout=8, warning=4)
-                    page = browser.new_page(viewport=dict(width=width, height=840), device_scale_factor=scale)
+                    page = browser.new_page(locale='zh-CN' if scale == 1 else 'en-US',
+                                            viewport=dict(width=width, height=840), device_scale_factor=scale)
                     try:
                         check(FIXTURE['Viewer'](page, run, session, control), browser, scale)
                     finally:
