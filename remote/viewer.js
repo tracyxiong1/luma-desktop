@@ -14,6 +14,7 @@ import { RemoteVideo } from '/video.js';
 import { RemoteAudio } from '/audio.js';
 import { RemoteMicrophone } from '/microphone.js';
 import { RemoteFiles } from '/files.js';
+import { normalizeTransferCapabilities } from '/transfer-capabilities.js';
 import { arrangeToolbar } from '/toolbar.js';
 import { Collaboration } from '/collaboration.js';
 import {
@@ -2792,11 +2793,12 @@ async function connect(recovering = false) {
       fit.disabled = resizeDesktop.disabled = false;
       initialDisplayOptionsApplied = true;
     }
+    session = normalizeTransferCapabilities(session);
     imeEnabled = session.ime;
     textInputCapability = session.text_input;
     clipboardCanSend = session.clipboard?.send === true;
     clipboardCanReceive = session.clipboard?.receive === true;
-    clipboardMax = clipboardCanSend || clipboardCanReceive ? session.clipboard.max_bytes : 0;
+    clipboardMax = session.clipboard?.max_bytes || 0;
     clipboardHtmlSend = session.clipboard?.html_send === true;
     clipboardHtmlReceive = session.clipboard?.html_receive === true &&
       !!(window.ClipboardItem && navigator.clipboard?.write);
@@ -2805,8 +2807,7 @@ async function connect(recovering = false) {
     audioVoiceFormat = session.audio_voice;
     audioHandoff = session.audio_handoff === true;
     microphoneFormat = session.microphone;
-    fileCapability = session.files?.upload === true || session.files?.download === true
-      ? { ...session.files, reveal: session.file_reveal } : null;
+    fileCapability = session.files && { ...session.files, reveal: session.file_reveal };
     fileSource = session.remote_input?.source_epoch;
     videoConfig = session.video;
     clipboardOpen.title = !clipboardMax ? '此会话未启用剪贴板传输' : !clipboardCanSend ? '仅读取远端剪贴板' :

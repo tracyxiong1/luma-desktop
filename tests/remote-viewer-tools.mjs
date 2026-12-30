@@ -92,3 +92,36 @@ test('both local tools and the agent keep the latest bounded strokes with room f
   trimStrokes(rows);
   assert.equal(rows.length, 2);
 });
+
+const {normalizeTransferCapabilities} = await load('transfer-capabilities');
+
+for (const [tool, first, second] of [['files', 'upload', 'download'], ['clipboard', 'send', 'receive']]) {
+  test(tool + ' accepts legacy limits but never infers a missing direction from a partial grant', () => {
+    const limit = {max_bytes: 1024};
+    const normalize = value => normalizeTransferCapabilities({[tool]: value})[tool];
+    assert.deepEqual(normalize(limit), {...limit, [first]: true, [second]: true});
+    for (const [allowed, denied] of [[first, second], [second, first]]) {
+      const oneWay = {...limit, [allowed]: true, [denied]: false};
+      assert.deepEqual(normalize(oneWay), oneWay);
+      assert.deepEqual(normalize({...limit, [allowed]: true}), oneWay);
+      assert.deepEqual(normalize({...limit, [allowed]: true, [denied]: 'true'}), oneWay);
+      assert.equal(normalize({...limit, [denied]: false}), null);
+      assert.equal(normalize({...limit, [denied]: null}), null);
+    }
+    assert.equal(normalize({...limit, [first]: false, [second]: false}), null);
+    for (const value of [null, undefined, {}, [], true, 'enabled']) assert.equal(normalize(value), null);
+    for (const max_bytes of [0, -1, '1024', true, 0.5, Infinity, 2 ** 53]) {
+      assert.equal(normalize({max_bytes}), null);
+      assert.equal(normalize({max_bytes, [first]: true}), null);
+    }
+  });
+}
+
+test('only uploaders can reveal files and unrelated session fields survive normalization', () => {
+  const session = {file_reveal: true, files: {max_bytes: 1024}, ime: true};
+  assert.equal(normalizeTransferCapabilities(session).file_reveal, true);
+  session.files.download = true;
+  const result = normalizeTransferCapabilities(session);
+  assert.equal(result.file_reveal, false);
+  assert.equal(result.ime, true);
+});
