@@ -273,7 +273,8 @@ def wait_mode(desk, width, height, primary_scale, secondary_scale, rotation=0, *
                 or left['configuration_id'] != canvas['configuration_id']
                 or not canvas['configuration_id']):
             return None
-        assert desk.page.locator('#desktop-size').inner_text() == f'桌面 {width}×{height}'
+        label = 'Desktop' if desk.page.locator('html').get_attribute('lang') == 'en' else '桌面'
+        assert desk.page.locator('#desktop-size').inner_text() == f'{label} {width}×{height}'
         left_px = extent[0] // 2
         right_px = extent[0] - left_px
         assert dual.rect(left) == [0, 0, math.ceil(left_px / primary_scale), height]
@@ -1242,10 +1243,19 @@ def exercise_foreground_rotation(desk, canvas, right, viewport, leases, record, 
     record('background return preserves the original secondary rotation and later viewport updates')
 
 
-def exercise_secondary_window(desk, report, right, viewport, leases, socket, record, focus, errors):
+def localized_link(url, language):
+    parts = urlsplit(url)
+    query = '&'.join(filter(None, (parts.query, 'lang=' + language)))
+    return parts._replace(query=query).geturl()
+
+
+def exercise_secondary_window(desk, report, right, viewport, leases, socket, record, focus, errors, language):
     page = desk.page
     preview = page.locator('#preview-output')
     button = page.locator('#secondary-window')
+    assert page.locator('html').get_attribute('lang') == language
+    english = language == 'en'
+    assert button.text_content() == ('Open secondary in a new window' if english else '副屏独立窗口')
     commands = desk.run.parent/'locker-events'
     scale = right['scale']
 
@@ -1271,6 +1281,10 @@ def exercise_secondary_window(desk, report, right, viewport, leases, socket, rec
         popup.on('pageerror', lambda error: errors.append(str(error)))
         popup.on('websocket', lambda _: errors.append('unexpected socket in the secondary window'))
         popup.locator('canvas').wait_for(state='visible', timeout=5000)
+        title = 'Luma · Secondary display' if english else 'Luma · 副屏'
+        assert popup.title() == title and popup.locator('canvas').get_attribute('aria-label') == title
+        assert popup.locator('html').get_attribute('lang') == language
+        assert button.text_content() == ('Return to one window' if english else '还原到一个窗口')
         assert popup.url == 'about:blank' and popup.evaluate('window.opener === null && !document.cookie')
         assert popup.evaluate("!document.referrer.includes('#') && !sessionStorage.length")
         assert preview.input_value() == 'primary'
@@ -1299,7 +1313,7 @@ def exercise_secondary_window(desk, report, right, viewport, leases, socket, rec
         display(button).click()
         assert preview.input_value() == 'secondary'
         notice = page.locator('#secondary-window-status')
-        assert notice.is_visible() and notice.inner_text().strip()
+        assert notice.is_visible() and ('Allow pop-ups' if english else '允许弹出窗口') in notice.inner_text()
     finally:
         page.evaluate('() => {window.open = window.savedOpen; delete window.savedOpen}')
     popup = open_window()
@@ -1499,6 +1513,8 @@ def exercise_secondary_window(desk, report, right, viewport, leases, socket, rec
         popup.keyboard.down('Shift')
         wait(lambda: metrics()['keyboard_modifiers']['shift'], 'popup Shift reaches the seat')
     assert page.evaluate('window.checkStalled && document.body.dataset.state === "connected"')
+    status = page.locator('#secondary-window-status').inner_text()
+    assert ('The secondary window closed' if english else '副屏窗口已关闭') in status
     wait(released, 'permission timeout releases popup input')
     record('an unanswered output check closes the popup and releases its key without retiring the viewer')
 
@@ -1583,7 +1599,7 @@ def exercise_secondary_window(desk, report, right, viewport, leases, socket, rec
     record('logout closes the popup and revokes the browser login')
 
     page.goto('about:blank')
-    page.goto((desk.run/'remote-url').read_text().strip())
+    page.goto(localized_link((desk.run/'remote-url').read_text().strip(), language))
     settled()
     assert len(set(leases)) == len(leases) == 4 and popup.is_closed()
     popup = open_window()
@@ -1639,6 +1655,8 @@ def exercise(desk, report, secondary_scale, record, *, hotplug, result, viewport
     url = (desk.run/'remote-url').read_text().strip()
     assert link_mode(url) == result['mode']
     if result['secondary_window']:
+        result['viewer_language'] = 'en' if result['mode'] == 'hd' else 'zh-CN'
+        url = localized_link(url, result['viewer_language'])
         # Install before ConnectionHealth binds send. Only delay the synthetic
         # secondary X key pair, leaving all other messages in normal order.
         page.add_init_script('''(() => {
@@ -1711,7 +1729,8 @@ def exercise(desk, report, secondary_scale, record, *, hotplug, result, viewport
     wait(lambda: (w := desk.window(dual.APP)) and w['fullscreen'] and not w['layout_pending']
          and dual.rect(w) == dual.rect(right), 'original probe is fullscreen on the right only')
     if result['secondary_window']:
-        exercise_secondary_window(desk, report, right, viewport, leases, sockets[0], record, focus, errors)
+        exercise_secondary_window(desk, report, right, viewport, leases, sockets[0], record, focus, errors,
+                                  result['viewer_language'])
         assert not errors, errors
         return
     desk.browser_checked(page.locator('#fit'), True)
@@ -2223,7 +2242,7 @@ def main():
             flags.extend(['--session-locker', str(locker), '--with-remote-clipboard',
                           '--remote-idle-timeout', '72', '--remote-idle-warning', '68'])
             for path in ('remote/secondary-window.js', 'remote/secondary-view.js', 'remote/canvas-damage.js',
-                         'remote/idle.js', 'remote/quick-clipboard.js', 'remote/text-input.js', 'remote/wheel-input.js',
+                         'remote/i18n.js', 'remote/idle.js', 'remote/quick-clipboard.js', 'remote/text-input.js', 'remote/wheel-input.js',
                          'remote/rfb_capture.py', 'remote/transport.py'):
                 sources[path] = hashlib.sha256((product/path).read_bytes()).hexdigest()
             for path in ('scripts/verify-session-lock.py', 'tests/clients/session-lock.c',
