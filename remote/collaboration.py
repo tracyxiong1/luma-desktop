@@ -187,8 +187,13 @@ class Collaboration:
             self.delegated = True
             self.generation = offer.generation
 
-    def closed(self):
-        if self.assistance and self.handoff and self.handoff.sender == self.controller:
+    def closed(self, *, timed_out=False):
+        if timed_out:
+            # End the whole share, including delegated control and any
+            # outstanding reservation to return to an unattended viewer.
+            self.assistance = self.handoff = None
+            self.reset()
+        elif self.assistance and self.handoff and self.handoff.sender == self.controller:
             self.reset()
         else:
             self.revoke()

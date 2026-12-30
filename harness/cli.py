@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 
+from scripts.remote_idle_options import add_idle_options, idle_flags
 from scripts.remote_password import default_path, set_password
 
 from .evaluate import STALL_MS, evaluate, status
@@ -95,6 +96,7 @@ def desktop_command(args):
         flags.extend(['--remote-password-file', str(args.password_file.expanduser().absolute())])
     if args.remote_port is not None:
         flags.extend(['--remote-port', str(args.remote_port)])
+    flags.extend(args.idle_flags)
     if args.agent_browser:
         flags.extend(['--agent-browser', str(args.agent_browser.expanduser().absolute())])
     if args.agent_documents:
@@ -147,6 +149,7 @@ def main(argv=None):
                        help='allow password login after ./luma password set')
     login.add_argument('--password-file', type=Path, help='use a specific Luma password verifier')
     desktop.add_argument('--remote-port', type=int, help='fixed loopback port for the viewer')
+    add_idle_options(desktop)
     desktop.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'),
                          help='launch one named bundle without changing the active version')
     desktop.add_argument('--session-profile', type=Path, help='reuse private settings and data across logins')
@@ -198,6 +201,7 @@ def main(argv=None):
         return os.execv(python, [python, '-B', str(ROOT/'scripts/collaborate.py'),
                                  str(args.session.expanduser().absolute()), *(['--stdio'] if args.stdio else [])])
     if args.action == 'desktop':
+        args.idle_flags = idle_flags(desktop, args)
         if args.installed_bundle and args.password_file:
             desktop.error('password access requires a source checkout')
         if args.remote_port is not None and not 1 <= args.remote_port <= 65535:

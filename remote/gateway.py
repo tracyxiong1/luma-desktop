@@ -37,12 +37,14 @@ from clipboard_png import MAX_BYTES as PNG_MAX_BYTES, check_png, clipboard_buffe
 from collaboration import Collaboration
 from assistance import ACTIONS as ASSISTANCE_ACTIONS, Attention
 from browser_bridge import BrowserBridge
+from idle_policy import IdlePolicy, connection_digest
 from input_owner import CLIPBOARD_MAX_BYTES, TEXT_INPUT_MAX_BYTES, InputOwner, OwnerError
 from remote_audio import (AUDIO_FORMAT, AUDIO_PROFILES, VOICE_AUDIO_FORMAT, MICROPHONE_FORMAT, MICROPHONE_FRAME_BYTES,
                           AudioRuntime, AudioUnavailable, read_frame)
 from remote_files import (CAPABILITY, MAX_BATCH_BYTES, MAX_DIRECTORY_MANIFEST_BYTES, MAX_FILE_BYTES,
                           MAX_NAME_BYTES, MAX_OUTBOX_LIST_REQUEST, TRANSFER_BUDGET_BYTES_PER_SECOND, FileError, FileTransfer,
                           blocks, check_name, check_offer, check_upload_offer, read_directory_manifest, revision)
+from remote_idle_options import add_idle_options, idle_seconds
 from remote_origin import https_origin
 from remote_password import PasswordLogin
 from transport import BoundedWebSocket, BROWSER_LIMITS, DeliveryTrace, Expired, LIMITS, proxy
@@ -54,7 +56,7 @@ FILE_ROUTES = (*FILE_UPLOADS, *FILE_ARCHIVES, '/files/upload/progress', '/files/
 MICROPHONE_LOCK_CLOSE_GRACE = .35
 MICROPHONE_TRACE_LIMIT = 512
 VIEWER_ASSETS = ('/viewer.js', '/toolbar.js', '/collaboration.js', '/canvas-damage.js', '/connection-health.js',
-                 '/wheel-input.js', '/audio.js', '/files.js', '/quality.js', '/annotations.js',
+                 '/idle.js', '/wheel-input.js', '/audio.js', '/files.js', '/quality.js', '/annotations.js',
                  '/text-input.js', '/video.js', '/microphone.js', '/microphone-processor.js', '/style.css')
 LOGIN_WALLPAPER = '/blue-hour.jpg'
 
@@ -123,13 +125,31 @@ class GatewayServer(LibProxyServer):
         if self.password_login and self.password_login.changed():
             raise PasswordChanged()
         with self.state_lock:
+            expired = self.connection is not None and self.connection.expired()
             self.room.expire()
             self.attention(self.room.assistance)
-            retire = self.connection if self.room.retiring() else None
+            retire = self.connection if expired or self.room.retiring() else None
         if retire is not None and not retire.stop.is_set():
-            stop_connection(self, retire)
+            try:
+                stop_connection(self, retire, 'idle_timeout' if expired else 'client_disconnect')
+            except OwnerError as error:
+                # The pump can finish retirement between the deadline check
+                # and mark_retiring. A newer lease must remain untouched.
+                if error.reason != 'stale_connection':
+                    raise
         if self.input_owner.control_connection_lost():
             raise ControlConnectionLost()
+
+    def activity(self, connection):
+        # A slow operation can finish after a handoff. Never credit the next
+        # controller, or allow late input to revive an expired connection.
+        if not self.idle:
+            return True
+        with self.state_lock:
+            if (self.connection is not connection or connection.stop.is_set() or
+                    self.room.controller != connection.viewer or self.room.handoff):
+                return False
+            return bool(self.idle.remaining(active=True))
 
     def begin_audio(self, stream, replace):
         with self.audio_condition:
@@ -172,6 +192,10 @@ class Connection:
     video_sequence: int = 0
     microphone_active: threading.Event = field(default_factory=threading.Event)
     uploads: dict = field(default_factory=dict)
+    idle: IdlePolicy | None = None
+
+    def expired(self):
+        return self.idle is not None and self.idle.expired()
 
 
 @dataclass
@@ -182,14 +206,14 @@ class AudioStream:
     retire: threading.Event = field(default_factory=threading.Event)
 
 
-def stop_connection(server, connection):
+def stop_connection(server, connection, reason='client_disconnect'):
     # Wake the pump so it can quarantine the lease and reap its media worker.
     connection.stop.set()
     with server.state_lock:
         lease, raw_socket = connection.lease, connection.socket
     try:
         if lease is not None:
-            server.input_owner.mark_retiring(lease, 'client_disconnect')
+            server.input_owner.mark_retiring(lease, reason)
     finally:
         if raw_socket is not None:
             try:
@@ -283,7 +307,29 @@ class Handler(ProxyRequestHandler):
             if (connection is None or connection.browser_lease != browser_lease or
                     connection.stop.is_set() or connection.lease is None):
                 raise OwnerError('stale_connection', 409)
+            if connection.expired():
+                raise OwnerError('idle_timeout', 409)
             return connection
+
+    def idle_status(self, data):
+        lease = data.get('lease')
+        if (not self.server.idle or not isinstance(lease, str) or not re.fullmatch(r'[0-9a-f-]{36}', lease)
+                or set(data) - {'lease', 'continue'} or type(data.get('continue', False)) is not bool):
+            return self.json_response(400, {'error': 'request'})
+        with self.server.state_lock:
+            idle, connection = self.server.idle, self.server.connection
+            room = self.server.room
+            if idle.digest == connection_digest(lease) and idle.expired():
+                result = dict(error='idle_timeout')
+            elif (not connection or connection.browser_lease != lease or connection.stop.is_set()
+                  or room.controller != connection.viewer or room.handoff or not connection.lease
+                  or not self.server.input_owner.pump_allowed(connection.lease)):
+                result = dict(error='stale_connection')
+            else:
+                remaining = idle.remaining(active=data.get('continue', False))
+                result = (dict(remaining_ms=remaining, warning=idle.warning) if remaining
+                          else dict(error='idle_timeout'))
+        return self.json_response(409 if 'error' in result else 200, result)
 
     def do_GET(self):
         url = urlsplit(self.path)
@@ -318,7 +364,10 @@ class Handler(ProxyRequestHandler):
                         state['previous_connection'] = connection is not None and connection.browser_lease == previous_lease
                     elif previous_digest:
                         state['previous_connection'] = (connection is not None and previous_digest ==
-                            hashlib.sha256(connection.browser_lease.encode('ascii')).hexdigest())
+                            connection_digest(connection.browser_lease))
+                    if self.server.idle:
+                        previous = connection_digest(previous_lease) if previous_lease else previous_digest
+                        state['idle'] = self.server.idle.session(previous)
                     state['follow_window'] = self.server.follow_window
                     state['clipboard'] = {'max_bytes': CLIPBOARD_MAX_BYTES, 'html_send': True,
                                           'html_receive': True} if self.server.clipboard else None
@@ -404,7 +453,9 @@ class Handler(ProxyRequestHandler):
         text_input = self.path == '/text-input'
         collaboration = self.path == '/collaboration'
         agent = self.path == '/agent'
-        if (files or clipboard or audio or text_input or video or collaboration or agent) and not self.authenticated():
+        idle = self.path == '/idle'
+        protected = files or clipboard or audio or text_input or video or collaboration or agent or idle
+        if protected and not self.authenticated():
             return self.json_response(403, {'error': 'authentication'}, close=True)
         if files and self.server.files is None:
             return self.json_response(403, {'error': 'files_disabled'}, close=True)
@@ -437,6 +488,8 @@ class Handler(ProxyRequestHandler):
             return self.json_response(400, {'error': 'request'})
         if not isinstance(data, dict):
             return self.json_response(400, {'error': 'request'})
+        if idle:
+            return self.idle_status(data)
         if collaboration:
             return self.collaborate(data)
         if agent:
@@ -479,6 +532,7 @@ class Handler(ProxyRequestHandler):
                                                            data.get('include_html', False))
             except OwnerError as error:
                 return self.json_response(error.status, {'error': error.reason})
+            self.server.activity(connection)
             return self.json_response(200, result)
         if audio:
             return self.stream_audio(data.get('lease'), data.get('profile', 'stereo'),
@@ -504,6 +558,8 @@ class Handler(ProxyRequestHandler):
                     connection.lease, data.get('operation'), data.get('ticket'), data.get('text'))
             except OwnerError as error:
                 return self.json_response(error.status, {'error': error.reason})
+            if data.get('operation') == 'commit':
+                self.server.activity(connection)
             return self.json_response(200, result)
         if files:
             return self.file_operation(data.get('lease'), data)
@@ -524,6 +580,9 @@ class Handler(ProxyRequestHandler):
                                                        data.get('width'), data.get('height'), data.get('scale'))
             except OwnerError as error:
                 return self.json_response(error.status, {'error': error.reason})
+            # Primary geometry is also renegotiated automatically on reconnect.
+            if self.path != '/output':
+                self.server.activity(connection)
             return self.json_response(202, {'configuration_id': reply['configuration_id']})
         self.json_response(403, {'error': 'authentication'})
 
@@ -541,6 +600,7 @@ class Handler(ProxyRequestHandler):
             if set(data) != {'lease', 'intent'} or not isinstance(data['intent'], dict):
                 raise OwnerError('invalid_request', 400)
             self.server.input_owner.window_action(connection.lease, data['intent'])
+            self.server.activity(connection)
             return self.json_response(202, dict(sent=True))
         except OwnerError as error:
             return self.json_response(error.status, dict(error=error.reason))
@@ -594,7 +654,7 @@ class Handler(ProxyRequestHandler):
             except OwnerError as error:
                 unavailable = error.reason
         with self.server.state_lock:
-            if connection is not self.server.connection or connection.stop.is_set():
+            if connection is not self.server.connection or connection.stop.is_set() or connection.expired():
                 result = room.transitioning(viewer)
             elif unavailable or (not output and room.needs_output(action)):
                 # Never publish a previous layout or carry consent through
@@ -606,6 +666,10 @@ class Handler(ProxyRequestHandler):
                 result = dict(role='paused', locked=unavailable == 'video_locked')
             else:
                 result = room.update(viewer, action, data, output)
+                if (connection.idle and connection.viewer == viewer and not room.handoff and
+                        (action in ('allow', 'decline') and result.get('role') == 'owner' and not result.get('expired')
+                         or action in ('annotate', 'clear-annotations') and result.get('accepted'))):
+                    connection.idle.remaining(active=True)
                 if self.server.browser and (room.assistance or room.handoff):
                     self.server.browser.invalidate()
             self.server.attention(room.assistance)
@@ -655,6 +719,8 @@ class Handler(ProxyRequestHandler):
                     if owner.clipboard_image_generation(lease) != generation:
                         raise OwnerError('clipboard_locked', 409)
                     next_check = now + .05
+                if connection.expired():
+                    raise OwnerError('idle_timeout', 409)
 
             with clipboard_buffer() as fd:
                 if operation == 'send':
@@ -669,7 +735,10 @@ class Handler(ProxyRequestHandler):
                     if not check_png(data):
                         raise OwnerError('clipboard_image_format', 400)
                     store_png(fd, data)
+                    if connection.expired():
+                        raise OwnerError('idle_timeout', 409)
                     owner.clipboard_image(lease, int(sequence), operation, generation, fd)
+                    self.server.activity(connection)
                     return self.json_response(200, {}, close=True)
 
                 result = owner.clipboard_image(lease, int(sequence), operation, generation, fd)
@@ -677,6 +746,7 @@ class Handler(ProxyRequestHandler):
                 if not check_png(data):
                     raise OwnerError('clipboard_image_format', 422)
                 authorize(force=True)
+                self.server.activity(connection)
                 self.send_response(200)
                 self.send_header('Content-Type', 'image/png')
                 self.send_header('Content-Length', str(len(data)))
@@ -794,9 +864,13 @@ class Handler(ProxyRequestHandler):
                     if owner.transfer_generation(lease, 'files') != generation:
                         raise FileError('stale_connection')
                     next_check = now + .05
+                if connection.expired():
+                    raise OwnerError('idle_timeout', 409)
 
             def finish(status, result):
                 nonlocal holds_slot, started
+                if self.path != '/files/upload/progress' or pause_upload:
+                    self.server.activity(connection)
                 # All store work is complete. A client may submit the next
                 # request before this response writer returns. Live progress
                 # and pause requests never own the active upload's slot.
@@ -897,6 +971,7 @@ class Handler(ProxyRequestHandler):
                 size -= offset
                 authorize(force=True)
                 allow_transfer(size)
+                self.server.activity(connection)
                 # Send the last block only after revalidating the file and lease.
                 # A stopped response is rejected by fetch when shorter than Content-Length.
                 self.send_response(200)
@@ -1119,7 +1194,9 @@ class Handler(ProxyRequestHandler):
                                     connection.lease = lease
                             raw_socket.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
                             stats = proxy(self.request, target, lambda: connection.stop.is_set() or
-                                          self.server.stopping.is_set() or not owner.pump_allowed(lease),
+                                          self.server.stopping.is_set() or not owner.pump_allowed(lease) or
+                                          connection.expired(),
+                                          activity=(lambda: self.server.activity(connection)) if connection.idle else None,
                                           receipts=connection.receipts, interactive=connection.interactive,
                                           microphone_active=connection.microphone_active.is_set,
                                           image_cache=connection.image_cache, delivery=delivery,
@@ -1134,6 +1211,11 @@ class Handler(ProxyRequestHandler):
             stats = {'reason': 'target_connect_error'}
         finally:
             connection.stop.set()
+            if connection.expired():
+                stats['reason'] = 'idle_timeout'
+            elif stats['reason'] == 'idle_timeout':
+                # Revocation can also stop a batch before it reaches the seat.
+                stats['reason'] = 'client_disconnect'
             details = {key: stats[key] for key in ('peer_close', 'input_timeout_phase', 'input_queue',
                                                    'queued_output_bytes', 'queued_output_chunks') if key in stats}
             self.server.record_event('pump_stopped', browser_lease=connection.browser_lease,
@@ -1321,7 +1403,7 @@ class Handler(ProxyRequestHandler):
             viewer = params.get('viewer', [''])[0]
             if viewer and not re.fullmatch(r'[0-9a-f]{32}', viewer):
                 return self.send_error(400)
-            connection = Connection(lease, viewer=viewer, receipts=params.get('receipt') == ['1'],
+            connection = Connection(lease, viewer=viewer, idle=self.server.idle, receipts=params.get('receipt') == ['1'],
                                     image_cache=int(images[0]) if images in (['1'], ['2'], ['3']) else 0,
                                     capture_frame_required=readiness['remote_input'].get('capture_frame_required') is True,
                                     interactive=params.get('interactive') == ['1'])
@@ -1337,6 +1419,9 @@ class Handler(ProxyRequestHandler):
                     return self.send_error(409)
             with self.server.state_lock:
                 reserved = not self.server.room.may_join(viewer, resume, lock)
+                if not reserved and connection.idle:
+                    recovery = params.get('recovery', [None])[0]
+                    reserved = not connection.idle.start(lease, viewer, recovery)
                 if not reserved:
                     self.server.room.joined(viewer)
                     self.server.connection = connection
@@ -1348,7 +1433,8 @@ class Handler(ProxyRequestHandler):
                 with self.server.state_lock:
                     if self.server.connection is connection:
                         self.server.connection = None
-                        self.server.room.closed()
+                        self.server.room.closed(timed_out=connection.expired())
+                        self.server.attention(self.server.room.assistance)
                 connection.done.set()
             self.server.connection_lock.release()
 
@@ -1379,7 +1465,9 @@ def main():
     parser.add_argument('--video-turn-config', type=Path)
     parser.add_argument('--video-window', type=int)
     parser.add_argument('--video-runtime', type=Path)
+    add_idle_options(parser, gateway=True)
     args = parser.parse_args()
+    timeout, warning = idle_seconds(parser, args, gateway=True)
     if not 0 <= args.listen_port <= 65535:
         parser.error('--listen-port must be between 0 and 65535')
     if not re.fullmatch(r'[0-9a-fA-F]{32}', args.source_epoch) or args.exporter_pid <= 0 or not re.fullmatch(r'[0-9]+', args.exporter_start_ticks):
@@ -1418,6 +1506,7 @@ def main():
     server.state_lock = threading.Lock()
     server.connection = None
     server.room = Collaboration()
+    server.idle = IdlePolicy(timeout, warning) if timeout else None
     server.attention = Attention(args.run)
     server.browser = BrowserBridge(args.agent_browser_fd) if args.agent_browser_fd is not None else None
     server.stopping = threading.Event()
@@ -1488,6 +1577,8 @@ def main():
                 'source_epoch': args.source_epoch, 'exporter_pid': args.exporter_pid,
                 'exporter_start_ticks': args.exporter_start_ticks,
                 **server.input_owner.status()}
+    if server.idle:
+        metadata['idle'] = dict(timeout=timeout, warning=warning)
     if server.password_login:
         metadata['password_url'] = base_url + '/' + query
     if args.https_origin:

@@ -519,6 +519,32 @@ class ImageCache:
         return encoded
 
 
+class InputActivity:
+    """Distinguish controller input from viewer cleanup across RFB batches."""
+
+    def __init__(self):
+        self.cleanup = False
+        self.pointer = None
+
+    def observe(self, events):
+        active = False
+        for event in events:
+            if isinstance(event, KeyEvent):
+                # F22 cancels a drag, F23 is the exporter fence, and F24
+                # brackets synthetic key and button releases on focus loss.
+                if event.keysym == 0xffd5:
+                    self.cleanup = event.pressed
+                elif not self.cleanup and event.keysym not in (0, 0xffd3, 0xffd4):
+                    active = True
+            elif isinstance(event, PointerEvent):
+                if not self.cleanup and event != self.pointer:
+                    active = True
+                self.pointer = event
+            elif not self.cleanup and isinstance(event, ScrollEvent):
+                active = True
+        return active
+
+
 class SeatDelivery:
     """Allow graphics to drain while a scroll RPC waits for the same seat."""
 
@@ -557,10 +583,6 @@ class SeatDelivery:
             self.trace.seat_reply(started, len(events))
 
     def send(self, events):
-        # Match the input owner's hard per-request limit before retaining
-        # any events from the browser behind an outstanding request.
-        if len(events) > 64:
-            raise Expired('remote_seat_batch_limit')
         if self.pending is not None:
             point = self._scroll_point(events)
             if (self.queued and point is not None and point == self.queued[0][2]
@@ -642,7 +664,7 @@ class DeliveryTrace:
 
 
 def proxy(websocket, target, cancelled=lambda: False, *, receipts=False, interactive=False, capture_input=None,
-          image_cache=0, delivery=None, microphone_active=lambda: False):
+          image_cache=0, delivery=None, microphone_active=lambda: False, activity=None):
     """Run one connection. Caller owns socket closure and input release."""
     incoming, outgoing = deque(), deque()
     input_size = output_size = 0
@@ -660,14 +682,15 @@ def proxy(websocket, target, cancelled=lambda: False, *, receipts=False, interac
     window = DesktopWindow() if adaptive else None
     chunk = INTERACTIVE_CHUNK if adaptive else CHUNK
     block_size = 0
-    capture = CaptureProtocol(LIMITS['input_bytes']) if capture_input is not None else None
-    seat = SeatDelivery(capture_input, cancelled, delivery) if capture is not None else None
-    websocket.batch_seat = capture is not None
+    seat = SeatDelivery(capture_input, cancelled, delivery) if capture_input is not None else None
+    websocket.batch_seat = seat is not None
+    observer = InputActivity() if activity is not None else None
+    capture = CaptureProtocol(LIMITS['input_bytes']) if seat is not None or observer is not None else None
     # Attribute a write timeout to the current queue head only. Never log
     # message bodies or start a per-event timer when the queue is empty.
     last_write = 'not_attempted'
     seat_dispatch_s = 0.0
-    watch_key_releases = capture is None and receipts and target.family == socket.AF_UNIX
+    watch_key_releases = seat is None and receipts and target.family == socket.AF_UNIX
     forwarded_release_waiting = False
     stats = {'reason': 'closed', 'peak_input_bytes': 0, 'peak_output_bytes': 0,
              'peak_input_chunks': 0, 'peak_output_chunks': 0, 'peak_unconfirmed_bytes': 0}
@@ -788,7 +811,7 @@ def proxy(websocket, target, cancelled=lambda: False, *, receipts=False, interac
             # reading RFB requests when browser receipts slow down. Drain
             # within the existing hard cap, without extending input age or
             # increasing the viewer's unacknowledged byte window.
-            if (adaptive and capture is not None and incoming and
+            if (adaptive and seat is not None and incoming and
                     now - incoming[0][1] >= LIMITS['input_age_s'] / 4):
                 output_limit = LIMITS['output_bytes']
             if output_size < output_limit and len(outgoing) < LIMITS['queue_chunks']:
@@ -815,8 +838,17 @@ def proxy(websocket, target, cancelled=lambda: False, *, receipts=False, interac
                         if buffered > LIMITS['input_bytes']:
                             raise Expired('input_limit')
                         stats['peak_input_bytes'] = max(stats['peak_input_bytes'], buffered)
-                        data, events = capture.receive_browser(data, time.monotonic())
-                        if events:
+                        forwarded, events = capture.receive_browser(data, time.monotonic())
+                        # Legacy X11 delivers the original stream directly. Parse
+                        # it only when observing activity, without stripping keys.
+                        if seat is not None:
+                            data = forwarded
+                            # Reject oversized batches before crediting activity.
+                            if len(events) > 64:
+                                raise Expired('remote_seat_batch_limit')
+                        if events and observer is not None and observer.observe(events) and not activity():
+                            raise Expired('idle_timeout')
+                        if events and seat is not None:
                             dispatch_started = time.monotonic()
                             check_deadlines(dispatch_started)
                             seat.send(events)
@@ -922,7 +954,7 @@ def proxy(websocket, target, cancelled=lambda: False, *, receipts=False, interac
                         if len(blocks[0]) < chunk:
                             stats['aligned_images'] = stats.get('aligned_images', 0) + 1
                         outgoing.extend((block, now) for block in blocks)
-                    elif adaptive and capture is not None and len(outgoing) > 1 and len(outgoing[-1][0]) < chunk:
+                    elif adaptive and seat is not None and len(outgoing) > 1 and len(outgoing[-1][0]) < chunk:
                         tail, queued_at = outgoing[-1]
                         take = min(chunk - len(tail), len(data))
                         outgoing[-1] = (tail + data[:take], queued_at)

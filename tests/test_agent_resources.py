@@ -13,7 +13,8 @@ with patch.object(sys, 'path', [str(Path(__file__).resolve().parents[1]/'scripts
     from agent_resources import Grants, Unavailable, navigation_url, validate
     from agent_browser import Browser, Tab, public_url
 
-with patch.object(sys, 'path', [str(Path(__file__).resolve().parents[1]/'remote'), *sys.path]):
+with patch.object(sys, 'path', [str(Path(__file__).resolve().parents[1]/'remote'),
+                                str(Path(__file__).resolve().parents[1]/'scripts'), *sys.path]):
     from browser_bridge import BrowserBridge, OwnerError
 
 
@@ -25,9 +26,29 @@ class BridgeTests(unittest.TestCase):
         self.addCleanup(self.service.close)
         lease = SimpleNamespace(owner_generation=2, lease_generation=1)
         self.connection = SimpleNamespace(viewer='host', stop=threading.Event(), lease=lease, browser_lease='private')
+        self.connection.expired = Mock(return_value=False)
         self.server = SimpleNamespace(state_lock=threading.Lock(), connection=self.connection, input_owner=Mock(),
+                                      activity=Mock(),
                                       room=SimpleNamespace(controller='host', assistance=None, handoff=None))
         self.body = dict(lease='private', browser=dict(action='browser.tabs'))
+
+    def test_only_successful_controller_writes_refresh_idle(self):
+        self.server.input_owner.video_state.return_value = (3, 1)
+        def respond(channel, segments, fds):
+            with socket.fromfd(fds[0], socket.AF_UNIX, socket.SOCK_SEQPACKET) as reply:
+                reply.send(b'{"error":"refused"}' if b'browser.close' in segments[0] else b'{}')
+            return len(segments[0])
+
+        with patch.object(socket, 'send_fds', side_effect=respond):
+            self.bridge.request(self.server, self.body)
+            self.bridge.request(self.server, dict(worker='a'*64, browser=dict(action='browser.navigate')))
+            self.bridge.request(self.server, dict(lease='private', browser=dict(action='browser.close')))
+            self.server.activity.assert_not_called()
+            self.bridge.request(self.server, dict(lease='private', browser=dict(action='browser.open')))
+            self.server.activity.assert_called_once_with(self.connection)
+            self.connection.expired.return_value = True
+            with self.assertRaisesRegex(OwnerError, 'stale_connection'):
+                self.bridge.request(self.server, self.body)
 
     def test_handoff_during_authorization_does_not_reach_browser(self):
         def change(_):

@@ -42,6 +42,7 @@ from font_profile import (CURRENT as FONT_PROFILE, FILES_FONTS_ENV, VERIFIED_FON
 from remote_audio import MICROPHONE_SOURCE, AudioRuntime, AudioUnavailable
 from remote_exporter import ExporterBuild, HeadlessCapture, RemoteSupervisor, SourceFailure, StockCapture
 from remote_files import FileTransfer
+from remote_idle_options import add_idle_options, idle_flags
 from remote_origin import https_origin
 from session_bus_services import ServiceFallback
 from session_profile import SessionProfile
@@ -437,6 +438,7 @@ def session_options():
                              help="start the interactive headless browser desktop, optionally with --session-profile")
     parser.add_argument("--remote-port", type=int,
                         help="keep this loopback port across remote gateway restarts")
+    add_idle_options(parser)
     parser.add_argument("--remote-password-file", type=Path,
                         help="allow viewer login with a verifier from ./luma password set")
     parser.add_argument("--remote-https-origin", type=https_origin,
@@ -506,6 +508,9 @@ def main():
         # Never reseed an existing profile with preview defaults.
         if args.session_profile is None:
             args.desktop_preview = True
+    if not args.with_remote and (args.idle_timeout is not None or args.idle_warning is not None):
+        parser.error('--remote-idle-timeout and --remote-idle-warning require --with-remote or --direct-desktop')
+    args.gateway_idle_flags = idle_flags(parser, args, to_gateway=True)
     if args.recover_exporter and not (args.headless and args.with_remote):
         parser.error("--recover-exporter requires a supervised Headless remote desktop")
     if args.desktop_preview and args.session_profile:
@@ -1960,6 +1965,7 @@ def launch_generation(parser, args, core_recovery=None):
                               *(['--interactive-preview'] if interactive else []),
                               *(['--low-bandwidth'] if args.low_bandwidth else []),
                               *(['--listen-port', str(gateway_port)] if gateway_port is not None else []),
+                              *args.gateway_idle_flags,
                               *(['--password-file', str(args.remote_password_file)] if args.remote_password_file else []),
                               *(['--https-origin', args.remote_https_origin] if args.remote_https_origin else []),
                               *(['--follow-window'] if follow_remote_window else []),
