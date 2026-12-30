@@ -68,7 +68,8 @@ class GatewayTransferTests(unittest.TestCase):
     def post_without_lease(self, grants, path, body=b'{}', headers=''):
         from gateway import Handler
         server = SimpleNamespace(transfers=grants, files=object(), clipboard_image=True, clipboard_image_lock=Lock(),
-                                 cookie_name='fixture', secret='test', password_login=None, https_host=None,
+                                 cookie_name='fixture', logins=SimpleNamespace(lookup={'test': 'active'}.get),
+                                 password_login=None, https_host=None,
                                  state_lock=Lock(), connection=None, input_owner=None)
         client, peer = socket.socketpair()
         with client, peer:
