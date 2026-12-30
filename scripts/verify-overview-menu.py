@@ -538,18 +538,27 @@ def exercise_compact_menus(desk, record, result, profile, *, recovery=False, lon
         opening = dock_ui()[view]['opening']
         scale = desk.state()['outputs'][0]['scale']
 
-        def creation_target(*, hovered=False):
+        aimed_at = None
+
+        def creation_hovered():
+            nonlocal aimed_at
             state = dock_ui()[view]
             if not state['native_focused'] or state['opening'] != opening:
                 return None
             row = next((row for row in state['actions']
                         if row['name'] == 'New Desktop' and row['visible'] and row['enabled']), None)
-            if row and (not hovered or row['hovered']):
-                return window_control_point(row, dock, popup(), scale)
+            point = window_control_point(row, dock, popup(), scale) if row else None
+            if not point:
+                return None
+            # Popup placement can finish after the button has appeared. Only
+            # move toward this opening's creation row and click exactly once.
+            if point != aimed_at:
+                desk.send('mousemove', *point)
+                aimed_at = point
+                return None
+            return row['hovered']
 
-        point = wait(creation_target, 'the creation button fits inside the presented popup')
-        desk.send('mousemove', *point)
-        wait(lambda: creation_target(hovered=True) == point, 'the same creation button is under the pointer')
+        wait(creation_hovered, 'the same creation button fits in the popup and is under the pointer')
         desk.send('click', 1)
         wait(lambda: count() == previous+1 and not shell()['switcher_ui'][view]['visible'],
              'the actual Dock popup creates its workspace and closes')
@@ -778,7 +787,7 @@ def exercise_dock_menu_recovery(desk, record, result, dock_entries, open_dock, d
         record(f'crashing Shell in {button} preserves the workspace and retires the old confirmation before reopening')
 
 
-def menu_height_bounds(height, box, dock, actions, gap):
+def menu_height_bounds(height, box, dock, actions, gap, *, vertical_padding=0):
     """An old, scrolled frame can still paint the last action just after the output grows."""
     overlap = box['x'] < dock['x'] + dock['width'] and dock['x'] < box['x'] + box['width']
     bottom = min(height, dock['y']) if overlap else height
@@ -786,7 +795,8 @@ def menu_height_bounds(height, box, dock, actions, gap):
     # All rows, including scrolled-out actions, report coordinates in the same space.
     rows = [action['geometry'] for action in actions]
     span = max(row['y'] + row['height'] for row in rows) - min(row['y'] for row in rows)
-    return min(span, limit), limit
+    # A clipped viewport can fit the rows while still cutting off padding.
+    return min(span + vertical_padding, limit), limit
 
 
 def exercise_live_resize(desk, record, result, *, held_confirmation=False):
@@ -954,7 +964,8 @@ def exercise_live_resize(desk, record, result, *, held_confirmation=False):
             if not rect or not (box['x'] <= rect['x'] <= box['x'] + box['width'] - rect['width']
                     and box['y'] <= rect['y'] <= box['y'] + box['height'] - rect['height']):
                 return None
-            minimum, limit = menu_height_bounds(height, box, dock, state['actions'], tokens['space']['sm'])
+            minimum, limit = menu_height_bounds(height, box, dock, state['actions'], tokens['space']['sm'],
+                                                vertical_padding=state.get('vertical_padding', 0))
             sample.update(minimum_height=minimum, height_limit=limit)
             if not minimum <= box['height'] <= limit:
                 return None

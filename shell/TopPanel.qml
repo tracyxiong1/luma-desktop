@@ -524,6 +524,7 @@ Window {
                 window: desktopMenu?.originalWindow ?? "", visible: desktopMenuOpen,
                 native_focused: desktopMenu ? bridge.windowMenuFocused(desktopMenu) : false,
                 opening: desktopMenu ? bridge.launchMenuOpening(desktopMenu) : "",
+                vertical_padding: desktopMenu ? desktopMenu.topPadding + desktopMenu.bottomPadding : 0,
                 actions: desktopMenu ? desktopMenu.workspaceSnapshot(panel.contentItem) : [],
                 focused_action: desktopMenu?.focusedAction ?? ""}})
     }
