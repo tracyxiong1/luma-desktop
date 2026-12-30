@@ -34,7 +34,7 @@ function tileCopies(tiles, bounds, view) {
 
 // noVNC 1.3.0 draws into a backbuffer before publishing to the visible canvas.
 // Track its drawing calls and retain its flip queue and viewport clipping.
-export function installCanvasDamage(display) {
+export function installCanvasDamage(display, present) {
   const upstream = Object.getPrototypeOf(display);
   stripDamage.set(display, null);
   const tiles = new Map();
@@ -81,12 +81,13 @@ export function installCanvasDamage(display) {
     const copies = !useBoundingBox && tiles.size >= 2 ? tileCopies(tiles, bounds, this._viewportLoc) : null;
     tiles.clear();
     useBoundingBox = false;
-    if (!copies) return upstream.flip.call(this, fromQueue);
-
-    for (const tile of copies) {
+    const right = bounds.right;
+    if (!copies) upstream.flip.call(this, fromQueue);
+    else for (const tile of copies) {
       Object.assign(bounds, tile);
       upstream.flip.call(this, true);
     }
+    present?.(right);
   };
 }
 

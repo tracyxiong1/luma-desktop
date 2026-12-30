@@ -216,12 +216,14 @@ fn seat_batches_accept_gateway_events_and_reject_an_invalid_suffix() {
         [
             RemoteEvent::Keysym {
                 keysym: 97,
-                pressed: true
+                pressed: true,
+                secondary_lock_generation: None
             },
             RemoteEvent::Pointer {
                 x: 420,
                 y: 60,
-                mask: 1
+                mask: 1,
+                secondary_lock_generation: None
             },
             RemoteEvent::Scroll {
                 x: 420,
@@ -231,7 +233,8 @@ fn seat_batches_accept_gateway_events_and_reject_an_invalid_suffix() {
             },
             RemoteEvent::Keysym {
                 keysym: 97,
-                pressed: false
+                pressed: false,
+                secondary_lock_generation: None
             }
         ]
     ));

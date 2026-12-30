@@ -59,6 +59,7 @@ CLIPBOARD_REQUEST_BYTES = 6 * CLIPBOARD_MAX_BYTES + 2048
 MICROPHONE_LOCK_CLOSE_GRACE = .35
 MICROPHONE_TRACE_LIMIT = 512
 VIEWER_ASSETS = ('/viewer.js', '/i18n.js', '/logout.js', '/toolbar.js', '/collaboration.js', '/canvas-damage.js', '/connection-health.js',
+                 '/secondary-window.js', '/secondary-view.js',
                  '/quick-clipboard.js',
                  '/wheel-input.js', '/audio.js', '/files.js', '/transfer-capabilities.js', '/quality.js', '/annotations.js',
                  '/touchpad.js', '/touchpad-pointer.js',
@@ -615,6 +616,14 @@ class Handler(ProxyRequestHandler):
             return self.json_response(200, result)
         if files:
             return self.file_operation(data.get('lease'), data)
+        if self.path == '/output/secondary/window' and self.current_login():
+            try:
+                connection = self.lease_connection(data.get('lease'))
+                generation, configuration = self.server.input_owner.video_state(connection.lease)
+                self.lease_connection(data.get('lease'))
+            except OwnerError as error:
+                return self.json_response(error.status, {'error': error.reason})
+            return self.json_response(200, dict(lock_generation=generation, configuration_id=configuration))
         if self.path in ('/output', '/output/secondary', '/output/secondary/rotation') and self.current_login():
             try:
                 connection = self.lease_connection(data.get('lease'))

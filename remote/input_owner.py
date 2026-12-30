@@ -360,13 +360,18 @@ class InputOwner:
     def seat_input(self, lease, events):
         if len(events) > 64:
             raise OwnerError('remote_seat_batch_limit', 400)
-        wire = [
-            dict(kind='keysym', keysym=event.keysym, pressed=event.pressed)
-            if isinstance(event, KeyEvent) else
-            dict(kind='scroll', x=event.x, y=event.y, dx=event.dx, dy=event.dy)
-            if isinstance(event, ScrollEvent) else dict(kind='pointer', x=event.x, y=event.y, mask=event.mask)
-            for event in events
-        ]
+        wire = []
+        for event in events:
+            if isinstance(event, ScrollEvent):
+                wire.append(dict(kind='scroll', x=event.x, y=event.y, dx=event.dx, dy=event.dy))
+                continue
+            if isinstance(event, KeyEvent):
+                message = dict(kind='keysym', keysym=event.keysym, pressed=event.pressed)
+            else:
+                message = dict(kind='pointer', x=event.x, y=event.y, mask=event.mask)
+            if event.secondary_lock_generation is not None:
+                message['secondary_lock_generation'] = event.secondary_lock_generation
+            wire.append(message)
         with self._serial() as deadline:
             self._active(lease)
             reply = self._rpc('remote_seat_input', deadline, **lease.command_fields(), events=wire)

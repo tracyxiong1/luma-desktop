@@ -12,6 +12,7 @@
     <span id="status" role="status" data-view-only="键鼠输入已关闭">正在连接…</span>
     <button id="return-desktop" type="button" aria-keyshortcuts="Escape" aria-label="返回远端桌面" hidden><kbd>Esc</kbd> 返回</button>
   </div>
+  <span id="secondary-window-status" role="status" class="viewer-notice"></span>
   <span id="link-status" class="viewer-notice" role="status"></span>
   <div id="annotation-tools" role="group" aria-label="协作标注" hidden>
     <button id="point-tool" type="button" title="点击或按住拖动，指示位置" aria-pressed="true">
@@ -70,6 +71,7 @@
         <option value="secondary">副屏</option>
       </select>
     </label>
+    <button id="secondary-window" type="button" hidden disabled>副屏独立窗口</button>
     <button id="secondary-display" hidden disabled>断开副屏</button>
     <label id="secondary-orientation" hidden>副屏旋转
       <select id="secondary-rotation" disabled>
