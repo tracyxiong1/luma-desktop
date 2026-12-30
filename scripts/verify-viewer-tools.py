@@ -134,15 +134,23 @@ def exercise(browser, run, path, password, base):
         assert abs((point[axis]+point[size]/2-desktop[axis])/desktop[size] - ratio) < .01
     expect(spot).to_be_hidden(timeout=4000)
     viewer.locator('#pen-tool').click()
+    owner_ink = owner.locator('#desktop .ink-layer')
+
     def draw():
+        # Clearing a board replaces both layers asynchronously. Measure the
+        # current viewer layer after the translated controls have settled.
+        expect(ink).to_be_visible()
+        box = ink.bounding_box()
         x, y = box['x']+box['width']*.36, box['y']+box['height']*.4
         viewer.mouse.move(x, y)
         viewer.mouse.down()
         viewer.mouse.move(x+85, y+56, steps=12)
         viewer.mouse.move(x+160, y-20, steps=12)
         viewer.mouse.up()
-        owner.wait_for_function("""() => document.querySelector('#desktop .ink-strokes.peer path')
-            ?.getAttribute('d')?.length > 80""")
+        stroke = ink.locator('.local path').first.get_attribute('d')
+        assert stroke and len(stroke) > 80, 'the viewer drew a complete stroke'
+        expect(owner_ink.locator('.peer path').first).to_have_attribute('d', stroke, timeout=10000)
+
     draw()
     fits(viewer, '#point-tool', '#pen-tool', '#undo-ink', '#clear-ink', '#request-control', '#stop-watching')
     fits(owner, '#clear-shared-ink', '#stop-sharing')
@@ -153,8 +161,10 @@ def exercise(browser, run, path, password, base):
     expect(owner.locator('#desktop .ink-strokes.peer path').last).to_have_attribute('d', '')
     draw()
     revision = ink.get_attribute('data-revision')
+    owner_revision = owner_ink.get_attribute('data-revision')
     viewer.locator('#clear-ink').click()
     expect(ink).not_to_have_attribute('data-revision', revision)
+    expect(owner_ink).not_to_have_attribute('data-revision', owner_revision)
     expect(ink).to_be_visible()
     expect(owner.locator('#desktop .ink-strokes.peer path').last).to_have_attribute('d', '')
     draw()

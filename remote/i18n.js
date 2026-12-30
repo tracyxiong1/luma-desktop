@@ -2,6 +2,13 @@
 // in the messages so translators can change word order without touching code.
 const english = {
   // Browser session and assistance
+  '桌面空闲，即将断开': 'Inactive. Disconnecting soon.',
+  '继续使用': 'Stay connected',
+  '正在确认…': 'Checking…',
+  '{seconds} 秒': '{seconds} s',
+  '上一次连接已失效，请重新连接。': 'Your previous connection expired. Reconnect to continue.',
+  '因长时间未操作，连接已断开。桌面应用仍在运行。':
+    'Disconnected due to inactivity. Your desktop apps are still running.',
   '退出此浏览器在当前桌面的登录': 'Sign out of this desktop in this browser',
   '退出登录': 'Sign out',
   '退出此浏览器的登录？': 'Sign out of this browser?',
