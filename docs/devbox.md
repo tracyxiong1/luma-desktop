@@ -37,7 +37,7 @@ curl -fsSL https://github.com/tracyxiong1/luma-desktop/releases/download/v0.1.0-
 ssh -N -L 127.0.0.1:18442:127.0.0.1:18442 my-devbox
 ```
 
-关掉标签页后可重连。在启动桌面的终端按 **Ctrl+C** 结束会话。需要剪贴板或文件传输时，按需使用 `luma start --clipboard --files`。执行 `luma start --help` 查看其他选项。
+关掉标签页后可重连。在启动桌面的终端按 **Ctrl+C** 结束会话。文件和剪贴板传输默认关闭。用 `luma start --help` 查看当前安装版本支持的选项。支持[单向传输](guide.md#文件与剪贴板传输权限)的版本可以用 `luma start --file-download --clipboard-receive` 只取回文件和剪贴板内容。需要双向传输时用 `luma start --clipboard --files`。
 
 此安装包使用无头 Wayland 桌面和 VTE 终端，包含内置应用、字体和浏览器网关。暂不附带 XWayland、Fcitx、音频转发或内置浏览器。需要其他运行方式时请参阅[源码构建和运行](guide.md#构建和运行)。
 

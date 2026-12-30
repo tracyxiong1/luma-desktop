@@ -103,6 +103,8 @@ export class RemoteFiles {
     this.resumeButton = document.querySelector('#files-resume-download');
     this.backgroundLabel = document.querySelector('#files-background-label');
     this.backgroundStatus = document.querySelector('#files-background-status');
+    this.uploadSection = document.querySelector('#files-upload-section');
+    this.downloadSection = document.querySelector('#files-download-section');
     this.input = document.querySelector('#files-input');
     this.chosen = document.querySelector('#files-chosen');
     this.folderResult = document.querySelector('#files-folder-result');
@@ -159,11 +161,11 @@ export class RemoteFiles {
       this.panel.showModal();
       this.backgrounded = false;
       if (restoring) this.render();
-      else void this.load();
+      else if (this.capability.download) void this.load();
     };
     this.button.addEventListener('click', openPanel);
     const desktop = document.querySelector('#desktop');
-    const canDrop = () => this.lease && this.capability && !this.panel.open &&
+    const canDrop = () => this.lease && this.capability?.upload && !this.panel.open &&
       !this.request && !this.backgrounded && !this.uploadAttempt && !this.folderAttempt &&
       !desktop.inert && !this.folderDrop.hidden;
     desktop.addEventListener('dragover', event => {
@@ -254,6 +256,7 @@ export class RemoteFiles {
   }
 
   pickFiles() {
+    if (!this.capability?.upload) return;
     this.uploadAttempt = null;
     this.queue = Array.from(this.input.files);
     this.retry = false;
@@ -265,20 +268,22 @@ export class RemoteFiles {
   }
 
   update(lease, capability, source, resizing) {
-    const sourceChanged = this.source !== source;
-    if (!capability || sourceChanged || (!source && this.lease !== lease)) {
+    // Checkpoints belong to one desktop and one set of transfer permissions.
+    const resetTransfers = this.source !== source || this.capability?.upload !== capability?.upload ||
+      this.capability?.download !== capability?.download;
+    if (!capability || resetTransfers || (!source && this.lease !== lease)) {
       this.partial = null;
       this.uploadAttempt = null;
       this.folder = null;
       this.folderAttempt = null;
     }
-    if (this.lease !== lease || sourceChanged || !capability) {
+    if (this.lease !== lease || resetTransfers || !capability) {
       clearTimeout(this.revealTimer);
       this.revealNotice.textContent = '';
       if (this.panel.open) this.panel.close();
       this.clear();
     }
-    if (!lease || !capability) document.querySelector('#desktop').classList.remove('file-drop-ready');
+    if (!lease || !capability?.upload) document.querySelector('#desktop').classList.remove('file-drop-ready');
     this.lease = lease;
     this.capability = capability;
     this.source = source;
@@ -334,11 +339,15 @@ export class RemoteFiles {
   render() {
     const enabled = Boolean(this.lease && this.capability);
     const busy = this.request !== null;
+    const upload = enabled && this.capability.upload;
+    const download = enabled && this.capability.download;
+    this.uploadSection.hidden = this.results.hidden = !this.capability?.upload;
+    this.downloadSection.hidden = !this.capability?.download;
     this.button.disabled = !enabled;
     this.button.title = this.capability ? '打开远程文件传输' : '此会话未启用文件传输';
     this.backgroundButton.hidden = this.pauseButton.hidden = !this.transferActive;
     const pending = this.partial?.received > 0 && this.partial.received < this.partial.buffer.byteLength;
-    this.resumeButton.disabled = this.resumeButton.hidden = !enabled || busy || !pending;
+    this.resumeButton.disabled = this.resumeButton.hidden = !download || busy || !pending;
     this.resumeButton.title = pending ? this.partial.name : '';
     this.backgroundLabel.hidden = !this.backgrounded;
     const transferLabel = this.downloadWaiting ? '等待画面' : '传输中';
@@ -346,8 +355,8 @@ export class RemoteFiles {
     const announcement = this.backgrounded ?
       (busy && !this.downloadWaiting ? '文件正在后台传输。' : this.status.textContent) : '';
     if (this.backgroundStatus.textContent !== announcement) this.backgroundStatus.textContent = announcement;
-    this.input.disabled = !enabled || busy;
-    const allowFolder = enabled && Boolean(this.capability.directory_entries);
+    this.input.disabled = !upload || busy;
+    const allowFolder = upload && Boolean(this.capability.directory_entries);
     this.folderInput.disabled = !allowFolder || busy || !('webkitdirectory' in this.folderInput);
     this.folderUpload.disabled = !allowFolder || busy || !this.folder || this.folderConflict || Boolean(this.folderError(this.folder));
     const folderAction = this.folderAttempt ? '继续上传文件夹' : '上传文件夹';
@@ -360,25 +369,25 @@ export class RemoteFiles {
     const remaining = this.queue.length - this.conflicts.size;
     this.chosen.textContent = this.queue.length === 1 ? this.queue[0].name : this.queue.length ? `已选 ${this.queue.length} 个` : '';
     this.chosen.title = this.chosen.textContent;
-    this.upload.disabled = !enabled || busy || !remaining || Boolean(uploadError);
+    this.upload.disabled = !upload || busy || !remaining || Boolean(uploadError);
     this.upload.textContent = !remaining && this.conflicts.size ? '请先改名' : this.retry ? `重试剩余 ${remaining} 个文件` :
       this.queue.length > 1 ? `上传 ${this.queue.length} 个文件` : '上传';
     for (const row of [this.results, this.folderResult]) {
       for (const control of row.querySelectorAll('input, button')) {
-        control.disabled = !enabled || busy || Boolean(this.displayTransition) ||
+        control.disabled = !upload || busy || Boolean(this.displayTransition) ||
           Boolean(this.uploadAttempt && control.closest('.rename-upload'));
       }
     }
-    this.refresh.disabled = !enabled || busy;
-    this.searchInput.disabled = this.searchSubmit.disabled = this.searchClear.disabled = !enabled || busy;
-    this.archive.disabled = !enabled || busy || selected.length < 2 || Boolean(downloadError);
+    this.refresh.disabled = !download || busy;
+    this.searchInput.disabled = this.searchSubmit.disabled = this.searchClear.disabled = !download || busy;
+    this.archive.disabled = !download || busy || selected.length < 2 || Boolean(downloadError);
     this.archive.textContent = selected.length > 1 ? `下载 ZIP（${selected.length}）` : '下载 ZIP';
     this.renderSelectionSummary();
-    for (const button of this.selectionList.querySelectorAll('button')) button.disabled = !enabled || busy;
-    for (const button of this.list.querySelectorAll('button')) button.disabled = !enabled || busy;
+    for (const button of this.selectionList.querySelectorAll('button')) button.disabled = !download || busy;
+    for (const button of this.list.querySelectorAll('button')) button.disabled = !download || busy;
     for (const choice of this.list.querySelectorAll('input')) {
       choice.checked = this.selected.has(choice.dataset.name);
-      choice.disabled = !enabled || busy || (!choice.checked && this.selected.size >= this.capability.max_items);
+      choice.disabled = !download || busy || (!choice.checked && this.selected.size >= this.capability.max_items);
     }
     this.limit.textContent = this.capability ?
       `单文件 ${this.capability.max_bytes / 1048576} MiB。每批最多 ${this.capability.batch_files} 个、${this.capability.batch_bytes / 1048576} MiB，批量和文件夹内每个文件限 ${this.memberLimit() / 1048576} MiB。` : '';
@@ -416,8 +425,8 @@ export class RemoteFiles {
     }
   }
 
-  async perform(loading, work, {bytes = 0, transfer = false} = {}) {
-    if (!this.panel.open || !this.lease || !this.capability || this.request) return;
+  async perform(direction, loading, work, {bytes = 0, transfer = false} = {}) {
+    if (!this.panel.open || !this.lease || !this.capability?.[direction] || this.request) return;
     const controller = new AbortController();
     const lease = this.lease;
     this.request = controller;
@@ -517,7 +526,7 @@ export class RemoteFiles {
   }
 
   pickFolder() {
-    if (!this.panel.open || !this.lease || !this.capability?.directory_entries || this.request) return;
+    if (!this.panel.open || !this.lease || !this.capability?.upload || !this.capability.directory_entries || this.request) return;
     this.folder = null;
     this.folderAttempt = null;
     this.folderConflict = false;
@@ -556,7 +565,7 @@ export class RemoteFiles {
   }
 
   async readFolder(root) {
-    await this.perform('正在读取文件夹…', async ({current}) => {
+    await this.perform('upload', '正在读取文件夹…', async ({current}) => {
       this.folder = null;
       this.folderAttempt = null;
       const entries = [];
@@ -595,7 +604,7 @@ export class RemoteFiles {
     if (!folder || !this.capability?.directory_entries || this.folderError(folder)) return;
     const bytes = folder.entries.reduce((total, {file}) => total + (file?.size ?? 0), this.capability.directory_manifest_bytes);
     const retry = this.folderAttempt !== null;
-    await this.perform(retry ? '正在续传文件夹…' : '正在上传文件夹…', async io => {
+    await this.perform('upload', retry ? '正在续传文件夹…' : '正在上传文件夹…', async io => {
       if (!retry) {
         const entries = folder.entries.map(({path, file}) => ({path, size: file?.size ?? null}));
         const encoded = new TextEncoder().encode(JSON.stringify({name: folder.name, entries}));
@@ -693,7 +702,7 @@ export class RemoteFiles {
     const pending = files.indexOf(this.uploadAttempt?.file);
     if (pending > 0) files.unshift(files.splice(pending, 1)[0]);
     const bytes = files.reduce((total, file) => total + file.size, 0);
-    await this.perform('正在上传…', async io => {
+    await this.perform('upload', '正在上传…', async io => {
       const {current, signal} = io;
       let completed = 0;
       let latest = '';
@@ -781,7 +790,7 @@ export class RemoteFiles {
     button.type = 'button';
     button.textContent = '在远端定位';
     button.setAttribute('aria-label', '在远端定位 ' + name);
-    button.addEventListener('click', () => this.perform('正在打开收件箱…', async ({json, current}) => {
+    button.addEventListener('click', () => this.perform('upload', '正在打开收件箱…', async ({json, current}) => {
       await json('/files/reveal', {name});
       if (!current()) return;
       this.panel.close();
@@ -846,7 +855,7 @@ export class RemoteFiles {
   }
 
   async load(query = this.query) {
-    await this.perform('正在读取远端发件箱…', async ({json, current}) => {
+    await this.perform('download', '正在读取远端发件箱…', async ({json, current}) => {
       const previousSelection = this.partial?.archive ?? Array.from(this.selected.values());
       const tracked = previousSelection.map(file => file.name);
       const partialItem = this.partial?.directory ?? this.partial?.file;
@@ -924,7 +933,7 @@ export class RemoteFiles {
     if (!this.capability || !Number.isSafeInteger(file.bytes) || file.bytes < 0 ||
         file.bytes > this.capability.max_bytes) return;
     const resume = sameEntry(file, this.partial?.file) && this.partial.received > 0;
-    await this.perform(resume ? '正在续传…' : '正在下载…', async ({json, current, signal}) => {
+    await this.perform('download', resume ? '正在续传…' : '正在下载…', async ({json, current, signal}) => {
       if (!resume) this.partial = null;
       await this.download({file, name: file.name, type: 'application/octet-stream'},
         (offset, signal) => json('/files/download', {name: file.name, revision: file.revision, offset}, signal),
@@ -948,7 +957,7 @@ export class RemoteFiles {
   }
 
   async receiveZip(plan, path, offer, resume) {
-    await this.perform(resume ? '正在续传 ZIP…' : '正在打包和下载…', async ({json, current, signal}) => {
+    await this.perform('download', resume ? '正在续传 ZIP…' : '正在打包和下载…', async ({json, current, signal}) => {
       if (!resume) this.partial = null;
       await this.download({...plan, type: 'application/zip'},
         (offset, signal) => json(path, {...offer, offset, archive_revision: this.partial?.revision}, signal),
