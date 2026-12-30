@@ -40,6 +40,10 @@
     </button>
     <button id="toggle-fit" type="button" hidden aria-pressed="true" title="切换适合窗口与原尺寸"></button>
     <div id="display-tools" class="tool-group" role="group" aria-label="显示选项">
+      <label class="view-option" title="触控板 · 单指移动，轻点左击，按住后滑动拖拽。双指轻点右击，滑动滚动。">
+        <input id="touchpad" type="checkbox" autocomplete="off" aria-describedby="touchpad-help" disabled>
+        <svg aria-hidden="true" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="3"/><path d="M2 15h20m-10 0v5"/></svg>
+        <span>触控板</span></label>
       <label class="view-option" title="缩放预览 · 窗口空间不足时，等比缩小预览画面。"><input id="fit" type="checkbox" aria-keyshortcuts="Control+Alt+Shift+P" aria-description="窗口空间不足时，等比缩小预览画面。" disabled>
         <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 8V4h4m10 0h4v4M3 16v4h4m10 0h4v-4"/><rect x="7" y="8" width="10" height="8" rx="1"/></svg>
         <span>缩放预览</span><small id="preview-scale" aria-hidden="true"></small></label>
@@ -212,6 +216,7 @@
     <button id="allow-request" type="button" hidden>允许观看</button>
   </div>
 </aside>
+<span id="touchpad-help" role="status" hidden>单指移动，轻点左击，按住后滑动拖拽。双指轻点右击，滑动滚动。</span>
 <aside id="idle-warning" hidden>
   <span role="alert">桌面空闲，即将断开</span>
   <span id="idle-countdown" role="timer"></span>
@@ -406,7 +411,7 @@
   </div>
   <div class="dialog-body">
     <label for="clipboard-text">文本</label>
-    <textarea id="clipboard-text" rows="6" spellcheck="false" autocomplete="off"></textarea>
+    <textarea id="clipboard-text" aria-describedby="clipboard-limit" rows="6" spellcheck="false" autocomplete="off"></textarea>
     <img id="clipboard-image" alt="剪贴板图片预览" hidden>
     <p id="clipboard-limit"></p>
     <p id="clipboard-status" role="status"></p>

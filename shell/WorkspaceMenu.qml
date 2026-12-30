@@ -9,7 +9,8 @@ Popup {
     property bool explicitPosition: false
     property point parentPosition: Qt.point(0, 0)
     property bool workspacePage: true
-    property bool dockMenu: false
+    property size dockMenuSize: Qt.size(0, 0)
+    readonly property bool dockMenu: dockMenuSize.width > 0
     readonly property bool trackNativePointer: dockMenu
     readonly property bool trackNativeEnter: dockMenu || (navigationEnabled && !workspacePage)
     Connections {
@@ -104,7 +105,22 @@ Popup {
     function isConfirmKey(key) {
         return key === Qt.Key_Return || key === Qt.Key_Enter || key === Qt.Key_Space
     }
+    MenuNameJump {
+        id: actionJump
+        available: menu.visible && menu.workspacePage && !menu.editingName && !menu.pendingAction.length
+        modelGeneration: menu.alternatePage
+        choices: () => menu.availableActions()
+        current: menu.focusedItem
+        label: action => action.text
+        onMatched: action => action.forceActiveFocus(Qt.TabFocusReason)
+    }
     function handleMenuKey(event) {
+        if (actionJump.handleTyping(event)) {
+            event.accepted = true
+            pointerGestureActive = false
+            cancelFocusedConfirmation()
+            return true
+        }
         if (event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier)) return false
         const key = event.key
         const pageKey = navigationEnabled && (key === Qt.Key_Left || key === Qt.Key_Right)
@@ -121,7 +137,7 @@ Popup {
         }
         return true
     }
-    function moveActionFocus(key) {
+    function availableActions() {
         const actions = []
         function addActions(item) {
             if (!item || !item.visible || !item.enabled) return
@@ -132,6 +148,10 @@ Popup {
             for (const child of item.children) addActions(child)
         }
         addActions(alternatePage ? alternateLoader.item : desktopsPage)
+        return actions
+    }
+    function moveActionFocus(key) {
+        const actions = availableActions()
         if (!actions.length) return
         const previous = key === Qt.Key_Up || key === Qt.Key_End || key === Qt.Key_PageUp
         let index = actions.indexOf(focusedItem)
@@ -146,11 +166,13 @@ Popup {
         const flick = menuScroll.contentItem
         const current = actions[index]
         const origin = current.mapToItem(flick.contentItem, 0, 0).y
-        const extent = Math.max(0, flick.height - current.height)
+        // Include both endpoint rows. A tile is taller than a command, so
+        // using the starting height for both directions makes paging drift.
         let target = index
         for (let i = index + direction; i >= 0 && i < actions.length; i += direction) {
             const y = actions[i].mapToItem(flick.contentItem, 0, 0).y
-            if (target !== index && Math.abs(y - origin) > extent) break
+            const span = direction < 0 ? origin + current.height - y : y + actions[i].height - origin
+            if (target !== index && span > flick.height) break
             target = i
         }
         return target
@@ -180,8 +202,31 @@ Popup {
     }
     width: Math.min(360, Math.max(1, bridge.outputWidth - 2 * theme.tokens.space.xl))
     height: Math.min(480, bridge.outputHeight - 128)
-    function reposition() { if (opened) bridge.repositionPopup(menu) }
+    function fitMenuFrame(targetWidth, targetHeight) {
+        bridge.repositionPopup(menu, targetWidth, targetHeight)
+        if (nativeMenuWindow?.height !== targetHeight) return
+        const frame = contentItem.parent
+        if (frame && frame === background.parent) {
+            if (frame.height !== targetHeight) frame.height = targetHeight
+            if (nativeMenuWindow.width === targetWidth && frame.width !== targetWidth)
+                frame.width = targetWidth
+        }
+        if (workspacePage) Qt.callLater(revealFocus)
+    }
+    function reposition() {
+        if (!opened) return
+        if (dockMenu) fitMenuFrame(dockMenuSize.width, dockMenuSize.height)
+        else bridge.repositionPopup(menu)
+    }
     onParentPositionChanged: if (opened) Qt.callLater(reposition)
+    onDockMenuSizeChanged: if (opened) Qt.callLater(reposition)
+    Connections {
+        // A late configure can restore the height of wrapped hints after the
+        // output grows. Reconcile against the layout, not the native size.
+        target: menu.dockMenu && menu.opened ? menu.nativeMenuWindow : null
+        function onWidthChanged() { Qt.callLater(menu.reposition) }
+        function onHeightChanged() { Qt.callLater(menu.reposition) }
+    }
     readonly property rect layoutGeometry: Qt.rect(parentPosition.x, parentPosition.y, width, height)
     onLayoutGeometryChanged: if (visible) cancelFocusedConfirmation()
     padding: theme.tokens.space.xl
@@ -330,7 +375,14 @@ Popup {
         diagnosticsChanged()
     }
     onFocusedItemChanged: { Qt.callLater(revealFocus); diagnosticsChanged() }
-    onHeightChanged: Qt.callLater(revealFocus)
+    Connections {
+        // Both pages can reflow after a key has already focused a command.
+        // Watch the row itself, not contentY, so manual scrolling stays free.
+        target: menu.focusedItem
+        function onYChanged() { Qt.callLater(menu.revealFocus) }
+        function onWidthChanged() { Qt.callLater(menu.revealFocus) }
+        function onHeightChanged() { Qt.callLater(menu.revealFocus) }
+    }
     background: PopupBackdrop { appearance: theme; reflectedEdge: true }
     Connections {
         target: menu.bridge
@@ -492,9 +544,6 @@ Popup {
             if (activeFocus) { menu.pageFocusPending = false; menu.focusedItem = desktopAction }
             else { if (menu.focusedItem === desktopAction) menu.focusedItem = null; cancel() }
         }
-        onYChanged: if (activeFocus) Qt.callLater(menu.revealFocus)
-        onWidthChanged: if (activeFocus) Qt.callLater(menu.revealFocus)
-        onHeightChanged: if (activeFocus) Qt.callLater(menu.revealFocus)
         onOperationChanged: cancel()
         onDestinationChanged: cancel()
         onWindowTargetChanged: cancel()
@@ -507,6 +556,8 @@ Popup {
         visible: menu.workspacePage
         Accessible.name: menu.title
         contentWidth: availableWidth
+        onAvailableHeightChanged: if (menu.visible) Qt.callLater(menu.revealFocus)
+        onContentHeightChanged: if (menu.visible) Qt.callLater(menu.revealFocus)
         ColumnLayout {
             id: pageColumn
             width: parent.width
@@ -677,7 +728,8 @@ Popup {
                         DesktopAction {
                             id: switchEntry
                             wrapLabel: true
-                            text: workspaceInfo.custom_name == null ? qsTr("Desktop %1").arg(workspaceInfo.id) : workspaceInfo.name
+                            // The model's numeric id can lose precision in JavaScript.
+                            text: workspaceInfo.custom_name == null ? qsTr("Desktop %1").arg(workspaceTarget) : workspaceInfo.name
                             operation: "switch"; destination: workspaceTarget
                             Accessible.name: qsTr("Switch to %1").arg(switchEntry.text)
                             Accessible.description: qsTr("Press F2 to rename this desktop")

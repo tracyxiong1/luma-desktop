@@ -187,7 +187,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         data.refresh_clipboard_snapshot();
         data.refresh_protected_paste();
         data.refresh_clipboard_reads();
-        data.remote_clipboard.expire_read(&data.loop_handle);
+        data.remote_clipboard.refresh_read(&data.loop_handle);
         data.maintain_window_owner_tracking();
         data.refresh_deferred_x11_captions();
         data.apply_cached_x11_layouts();

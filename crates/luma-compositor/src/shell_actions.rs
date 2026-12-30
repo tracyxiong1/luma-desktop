@@ -1210,6 +1210,21 @@ impl Luma {
                         .inspect_content_pair(press, release, origin, &self.seat)?
                 } else if matches!(
                     request.action,
+                    Action::ActivateApplication(_) | Action::RestoreMinimizedWindow(_)
+                ) {
+                    // Only a live keyboard entry into the Dock adds Return.
+                    // Space and clicks still work without borrowing focus.
+                    let pair = self
+                        .shell_input
+                        .inspect_window_pair(press, release, origin, &self.seat)?;
+                    if pair.is_return_key()
+                        && !self.focused_dock_accepts_return(&pair.surface, pair.press_order)
+                    {
+                        return Err("unsupported_trigger");
+                    }
+                    pair
+                } else if matches!(
+                    request.action,
                     Action::ActivateWindow(_)
                         | Action::SetWindowState { .. }
                         | Action::Preview(_)

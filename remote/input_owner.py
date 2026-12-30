@@ -16,13 +16,15 @@ import struct
 import threading
 import time
 
+from clipboard_buffer import clipboard_buffer, load_payload, store_payload
 from control_frames import ControlFrames
 from rfb_capture import KeyEvent, ScrollEvent
 
 
 CONTROL_TIMEOUT = 3.0
 TERMINAL_WAIT = 3.0
-CLIPBOARD_MAX_BYTES = 3072
+CLIPBOARD_INLINE_BYTES = 3072
+CLIPBOARD_MAX_BYTES = 256 * 1024
 TEXT_INPUT_MAX_BYTES = 2048
 CLIPBOARD_INVALID = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]")
 
@@ -83,7 +85,7 @@ class InputOwner:
         self._closing = False
         self._output_sequence = 0
         self._clipboard_sequence = 0
-        self._clipboard_png_socket = str(Path(runtime) / 'clipboard-png.sock')
+        self._clipboard_socket = str(Path(runtime) / 'clipboard-png.sock')
         try:
             connection = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
             self._socket = connection
@@ -417,37 +419,54 @@ class InputOwner:
             self._output_sequence = sequence
             return reply
 
-    def clipboard(self, lease, sequence, operation, text, html=None, include_html=False):
+    def clipboard(self, lease, sequence, operation, text, html=None, include_html=False, *, generation, buffered):
         if type(sequence) is not int or not 0 < sequence < 2**53:
             raise OwnerError('sequence', 400)
         if operation not in ('send', 'receive'):
             raise OwnerError('clipboard_operation', 400)
-        arguments = {}
+        arguments = {'generation': generation}
         if operation == 'send':
             try:
-                valid = (isinstance(text, str) and 0 < len(text.encode()) <= CLIPBOARD_MAX_BYTES
-                         and not CLIPBOARD_INVALID.search(text))
-                if valid and html is not None:
-                    valid = (isinstance(html, str) and html and not CLIPBOARD_INVALID.search(html)
-                             and len(text.encode()) + len(html.encode()) <= CLIPBOARD_MAX_BYTES)
+                if not isinstance(text, str) or not text or CLIPBOARD_INVALID.search(text):
+                    raise OwnerError('clipboard_text', 400)
+                payload = text.encode()
+                if len(payload) > (CLIPBOARD_MAX_BYTES if buffered else CLIPBOARD_INLINE_BYTES):
+                    raise OwnerError('clipboard_text_size', 413)
+                if html is not None:
+                    if (not isinstance(html, str) or not html or CLIPBOARD_INVALID.search(html)
+                            or len(payload) + len(html.encode()) > CLIPBOARD_INLINE_BYTES):
+                        raise OwnerError('clipboard_text', 400)
+                    arguments['html'] = html
             except UnicodeEncodeError:
-                valid = False
-            if not valid:
-                raise OwnerError('clipboard_text', 400)
-            arguments['text'] = text
-            if html is not None:
-                arguments['html'] = html
-        elif type(include_html) is not bool:
-            raise OwnerError('clipboard_operation', 400)
-        elif include_html:
-            arguments['include_html'] = True
-        return self._clipboard_operation(lease, sequence, operation, arguments)
+                raise OwnerError('clipboard_text', 400) from None
+            if len(payload) <= CLIPBOARD_INLINE_BYTES:
+                return self._clipboard_operation(lease, sequence, operation, dict(arguments, text=text))
+        else:
+            if type(include_html) is not bool:
+                raise OwnerError('clipboard_operation', 400)
+            arguments['include_html'] = include_html
+            if not buffered:
+                return self._clipboard_operation(lease, sequence, operation, arguments)
 
-    def clipboard_image_generation(self, lease):
+        # Send only metadata through control. Short reads can still reply inline.
+        try:
+            with clipboard_buffer() as fd:
+                if operation == 'send':
+                    store_payload(fd, payload)
+                result = self._clipboard_operation(lease, sequence, operation + '_text', arguments,
+                                                   fd=fd, poll='poll_text')
+                if operation == 'receive' and 'size' in result:
+                    raw = load_payload(fd, result['size'], CLIPBOARD_INLINE_BYTES + 1, CLIPBOARD_MAX_BYTES)
+                    return {'text': raw.decode()}
+                return result
+        except (OSError, UnicodeDecodeError):
+            raise OwnerError('clipboard_unavailable') from None
+
+    def clipboard_generation(self, lease):
         with self._serial() as deadline:
-            return self._clipboard_image_generation(lease, deadline)
+            return self._clipboard_generation(lease, deadline)
 
-    def _clipboard_image_generation(self, lease, deadline):
+    def _clipboard_generation(self, lease, deadline):
         self._active(lease)
         result = self._clipboard_rpc(lease, deadline, 'image_guard', 0)
         generation = result.get('generation')
@@ -468,17 +487,18 @@ class InputOwner:
                 raise OwnerError('stale_clipboard_request', 409)
             self._clipboard_sequence = sequence
             if fd is not None:
-                if self._clipboard_image_generation(lease, deadline) != arguments['generation']:
+                if self._clipboard_generation(lease, deadline) != arguments['generation']:
                     raise OwnerError('clipboard_locked', 409)
                 packet = secrets.token_hex(16)
                 try:
                     with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as channel:
                         channel.settimeout(.1)
-                        channel.connect(self._clipboard_png_socket)
+                        channel.connect(self._clipboard_socket)
                         channel.sendmsg([packet.encode('ascii')],
                                         [(socket.SOL_SOCKET, socket.SCM_RIGHTS, struct.pack('i', fd))])
                 except OSError:
-                    raise OwnerError('clipboard_image_unavailable') from None
+                    reason = 'clipboard_image_unavailable' if operation.endswith('_image') else 'clipboard_unavailable'
+                    raise OwnerError(reason) from None
                 arguments['packet'] = packet
             result = self._clipboard_rpc(lease, deadline, operation, sequence, **arguments)
         limit = time.monotonic() + timeout
@@ -499,7 +519,8 @@ class InputOwner:
                           operation=operation, ticket=ticket, **arguments)
         self._active(lease)
         if reply.get('status') != 'accepted':
-            raise OwnerError(reply.get('reason', 'clipboard_unavailable'), 409)
+            reason = reply.get('reason', 'clipboard_unavailable')
+            raise OwnerError(reason, 413 if reason == 'clipboard_text_size' else 409)
         result = reply.get('clipboard')
         if not isinstance(result, dict):
             raise OwnerError('clipboard_unavailable', 409)

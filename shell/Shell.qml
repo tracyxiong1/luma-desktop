@@ -857,9 +857,23 @@ ApplicationWindow {
         desktop.recordDockKeyboardFocus(control.activeFocus ? control.dockKey : "", true)
         return true
     }
+    function dockRowButtons() {
+        return dockControls().filter(control => control.dockEntry && control === control.parent.activationButton)
+    }
+    MenuNameJump {
+        id: dockJump
+        available: desktop.rootFocused && !shellWindow.switcherState.active && !dockApplications.pinDragActive
+        modelGeneration: dockRepeater.count + minimizedRepeater.count
+        choices: () => shellWindow.dockRowButtons()
+        current: shellWindow.activeFocusItem
+        label: button => button.text
+        // "Notes" and "Terminal" are displayed with a shared "Luma" prefix.
+        matchWords: true
+        onMatched: button => shellWindow.focusDockControl(button, 1)
+    }
     function pageDockFocus(current, direction) {
         if (!desktop.rootFocused || switcherState.active) return false
-        const controls = dockControls().filter(control => control.dockEntry && control === control.parent.activationButton)
+        const controls = dockRowButtons()
         if (!controls.length || dockApplications.viewportExtent <= 0) return false
         const row = current.dockEntry ? current.parent.activationButton : null
         const index = controls.indexOf(row)
@@ -871,6 +885,12 @@ ApplicationWindow {
         return focusDockControl(controls[next], direction)
     }
     function handleDockKey(control, event, openMenu = null) {
+        const wasPressed = control.pressed
+        if (dockJump.handleTyping(event)) {
+            event.accepted = true
+            if (wasPressed) control.cancelDockPress?.()
+            return
+        }
         // Qt's repeat release is not the end of a physical Space gesture.
         if (event.key === Qt.Key_Space && event.isAutoRepeat) {
             event.accepted = true
@@ -882,7 +902,6 @@ ApplicationWindow {
         }
         const key = event.key
         const shifted = event.modifiers & Qt.ShiftModifier
-        const wasPressed = control.pressed
         if (key === Qt.Key_Space && desktop.rootFocused)
             revealDockEntry(control)
         if (!shifted && (key === Qt.Key_Home || key === Qt.Key_End)) {
@@ -971,6 +990,7 @@ ApplicationWindow {
             // Only the real window-focus edge enters the Dock. A late control
             // snapshot never moves local focus, even while the root is active.
             if (desktop.rootFocused) {
+                dockJump.clear()
                 shellWindow.returningDockMenu = null
                 shellWindow.pendingUnpinRow = ""
                 shellWindow.clearRemovedDockFocus()
@@ -1281,8 +1301,52 @@ ApplicationWindow {
             border.color: theme.tokens.colors.border
         }
         Keys.priority: Keys.BeforeItem
-        Keys.onPressed: event => shellWindow.handleDockKey(dockButton, event, dockButton.keyboardMenu)
+        // Only the application and minimized-window buttons use Return.
+        // Keep the physical press and release separate, just as for Space.
+        property int returnKey: 0
+        signal prepareActivation(int key)
+        signal finishActivation()
+        down: pressed || returnKey !== 0
+        function isReturn(event) {
+            return dockEntry && (event.key === Qt.Key_Return || event.key === Qt.Key_Enter)
+        }
+        function canUseReturn(event) {
+            return desktop.rootFocused && activeFocus && !pressed && !shellWindow.switcherState.active
+                && !dockApplications.pinDragActive && !(event.modifiers & ~Qt.KeypadModifier)
+        }
+        Keys.onPressed: event => {
+            if (isReturn(event)) {
+                event.accepted = true
+                if (event.isAutoRepeat) return
+                dockJump.clear()
+                if (returnKey || pressed) cancelDockPress()
+                else if (canUseReturn(event)) {
+                    shellWindow.revealDockEntry(dockButton)
+                    prepareActivation(event.key)
+                }
+                return
+            }
+            if (returnKey) {
+                cancelDockPress()
+                // Overlapping activation keys revoke both presses, in either order.
+                if (event.key === Qt.Key_Space) {
+                    event.accepted = true
+                    return
+                }
+            }
+            shellWindow.handleDockKey(dockButton, event, dockButton.keyboardMenu)
+        }
         Keys.onReleased: event => {
+            if (isReturn(event)) {
+                event.accepted = true
+                if (event.isAutoRepeat || !returnKey) return
+                if (returnKey !== event.key || !canUseReturn(event)) cancelDockPress()
+                else {
+                    returnKey = 0
+                    finishActivation()
+                }
+                return
+            }
             event.accepted = event.key === Qt.Key_Space && event.isAutoRepeat
         }
         property int artworkFocusInset: 0
@@ -1416,6 +1480,7 @@ ApplicationWindow {
             }
             cancelDockPress: function() { cancelActivation() }
             function cancelActivation() {
+                returnKey = 0
                 if (restoreHandle.length) desktop.cancelDockActivation(restoreHandle)
                 restoreHandle = ""
                 if (menuPress) menuPress.cancel()
@@ -1424,11 +1489,14 @@ ApplicationWindow {
                 cancelActivation()
                 desktop.restoreDockWindowAccessible(minimizedEntry.windowTarget)
             }
-            onPressed: {
+            onPressed: prepareActivation(0)
+            onClicked: if (!returnKey) finishActivation()
+            onPrepareActivation: key => {
                 cancelActivation()
+                returnKey = key
                 restoreHandle = desktop.beginDockWindowRestore(minimizedEntry.windowTarget, desktop.captureInput())
             }
-            onClicked: {
+            onFinishActivation: {
                 const handle = restoreHandle
                 restoreHandle = ""
                 if (handle.length) desktop.completeDockActivation(handle, desktop.captureInput())
@@ -1762,11 +1830,12 @@ ApplicationWindow {
             active: false
             sourceComponent: WorkspaceMenu {
                 bridge: desktop
-                dockMenu: true
+                dockMenuSize: Qt.size(shellWindow.dockWorkspaceMenuWidth,
+                                      Math.min(shellWindow.dockWorkspaceMenuHeight, Math.ceil(desktopHeight)))
                 parent: utilityButton
                 explicitPosition: true
-                width: shellWindow.dockWorkspaceMenuWidth
-                height: Math.min(shellWindow.dockWorkspaceMenuHeight, Math.ceil(desktopHeight))
+                width: dockMenuSize.width
+                height: dockMenuSize.height
                 parentPosition: utilityButton.menuPosition
                 onDiagnosticsChanged: Qt.callLater(shellWindow.recordSwitcherUi)
             }
@@ -2560,24 +2629,11 @@ ApplicationWindow {
                             desktop.repositionPopup(applicationDirectory, width, height)
                     }
                     onParentPositionChanged: if (opened && !barMenu) Qt.callLater(fitLauncher)
-                    function fitMenuFrame() {
-                        const target = workspacePage ? workspaceHeight : catalogHeight
-                        if (!barMenu || !opened || nativeMenuWindow?.height !== target) return
-                        const frame = contentItem.parent
-                        if (frame && frame === background.parent) {
-                            if (frame.height !== target) frame.height = target
-                            const targetWidth = workspacePage ? workspaceWidth : catalogWidth
-                            if (nativeMenuWindow.width === targetWidth && frame.width !== targetWidth)
-                                frame.width = targetWidth
-                        }
-                        if (workspacePage) Qt.callLater(revealFocus)
-                    }
                     // Several layout signals fire during a page change. Send only
                     // the final bounds after the new content has been laid out.
                     function fitWorkspacePage() {
                         if (!workspacePage || !opened) return
-                        desktop.repositionPopup(applicationDirectory, workspaceWidth, workspaceHeight)
-                        fitMenuFrame()
+                        fitMenuFrame(workspaceWidth, workspaceHeight)
                     }
                     onWorkspaceWidthChanged: Qt.callLater(fitWorkspacePage)
                     onWorkspaceHeightChanged: Qt.callLater(fitWorkspacePage)
@@ -2589,8 +2645,7 @@ ApplicationWindow {
                     // arrive after the user has already switched back.
                     function fitCatalogPage() {
                         if (!systemMenu || !opened) return
-                        desktop.repositionPopup(applicationDirectory, catalogWidth, catalogHeight)
-                        fitMenuFrame()
+                        fitMenuFrame(catalogWidth, catalogHeight)
                     }
                     Connections {
                         target: applicationDirectory.barMenu ? applicationDirectory.nativeMenuWindow : null
@@ -4901,7 +4956,7 @@ ApplicationWindow {
                     Accessible.name: qsTranslate("Dock", "Desktops")
                     Accessible.description: activeName ? qsTranslate("Dock", "%1 is active").arg(activeName) : ""
                     menuPosition: shellWindow.popupAlongDockButton(workspaceButton,
-                        shellWindow.dockWorkspaceMenuWidth, menu?.height ?? shellWindow.dockWorkspaceMenuHeight)
+                        shellWindow.dockWorkspaceMenuWidth, menu?.dockMenuSize.height ?? shellWindow.dockWorkspaceMenuHeight)
                     TextMetrics {
                         id: workspaceButtonMetrics
                         font: workspaceButton.font
@@ -5504,6 +5559,7 @@ ApplicationWindow {
                                 PopupPress { id: applicationPopupPress }
                                 PopupPress { id: rightPopupPress }
                                 function cancelActivation() {
+                                    returnKey = 0
                                     if (activationHandle.length)
                                         desktop.cancelDockActivation(activationHandle)
                                     activationHandle = ""
@@ -5543,11 +5599,18 @@ ApplicationWindow {
                                             anchorItem: applicationButton
                                             opacity: applicationButton.down ? 0 : 1
                                         }
-                                        // Keep the monogram's vector paths inside the
-                                        // scrolling sidebar even on the software renderer.
-                                        visible: !applicationButton.sideArtwork || !monogram
-                                            || (applicationEntry.y + applicationEntry.height > dockApplications.contentY
-                                                && applicationEntry.y < dockApplications.contentY + dockApplications.height)
+                                        // The software renderer can paint monogram paths over
+                                        // the fixed tools. Cull offscreen tiles and rasterize
+                                        // only the ones crossing the Flickable's clip edge.
+                                        readonly property bool clipTile: monogram && useArtwork
+                                            && dockApplications.contentExtent > dockApplications.viewportExtent
+                                        readonly property real tileStart: clipTile
+                                            ? shellWindow.dockAxis(applicationEntry) - dockApplications.scrollPosition : 0
+                                        readonly property real tileEnd: tileStart + shellWindow.dockExtent(applicationEntry)
+                                        visible: !clipTile || (tileEnd > 0 && tileStart < dockApplications.viewportExtent)
+                                        layer.enabled: clipTile && visible
+                                            && (tileStart < 0 || tileEnd > dockApplications.viewportExtent)
+                                        layer.smooth: true
                                         frameExternal: shellWindow.iconStrip || applicationButton.sideArtwork
                                         artworkSamples: Math.max(2, maximumScale * outputDpr)
                                         info: applicationInfo
@@ -5841,16 +5904,21 @@ ApplicationWindow {
                                 readonly property bool pressInside: pressX >= 0 && pressX < width
                                     && pressY >= 0 && pressY < height
                                 onPressed: {
-                                    if (!pressInside) return
+                                    if (pressInside) prepareActivation(0)
+                                    else if (returnKey) cancelActivation()
+                                }
+                                onClicked: if (!returnKey) finishActivation()
+                                onPrepareActivation: key => {
                                     cancelActivation()
-                                    applicationPopupPress.begin()
+                                    returnKey = key
+                                    if (!key) applicationPopupPress.begin()
                                     if (applicationTarget.length)
                                         activationHandle = desktop.beginDockActivation(applicationTarget, desktop.captureInput())
                                     else if (launchFingerprint.length)
                                         launchHandle = desktop.beginLaunchActivation(null, applicationButton,
-                                        launchTarget, desktop.captureInput())
+                                            launchTarget, desktop.captureInput())
                                 }
-                                onClicked: {
+                                onFinishActivation: {
                                     const handle = activationHandle
                                     const launch = launchHandle
                                     const popupPress = applicationPopupPress.take()
@@ -7449,7 +7517,7 @@ ApplicationWindow {
                                                 menu: windowsMenu
                                                 destinationWorkspace: workspaceTarget
                                                 readonly property string destinationName: workspaceInfo.custom_name == null
-                                                    ? qsTranslate("WorkspaceMenu", "Desktop %1").arg(workspaceInfo.id) : workspaceInfo.name
+                                                    ? qsTranslate("WorkspaceMenu", "Desktop %1").arg(workspaceTarget) : workspaceInfo.name
                                                 modelData: ({operation: "move_window_to_workspace",
                                                     label: qsTranslate("Dock", "Move to %1").arg(destinationName)})
                                                 visible: menu.windowInfo.available

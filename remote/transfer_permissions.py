@@ -2,7 +2,7 @@
 from dataclasses import dataclass
 
 from clipboard_png import MAX_BYTES as PNG_MAX_BYTES
-from input_owner import CLIPBOARD_MAX_BYTES
+from input_owner import CLIPBOARD_INLINE_BYTES, CLIPBOARD_MAX_BYTES
 from remote_files import CAPABILITY
 
 
@@ -47,7 +47,8 @@ class TransferPermissions:
 
     def clipboard_capability(self, image):
         if self.clipboard:
-            capability = dict(max_bytes=CLIPBOARD_MAX_BYTES, send=self.send, receive=self.receive,
+            capability = dict(max_bytes=CLIPBOARD_MAX_BYTES if image else CLIPBOARD_INLINE_BYTES,
+                              html_max_bytes=CLIPBOARD_INLINE_BYTES, send=self.send, receive=self.receive,
                               html_send=self.send, html_receive=self.receive)
             if image:
                 capability['png_max_bytes'] = PNG_MAX_BYTES

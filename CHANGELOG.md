@@ -13,8 +13,11 @@
 
 - 在[系统设置的外观页](https://github.com/tracyxiong1/luma-desktop/blob/main/docs/guide.md#界面语言)切换简体中文、英语或跟随系统。已打开的内置窗口会立即更新。远程登录页和工具栏可按浏览器单独选择语言。
 - 从源码启动独立远程桌面时，配置锁屏器后可选择[控制者离开后自动锁屏](https://github.com/tracyxiong1/luma-desktop/blob/main/docs/guide.md#控制者离开后自动锁屏)。默认关闭，启用后保留应用和未保存的内容，并为重连和交接留出时间。
+- 按 **Super+F2** 进入菜单栏，或按 **Super+F6** 进入 Dock 后，输入名称开头的字符即可定位菜单或应用。连续按相同的首字母可在匹配项之间切换。选中 Dock 应用或最小化窗口后，按 **Enter** 或 **空格** 即可打开或还原。
 - 远程桌面支持单独上传或下载最大 128 MiB 的文件。连接中断后可在原页面继续传输。批量传输和文件夹内每个文件仍限 32 MiB。
+- 远程桌面新增可选的触控板模式。单指滑动移动光标，轻点左击，按住再滑动可拖拽。双指轻点右击，上下滑动可滚动。默认仍可直接触摸目标。
 - 启动远程桌面时，可以[分别允许上传、下载、发送或读取剪贴板](https://github.com/tracyxiong1/luma-desktop/blob/main/docs/guide.md#文件与剪贴板传输权限)。默认仍关闭传输，`--files` 和 `--clipboard` 继续开启双向传输。
+- 远程剪贴板单次可双向传输最多 256 KiB 的 UTF-8 纯文本，方便复制长代码和中文。面板会提示超限，富文本和 PNG 的限额不变。
 - 远程桌面的「发送快捷键」可切换应用、打开窗口总览和启动器。手机上也能点按 Esc、Tab、方向键和 F1 至 F12，或先选修饰键再发送一次组合键。
 - 开启[远程剪贴板](https://github.com/tracyxiong1/luma-desktop/blob/main/docs/guide.md#远程剪贴板)后，可以用工具栏按钮或快捷键把本机纯文本粘贴到远端，也可以一键取回远端已复制的文本。支持直接插入的文本框会保留远端原有的剪贴板内容。
 - 从源码启动远程桌面时，可设置[空闲自动断开](https://github.com/tracyxiong1/luma-desktop/blob/main/docs/guide.md#空闲自动断开)。倒计时期间可点「继续使用」。超时会结束控制与共享，手动重连后可继续使用原来的应用。默认关闭。
@@ -22,6 +25,8 @@
 ### 修复
 
 - 新启动的 [Agent 桌面](https://github.com/tracyxiong1/luma-desktop/blob/main/docs/agent-desktop.md)中，托管的 Chrome 和 Chromium 窗口左上角恢复了红、黄、绿三个按钮，可关闭、最小化和最大化窗口。
+- 缩小窗口后，绿色按钮和标题栏菜单仍能显示平铺、填满和全屏等可用操作。长按 F11 只切换一次全屏。按住布局选项时若菜单因窗口大小变化而关闭，松手不会再执行旧操作。
+- 滚动 Dock 时，字母图标不再盖住固定按钮。桌面菜单能完整显示长编号，屏幕从窄变宽后会恢复原来的菜单高度。控制中心在窄屏上也能切换浅色、深色和自动外观，读屏能识别当前选项。
 
 ## [v0.1.0-beta.2](https://github.com/tracyxiong1/luma-desktop/releases/tag/v0.1.0-beta.2) - 2026-12-30
 

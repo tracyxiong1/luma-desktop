@@ -63,6 +63,9 @@ class MenuSizeTests(unittest.TestCase):
         self.assertEqual(menu_height_bounds(380, box, bar, rows, 6), (264, 264))
         self.assertEqual(menu_height_bounds(380, box, dict(bar, y=310), rows, 6), (276, 276))
         self.assertEqual(menu_height_bounds(660, box, dict(bar, y=578), rows, 6), (355, 480))
+        # The last row can already be visible in the 364px pre-resize frame.
+        self.assertEqual(menu_height_bounds(480, box, dict(bar, y=398), rows, 6, vertical_padding=12), (364, 364))
+        self.assertEqual(menu_height_bounds(560, box, dict(bar, y=478), rows, 6, vertical_padding=12), (367, 444))
 
     def test_only_an_overlapping_dock_limits_the_popup(self):
         rows = [dict(geometry=dict(y=34, height=340))]
