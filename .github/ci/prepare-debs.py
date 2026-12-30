@@ -61,9 +61,12 @@ def prepare(lock, cache, *, packages=None, unpack=None):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('mode', choices=['unit', 'qt', 'desktop'])
+    parser.add_argument('mode', choices=['unit', 'qt', 'desktop', 'devbox'])
     mode = parser.parse_args().mode
-    if mode == 'qt':
+    if mode == 'devbox':
+        packages = (ROOT/'dependencies/devbox-compat.txt').read_text().splitlines()
+        prepare('compat', 'compat-debs', packages=set(packages))
+    elif mode == 'qt':
         prepare('native', 'debs')
         prepare('qt-build', 'qt-build-debs')
         prepare('qt-gui-build', 'qt-gui-build-debs')

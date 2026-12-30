@@ -14,6 +14,7 @@ import zipapp
 from font_profile import validate as validate_fonts
 from novnc_assets import verify as verify_novnc
 from release_deb import LAUNCHER_MODULES
+from remote_exporter import HeadlessCapture
 from releasectl import (BUNDLE_SCHEMA, BundleWork, Releases, archive_revision, compile_applications,
                         fingerprint, remove_worktree)
 from terminal_session import verify_vte_terminal
@@ -49,28 +50,31 @@ def write_launcher(output):
         zipapp.create_archive(directory, output/LAUNCHER, interpreter='/usr/bin/python3 -I', compressed=True)
 
 
+def extract_packages(destination, cache, group, wanted):
+    for line in (ROOT/f'dependencies/{group}-packages.sha256').read_text().splitlines():
+        checksum, name = line.split()
+        package = name.partition('_')[0]
+        if package not in wanted:
+            continue
+        source = ROOT/'.local'/cache/name
+        if digest(source) != checksum:
+            raise ValueError(f'Changed {group} dependency: {package}')
+        subprocess.run(['dpkg-deb', '-x', source, destination], check=True)
+        wanted.remove(package)
+    if wanted:
+        raise ValueError(f'Missing {group} locks: {wanted}')
+
+
 def copy_remote(local):
     # The normal development tree can also contain X11 capture, audio, build
     # tools and test data. Extract only the locked packages used by direct mode.
+    capture = HeadlessCapture()
     remote = local/'remote'
-    remote.mkdir()
-    for group, wanted in [('remote', {'libvncserver1', 'novnc', 'python3-websockify'}),
-                          ('ci-desktop', {'libjpeg62-turbo'})]:
-        for line in (ROOT/f'dependencies/{group}-packages.sha256').read_text().splitlines():
-            checksum, name = line.split()
-            package = name.partition('_')[0]
-            if package not in wanted:
-                continue
-            source = ROOT/'.local/remote-debs'/name
-            if digest(source) != checksum:
-                raise ValueError(f'Changed remote dependency: {package}')
-            subprocess.run(['dpkg-deb', '-x', source, remote], check=True)
-            wanted.remove(package)
-        if wanted:
-            raise ValueError(f'Missing remote locks: {wanted}')
+    extract_packages(remote, 'remote-debs', 'remote', {'libvncserver1', 'novnc', 'python3-websockify'})
+    extract_packages(remote, 'remote-debs', 'ci-desktop', {'libjpeg62-turbo'})
     for name in ('headless-capture', 'headless-capture.json'):
         shutil.copy2(ROOT/'.local/remote'/name, remote/name)
-    return dict(capture='headless', headless_capture_sha256=digest(remote/'headless-capture'),
+    return dict(capture='headless', headless_capture_sha256=capture.binary_sha256,
                 novnc_assets=verify_novnc(local.parent))
 
 
@@ -93,7 +97,11 @@ def stage(candidate, version, commit):
     for script in python.parent.iterdir():
         if not script.is_symlink():
             script.unlink()
-    (local/'venv/pyvenv.cfg').write_text('home = /usr/bin\ninclude-system-site-packages = false\nversion = 3.11.0\n')
+    config = local/'venv/pyvenv.cfg'
+    config.write_text(''.join(line for line in config.read_text().splitlines(keepends=True)
+                              if line.startswith(('home = ', 'include-system-site-packages = ', 'version = '))))
+    compat = (candidate/'dependencies/devbox-compat.txt').read_text().splitlines()
+    extract_packages(local/'compat', 'compat-debs', 'compat', set(compat))
     for name in ('qt-wayland', 'terminal-vte', 'preview-runtimes', 'portal-runtimes', 'fonts-current'):
         source = (ROOT/'.local'/name).resolve(strict=True)
         shutil.copytree(source, local/name, symlinks=True, ignore=shutil.ignore_patterns('__pycache__'))

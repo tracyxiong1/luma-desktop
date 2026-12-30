@@ -17,8 +17,38 @@ install_luma() {
         Linux/x86_64) ;;
         *) echo 'This Luma preview requires x86-64 Linux.' >&2; exit 1 ;;
     esac
-    if ! /usr/bin/python3 -I -c 'import sys; sys.exit(sys.version_info[:2] != (3, 11))'; then
-        echo 'This build requires Debian 12 or compatible with /usr/bin/python3 (3.11).' >&2
+    if ! /usr/bin/python3 -I - <<'PYTHON'
+import ctypes
+from pathlib import Path
+import shutil
+import sys
+
+if sys.version_info[:2] != (3, 11):
+    sys.exit('The system interpreter /usr/bin/python3 must be Python 3.11.')
+libraries = {
+    'libgtk-3.so.0': 'libgtk-3-0', 'libGL.so.1': 'libgl1', 'libEGL.so.1': 'libegl1',
+    'libicuuc.so.72': 'libicu72', 'liblzo2.so.2': 'liblzo2-2', 'libX11-xcb.so.1': 'libx11-xcb1',
+    'libwayland-server.so.0': 'libwayland-server0', 'libwayland-client.so.0': 'libwayland-client0',
+    'libwayland-cursor.so.0': 'libwayland-cursor0', 'libwayland-egl.so.1': 'libwayland-egl1',
+    'libxkbcommon.so.0': 'libxkbcommon0', 'libSM.so.6': 'libsm6', 'libICE.so.6': 'libice6',
+    'libgnutls.so.30': 'libgnutls30', 'libgcrypt.so.20': 'libgcrypt20',
+}
+missing = []
+for library, package in libraries.items():
+    try:
+        ctypes.CDLL(library)
+    except OSError:
+        missing.append(package)
+for command, package in [('dbus-daemon', 'dbus-daemon'), ('dbus-send', 'dbus-bin'), ('flock', 'util-linux')]:
+    if not shutil.which(command):
+        missing.append(package)
+if not Path('/usr/share/X11/xkb/rules/evdev').is_file():
+    missing.append('xkb-data')
+if missing:
+    sys.exit('Missing Debian runtime packages: ' + ' '.join(missing))
+PYTHON
+    then
+        echo "Luma requires a Debian 12 compatible desktop runtime. See https://github.com/tracyxiong1/luma-desktop/blob/$version/docs/devbox.md" >&2
         exit 1
     fi
     case "$#:${1:-}" in

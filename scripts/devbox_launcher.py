@@ -3,11 +3,12 @@ import argparse
 import json
 import os
 from pathlib import Path
+import shlex
 import shutil
 import sys
 import tempfile
 
-from releasectl import BundleWork, Releases, sync_directory, version_name
+from releasectl import BundleCancelled, BundleWork, Releases, sync_directory, version_name
 
 
 def install(releases, command, launcher, archive, checksum, version):
@@ -23,7 +24,8 @@ def install(releases, command, launcher, archive, checksum, version):
         with work.signals():
             manifest = releases.install(archive, checksum, work=work)
         if (manifest['name'] != version or manifest['profile'] != 'release'
-                or not manifest.get('remote', {}).get('headless_capture_sha256')):
+                or manifest.get('remote', {}).get('capture') != 'headless'
+                or not manifest['remote'].get('headless_capture_sha256')):
             raise ValueError('Expected the selected prebuilt browser desktop')
         with tempfile.TemporaryDirectory(dir=releases.store) as temporary:
             staged = Path(temporary)/'launcher.pyz'
@@ -31,6 +33,11 @@ def install(releases, command, launcher, archive, checksum, version):
             staged.chmod(0o700)
             with staged.open('rb') as stream:
                 os.fsync(stream.fileno())
+            previous = staged.with_name('previous.pyz')
+            if target.exists():
+                if target.is_symlink() or not target.is_file():
+                    raise ValueError('Invalid installed launcher')
+                os.link(target, previous)
             if not existing:
                 command.symlink_to(target)
             try:
@@ -40,13 +47,18 @@ def install(releases, command, launcher, archive, checksum, version):
                 # bundle lease and a repeat install keeps the rollback slot.
                 releases.select(version)
             except BaseException:
+                if not staged.exists():
+                    if previous.exists():
+                        previous.replace(target)
+                    else:
+                        target.unlink()
                 if not existing and command.is_symlink() and command.readlink() == target:
                     command.unlink()
                 raise
     print(f'Installed Luma Desktop {version} in {releases.store}')
-    print(f'Start the desktop with: {command} start')
+    print(f'Run {shlex.quote(str(command))} start to open a desktop.')
     if shutil.which('luma') != str(command):
-        print('To use "luma start" in this shell: export PATH="$HOME/.local/bin:$PATH"')
+        print('To use "luma start" in this shell, run export PATH="$HOME/.local/bin:$PATH"')
 
 
 def start(releases, args):
@@ -100,5 +112,7 @@ def main(argv):
 if __name__ == '__main__':
     try:
         main(sys.argv[1:])
+    except BundleCancelled as error:
+        sys.exit(128 + error.signum)
     except (OSError, RuntimeError, ValueError) as error:
         sys.exit(f'luma: {error}')
