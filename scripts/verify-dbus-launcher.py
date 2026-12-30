@@ -217,7 +217,7 @@ def exercise_open(desk, base, record, owners):
         wait(lambda: files().get('selected_rows') == [index], 'the real Files row is selected')
 
     def choose():
-        desk.send('key', 'ctrl+o')
+        desk.send('key', 'ctrl+alt+o')
         try:
             result = wait(lambda: value if (value := chooser()).get('request')
                           and value.get('ui', {}).get('request') == value['request']
@@ -280,7 +280,7 @@ def exercise_open(desk, base, record, owners):
     desk.send('key', 'ctrl+a')
     wait(lambda: files().get('selected_rows') == [0, 1, 2], 'all three real Files rows selected')
     prepared_before = len(prepare_requests())
-    desk.send('key', 'Return')
+    desk.send('key', 'ctrl+o')
     observed = delivered(2)
     assert observed['opens'][1] == [first.as_uri(), second.as_uri(), raw.as_uri()]
     receipt, = prepare_requests()[prepared_before:]
@@ -309,7 +309,7 @@ def exercise_open(desk, base, record, owners):
     wait(lambda: not chooser().get('request') and not dialog(), 'failed dialog closes')
 
     select_file(4, 3)
-    desk.send('key', 'Return')
+    desk.send('key', 'ctrl+Down')
     wait(lambda: 'The probe refused this file' in files().get('open_message', ''), 'Files reports the direct Open failure')
     assert not chooser().get('request') and not dialog() and probe()['opens'] == observed['opens']
     assert desk.window('org.luma.Files')['active'] and launch()['instance'] == original['instance']

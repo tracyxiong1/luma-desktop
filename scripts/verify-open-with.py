@@ -47,6 +47,8 @@ def main():
     parser.add_argument('--default-resize', action='store_true',
                         help='verify Set as Default requires a fresh click after a resize')
     parser.add_argument('--direct-default', action='store_true')
+    parser.add_argument('--multi-window-default', action='store_true',
+                        help='open different documents from two windows of one Files process')
     parser.add_argument('--context-default', choices=('pointer', 'keyboard'),
                         help='invoke the default application from the real file row menu')
     parser.add_argument('--double-click-default', action='store_true')
@@ -56,6 +58,8 @@ def main():
     parser.add_argument('--rapid-settings-search', action='store_true',
                         help='replace the MIME query directly after a click and Ctrl+A')
     args = parser.parse_args()
+    if args.multi_window_default:
+        args.direct_default = True
     if args.remote_exporter_build and (not args.remote_input or args.installed_bundle):
         parser.error('--remote-exporter-build requires source-mode --remote-input')
     if args.context_default:
@@ -162,6 +166,7 @@ raise SystemExit(app.exec())
         if args.remote_exporter_build:
             flags += ['--remote-exporter-build', str(args.remote_exporter_build.resolve(strict=True))]
         result['context_menu']=args.context_menu
+        result['multi_window_default'] = args.multi_window_default
         result['preview_open_with'] = args.preview_open_with
         result['chooser_keyboard'] = args.chooser_keyboard
         launch_env=dict(os.environ,HOME=str(home))
@@ -460,7 +465,7 @@ builtins.__import__=importing
             elif args.double_click_default:
                 if args.remote_input:ev('click',1);time.sleep(.09);ev('click',1)
                 else:ev('click','--repeat',2,'--delay',90,1)
-            else:ev('key','Return')
+            else:ev('key','ctrl+o')
         else:
             if speech:
                 opened_speech = speech.checkpoint()
@@ -495,8 +500,8 @@ builtins.__import__=importing
                 wait(lambda: not files()['ui']['previewOpened'], 'Open With dismisses the original preview')
                 action = 'Quick Preview Open With'
             else:
-                ev('key','ctrl+o')
-                action = 'Ctrl+O'
+                ev('key','ctrl+alt+o')
+                action = 'Ctrl+Alt+O'
             c=wait(chooser_ready,'actual content confirmation ready',20)
             assert str(source.as_uri())in c['files'] or str(source)in c['files']
             if args.preview_open_with:
@@ -581,7 +586,7 @@ builtins.__import__=importing
             result['cancelled_actual_preparation']=captured
             check('actual first Core preparation is cancelled before submission; original Files replays the unconsumed gesture and Core refuses a replacement plan without execution')
             wait(lambda:not chooser().get('request'),'replacement plan refusal settles original File request')
-            ev('key','Return')
+            ev('key','ctrl+Down')
 
         def accepted_launch():
             if args.direct_default:assert dialog()is None,'direct default unexpectedly opened a confirmation window'
@@ -620,7 +625,7 @@ builtins.__import__=importing
             select_files(all_files)
             if read_default:
                 checkpoint = speech.checkpoint()
-            ev('key','ctrl+o')
+            ev('key','ctrl+alt+o')
             view = wait(ready,'next actual content confirmation',15)
             if read_default:
                 hear_default_choice(checkpoint, 'reopen')
@@ -638,7 +643,7 @@ builtins.__import__=importing
             select_files()
             if speech:
                 empty_speech = speech.checkpoint()
-            ev('key', 'ctrl+o')
+            ev('key', 'ctrl+alt+o')
             message = 'No installed application can open this selection.'
 
             def empty_focused():
@@ -774,6 +779,73 @@ builtins.__import__=importing
             check('the compact chooser keeps Cancel available after a real content change failure', compact=error_window)
             resize_output(original_output['width'], original_output['height'])
         second=fixture/'02-second.txt';second.write_text('second original')
+        if args.multi_window_default:
+            wait(lambda: len(files()['rows']) == 2 and not files()['busy'], 'both documents appear in Files')
+            select_files()
+            ev('key', 'Super_L+n')
+
+            def other_files():
+                return read(desktop/'files-state-2.json')
+
+            def new_window():
+                view = other_files()
+                if view.get('busy', True) or not view.get('ui', {}).get('nativeFocused'):
+                    return None
+                return next((row for row in state()['windows'] if row['app_id'] == 'org.luma.Files'
+                             and row['id'] != w['id'] and row['active'] and row['mapped'] and row['buffer']), None)
+
+            other = wait(new_window, 'a second Files window has native focus')
+            assert other['pid'] == w['pid'] and other['launch_instance_generation'] == w['launch_instance_generation']
+            assert [row['name'] for row in other_files()['rows']] == [second.name, source.name]
+            ev('key', 'End')
+            wait(lambda: other_files()['selected_rows'] == [1], 'second window selects a different file')
+            assert files()['selected_rows'] == [0] and not chooser().get('request')
+            with socket.socket(socket.AF_UNIX) as caller:
+                caller.settimeout(3)
+                caller.connect(str(Path(session['runtime'])/'content-open.sock'))
+                with caller.makefile('rb') as stream:
+                    refusal = json.loads(stream.readline(1024))
+            assert refusal['status'] == 'error' and 'caller is unavailable' in refusal['message']
+            check('the chooser refuses a same-user caller outside the managed Files process')
+
+            def check_open(origin, expected_file, method):
+                before = {app['instance'] for app in launches()}
+                if method == 'Super+O':
+                    ev('key', 'Super_L+o')
+                else:
+                    box = files()['ui']['listing']
+                    ev('mousemove', round(origin['x'] + box['x'] + 100),
+                       round(origin['y'] + box['y'] + files()['ui']['rowHeight']/2))
+                    ev('click', 1)
+                    time.sleep(.09)
+                    ev('click', 1)
+                app = wait(lambda: next((row for row in launches() if row['instance'] not in before
+                           and row.get('pid') and row.get('instance_generation')), None), 'new document process')
+                document = wait(lambda: read(desktop/'applications'/app['instance']/'probe.json'), 'document argument')
+                assert document == dict(pid=app['pid'], argv=[str(expected_file)])
+                target = wait(lambda: next((row for row in state()['windows'] if row['active'] and row['buffer']
+                              and row['pid'] == app['pid']), None), 'the document receives focus')
+                assert target['launch_instance_generation'] == app['instance_generation']
+                receipt, = [row['content_source'] for row in state()['launch_intents']['recent']
+                            if row['instance_generation'] == app['instance_generation']]
+                assert receipt['pid'] == origin['pid'] and receipt['window'] == str(origin['id'])
+                assert receipt['instance_generation'] == origin['launch_instance_generation']
+                assert receipt['press'] != receipt['release']
+                wait(lambda: not chooser().get('request'), 'original Files request settled')
+                assert [row['instance'] for row in launches() if row['instance'] not in before] == [app['instance']]
+                check(f'{method} opens only the document selected in its own Files window',
+                      window=origin['id'], document=expected_file.name, receipt=receipt)
+                ev('key', 'ctrl+q')
+                wait(lambda: not any(row['id'] == target['id'] for row in state()['windows']), 'document closes')
+
+            check_open(other, source, 'Super+O')
+            activate_window_menu(control, desktop, w['id'], ev)
+            wait(lambda: files()['ui']['nativeFocused'], 'focus returns to the original Files window')
+            assert files()['selected_rows'] == [0] and other_files()['selected_rows'] == [1]
+            check_open(w, second, 'double-click')
+            activate_window_menu(control, desktop, other['id'], ev)
+            ev('key', 'ctrl+w')
+            wait(lambda: not any(row['id'] == other['id'] for row in state()['windows']), 'second Files window closes')
         raw_name=os.fsencode(fixture)+b'/raw-\xff.txt';fd=os.open(raw_name,os.O_CREAT|os.O_WRONLY,0o600);os.write(fd,b'raw original');os.close(fd)
         wait(lambda:len(files().get('rows',[]))==3 and not files().get('busy'),'three actual watched files')
         expected = [str(second), str(source), os.fsdecode(raw_name)]

@@ -937,6 +937,25 @@ def exercise(desk, record, menu_bar=False, installed=False, contrast=False, dark
     search('unlocalizedonly', [])
     search('hiddenalias', [])
     record('non-selected locale keyword and NoDisplay entry are absent')
+    if not installed:
+        def scoped_query(text):
+            return ((s := shell())['catalog_query'] == text and s['catalog_popup_visible']
+                    and s['switcher_ui']['catalog_actions']['search_focused'])
+
+        wait(lambda: scoped_query('hiddenalias'), 'focus remains in the empty application search')
+        if menu_bar and not contrast:
+            def fitted():
+                box = desk.control.request('metrics').get('shell_popup_geometry')
+                return box if box and box['height'] < popup['height'] else None
+            contracted = wait(fitted, 'single-row height after filtering the panel')
+            assert all(contracted[k] == popup[k] for k in ('x', 'y', 'width')), (contracted, popup)
+            record('filtering reduces panel height without moving the search field')
+        desk.send('key', 'Tab', 'key', 'Return')
+        wait(lambda: scoped_query('? hiddenalias'), 'Search filenames reuses the failed query')
+        for number, prefix in ((1, ''), (2, '? '), (3, '> '), (1, '')):
+            desk.send('keydown', 'Super_L', 'key', str(number), 'keyup', 'Super_L')
+            wait(lambda: scoped_query(prefix+'hiddenalias'), f'Super+{number} preserves the original search text')
+        record('empty-result action and Super+1/2/3 switch applications, filenames and actions without retyping')
     search('org.luma.SearchComment.desktop', [COMMENT])
     record('older desktop-ID lookup remains available')
     for query, identity in (('biji', 'Notes'), ('shezhi', 'Settings'), ('wenjian manager', 'Files')):

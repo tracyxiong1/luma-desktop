@@ -83,6 +83,27 @@ def main():
             return (tasks[-1] if tasks else None),job[1],events
         def check(name):result['checks'].append(dict(name=name,passed=True));print(name,flush=True)
         def undo(task):return operate('undo',target_id=task['id'])[0]
+        def undo_latest(task):
+            undone, _, events = operate('undo_latest', target_id=task['id'])
+            assert undone and undone['state'] == 'undone' and undone.get('redo_token'), events
+            return undone
+
+        def redo_request(task):
+            return dict(operation='redo_latest', target_id=task['id'], redo_token=task['redo_token'])
+
+        def redo(task, *, refused=False):
+            events = finish(start(redo_request(task)))
+            history = next(e['tasks'] for e in events if e['event'] == 'history')
+            receipt = next(t for t in history if t['id'] == task['id'])
+            assert any(e['event'] == 'error' for e in events) == refused, events
+            if refused:
+                assert receipt['state'] == 'undone' and not receipt['undo_available'], receipt
+            else:
+                assert receipt['state'] == 'completed' and receipt['undo_available'], receipt
+                assert len(receipt['mutations']) == (2 if task.get('replaced') else 1)
+                assert all(step['state'] == 'applied' for step in receipt['mutations'])
+            return receipt
+
         def occupy_before_rename(request, destination, choice=None, *, any_child=False):
             code = f'''import os, sys
 from pathlib import Path
@@ -1219,6 +1240,151 @@ raise SystemExit(w.main())
             assert settled['state']=='recovered' and (prior_source/'original').samefile(prior_source/'nested'/'alias')
             result['prior_v2_worker']=dict(commit='a6ebb63',sha256=hashlib.sha256(prior_bytes).hexdigest())
             check('actual prior v2 receipts without link fingerprints still support Undo and interrupted recovery')
+
+            # Keep the new history branch independent of the legacy worker fixtures.
+            env['XDG_STATE_HOME'] = str(base/'redo-state')
+            env['XDG_DATA_HOME'] = str(base/'redo-data')
+            original, conflict, renamed = (base/name for name in ('redo-source', 'redo-copy', 'redo-renamed'))
+            original.write_text('copied bytes')
+            conflict.write_text('keep this')
+            copied, _, _ = operate('copy', original, conflict, choice='keep_both')
+            output = Path(copied['destination'])
+            inode = output.stat().st_ino
+            moved, _, _ = operate('rename', output, renamed)
+            undo_rename = undo_latest(moved)
+            undo_copy = undo_latest(copied)
+            redo(undo_rename, refused=True)
+            original.write_text('edited since copy')
+            backup, info = (Path(undo_copy['undo_trash'][k]) for k in ('path', 'info'))
+            refused, events = occupy_before_rename(redo_request(undo_copy), output)
+            assert refused['state'] == 'undone' and any(e['event'] == 'error' for e in events)
+            assert output.read_bytes() == b'other writer' and backup.stat().st_ino == inode and info.exists()
+            output.unlink()
+            redo(undo_copy)
+            assert output.stat().st_ino == inode and output.read_text() == 'copied bytes'
+            assert not backup.exists() and not info.exists() and conflict.read_text() == 'keep this'
+            redone = redo(undo_rename)
+            assert not output.exists() and renamed.stat().st_ino == inode
+            check('Redo preserves Keep both and the original copy across a destination race and a subsequent rename')
+
+            again = undo_latest(redone)
+            redo(undo_rename, refused=True)
+            assert output.stat().st_ino == inode and not renamed.exists()
+            redone = redo(again)
+            stale = undo_latest(redone)
+            assert output.stat().st_ino == inode and not renamed.exists()
+            check('Repeated Undo and Redo reject a stale token for the same task ID')
+
+            trashed, _, _ = operate('trash', output)
+            item, info = (Path(trashed['trash'][k]) for k in ('path', 'info'))
+            metadata = info.read_bytes()
+            undone = undo_latest(trashed)
+            redo(stale, refused=True)
+            saved = info.parent.rename(info.parent.with_name('saved-info'))
+            info.parent.mkdir(mode=0o700)
+            redo(undone, refused=True)
+            assert output.stat().st_ino == inode and not item.exists() and not info.exists()
+            info.parent.rmdir()
+            saved.rename(info.parent)
+            redone = redo(undone)
+            assert not output.exists() and item.stat().st_ino == inode and info.read_bytes() == metadata
+            undo_latest(redone)
+            assert output.stat().st_ino == inode and not item.exists() and not info.exists()
+            check('A new Trash action invalidates older Redo and requires the original metadata directory for retry')
+
+            for operation in ('copy', 'move'):
+                source, target = base/('redo-'+operation+'-tree'), base/('redo-'+operation+'-result')
+                source.mkdir()
+                (source/'child').write_bytes(b'original')
+                task, _, _ = operate(operation, source, target)
+                undone = undo_latest(task)
+                kept = Path(undone['undo_trash']['path']) if operation == 'copy' else source
+                child = kept/'child'
+                before = child.stat()
+                child.write_bytes(b'modified')
+                os.utime(child, ns=(before.st_atime_ns, before.st_mtime_ns))
+                redo(undone, refused=True)
+                assert child.read_bytes() == b'modified' and not target.exists()
+                if operation == 'copy':
+                    assert (source/'child').read_bytes() == b'original' and Path(undone['undo_trash']['info']).exists()
+                check('Redo keeps descendant edits after Undo of '+operation+' despite unchanged size and mtime')
+
+            task, _, _ = operate('copy', original, renamed)
+            undone = undo_latest(task)
+            backup, info = (Path(undone['undo_trash'][k]) for k in ('path', 'info'))
+            metadata = info.read_bytes()
+            info.write_bytes(b'changed')
+            redo(undone, refused=True)
+            assert backup.exists() and info.read_bytes() == b'changed' and not renamed.exists()
+            info.write_bytes(metadata)
+            task_id = interrupt(redo_request(undone))
+            assert renamed.exists() and not backup.exists() and info.read_bytes() == metadata
+            plan = preview(task_id)
+            assert plan['can_apply'] and [a['kind'] for a in plan['actions']] == ['retrash'], plan
+            recovered, _, _ = recover(task_id, plan)
+            assert recovered['state'] == 'recovered' and not recovered['undo_available'] and not renamed.exists()
+            assert backup.stat().st_ino == task['output_identity']['ino'] and info.read_bytes() == metadata
+            assert original.read_text() == backup.read_text() == 'edited since copy'
+            check('Redo checks Trash metadata and recovery reverses only the interrupted restoration after SIGKILL')
+            for action in ('copy', 'rename', 'move'):
+                a, b = base/(action+'-incoming.txt'), base/(action+'-existing.txt')
+                a.write_text('incoming')
+                b.write_text('previous')
+                before = b.stat().st_ino
+                replaced, _, _ = operate(action, a, b, choice='replace')
+                after = b.stat().st_ino
+                undone = undo_latest(replaced)
+                assert b.read_text() == 'previous' and b.stat().st_ino == before
+                assert a.read_text() == 'incoming'
+                if action == 'copy':
+                    a.write_text('unrelated change')
+                redone = redo(undone)
+                assert b.stat().st_ino == after and b.read_text() == 'incoming'
+                assert a.exists() == (action == 'copy')
+                again = undo_latest(redone)
+                assert b.read_text() == 'previous' and b.stat().st_ino == before
+                b.write_text('new edit')
+                redo(again, refused=True)
+                assert b.read_text() == 'new edit' and b.stat().st_ino == before
+                if action == 'copy':
+                    assert Path(again['undo_trash']['path']).read_text() == 'incoming'
+                else:
+                    assert a.read_text() == 'incoming'
+                check(action+' replacement redo is reversible and refuses a changed original')
+
+            a, b = base/'changed-copy-source', base/'changed-copy-target'
+            a.write_text('incoming')
+            b.write_text('previous')
+            undone = undo_latest(operate('copy', a, b, choice='replace')[0])
+            backup = Path(undone['undo_trash']['path'])
+            backup.write_text('changed')
+            redo(undone, refused=True)
+            assert b.read_text() == 'previous' and backup.read_text() == 'changed'
+            check('a changed replacement backup blocks redo before vacating the original')
+
+            a, b, output = base/'first-copy', base/'second-copy', base/'chain-result'
+            a.write_text('first')
+            b.write_text('second')
+            first = operate('copy', a, output)[0]
+            original_inode = output.stat().st_ino
+            second = operate('copy', b, output, choice='replace')[0]
+            replaced_inode = output.stat().st_ino
+            undo_second = undo_latest(second)
+            undo_first = undo_latest(first)
+            assert not output.exists()
+            redo(undo_first)
+            assert output.read_text() == 'first' and output.stat().st_ino == original_inode
+            redone = redo(undo_second)
+            assert output.read_text() == 'second' and output.stat().st_ino == replaced_inode
+            check('two successive redos restore the exact earlier copy and then its replacement')
+            undone = undo_latest(redone)
+            namesake = base/'namesake'
+            shutil.copy2(output, namesake)
+            namesake.replace(output)
+            assert output.stat().st_ino != original_inode
+            redo(undone, refused=True)
+            assert output.read_text() == 'first' and output.stat().st_ino != original_inode
+            check('a new namesake with identical content and mtime blocks replacement redo')
             result['passed']=True
         except BaseException:
             result['passed']=False;result['error']=traceback.format_exc();print(result['error'],flush=True)

@@ -23,6 +23,12 @@ const CLIENT_INPUT_TTL: Duration = Duration::from_secs(5);
 
 pub(crate) struct LaunchToken(pub u64);
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ShortcutModifier {
+    Control,
+    TerminalLogo,
+}
+
 struct ClientInput {
     window: Window,
     surface: WlSurface,
@@ -34,8 +40,8 @@ struct ClientInput {
     pending_role: Option<u64>,
     press: u32,
     release: Option<u32>,
-    control_press: Option<u64>,
-    control_release: Option<u32>,
+    modifier_press: Option<(u64, ShortcutModifier)>,
+    modifier_release: Option<u32>,
     issued: bool,
 }
 
@@ -46,6 +52,9 @@ struct ClientGrant {
     started: Instant,
     choice: u64,
     pending: Option<Window>,
+    // A Terminal logo-key release can present only a new role of its own
+    // Wayland client. The app ID merely identifies the shortcut convention.
+    new_role: Option<(ClientId, u64)>,
 }
 
 #[derive(Default)]
@@ -79,18 +88,16 @@ impl Luma {
         let choice = self.launch_intents.choice;
         match edge.phase() {
             EdgePhase::Press => {
-                // GTK may use the Ctrl release serial in either release
-                // order. Bind the held Ctrl to this shortcut
-                // only if both presses went to the same focused surface.
-                let control_press = self
+                // GTK can dispatch a whole shortcut batch before processing
+                // the press and use the last modifier release serial. Both
+                // presses must have reached the same focused surface.
+                let modifier_press = self
                     .client_activation
                     .input
                     .as_ref()
                     .filter(|prior| {
                         edge.kind() == GestureKind::Key
-                            && !matches!(edge.code(), 29 | 97)
                             && prior.edge.kind() == GestureKind::Key
-                            && matches!(prior.edge.code(), 29 | 97)
                             && prior.release.is_none()
                             && !prior.issued
                             && prior.choice == choice
@@ -99,11 +106,27 @@ impl Luma {
                             && prior.window == *window
                             && prior.edge.origin() == edge.origin()
                             && prior.edge.entry_order() < edge.entry_order()
-                            && (window.x11_surface().is_none()
-                                || prior.edge.entry_order().checked_add(1)
-                                    == Some(edge.entry_order()))
                     })
-                    .and_then(|prior| prior.edge.id());
+                    .and_then(|prior| {
+                        let adjacent =
+                            prior.edge.entry_order().checked_add(1) == Some(edge.entry_order());
+                        let wayland = window.x11_surface().is_none();
+                        let modifier = match (prior.edge.code(), edge.code()) {
+                            (29 | 97, key) if !matches!(key, 29 | 97) && (wayland || adjacent) => {
+                                ShortcutModifier::Control
+                            }
+                            (125 | 126, 49)
+                                if wayland
+                                    && adjacent
+                                    && KeyboardFocus::Wayland(surface.clone())
+                                        .wayland_app_matches(|id| id == "org.luma.Terminal") =>
+                            {
+                                ShortcutModifier::TerminalLogo
+                            }
+                            _ => return None,
+                        };
+                        Some((prior.edge.id()?, modifier))
+                    });
                 self.client_activation.input = Some(ClientInput {
                     window: window.clone(),
                     surface: surface.clone(),
@@ -115,8 +138,8 @@ impl Luma {
                     pending_role: None,
                     press: serial,
                     release: None,
-                    control_press,
-                    control_release: None,
+                    modifier_press,
+                    modifier_release: None,
                     issued: false,
                 });
             }
@@ -139,14 +162,14 @@ impl Luma {
                             }
                         }
                     } else if edge.id().is_some()
-                        && edge.id() == input.control_press
+                        && edge.id() == input.modifier_press.map(|(id, _)| id)
                         && input.edge.origin() == edge.origin()
                         && input.client == client
                         && !input.issued
                         && input.started.elapsed() < Duration::from_millis(250)
                     {
                         // Reuse the primary key's single grant and deadline.
-                        input.control_release = Some(serial);
+                        input.modifier_release = Some(serial);
                     }
                 }
             }
@@ -165,7 +188,7 @@ impl Luma {
         let eligible = match (input.edge.kind(), input.edge.code()) {
             (GestureKind::Key, 63) => self.window_is_fullscreen(target), // F5
             (GestureKind::Button, 0x110) if x11 => self.window_is_fullscreen(target),
-            (GestureKind::Key, 24) if x11 && input.control_press.is_some() => {
+            (GestureKind::Key, 24) if x11 && input.modifier_press.is_some() => {
                 target.x11_surface().is_some_and(|x| {
                     x.window_type() == Some(smithay::xwayland::xwm::WmWindowType::Dialog)
                 })
@@ -176,7 +199,7 @@ impl Luma {
             || !eligible
             || input.started.elapsed() >= Duration::from_secs(1)
             || input.edge.entry_order().checked_add(
-                u64::from(input.release.is_some()) + u64::from(input.control_release.is_some()),
+                u64::from(input.release.is_some()) + u64::from(input.modifier_release.is_some()),
             ) != Some(self.shell_input.last_order())
             || input.edge.origin().is_none()
             || input.edge.origin() != self.capture_shell_input_origin()
@@ -341,7 +364,13 @@ impl Luma {
         else {
             return;
         };
-        if self.is_shell(&window) {
+        let grant = self.client_activation.grant.as_ref().unwrap();
+        if self.is_shell(&window)
+            || grant.new_role.as_ref().is_some_and(|(client, floor)| {
+                surface.client().is_none_or(|target| target.id() != *client)
+                    || self.window_ids[&window] < *floor
+            })
+        {
             return;
         }
         let grant = self.client_activation.grant.as_mut().unwrap();
@@ -376,7 +405,7 @@ impl XdgActivationHandler for Luma {
             || input.started.elapsed() >= CLIENT_INPUT_TTL
             || (input.press != u32::from(serial)
                 && input.release != Some(serial.into())
-                && input.control_release != Some(serial.into()))
+                && input.modifier_release != Some(serial.into()))
             || self.active_window.as_ref() != Some(&input.window)
             || !self.popup_return_target_valid(&input.window)
             || data.surface.as_ref().is_some_and(|surface| {
@@ -390,6 +419,25 @@ impl XdgActivationHandler for Luma {
             return false;
         }
 
+        let mut new_role = None;
+        if input.modifier_release == Some(serial.into())
+            && matches!(
+                input.modifier_press,
+                Some((_, ShortcutModifier::TerminalLogo))
+            )
+        {
+            // Reject any intervening host input, including a key filtered
+            // before client delivery. Both release orders share one grant.
+            if input
+                .edge
+                .entry_order()
+                .checked_add(1 + u64::from(input.release.is_some()))
+                != Some(self.shell_input.last_order())
+            {
+                return false;
+            }
+            new_role = Some((client, input.next_window_id));
+        }
         let grant = ClientGrant {
             token,
             source: input.window.clone(),
@@ -397,6 +445,7 @@ impl XdgActivationHandler for Luma {
             started: input.started,
             choice: input.choice,
             pending: None,
+            new_role,
         };
         self.trace_client_activation(&grant, "issued");
         self.cancel_window_click();

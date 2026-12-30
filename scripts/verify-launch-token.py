@@ -213,9 +213,10 @@ def exercise(desk, binary, owners, record):
     record('the public worker diagnostic omits token values')
 
 
-def exercise_client_input(desk, binary, owners, record, *, cross_workspace=False):
+def exercise_client_input(desk, binary, owners, record, *, cross_workspace=False, terminal=False):
     run = desk.run
-    for app in (SOURCE, DESTINATION):
+    source_name = 'org.luma.Terminal' if terminal else SOURCE
+    for app in (source_name, DESTINATION):
         install_fixture_entry(run/'data', app+'.desktop', app, [binary, app, 'client-input'], visible=True)
 
     def open_probe(app):
@@ -287,8 +288,74 @@ def exercise_client_input(desk, binary, owners, record, *, cross_workspace=False
     if cross_workspace:
         assert window(target_id)['workspace'] == '2'
         workspace_action('Switch to Desktop 1', '1')
-    source, source_id = open_probe(SOURCE)
+    source, source_id = open_probe(source_name)
     wait(lambda: active() == source_id, 'the real launch selected the issuing application')
+
+    if terminal:
+        def release(letter='n', *, delayed=False, extra=False, logo_first=False):
+            for file in ('logo-up', 'key-down', 'key-up'):
+                (source/file).unlink(missing_ok=True)
+            desk.send('keydown', 'Super_L', 'keydown' if logo_first else 'key', letter)
+            if delayed:
+                serial(source, 'key-up')
+                time.sleep(.35)
+            if extra:
+                desk.send('key', 'x')
+            desk.send('keyup', 'Super_L')
+            up = serial(source, 'logo-up')
+            if logo_first:
+                desk.send('keyup', letter)
+            return up
+
+        def fresh_target(owner):
+            send(owner, 'replace 1')
+            send(owner, 'show 1')
+            assert active() == source_id
+
+        for options in (dict(letter='x'), dict(delayed=True), dict(extra=True)):
+            rejected = issue(source, release(**options))
+            fresh_target(source)
+            send(source, f'apply 1 {rejected}')
+            assert active() == source_id
+        record('a different letter, late modifier release and intervening key cannot present another Terminal')
+
+        for logo_first in (True, False):
+            up = release(logo_first=logo_first)
+            foreign = issue(destination, up)
+            unrelated = issue(source, up, source=1)
+            accepted = issue(source, up)
+            repeated = issue(source, serial(source, 'key-down'))
+            send(source, f'apply 1 {accepted}')  # An already existing role.
+            assert active() == source_id
+            fresh_target(destination)
+            send(destination, f'apply 1 {accepted}')
+            assert active() == source_id
+            fresh_target(source)
+            for rejected in (foreign, unrelated, repeated):
+                send(source, f'apply 1 {rejected}')
+                assert active() == source_id
+            send(source, f'apply 1 {accepted}')
+            wait(lambda: any(w['active'] and w['id'] != source_id and w['app_id'] == source_name
+                             for w in desk.state()['windows']), 'the new same-client role takes focus')
+            send(source, 'replace 1')
+            wait(lambda: active() == source_id, 'focus returns to the original terminal')
+            fresh_target(source)
+            send(source, f'apply 1 {accepted}')
+            assert active() == source_id
+        record('both release orders share one grant for a new role on the focused Terminal connection only')
+
+        if desk.remote:
+            retiring = issue(source, release())
+            lease = desk.remote.lease
+            desk.remote.close(desk.control)
+            desk.remote = RemoteInput(desk.session, run, desk.control)
+            assert desk.remote.lease != lease
+            wait(lambda: active() == source_id, 'the original Terminal regains focus after reconnecting')
+            fresh_target(source)
+            send(source, f'apply 1 {retiring}')
+            assert active() == source_id
+            record('the previous remote input lease cannot present a new Terminal window')
+        return
 
     if cross_workspace:
         def select_source():
@@ -483,11 +550,14 @@ def main():
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument('--client-input', action='store_true')
     modes.add_argument('--client-workspaces', action='store_true')
+    modes.add_argument('--terminal-window', action='store_true')
     args = parser.parse_args()
     if args.headless and not args.remote_input:
         parser.error('--headless requires --remote-input')
-    client = args.client_input or args.client_workspaces
+    client = args.client_input or args.client_workspaces or args.terminal_window
     suite = 'client-workspace-activation' if args.client_workspaces else 'client-activation' if client else 'launch-token'
+    if args.terminal_window:
+        suite = 'terminal-window-activation'
     base = ROOT/'.local/verification'/f'{suite}-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     home, run = base/'home', base/'session'
     home.mkdir(parents=True, mode=0o700)
@@ -526,7 +596,8 @@ def main():
                 desk = helpers.Desktop(run, session, control, remote)
                 try:
                     if client:
-                        exercise_client_input(desk, binary, owners, record, cross_workspace=args.client_workspaces)
+                        exercise_client_input(desk, binary, owners, record, cross_workspace=args.client_workspaces,
+                                              terminal=args.terminal_window)
                     else:
                         exercise(desk, binary, owners, record)
                 except Exception:

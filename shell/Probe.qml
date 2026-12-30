@@ -2,7 +2,6 @@ import Qt.labs.platform as Platform
 import QtQuick
 import QtQuick.Window
 import QtQuick.Controls
-import QtQuick.Dialogs as Dialogs
 import QtQuick.Layouts
 import "../ui/Luma" as Luma
 
@@ -34,21 +33,50 @@ ApplicationWindow {
         zoomSteps = Math.max(-4, Math.min(12, steps))
         if (findMatch) Qt.callLater(revealFindMatch)
     }
-    Shortcut { enabled: root.documentMode; sequences: ["Ctrl+=", "Ctrl++"]; onActivated: root.zoomTo(root.zoomSteps + 1) }
-    Shortcut { enabled: root.documentMode; sequence: "Ctrl+-"; onActivated: root.zoomTo(root.zoomSteps - 1) }
-    Shortcut { enabled: root.documentMode; sequence: "Ctrl+0"; onActivated: root.zoomTo(0) }
+    Shortcut { enabled: root.documentShortcuts; sequences: ["Ctrl+=", "Ctrl++", "Meta+=", "Meta++"]; onActivated: root.zoomTo(root.zoomSteps + 1) }
+    Shortcut { enabled: root.documentShortcuts; sequences: ["Ctrl+-", "Meta+-"]; onActivated: root.zoomTo(root.zoomSteps - 1) }
+    Shortcut { enabled: root.documentShortcuts; sequences: ["Ctrl+0", "Meta+0"]; onActivated: root.zoomTo(0) }
     property bool findOpen: false
+    property bool replaceOpen: false
     readonly property bool canStepFind: canEditDocument && findOpen && findQuery.length > 0
     property bool findMissing: false
     property var findMatch: null
     // A child FileDialog can own focus while its parent still looks active.
     // Update the interaction target even when the parent stops rendering.
     readonly property string noteTarget: !documentMode || !probe.diagnostics || !visible ? ""
-        : saveDialog.visible ? "save" : openDialog.visible ? "open"
+        : printWindow.active ? ""
+        : fileDialog.visible ? (fileDialog.saving ? "save" : "open")
         : !active ? "" : discardDialog.visible ? "discard" : comparison.visible ? "compare"
         : noteActions.visible || chrome.menuVisible ? "menu"
         : findQuery.activeFocus ? "find" : editor.activeFocus && !editor.readOnly ? "editor" : "other"
     onNoteTargetChanged: if (probe && probe.diagnostics) probe.noteTarget(noteTarget)
+
+    property var findStarts: []
+    readonly property bool matchSelected: !!findMatch && editor.selectionStart === findMatch.start
+        && editor.selectionEnd === findMatch.end
+    readonly property int findIndex: matchSelected ? findStarts.indexOf(findMatch.start) + 1 : 0
+
+    // Counting must not move the insertion point or change what Return selects.
+    Timer {
+        id: findDelay
+        interval: 140
+        onTriggered: {
+            if (!root.canStepFind || findQuery.inputMethodComposing) return
+            root.findStarts = noteDocument.findStarts(editor.textDocument, findQuery.text)
+            root.findMissing = !root.findStarts.length
+        }
+    }
+    function resetFind() {
+        findDelay.stop()
+        findMatch = null
+        findMissing = false
+        findStarts = []
+        if (canStepFind) findDelay.start()
+    }
+
+    function handleEditKey(field, event) {
+        if (documentMode) Luma.TextCommands.handle(field, event)
+    }
 
     function fitToOutput() {
         const area = outputWorkArea
@@ -113,8 +141,28 @@ ApplicationWindow {
 
     function closeFind() {
         findOpen = false
+        replaceOpen = false
+        replacement.clear()
         findQuery.clear()
         editor.forceActiveFocus(Qt.ShortcutFocusReason)
+    }
+
+    function openReplace() {
+        replaceOpen = true
+        if (!findOpen || !matchSelected) openFind()
+        else {
+            replacement.forceActiveFocus(Qt.ShortcutFocusReason)
+            replacement.selectAll()
+        }
+    }
+
+    function replaceCurrent() {
+        if (!canStepFind || !matchSelected || !replaceOpen) return
+        const end = noteDocument.replaceMatch(editor.textDocument, findQuery.text,
+                                              findMatch.start, findMatch.end, replacement.text)
+        if (end < 0) return
+        editor.cursorPosition = end
+        stepFind(false)
     }
 
     function stepFind(backwards) {
@@ -123,8 +171,7 @@ ApplicationWindow {
             return
         }
         if (!findQuery.text.length) return
-        const selected = findMatch && editor.selectionStart === findMatch.start && editor.selectionEnd === findMatch.end
-        const start = backwards || !selected ? editor.selectionStart : editor.selectionEnd
+        const start = backwards || !matchSelected ? editor.selectionStart : editor.selectionEnd
         const result = noteDocument.findText(editor.textDocument, findQuery.text, start, backwards)
         findMissing = result.start === undefined
         findMatch = findMissing ? null : result
@@ -166,7 +213,7 @@ ApplicationWindow {
         if (action === "new") {
             noteDocument.newNote()
         } else if (action === "open") {
-            openDialog.open()
+            fileDialog.open(false)
         } else if (action === "reload") {
             noteDocument.reloadNote()
         } else if (action === "discard-pending") {
@@ -191,11 +238,15 @@ ApplicationWindow {
             noteDocument.save(editor.text)
             finishSave()
         } else {
-            saveDialog.open()
+            fileDialog.open(true)
         }
     }
 
     onClosing: event => {
+        if (printWindow.active) {
+            event.accepted = false
+            return
+        }
         if (documentMode && noteDocument.dirty && !approvedClose) {
             event.accepted = false
             requestDocumentAction("close")
@@ -205,65 +256,156 @@ ApplicationWindow {
         }
     }
 
-    Shortcut { enabled: root.documentMode; sequences: [StandardKey.Close]; onActivated: root.close() }
-    Shortcut { enabled: root.canEditDocument; sequences: [StandardKey.New]; onActivated: root.requestDocumentAction("new") }
-    Shortcut { enabled: root.canEditDocument; sequences: [StandardKey.Open]; onActivated: root.requestDocumentAction("open") }
-    Shortcut { enabled: root.canEditDocument; sequences: [StandardKey.Save]; onActivated: root.saveNote() }
-    Shortcut { enabled: root.canEditDocument; sequences: [StandardKey.SaveAs]; onActivated: saveDialog.open() }
-    Shortcut { enabled: root.canEditDocument; sequences: [StandardKey.Find]; onActivated: root.openFind() }
-    Shortcut { enabled: root.canStepFind; sequences: [StandardKey.FindNext]; onActivated: root.stepFind(false) }
-    Shortcut { enabled: root.canStepFind; sequences: [StandardKey.FindPrevious]; onActivated: root.stepFind(true) }
-    Shortcut { enabled: notesWindows ? notesWindows.canOpenWindow : false; sequence: "Ctrl+Shift+N"; onActivated: notesWindows.newWindow() }
-
-    Dialogs.FileDialog {
-        id: openDialog
-        title: qsTr("Open Note")
-        currentFolder: root.documentMode ? noteDocument.folder : ""
-        onAccepted: noteDocument.openNote(selectedFile)
+    // A transient save panel owns its own shortcuts, including Meta+Shift+G.
+    readonly property bool documentReady: documentMode && !printWindow.active && !fileDialog.visible
+        && !discardDialog.visible && !comparison.visible
+    readonly property bool documentShortcuts: canEditDocument && documentReady
+    // NotesWindows pairs Meta+W with its release before closing this window.
+    Shortcut { enabled: root.documentReady; autoRepeat: false; sequences: [StandardKey.Close]; onActivated: root.close() }
+    Shortcut { enabled: root.documentShortcuts; autoRepeat: false; sequences: [StandardKey.New]; onActivated: root.requestDocumentAction("new") }
+    Shortcut {
+        enabled: root.documentReady && createWindow.enabled
+        autoRepeat: false
+        sequences: ["Ctrl+Shift+N", "Meta+N", "Meta+Shift+N"]
+        onActivated: createWindow.trigger()
+    }
+    Shortcut { enabled: root.documentShortcuts; sequences: [StandardKey.Open, "Meta+O"]; onActivated: root.requestDocumentAction("open") }
+    Shortcut { enabled: root.documentShortcuts; sequences: [StandardKey.Save, "Meta+S"]; onActivated: root.saveNote() }
+    Shortcut { enabled: root.documentShortcuts; sequences: [StandardKey.SaveAs, "Meta+Shift+S"]; onActivated: fileDialog.open(true) }
+    Shortcut { enabled: root.documentShortcuts; sequences: [StandardKey.Find, "Meta+F"]; onActivated: root.openFind() }
+    Shortcut { enabled: root.documentShortcuts; sequences: ["Meta+Alt+F", "Ctrl+H"]; onActivated: root.openReplace() }
+    Shortcut { enabled: root.documentShortcuts && root.canStepFind; sequences: [StandardKey.FindNext]; onActivated: root.stepFind(false) }
+    Shortcut { enabled: root.documentShortcuts && root.canStepFind; sequences: [StandardKey.FindPrevious]; onActivated: root.stepFind(true) }
+    Shortcut { enabled: root.documentShortcuts; sequence: "Meta+G"; onActivated: root.stepFind(false) }
+    Shortcut { enabled: root.documentShortcuts; sequence: "Meta+Shift+G"; onActivated: root.stepFind(true) }
+    Shortcut {
+        enabled: root.documentShortcuts
+        autoRepeat: false
+        sequences: [StandardKey.Print, "Meta+P"]
+        onActivated: printNote.trigger()
+    }
+    Loader {
+        id: printWindow
+        active: false
+        readonly property NotePrintDialog dialog: item as NotePrintDialog
+        property Item returnItem
+        function present() {
+            returnItem = root.activeFocusItem
+            active = true
+        }
+        function finish() {
+            active = false
+            root.requestActivate()
+            const focus = returnItem?.visible && returnItem.enabled ? returnItem : editor
+            returnItem = null
+            focus.forceActiveFocus()
+        }
+        sourceComponent: NotePrintDialog {
+            appearance: theme
+            transientParent: root
+            document: noteDocument
+            editorItem: editor
+            workArea: root.outputWorkArea
+            saving: fileDialog.visible
+            onSaveRequested: fileDialog.open(true, true)
+            onDismissed: printWindow.finish()
+        }
+        onLoaded: dialog.open()
     }
 
-    Dialogs.FileDialog {
-        id: saveDialog
-        title: qsTr("Save Note")
-        fileMode: Dialogs.FileDialog.SaveFile
-        currentFolder: root.documentMode ? noteDocument.folder : ""
-        defaultSuffix: "txt"
-        onAccepted: {
-            noteDocument.save(editor.text, selectedFile)
-            root.finishSave()
+    NoteFileDialog {
+        id: fileDialog
+        transientParent: printWindow.dialog || root
+        document: noteDocument
+        editorItem: editor
+        handleEditKey: root.handleEditKey
+        workArea: root.outputWorkArea
+        onSaved: {
+            if (exporting) printWindow.dialog.dismiss()
+            else root.finishSave()
         }
-        onRejected: { root.closeAfterSave = false; editor.forceActiveFocus() }
+        onDismissed: {
+            if (exporting) {
+                Qt.callLater(() => printWindow.dialog?.resume())
+            } else {
+                root.closeAfterSave = false
+                editor.forceActiveFocus()
+            }
+        }
+    }
+
+    component ConfirmButton: Luma.ActionButton {
+        appearance: theme
+        Layout.fillWidth: true
+        Layout.minimumWidth: 0
+        Layout.preferredHeight: root.compact ? 25 : 29
+        Keys.onReturnPressed: event => { if (!event.isAutoRepeat) click() }
+        Keys.onEnterPressed: event => { if (!event.isAutoRepeat) click() }
     }
 
     Dialog {
         id: discardDialog
-        readonly property real layoutWidth: Math.min(320, root.width - 2 * root.bodyInset)
-        readonly property bool saveInBody: root.discardAction === "close" && layoutWidth < 272
+        readonly property bool closingNote: root.discardAction === "close"
+        readonly property bool narrow: width < 264
         parent: Overlay.overlay
         anchors.centerIn: parent
-        width: layoutWidth
-        title: root.discardAction === "close" ? qsTr("Save before closing?") : qsTr("Discard unsaved changes?")
+        width: Math.min(344, root.width - 12)
+        padding: root.compact ? 8 : 16
+        title: closingNote ? qsTr("Save before closing?") : qsTr("Discard unsaved changes?")
         modal: true
         focus: true
-        standardButtons: Dialog.Discard | Dialog.Cancel |
-            (root.discardAction === "close" && !saveInBody ? Dialog.Save : 0)
-        contentItem: Column {
-            spacing: theme.tokens.space.xs
+        closePolicy: Popup.CloseOnEscape
+        background: Rectangle {
+            color: theme.tokens.colors.window
+            radius: theme.tokens.radius.large
+            border.color: theme.tokens.colors.border
+        }
+        header: Label {
+            text: discardDialog.title
+            wrapMode: Text.WordWrap
+            font.bold: true
+            leftPadding: discardDialog.padding
+            rightPadding: discardDialog.padding
+            topPadding: discardDialog.padding
+        }
+        contentItem: ColumnLayout {
+            spacing: root.compact ? 6 : 14
             Label {
-                visible: !discardDialog.saveInBody || root.height > 200
-                width: discardDialog.layoutWidth - discardDialog.leftPadding - discardDialog.rightPadding
+                visible: root.height > 200
+                Layout.fillWidth: true
                 text: qsTr("Changes since the last save will be lost.")
                 wrapMode: Text.WordWrap
             }
-            Button {
-                id: compactSaveBeforeClose
-                visible: discardDialog.saveInBody
-                width: discardDialog.layoutWidth - discardDialog.leftPadding - discardDialog.rightPadding
-                text: qsTr("Save")
-                onClicked: discardDialog.accept()
+            GridLayout {
+                Layout.fillWidth: true
+                columns: discardDialog.narrow ? 2 : 3
+                columnSpacing: 7
+                rowSpacing: 6
+                ConfirmButton {
+                    id: discardChanges
+                    text: qsTr("Discard")
+                    onClicked: {
+                        discardDialog.close()
+                        root.runDocumentAction(root.discardAction)
+                    }
+                }
+                ConfirmButton {
+                    id: cancelDiscard
+                    text: qsTr("Cancel")
+                    primary: !discardDialog.closingNote
+                    onClicked: discardDialog.reject()
+                }
+                ConfirmButton {
+                    id: saveBeforeClose
+                    visible: discardDialog.closingNote
+                    Layout.columnSpan: discardDialog.narrow ? 2 : 1
+                    primary: true
+                    text: qsTr("Save")
+                    onClicked: discardDialog.accept()
+                }
             }
         }
-        onDiscarded: root.runDocumentAction(root.discardAction)
+        onOpened: (closingNote ? saveBeforeClose : cancelDiscard).forceActiveFocus(Qt.TabFocusReason)
         onAccepted: { root.closeAfterSave = true; root.saveNote() }
         onRejected: Qt.callLater(() => editor.forceActiveFocus())
     }
@@ -316,6 +458,8 @@ ApplicationWindow {
     Connections {
         target: noteDocument
         function onReplaceText(text, view) { root.replaceEditorDocument(text, view, true) }
+        // Mark the save point so Qt won't merge later typing into a pre-save undo step.
+        function onSaved() { editor.textDocument.modified = false }
     }
 
     function buttonGeometry(button) {
@@ -327,7 +471,14 @@ ApplicationWindow {
     Action { id: newNote; text: qsTr("New"); enabled: root.canEditDocument; onTriggered: root.requestDocumentAction("new") }
     Action { id: openNote; text: qsTr("Open…"); enabled: root.canEditDocument; onTriggered: root.requestDocumentAction("open") }
     Action { id: saveNoteAction; text: qsTr("Save"); enabled: root.canEditDocument; onTriggered: root.saveNote() }
-    Action { id: saveNoteAs; text: qsTr("Save As…"); enabled: root.canEditDocument; onTriggered: saveDialog.open() }
+    Action { id: saveNoteAs; text: qsTr("Save As…"); enabled: root.canEditDocument; onTriggered: fileDialog.open(true) }
+    Action {
+        id: printNote
+        text: qsTr("Print…")
+        enabled: root.documentShortcuts && !editor.inputMethodComposing
+            && !findQuery.inputMethodComposing && !replacement.inputMethodComposing
+        onTriggered: printWindow.present()
+    }
     Action { id: findInNote; text: qsTr("Find…"); enabled: root.canEditDocument; onTriggered: root.openFind() }
     // Qt platform menu shortcuts also register keys across windows. Publish
     // a display-only accelerator and leave handling to the focused editor.
@@ -354,6 +505,8 @@ ApplicationWindow {
                 NoteMenuItem { label: saveNoteAction.text; keyHint: StandardKey.Save; enabled: saveNoteAction.enabled; onTriggered: saveNoteAction.trigger() }
                 NoteMenuItem { label: saveNoteAs.text; keyHint: StandardKey.SaveAs; enabled: saveNoteAs.enabled; onTriggered: saveNoteAs.trigger() }
                 Platform.MenuSeparator {}
+                NoteMenuItem { label: printNote.text; keyHint: StandardKey.Print; enabled: printNote.enabled; onTriggered: printNote.trigger() }
+                Platform.MenuSeparator {}
                 NoteMenuItem { label: qsTr("Close Window"); keyHint: StandardKey.Close; onTriggered: root.close() }
             }
             Platform.Menu {
@@ -370,6 +523,7 @@ ApplicationWindow {
                 NoteMenuItem { label: qsTr("Select All"); keyHint: StandardKey.SelectAll; enabled: editor.length > 0; onTriggered: editor.selectAll() }
                 Platform.MenuSeparator {}
                 NoteMenuItem { label: findInNote.text; keyHint: StandardKey.Find; enabled: findInNote.enabled; onTriggered: findInNote.trigger() }
+                NoteMenuItem { label: qsTr("Find and Replace"); keyHint: "Ctrl+H"; enabled: root.canEditDocument; onTriggered: root.openReplace() }
                 NoteMenuItem { label: qsTr("Find next"); keyHint: StandardKey.FindNext; enabled: root.canStepFind; onTriggered: root.stepFind(false) }
                 NoteMenuItem { label: qsTr("Find previous"); keyHint: StandardKey.FindPrevious; enabled: root.canStepFind; onTriggered: root.stepFind(true) }
             }
@@ -407,13 +561,15 @@ ApplicationWindow {
     component NoteTool: ToolButton {
         id: tool
         required property string symbol
+        property string hint: text
+        property real symbolRotation: 0
         width: 32
         height: 30
         hoverEnabled: true
         Accessible.name: text
         Luma.WindowHint {
             appearance: theme
-            text: tool.text
+            text: tool.hint
             visible: root.active && tool.hovered && !tool.down
         }
         background: Rectangle {
@@ -427,6 +583,7 @@ ApplicationWindow {
             PanelSymbol {
                 anchors.centerIn: parent
                 glyph: tool.symbol
+                rotation: tool.symbolRotation
                 ink: !tool.enabled ? theme.tokens.colors.disabled
                     : tool.hovered ? theme.tokens.colors.text : chrome.captionInk
                 scale: 20 / width
@@ -545,7 +702,7 @@ ApplicationWindow {
             }
             ToolGroup {
                 visible: !root.compact && notesWindows !== null
-                NoteTool { id: newNoteWindow; symbol: "new_window"; action: createWindow }
+                NoteTool { id: newNoteWindow; symbol: "new_window"; action: createWindow; hint: text + "  ⌘N" }
             }
             ToolGroup {
                 visible: !root.compact && root.canEditDocument
@@ -580,6 +737,7 @@ ApplicationWindow {
                         NoteActionRow { symbol: "folder"; action: openNote }
                         NoteActionRow { id: menuSave; symbol: "save"; action: saveNoteAction }
                         NoteActionRow { symbol: "save_as"; action: saveNoteAs }
+                        NoteActionRow { symbol: "print"; action: printNote }
                         NoteActionRow { id: menuNewWindow; symbol: "new_window"; action: createWindow; visible: true }
                         NoteActionRow { symbol: "restore_application"; action: reopenWindows }
                         NoteActionRow { symbol: "undo"; action: recoverDraft }
@@ -593,15 +751,10 @@ ApplicationWindow {
         if (probe.diagnostics) {
             const state = {chrome: chrome.diagnostics(), resizeFrame: chrome.resizeFrame.diagnostics()}
             if (documentMode && discardDialog.visible) {
-                const button = discardDialog.standardButton(Dialog.Discard)
-                if (button)
-                    state.discardNote = buttonGeometry(button)
-                const cancel = discardDialog.standardButton(Dialog.Cancel)
-                if (cancel)
-                    state.cancelDiscard = buttonGeometry(cancel)
-                const save = discardDialog.saveInBody ? compactSaveBeforeClose : discardDialog.standardButton(Dialog.Save)
-                if (save)
-                    state.saveBeforeClose = buttonGeometry(save)
+                state.discardNote = buttonGeometry(discardChanges)
+                state.cancelDiscard = buttonGeometry(cancelDiscard)
+                if (saveBeforeClose.visible)
+                    state.saveBeforeClose = buttonGeometry(saveBeforeClose)
             }
             if (draftPending && !compact)
                 state.recoverNote = buttonGeometry(recoverNote)
@@ -637,11 +790,11 @@ ApplicationWindow {
                 state.noteEditor = buttonGeometry(noteScroll)
                 state.editorView = currentEditorView()
                 if (findOpen) {
-                    const selected = findMatch && editor.selectionStart === findMatch.start
-                        && editor.selectionEnd === findMatch.end
-                    const rect = selected ? editor.positionToRectangle(findMatch.start) : null
+                    const rect = matchSelected ? editor.positionToRectangle(findMatch.start) : null
                     const flick = noteScroll.contentItem
                     state.find = {field: buttonGeometry(findQuery), focused: findQuery.activeFocus,
+                        replacing: replaceOpen, replacementFocused: replacement.activeFocus,
+                        count: findStarts.length, current: findIndex,
                         previous: buttonGeometry(previousMatch), next: buttonGeometry(nextMatch),
                         dismiss: buttonGeometry(dismissFind),
                         missing: findMissing, inView: !!rect &&
@@ -708,13 +861,30 @@ ApplicationWindow {
             Layout.fillWidth: true
             spacing: theme.tokens.space.xs
             Keys.onEscapePressed: root.closeFind()
+            NoteTool {
+                visible: root.width >= 240
+                symbol: "disclosure"
+                text: qsTr("Find and Replace")
+                hint: text + "  ⌥⌘F"
+                symbolRotation: root.replaceOpen ? 90 : 0
+                Accessible.checkable: true
+                Accessible.checked: root.replaceOpen
+                onClicked: {
+                    if (!root.replaceOpen) root.openReplace()
+                    else {
+                        root.replaceOpen = false
+                        findQuery.forceActiveFocus()
+                    }
+                }
+            }
             TextField {
                 id: findQuery
+                objectName: "noteFindQuery"
                 Layout.fillWidth: true
                 Layout.minimumWidth: 0
                 Layout.preferredHeight: 32
-                leftPadding: width >= 112 ? 33 : rightPadding
-                rightPadding: width < 100 ? 8 : 10
+                leftPadding: width >= 112 ? 33 : 8
+                rightPadding: countHint.visible ? countHint.implicitWidth + 20 : 10
                 font.pixelSize: theme.tokens.font.body
                 color: theme.tokens.colors.text
                 placeholderTextColor: theme.tokens.colors.muted
@@ -735,13 +905,33 @@ ApplicationWindow {
                 }
                 placeholderText: qsTr("Find in note")
                 Accessible.name: placeholderText
+                Accessible.description: countHint.text
+                Label {
+                    id: countHint
+                    anchors.right: parent.right
+                    anchors.rightMargin: 12
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: root.findMissing ? qsTr("No matches")
+                        : !root.findStarts.length ? ""
+                        : root.findStarts.length === 100 ? qsTr("99+ matches")
+                        : root.findIndex ? qsTr("%1 of %2").arg(root.findIndex).arg(root.findStarts.length)
+                        : root.findStarts.length === 1 ? qsTr("1 match") : qsTr("%1 matches").arg(root.findStarts.length)
+                    visible: text.length > 0 && findQuery.width >= implicitWidth + 128
+                    color: theme.tokens.colors.muted
+                    font.pixelSize: theme.tokens.font.caption
+                    onTextChanged: if (visible && root.findOpen && countHint.text.length)
+                        Accessible.announce(countHint.text, Accessible.Polite)
+                }
                 selectByMouse: true
                 onTextChanged: {
-                    root.findMissing = false
-                    root.findMatch = null
+                    // Clear only the selection made by the old search.
+                    if (root.findOpen && root.matchSelected) editor.deselect()
+                    root.resetFind()
                 }
+                onInputMethodComposingChanged: if (!inputMethodComposing) findDelay.restart()
                 Keys.onPressed: event => {
-                    if (inputMethodComposing) return
+                    root.handleEditKey(findQuery, event)
+                    if (event.accepted || inputMethodComposing) return
                     if (event.key === Qt.Key_Escape) root.closeFind()
                     else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter)
                         root.stepFind((event.modifiers & Qt.ShiftModifier) !== 0)
@@ -778,10 +968,43 @@ ApplicationWindow {
                 }
             }
         }
+        RowLayout {
+            visible: root.findOpen && root.replaceOpen
+            Layout.leftMargin: theme.tokens.space.md
+            Layout.rightMargin: theme.tokens.space.md
+            Layout.fillWidth: true
+            spacing: theme.tokens.space.xs
+            Keys.onEscapePressed: root.closeFind()
+            TextField {
+                id: replacement
+                objectName: "noteReplacement"
+                Layout.fillWidth: true
+                Layout.minimumWidth: 0
+                Layout.preferredHeight: root.compact ? 25 : 32
+                leftPadding: 12
+                placeholderText: qsTr("Replace with")
+                Accessible.name: placeholderText
+                selectByMouse: true
+                background: Rectangle {
+                    radius: height / 2
+                    color: theme.tokens.colors.surface
+                    border.width: replacement.activeFocus ? 2 : 1
+                    border.color: replacement.activeFocus ? theme.tokens.colors.focus : theme.tokens.colors.border
+                }
+                Keys.onPressed: event => root.handleEditKey(replacement, event)
+                onAccepted: root.matchSelected ? root.replaceCurrent() : root.stepFind(false)
+            }
+            Luma.ActionButton {
+                appearance: theme
+                enabled: root.matchSelected
+                text: qsTr("Replace")
+                onClicked: root.replaceCurrent()
+            }
+        }
         Label {
             Layout.leftMargin: chrome.integrated ? theme.tokens.space.md : 0
             Layout.rightMargin: chrome.integrated ? theme.tokens.space.md : 0
-            visible: root.findOpen && root.findMissing
+            visible: root.findOpen && root.findMissing && !countHint.visible
             text: qsTr("No matches")
             color: theme.tokens.colors.muted
             Accessible.role: Accessible.AlertMessage
@@ -855,6 +1078,8 @@ ApplicationWindow {
                     }
                 }
                 Keys.onPressed: event => {
+                    root.handleEditKey(editor, event)
+                    if (event.accepted) return
                     // AT-SPI can replay the title menu shortcut after returning focus to the editor.
                     if (event.key === Qt.Key_Space && event.modifiers === Qt.AltModifier)
                         event.accepted = true
@@ -864,8 +1089,7 @@ ApplicationWindow {
                     }
                 }
                 onTextChanged: {
-                    root.findMatch = null
-                    root.findMissing = false
+                    if (root.findOpen) root.resetFind()
                     probe.record(text)
                     root.editorViewChanged()
                 }

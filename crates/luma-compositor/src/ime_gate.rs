@@ -14,7 +14,8 @@ use smithay::{
     backend::input::{KeyState, Keycode},
     desktop::{PopupKeyboardGrab, Window},
     input::keyboard::{
-        FilterResult, GrabStartData, KeyboardGrab, KeyboardInnerHandle, ModifiersState,
+        FilterResult, GrabStartData, KeyboardGrab, KeyboardInnerHandle, KeyboardTarget,
+        ModifiersState,
     },
     reexports::wayland_server::{backend::ObjectId, Resource},
     utils::{IsAlive, Logical, Rectangle, Serial, SERIAL_COUNTER},
@@ -93,7 +94,7 @@ pub struct ImeGate {
     suppressed: HashSet<Keycode>,
     // Unlike IME queue suppression, Smithay tracks these intercepted presses.
     // Their releases must also go through its filter to update physical state.
-    blocked_pastes: HashSet<Keycode>,
+    intercepted_chords: HashSet<Keycode>,
     popup_commands: Option<(Serial, HashSet<Keycode>)>,
     focus_epoch: u64,
     focus_grab_generation: u64,
@@ -195,7 +196,7 @@ impl ImeGate {
             self.counters.discarded_keys += pending.keys.len() as u64;
         }
         self.suppressed.clear();
-        self.blocked_pastes.clear();
+        self.intercepted_chords.clear();
         self.clear_text_fields();
         // Keep the outstanding activation count. The leave/enter callbacks
         // require a newer grab themselves; reserving another activation here
@@ -216,6 +217,7 @@ impl ImeGate {
             "pending_keys": self.pending.as_ref().map_or(0, |p| p.keys.len()),
             "pending_age_ms": self.pending.as_ref().map_or(0, |p| p.started.elapsed().as_millis()),
             "suppressed_keys": self.suppressed.len(),
+            "intercepted_chords": self.intercepted_chords.len(),
             "key_limit": MAX_KEYS,
             "wait_limit_ms": WAIT_LIMIT.as_millis(),
             "grab_generation": self.grab_generation,
@@ -492,6 +494,7 @@ impl Luma {
                 origin: event.origin,
                 gesture: event.gesture,
                 shift_f10,
+                files_open: false,
                 selection_modifiers: crate::shell_input::SelectionModifiers::empty(),
                 event: crate::shell_input::InputEvent {
                     kind: crate::shell_input::InputKind::Key,
@@ -509,18 +512,40 @@ impl Luma {
                     serial,
                     event.time,
                     |state, modifiers, keysym| {
-                        if state.ime_gate.blocked_pastes.contains(&event.code) {
+                        if state.ime_gate.intercepted_chords.contains(&event.code) {
                             if event.state == KeyState::Released {
-                                state.ime_gate.blocked_pastes.remove(&event.code);
+                                state.ime_gate.intercepted_chords.remove(&event.code);
                             }
                             return FilterResult::Intercept(());
                         }
+                        let projected = if event.state == KeyState::Pressed
+                            && modifiers.logo
+                            && !state.session_locked()
+                            && !state.remote_text_input.composing()
+                            && event.source.is_some()
+                            && event.source == state.remote_input.input_source()
+                        {
+                            keyboard
+                                .current_focus()
+                                .filter(chromium_window)
+                                .filter(|target| {
+                                    !keyboard.is_grabbed() || state.paste_ime_grab(target).is_some()
+                                })
+                                .and_then(|target| {
+                                    modifiers::browser_command(*modifiers, &keysym)
+                                        .map(|mods| (target, mods))
+                                })
+                        } else {
+                            None
+                        };
+                        // Clipboard preflight and any deferred replay must use
+                        // exactly the same binding that the client will see.
+                        let modifiers = projected.as_ref().map_or(modifiers, |(_, mods)| mods);
                         if event.state == KeyState::Pressed
                             && event.source.is_some()
                             && event.source == state.remote_input.input_source()
-                            && modifiers.ctrl
+                            && modifiers.ctrl != modifiers.logo
                             && !modifiers.alt
-                            && !modifiers.logo
                             && !modifiers.iso_level3_shift
                             && !modifiers.iso_level5_shift
                             && keysym
@@ -529,9 +554,9 @@ impl Luma {
                                 == Some('v')
                         {
                             let target = keyboard.current_focus();
-                            let binding = target
-                                .as_ref()
-                                .is_some_and(|focus| paste_binding(focus, modifiers.shift));
+                            let binding = target.as_ref().is_some_and(|focus| {
+                                paste_binding(focus, modifiers.shift, modifiers.logo)
+                            });
                             let deferred =
                                 state.defer_pending_paste(&keyboard, *modifiers, event, binding);
                             if deferred {
@@ -543,7 +568,7 @@ impl Luma {
                                         || state
                                             .begin_protected_paste(&keyboard, *modifiers, event)))
                             {
-                                state.ime_gate.blocked_pastes.insert(event.code);
+                                state.ime_gate.intercepted_chords.insert(event.code);
                                 if target.as_ref().is_some_and(chromium_clipboard_window) {
                                     state.ime_gate.counters.chromium_paste_blocked += 1;
                                 }
@@ -569,12 +594,62 @@ impl Luma {
                             }
                         }
                         if event.state == KeyState::Pressed {
+                            // Bind the exact chord at delivery, before the modifiers
+                            // can be released. Only Files content pairs may use it.
+                            if modifiers.ctrl || modifiers.logo {
+                                if let Some(delivery) = state.shell_input_delivery.as_mut() {
+                                    delivery.files_open = crate::shell_input::files_open_shortcut(
+                                        modifiers,
+                                        keysym.raw_latin_sym_or_raw_current_sym(),
+                                    );
+                                }
+                            }
                             state.remember_clipboard_copy(
                                 &keyboard,
                                 event.source,
                                 modifiers,
-                                keysym,
+                                &keysym,
                             );
+                        }
+                        if let Some((target, mods)) = projected {
+                            // An asynchronous IME echo can restore Super before
+                            // client-side repeat starts. Deliver the non-text
+                            // command as one pair on this exact, non-composing
+                            // focus, like a protected paste. Do not mutate XKB,
+                            // a grab, or the physical keys held by Smithay.
+                            let seat = state.seat.clone();
+                            let physical = keyboard.modifier_state();
+                            keyboard.with_pressed_keysyms(|held| {
+                                if let Some(up) =
+                                    held.into_iter().find(|sym| sym.raw_code() == event.code)
+                                {
+                                    target.modifiers(&seat, state, mods, serial);
+                                    target.key(
+                                        &seat,
+                                        state,
+                                        keysym,
+                                        KeyState::Pressed,
+                                        serial,
+                                        event.time,
+                                    );
+                                    target.key(
+                                        &seat,
+                                        state,
+                                        up,
+                                        KeyState::Released,
+                                        SERIAL_COUNTER.next_serial(),
+                                        event.time,
+                                    );
+                                    target.modifiers(
+                                        &seat,
+                                        state,
+                                        physical,
+                                        SERIAL_COUNTER.next_serial(),
+                                    );
+                                }
+                            });
+                            state.ime_gate.intercepted_chords.insert(event.code);
+                            return FilterResult::Intercept(());
                         }
                         FilterResult::Forward
                     },
@@ -750,7 +825,7 @@ impl Luma {
         // Their real releases are consumed by SystemKeys, so no suppression
         // entry may survive to eat the next fresh press in the application.
         self.ime_gate.suppressed.clear();
-        self.ime_gate.blocked_pastes.clear();
+        self.ime_gate.intercepted_chords.clear();
         let mut held = keyboard.pressed_keys();
         held.extend(keyboard.forwarded_pressed_keys());
         for code in held {
@@ -770,7 +845,11 @@ impl Luma {
         self.protected_paste = None;
         self.overview_host_focus_lost();
         self.launch_intents.revoke_foreground();
-        let dock_return = self.dock_context_return();
+        // The wallpaper menu also borrows focus. Close its grab when the
+        // host loses focus, before a retired key can reach the returning app.
+        let popup_return = self
+            .dock_context_return()
+            .or_else(|| self.shell_popup_return(|root| self.is_wallpaper(root)));
         self.cancel_dock_keyboard();
         self.shell_input.revoke();
         if !self.remote_input.enabled() {
@@ -783,7 +862,7 @@ impl Luma {
             return;
         }
         self.cancel_switcher_input();
-        if let Some(target) = dock_return {
+        if let Some(target) = popup_return {
             if let Some(grab) = self.popup_grab.as_mut() {
                 grab.ungrab(smithay::desktop::PopupUngrabStrategy::All);
             }

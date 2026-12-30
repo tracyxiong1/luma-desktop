@@ -330,8 +330,26 @@ def exercise(desk, home, startup=False, restart=False, chinese=False, appearance
 
         def hover_control(box):
             owner = desk.window(FILES)
-            desk.send('mousemove', *(round(owner[k] - owner['geometry_offset'][k] + box[k] + box[size]/2)
-                                     for k, size in [('x', 'width'), ('y', 'height')]))
+            desk.send('mousemove', *desk.hit_point(owner, box))
+
+        def hover_after_layout():
+            # Core can commit the tile before Qt has repositioned its controls.
+            # Sample both sides of the boundary before sending the one hover.
+            previous = None
+
+            def settled():
+                nonlocal previous
+                owner = desk.window(FILES)
+                button = ui()['chrome']['fullscreen']
+                if owner['layout_pending'] or not button['enabled']:
+                    previous = None
+                    return None
+                point = desk.hit_point(owner, button)
+                current = (owner['id'], point, owner['width'], owner['height'])
+                stable, previous = current == previous, current
+                return point if stable else None
+
+            desk.send('mousemove', *wait(settled, 'the green control settles in the presented window'))
 
         current = ui()
         assert current['closeTabHint'] == '关闭窗口 (Ctrl+W)'
@@ -417,7 +435,7 @@ def exercise(desk, home, startup=False, restart=False, chinese=False, appearance
         placements = {}
         for index, (direction, heading) in enumerate(zip(directions, headings)):
             if index:
-                hover_control(ui()['chrome']['fullscreen'])
+                hover_after_layout()
                 layout = wait(lambda: c if (c := ui()['chrome'])['layoutHeading'] == '移动与调整大小'
                               else None, 'layout menu returns before '+direction)
             tile = layout['tileActions'][index]
@@ -444,7 +462,7 @@ def exercise(desk, home, startup=False, restart=False, chinese=False, appearance
                         height // 2 if 'top' in direction else height - dy)
             actual = tuple(tiled[k] for k in ('x', 'y', 'width', 'height'))
             assert tiled['id'] == original['id'] and actual == expected, (direction, actual, expected)
-            hover_control(ui()['chrome']['fullscreen'])
+            hover_after_layout()
             restore = wait(lambda: rows[0] if (rows := ui()['chrome']['layoutActions'])
                            and rows[0]['name'] == '恢复原大小' else None, 'restore replaces fill')
             assert not ui()['chrome']['tileActions'][index]['enabled'], direction
@@ -838,6 +856,13 @@ def exercise(desk, home, startup=False, restart=False, chinese=False, appearance
     print('Alt columns', option_columns, flush=True)
     expect(home, folder, active=1)
     selected_rows = APP['files_state'](desk.run)['selected_rows']
+    assert selected_rows and row('File', 'Move to Trash…')['shortcut'] == 'Super+Backspace'
+    choose('File', 'Move to Trash…')
+    wait(lambda: ui()['operationVisible'] and ui()['operationKind'] == 'trash'
+         and ui()['operationAccept']['focused'], 'the File menu offers a reversible move to Trash')
+    desk.send('key', 'Escape')
+    wait(lambda: not ui()['operationVisible'] and ui()['listingFocused'], 'Escape returns to the list')
+    assert APP['files_state'](desk.run)['selected_rows'] == selected_rows
     for hidden, label in [(True, 'Hide Sidebar'), (False, 'Show Sidebar')]:
         choose('View', label)
         wait(lambda: ui()['sidebarCollapsed'] == hidden and (ui()['listing']['x'] == 0) == hidden,
@@ -848,6 +873,12 @@ def exercise(desk, home, startup=False, restart=False, chinese=False, appearance
         choose('View', name)
         wait(lambda: ui().get('iconView') is icons and row('View', 'As Icons').get('checked') is icons
              and row('View', 'As List').get('checked') is not icons, 'view and menu agree')
+    for mode in ('columns', 'gallery', 'list'):
+        choose('View', 'As ' + mode.title())
+        wait(lambda: ui()['viewMode'] == mode and all(
+            row('View', 'As ' + choice.title()).get('checked') is (choice == mode)
+            for choice in ('icons', 'list', 'columns', 'gallery')), 'only the chosen mode is checked')
+        assert APP['files_state'](desk.run)['selected_rows'] == selected_rows
     for hidden in (True, False):
         choose('View', 'Show Hidden Files')
         wait(lambda: APP['files_state'](desk.run)['hidden'] is hidden
@@ -993,7 +1024,9 @@ def main():
     args = parser.parse_args()
     if args.window_appearance and not args.chinese:
         parser.error('--window-appearance requires --chinese for the window layout checks')
-    base = Path(tempfile.mkdtemp(prefix='files-menu-', dir=ROOT/'.local/verification'))
+    target = ROOT/'.local/verification'
+    target.mkdir(parents=True, exist_ok=True)
+    base = Path(tempfile.mkdtemp(prefix='files-menu-', dir=target))
     print(base, flush=True)
     home, run = base/'home', base/'session'
     (home/'Documents').mkdir(parents=True)

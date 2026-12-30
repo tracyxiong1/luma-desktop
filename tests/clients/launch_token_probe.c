@@ -171,6 +171,8 @@ static void keyboard_key(void *data, struct wl_keyboard *keyboard, uint32_t seri
     (void)data; (void)keyboard; (void)time;
     if (key == 29 && state == WL_KEYBOARD_KEY_STATE_RELEASED)
         record_serial("control-up", serial);
+    if ((key == 125 || key == 126) && state == WL_KEYBOARD_KEY_STATE_RELEASED)
+        record_serial("logo-up", serial);
     record_serial(state == WL_KEYBOARD_KEY_STATE_PRESSED ? "key-down" : "key-up", serial);
 }
 

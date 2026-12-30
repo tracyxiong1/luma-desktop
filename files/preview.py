@@ -28,6 +28,7 @@ class Images(QQuickImageProvider):
 
 
 class Preview(QObject):
+    image_provider = 'preview'
     changed=Signal()
     imageChanged=Signal()
     settled=Signal()
@@ -765,7 +766,7 @@ class Preview(QObject):
             raise ValueError('The preview image could not be displayed.')
         self.provider.image = image
         self.provider.key = key
-        self._image_url = 'image://preview/' + key
+        self._image_url = f'image://{self.image_provider}/' + key
         self.imageChanged.emit()
 
     @Slot()

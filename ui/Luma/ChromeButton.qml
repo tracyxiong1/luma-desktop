@@ -82,7 +82,7 @@ Button {
             opacity: 1 - symbolReveal.value
             // Fade the inactive dot towards the cross ink on the same clock
             // as the disc, including when the pointer reverses direction.
-            readonly property color neutralInk: button.appearance.scheme === "dark" ? "#f4f4f6" : "#45454a"
+            readonly property color neutralInk: button.appearance.scheme === "dark" ? "#f4f4f6" : "#2b2b30"
             color: button.appearance.highContrast ? button.symbolInk
                 : Qt.tint(neutralInk, Qt.rgba(button.symbolInk.r, button.symbolInk.g,
                                               button.symbolInk.b, button.colorAmount))

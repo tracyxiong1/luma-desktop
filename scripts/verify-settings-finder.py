@@ -578,6 +578,30 @@ def exercise(desk, args, record, orca, qt_libraries=None):
         assert accent['accent'] == initial['accent'] and not accent['accent_popup']
         record('Graphite search focuses the accent picker without applying a color')
 
+        desk.send('key', 'Super_L+f')
+        recent = wait(lambda: f if (f := finder()).get('recent') and f['field']['focused'] else None,
+                      'Meta+F shows recently visited settings')
+        assert recent['query'] == '' and recent['names'] == ['Accent color', 'Dark appearance']
+        desk.send('key', 'Down', 'Return')
+        assert page('appearance', 'dark')['mode'] == initial['mode']
+        desk.send('key', 'ctrl+f')
+        recent = wait(lambda: f if (f := finder()).get('recent') and f.get('clear') else None,
+                      'the recently reopened setting moves to the top')
+        assert recent['names'] == ['Dark appearance', 'Accent color']
+        desk.click(desk.window(APP_ID), recent['clear'])
+        page('appearance')
+        assert finder()['query'] == '' and finder()['field']['focused']
+        record('recent settings reopen a control without applying it, duplicating visits or retaining search phrases')
+
+        query('dock size', ['Dock size'])
+        desk.send('key', 'Return')
+        hit = page('appearance', 'dock_size_control')
+        control, viewport = hit['dock_size_control'], hit['viewport']
+        middle = lambda box: box['y'] + box['height'] / 2
+        assert abs(middle(control) - middle(viewport)) < 2, (control, viewport)
+        assert hit['dock_size'] == initial['dock_size'] and not hit['dock_size_popup']
+        record('a search reveals Dock size with surrounding controls without opening or changing it')
+
     ui = query('translucent', ['Translucent menu bar', 'Translucent Dock', 'Translucent popups'])
     assert ui['current'] == 0
     desk.send('key', 'Tab')
@@ -634,6 +658,22 @@ def exercise(desk, args, record, orca, qt_libraries=None):
     page('wallpaper')
     assert finder()['field']['focused'] and finder()['query'] == ''
     record('an empty result cannot navigate and Escape returns to the original page')
+
+    if not args.installed_bundle:
+        shown = view()['wallpaper']['items_shown']
+        query('desktop files', ['Desktop items'])
+        desk.send('key', 'Super_L+a', 'Super_L+p', 'Right', 'x')
+        wait(lambda: finder()['query'] == 'desktop filesx', 'an unsupported Command chord preserves selected text')
+        for key, text in (('Super_L+a', 'show desktop files'), ('Super_L+f', 'hide desktop icons')):
+            desk.send('key', key)
+            desk.send('type', '--clearmodifiers', '--', text)
+            wait(lambda: finder()['query'] == text and finder()['names'] == ['Desktop items'],
+                 key + ' selects the query for replacement')
+        desk.send('key', 'Return')
+        page('wallpaper')
+        wait(lambda: view()['wallpaper']['desktop_items']['focused'], 'desktop items receives focus')
+        assert view()['wallpaper']['items_shown'] == shown
+        record('Command+A and Find replace the query safely and reveal the desktop switch without toggling it')
 
     order = view()['wallpaper']['desktop_item_order']
     expected = ['Sort Desktop Items']
@@ -727,6 +767,12 @@ def exercise(desk, args, record, orca, qt_libraries=None):
         if not desk.remote:
             desk.send('key', 'ctrl+f')
             field = actor.node('Find a setting', 'text', focused=True)
+            if not args.installed_bundle:
+                for phrase in ('显示桌面文件', '隐藏桌面图标'):
+                    assert actor.request('set_text', path=field['path'], text=phrase) is True
+                    wait(lambda: finder()['query'] == phrase and finder()['names'] == ['Desktop items'],
+                         'Chinese desktop search resolves without opening the page')
+                record('Chinese show-files and hide-icons queries locate the same desktop toggle')
             assert actor.request('set_text', path=field['path'], text='深色') is True
             wait(lambda: finder()['names'] == ['Dark appearance'], 'Chinese keyword resolves to Dark')
             actor.press('Dark appearance, Appearance', 'list item')

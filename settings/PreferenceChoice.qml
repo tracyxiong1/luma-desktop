@@ -7,7 +7,18 @@ ComboBox {
     // indexOfValue can run before ComboBox has populated its delegate
     // model. Resolve the saved value directly on the first binding pass.
     function savedIndex(value) {
-        return model.findIndex(item => item.value === value)
+        return model.findIndex(item => item[valueRole] === value)
+    }
+    function highlightedOption(window) {
+        const item = popup.visible && popup.contentItem.currentItem
+        return item ? window.box(item) : null
+    }
+    function boundedPopupHeight(limit, available) {
+        // Fit whole single-line rows even when opening at the end of the list.
+        const padding = 2 * popup.padding
+        const row = contentItem.implicitHeight + 2 * optionPadding
+        const rows = Math.max(1, Math.floor((Math.min(limit, available) - padding) / row))
+        return Math.min(popup.implicitHeight, rows * row + padding)
     }
     implicitWidth: Math.max(130, contentItem.implicitWidth + leftPadding + rightPadding)
     implicitHeight: Math.max(26, contentItem.implicitHeight + 8)
@@ -15,6 +26,7 @@ ComboBox {
     rightPadding: 30
     readonly property int optionLeft: 23
     readonly property int optionRight: 8
+    readonly property int optionPadding: 5
     FontMetrics {
         id: labelMetrics
         font: choice.font
@@ -28,7 +40,7 @@ ComboBox {
         hoverEnabled: choice.pointerNavigation
         leftPadding: choice.optionLeft
         rightPadding: choice.optionRight
-        verticalPadding: 5
+        verticalPadding: choice.optionPadding
         contentItem: Label {
             text: option.text
             textFormat: Text.PlainText

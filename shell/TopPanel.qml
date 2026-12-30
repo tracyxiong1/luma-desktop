@@ -25,7 +25,7 @@ Window {
     readonly property int goIndex: 13
     readonly property int fileIndex: 12
     readonly property int systemIndex: 11
-    readonly property Item searchAnchor: searchButton
+    readonly property Item searchAnchor: searchButton.visible ? searchButton : desktopButton
     readonly property var searchPopup: searchLoader.item
     palette: Luma.ControlPalette { appearance: theme }
     visible: bridge.ready
@@ -690,7 +690,14 @@ Window {
         }
         property string compactIcon: ""
         signal openFromKeyboard()
+        PopupTrigger { id: directSearch; bridge: panel.bridge }
+        onActiveFocusChanged: if (!activeFocus) directSearch.cancel()
         Keys.onPressed: event => {
+            if (event.key === Qt.Key_Space && event.modifiers === Qt.MetaModifier) {
+                event.accepted = true
+                if (!event.isAutoRepeat) directSearch.begin()
+                return
+            }
             if ((event.key === Qt.Key_Home || event.key === Qt.Key_End)
                     && !(event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier))) {
                 event.accepted = true
@@ -703,6 +710,15 @@ Window {
                 return
             event.accepted = true
             if (!event.isAutoRepeat) header.openFromKeyboard()
+        }
+        Keys.onReleased: event => {
+            if (event.key !== Qt.Key_Space || !directSearch.handle.length) return
+            event.accepted = true
+            if (event.isAutoRepeat) return
+            const popup = searchButton.ensurePopup()
+            if (popup && header.activeFocus && panel.bridge.panelRootFocused(panel))
+                popup.openPair(directSearch.take(), panel.bridge.capturePopupInput(), "")
+            else directSearch.cancel()
         }
         readonly property bool statusIcon: compactIcon === "search" || compactIcon === "controls" || compactIcon === "notifications"
         readonly property bool showIcon: statusIcon || (panel.iconHeaders && compactIcon.length > 0)
@@ -1419,6 +1435,7 @@ Window {
                     ControlCenter {
                         parent: controlButton
                         bridge: panel.bridge
+                        notificationController: notifications
                         readonly property var services: bridge.controlServices
                         audio: services.audio
                         bluetooth: services.bluetooth

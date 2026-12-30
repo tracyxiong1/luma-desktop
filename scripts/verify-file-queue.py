@@ -258,9 +258,14 @@ raise SystemExit(w.main())
                 scope_id = enqueue([item(source, target) for source, target in zip(originals, targets[:2])])
                 job = start(dict(operation='run_batch', target_id=scope_id))
                 earlier = conflict_prompt(job)
+                assert earlier['conflict']['incoming'] == identity(originals[0])
+                assert earlier['conflict']['existing'] == identity(targets[0])
                 choose_conflict(job, earlier, 'skip')
                 later = conflict_prompt(job)
                 assert later['id'] != earlier['id'] and not later['conflict']['can_apply_remaining']
+                assert later['conflict']['incoming'] == identity(originals[1])
+                assert later['conflict']['existing'] == identity(targets[1])
+                check('consecutive prompts carry the two file identities for their own conflict')
                 choose_conflict(job, earlier, 'replace', apply_remaining=True)
                 choose_conflict(job, later, 'cancel')
                 assert batch(finish(job), scope_id)['counts'] == {'skipped': 1, 'cancelled': 1}
@@ -303,6 +308,21 @@ raise SystemExit(w.main())
                 assert batch(finish(job), scope_id)['counts'] == {'completed': 1, 'skipped': 1}
                 assert replaceable.read_bytes() == originals[0].read_bytes() and nested.read_text() == 'keep this source'
                 check('a remembered Replace stops and offers a fresh choice when a later destination contains its source')
+
+                repeated = dest/'repeated.txt'
+                repeated.write_text('previous')
+                scope_id = enqueue([item(source, repeated) for source in originals[:2]])
+                job = start(dict(operation='run_batch', target_id=scope_id))
+                choose_conflict(job, conflict_prompt(job), 'replace', apply_remaining=True)
+                prompt = conflict_prompt(job)
+                assert not prompt['conflict']['can_replace'] and not prompt['conflict']['can_merge']
+                choose_conflict(job, prompt, 'keep_both')
+                assert batch(finish(job), scope_id)['counts'] == {'completed': 2}
+                duplicate = dest/'repeated (2).txt'
+                assert repeated.read_bytes() == originals[0].read_bytes() and duplicate.read_bytes() == originals[1].read_bytes()
+                assert batch(command('undo_batch', target_id=scope_id), scope_id)['counts'] == {'undone': 2}
+                assert repeated.read_text() == 'previous' and not duplicate.exists()
+                check('a remembered Replace cannot displace the earlier output of the same group')
 
                 shared = dest/'another-source-folder'
                 shared.mkdir()
@@ -576,6 +596,48 @@ if sys.argv[3] == 'hold' and sys.stdin.readline() == 'run\n':
             assert not targets[0].exists() and not targets[2].exists()
             assert targets[1].read_text() == 'previous destination content' and all(p.exists() for p in originals)
             check('batch Undo walks the original reverse order and restores the replaced destination')
+            if worker == WORKER:
+                head = next(e['tasks'][0] for e in events if e['event'] == 'history')
+                assert head['redo_count'] == len(targets) and head['id'] == undo_children[0]
+                request = dict(target_id=head['id'], redo_token=head['redo_token'])
+                targets[-1].write_text('new file')
+                blocked = command('redo_latest', **request)
+                assert any('occupied' in e.get('message', '') for e in blocked)
+                assert targets[1].read_text() == 'previous destination content'
+                assert not targets[0].exists() and targets[-1].read_text() == 'new file'
+                targets[-1].unlink()
+                redone = command('redo_latest', **request)
+                assert batch(redone, undo_id)['counts'] == {'completed': 3}
+                assert all(a.read_bytes() == b.read_bytes() for a, b in zip(originals, targets))
+                assert [e['task']['id'] for e in redone
+                        if e.get('task', {}).get('state') == 'completed'] == undo_children
+                assert any(e['event'] == 'error' for e in command('redo_latest', **request))
+                stale = command('undo_batch', target_id=undo_id, latest_id=first, count=3)
+                assert any('Task history changed' in e.get('message', '') for e in stale)
+                targets[0].write_text('modified')
+                guarded = command('undo_batch', target_id=undo_id, latest_id=undo_children[-1], count=3)
+                assert any('result changed' in e.get('message', '') for e in guarded)
+                assert all(p.exists() for p in targets)
+                check('batch redo preflights every item, restores replacements, and stale or changed groups are protected')
+
+                discarded = [base/'discard-1', base/'discard-2']
+                for path in discarded:
+                    path.write_text(path.name)
+                trash_id = enqueue([item(path) for path in discarded], operation='trash')
+                command('run_batch', target_id=trash_id)
+                events = command('undo_batch', target_id=trash_id)
+                members = [e['task'] for e in events if e.get('task', {}).get('state') == 'undone']
+                last, head = members
+                info = Path(last['trash']['info'])
+                info.write_text('occupied')
+                request = dict(target_id=head['id'], redo_token=head['redo_token'])
+                blocked = command('redo_latest', **request)
+                assert any('occupied' in e.get('message', '') for e in blocked)
+                assert info.read_text() == 'occupied' and all(p.read_text() == p.name for p in discarded)
+                info.unlink()
+                assert batch(command('redo_latest', **request), trash_id)['counts'] == {'completed': 2}
+                assert all(not p.exists() for p in discarded)
+                check('an occupied later Trash metadata slot blocks the whole redo before the first move')
 
             partial_targets = [undo_folder/('edited-'+p.name) for p in originals]
             partial_id = enqueue([item(p, target) for p, target in zip(originals, partial_targets)])
@@ -1027,6 +1089,71 @@ raise SystemExit(w.main())
                 assert Path(recovered['recovery_saved_0']['path']).stat().st_ino == inode.st_ino
                 assert rows(final_id)[0][3] == 'recovered'
                 check('New Folder recovery finds the relocated directory and keeps its original inode in Trash')
+            if worker == WORKER:
+                source, copy, renamed = base/'original', dest/'copy.txt', dest/'renamed.txt'
+                source.write_text('original contents')
+                copy_batch = enqueue([item(source, copy)])
+                command('run_batch', target_id=copy_batch)
+                inode = copy.stat().st_ino
+                rename_batch = enqueue([item(copy, renamed)], operation='rename')
+                command('run_batch', target_id=rename_batch)
+                assert renamed.stat().st_ino == inode
+
+                def toggle(batch_id, token=None):
+                    task_id = rows(batch_id)[0][0]
+                    if token:
+                        events = command('redo_latest', target_id=task_id, redo_token=token)
+                    else:
+                        events = command('undo_latest', target_id=task_id)
+                    state = 'completed' if token else 'undone'
+                    assert batch(events, batch_id)['counts'] == {state: 1}
+                    assert rows(batch_id)[0][3] == state
+                    head = next(e['tasks'][0] for e in events if e['event'] == 'history')
+                    assert head['id'] == task_id and head['state'] == state
+                    return head.get('redo_token')
+
+                rename_token = toggle(rename_batch)
+                copy_token = toggle(copy_batch)
+                assert not copy.exists() and not renamed.exists()
+                toggle(copy_batch, copy_token)
+                assert copy.stat().st_ino == inode
+                toggle(rename_batch, rename_token)
+                assert renamed.stat().st_ino == inode and not copy.exists()
+                assert renamed.read_bytes() == source.read_bytes()
+                check('undo and redo across copy and rename keep queue counts, item IDs and the copied inode in sync')
+                token = toggle(rename_batch)
+                newer = enqueue([item(source, dest/'newer.txt')])
+                command('run_batch', target_id=newer)
+                stale = command('redo_latest', target_id=rows(rename_batch)[0][0], redo_token=token)
+                assert any('Task history changed' in event.get('message', '') for event in stale)
+                assert copy.stat().st_ino == inode and not renamed.exists()
+                check('a new file operation invalidates an older redo in a separate worker')
+                parent = base/'redo-parent'
+                parent.mkdir()
+                created = parent/'New Folder'
+                folder_batch = enqueue([dict(name=created.name, folder=str(parent),
+                                             folder_identity=identity(parent))], 'mkdir')
+                command('run_batch', target_id=folder_batch)
+                inode = created.stat().st_ino
+                token = toggle(folder_batch)
+                saved = parent.rename(base/'renamed-parent')
+                parent.mkdir()
+                rejected = command('redo_latest', target_id=rows(folder_batch)[0][0], redo_token=token)
+                assert any(event['event'] == 'error' for event in rejected)
+                assert not list(parent.iterdir()) and not list(saved.iterdir())
+                parent.rmdir()
+                saved.rename(parent)
+                toggle(folder_batch, token)
+                assert created.is_dir() and created.stat().st_ino == inode
+                check('New Folder redo refuses a different parent and restores the same directory after retry')
+                moved = dest/'Moved Folder'
+                move_batch = enqueue([item(created, moved)], operation='move')
+                command('run_batch', target_id=move_batch)
+                token = toggle(move_batch)
+                assert created.is_dir() and not moved.exists()
+                toggle(move_batch, token)
+                assert not created.exists() and moved.stat().st_ino == inode
+                check('Move redo preserves the folder across directories on one volume')
             result['passed']=True
         except BaseException:
             result['passed']=False;result['error']=traceback.format_exc();print(result['error'],flush=True)

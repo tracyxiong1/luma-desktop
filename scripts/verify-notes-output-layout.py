@@ -58,7 +58,7 @@ if sys.argv[0].endswith('shell/main.py') and '--demo' in sys.argv and hold.exist
     return hold
 
 
-def exercise(desk, remote, managed, hold, result):
+def exercise(desk, remote, managed, hold, result, *, rapid_drag=False):
     def configure(width, height):
         reply = (remote.configure_output(width, height, 1.5) if remote else
                  desk.control.request('configure_output', width=width, height=height, scale=1.5))
@@ -144,7 +144,14 @@ def exercise(desk, remote, managed, hold, result):
                    'Notes fits the shorter output before moving')
     _, diagnostic = NOTES['diagnostic'](desk.run, original)
     title = diagnostic['chrome']['chrome']['drag']
-    NOTES['application'].placement.drag(desk, title, -30 if resized['x'] >= 45 else 45, 0, window=resized)
+    # Keep the two title presses close enough for Qt to classify them as
+    # a double click, despite the intervening move and work area change.
+    drag = NOTES['application'].placement.drag
+    # Each local xdotool step also includes process startup and exit.
+    step = .06
+    if rapid_drag:
+        step = .015 if remote else .005
+    first_press = drag(desk, title, -30 if resized['x'] >= 45 else 45, 0, window=resized, step_delay=step)
     moved = wait(lambda: s if (s := observe(original, 'narrow_after_move'))
                  and abs(s['x'] - resized['x']) >= 25 else None, 'original Notes title bar moves the window')
     assert fits(moved, move_area)
@@ -164,11 +171,18 @@ def exercise(desk, remote, managed, hold, result):
     if managed:
         _, diagnostic = NOTES['diagnostic'](desk.run, enlarged)
         title = diagnostic['chrome']['chrome']['drag']
-        NOTES['application'].placement.drag(desk, title, 200-enlarged['x'], 150-enlarged['y'], window=enlarged)
+        second_press = drag(desk, title, 200-enlarged['x'], 150-enlarged['y'], window=enlarged, step_delay=step)
+        if rapid_drag:
+            result['press_interval_ms'] = round((second_press - first_press) * 1000, 2)
+            assert enlarged['height'] > resized['height']
+            assert 0 < result['press_interval_ms'] < 400, 'The rapid drag pair exceeded the test interval'
         preferred = wait(lambda: s if (s := observe(original, 'preferred_before_reopen'))
                          and abs(s['x']-200) <= 1 and abs(s['y']-150) <= 1 else None,
                          'the original title drag chooses a position outside the narrow bounds')
         expected = [preferred[k] for k in ('x', 'y', 'width', 'height')]
+        if rapid_drag:
+            assert not preferred['maximized'] and expected[2:] == [600, 400], preferred
+            result['checks'].append('two_rapid_drags_across_a_resize_do_not_maximize_the_window')
         def saved_origin():
             value = SESSION.read(profile).get('windows', {}).get('notes')
             return value and [value[k] for k in ('x', 'y', 'width', 'height')] == expected
@@ -314,13 +328,20 @@ def exercise_secondary_reopen(desk, remote, result, *, reconnect=False):
     checkpoint(None)
     close(moved, right)
     if reconnect:
+        def original_shell():
+            session = SESSION.read(desk.run/'session.json')
+            return (session['shell_pid'] == desk.session['shell_pid']
+                    and session['shell_restarts'] == 0 and not session.get('shell_last_exit'))
+
         def hotplug(connected):
             reply = (remote.set_secondary_connected(connected) if remote else
                      desk.control.request('set_virtual_secondary_connected', connected=connected))
             assert reply['status'] == 'accepted', reply
-            return wait(lambda: outputs if len(outputs := desk.state()['outputs']) == (2 if connected else 1)
-                        and outputs[0]['presented_configuration_id'] == reply['configuration_id'] else None,
-                        'the display connector change is presented')
+            outputs = wait(lambda: items if len(items := desk.state()['outputs']) == (2 if connected else 1)
+                           and items[0]['presented_configuration_id'] == reply['configuration_id'] else None,
+                           'the display connector change is presented')
+            assert original_shell(), 'the original Shell must survive output changes'
+            return outputs
 
         primary, = hotplug(False)
         reopened = desk.open_app('Luma Notes', APP, desktop_id=DESKTOP)
@@ -378,6 +399,8 @@ def exercise_secondary_reopen(desk, remote, result, *, reconnect=False):
         retained = capture('manually_moved_after_reconnect', new_position)
         assert rect(retained) == saved and [retained['buffer'][axis] for axis in ('width', 'height')] == saved[2:]
         result['checks'].append('a_real_primary_title_drag_supersedes_the_deferred_display_restore')
+        assert original_shell(), 'a Shell restart must not hide an output teardown failure'
+        result['checks'].append('the_original_shell_survives_all_three_display_reconnections')
         return
     _, wide = configure_secondary_canvas(desk, remote, 800, width=3000)
     assert saved[0] + saved[2]/2 < wide['x'], (saved, wide)
@@ -450,10 +473,14 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--managed', action='store_true')
+    parser.add_argument('--rapid-drag', action='store_true',
+                        help='repeat the title drag immediately after a live output resize')
     parser.add_argument('--secondary-reopen', action='store_true', help='restore managed Notes on a mixed-scale secondary output')
     parser.add_argument('--secondary-reconnect', action='store_true',
                         help='reopen while the secondary is disconnected and verify the return to it')
     args = parser.parse_args()
+    if args.rapid_drag and (not args.managed or args.secondary_reopen):
+        parser.error('--rapid-drag requires --managed on a single output')
     if args.secondary_reconnect and not args.secondary_reopen:
         parser.error('--secondary-reconnect requires --secondary-reopen')
     report = Path(tempfile.mkdtemp(prefix='notes-output-layout-', dir=ROOT/'.local/verification'))
@@ -466,7 +493,8 @@ def main():
              'crates/luma-compositor/src/window_layout.rs', 'crates/luma-compositor/src/handlers/xdg_shell.rs',
              'crates/luma-compositor/src/focus.rs',
              'crates/luma-compositor/src/window_placement.rs', 'crates/luma-compositor/src/grabs/move_grab.rs',
-             'scripts/verify-notes-output-layout.py')
+             'ui/Luma/WindowTitleBar.qml', 'shell/WallpaperWindow.qml',
+             'scripts/verify-window-placement.py', 'scripts/verify-notes-output-layout.py')
     result = dict(passed=False, remote=args.remote_input, managed=args.managed or args.secondary_reopen,
                   secondary_reopen=args.secondary_reopen, checks=[],
                   sources={path: hashlib.sha256((ROOT/path).read_bytes()).hexdigest() for path in paths})
@@ -485,7 +513,7 @@ def main():
                     if args.secondary_reopen:
                         exercise_secondary_reopen(desk, remote, result, reconnect=args.secondary_reconnect)
                     else:
-                        exercise(desk, remote, args.managed, hold, result)
+                        exercise(desk, remote, args.managed, hold, result, rapid_drag=args.rapid_drag)
                 finally:
                     if remote:
                         remote.close(control)

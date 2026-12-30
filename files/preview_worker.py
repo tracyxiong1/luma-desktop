@@ -16,6 +16,7 @@ from preview_svg import MAX_SVG_BYTES, SVG_FORMATS
 ROOT=Path(__file__).resolve().parents[1]
 MAX_FILE=64*1024*1024
 TEXT_BYTES=256*1024
+CONFLICT_TEXT_BYTES = 4096
 TEXT_CHARS=100000
 MAX_RENDER=2048
 MAX_QUERY = 256
@@ -291,23 +292,23 @@ def read_pdf_page_text(data, index, password, ocr_rotation=None):
                     raise ValueError('The PDF page rotation is invalid.')
                 value, limited = recognize_pdf_page(pdfium, page, ocr_rotation)
                 return dict(status='ready', page=index + 1, text=value, limited=limited)
-            value, count = read_pdf_text_layer(raw, page)
+            with closing(page.get_textpage()) as text_page:
+                value, count = read_pdf_text_layer(raw, page, text_page)
     value = value.replace('\r\n', '\n').replace('\r', '\n').replace('\0', '\ufffd').strip()
     return dict(status='ready', page=index + 1, text=value, limited=count > TEXT_CHARS)
 
 
-def read_pdf_text_layer(raw, page):
-    with closing(page.get_textpage()) as text_page:
-        left, bottom, right, top = page.get_bbox()
-        count = raw.FPDFText_GetBoundedText(text_page, left, top, right, bottom, None, 0)
-        if count < 0:
-            raise ValueError('This PDF page text could not be read.')
-        length = min(count, TEXT_CHARS)
-        buffer = (ctypes.c_ushort * (length + 1))()
-        copied = raw.FPDFText_GetBoundedText(text_page, left, top, right, bottom, buffer, len(buffer))
-        if not 0 <= copied <= len(buffer):
-            raise ValueError('This PDF page text could not be read.')
-        value = ctypes.string_at(buffer, min(copied, TEXT_CHARS) * 2).decode('utf-16-le', errors='replace').rstrip('\0')
+def read_pdf_text_layer(raw, page, text_page):
+    left, bottom, right, top = page.get_bbox()
+    count = raw.FPDFText_GetBoundedText(text_page, left, top, right, bottom, None, 0)
+    if count < 0:
+        raise ValueError('This PDF page text could not be read.')
+    length = min(count, TEXT_CHARS)
+    buffer = (ctypes.c_ushort * (length + 1))()
+    copied = raw.FPDFText_GetBoundedText(text_page, left, top, right, bottom, buffer, len(buffer))
+    if not 0 <= copied <= len(buffer):
+        raise ValueError('This PDF page text could not be read.')
+    value = ctypes.string_at(buffer, min(copied, TEXT_CHARS) * 2).decode('utf-16-le', errors='replace').rstrip('\0')
     return value, count
 
 
@@ -326,6 +327,57 @@ def match_rect(raw, page, bounds):
         return dict(x=min(x1, x2), y=min(y1, y2), width=abs(x2 - x1), height=abs(y2 - y1))
 
 
+def notes_pdf_aliases(raw, document, query):
+    # A Creator tag is a format hint only. Preserve literal radical queries,
+    # and never extract a text layer where Page Text would refuse copying.
+    if (query.isascii() or not any('\u4e00' <= c <= '\u9fff' for c in query)
+            or any('\u2f00' <= c <= '\u2fd5' for c in query)
+            or not raw.FPDF_GetDocPermissions(document) & PDF_COPY_PERMISSION):
+        return {}
+    expected = 'Luma Notes\0'.encode('utf-16-le')
+    creator = ctypes.create_string_buffer(len(expected))
+    if (raw.FPDF_GetMetaText(document, b'Creator', creator, len(creator)) != len(expected)
+            or creator.raw != expected):
+        return {}
+
+    # Some Qt font subsets expose a shared glyph as its Kangxi radical.
+    # Normalize only these 214 single characters, never the query or page.
+    import unicodedata
+    aliases = {}
+    for code in range(0x2f00, 0x2fd6):
+        radical = chr(code)
+        char = unicodedata.normalize('NFKC', radical)
+        if len(char) == 1 and char in query:
+            aliases[ord(char)] = radical
+    return aliases
+
+
+def pdf_page_matches(pdfium, page, text_page, query, aliases):
+    with closing(text_page.search(query)) as matches:
+        first = matches.get_next()
+        if first is not None:
+            yield first
+            yield from iter(matches.get_next, None)
+            return
+    if not aliases:
+        return
+    try:
+        if not 0 < text_page.count_chars() <= TEXT_CHARS:
+            return
+        layer, count = read_pdf_text_layer(pdfium.raw, page, text_page)
+    except (pdfium.PdfiumError, ValueError):
+        # Missing optional text must not hide exact matches on later pages.
+        return
+    if count > TEXT_CHARS:
+        return
+    # Retry at most once, and only for unambiguous page-local spellings.
+    # PDFium still owns the indices, match lengths and highlight rectangles.
+    alternate = query.translate({i: r for i, r in aliases.items() if r in layer and chr(i) not in layer})
+    if alternate != query:
+        with closing(text_page.search(alternate)) as matches:
+            yield from iter(matches.get_next, None)
+
+
 def find_pdf(data, query, password=None):
     if not valid_query(query):
         raise ValueError('Enter up to 256 characters to find in the PDF.')
@@ -334,11 +386,12 @@ def find_pdf(data, query, password=None):
     pdfium = load_pdfium()
     hits = []
     with open_pdf(pdfium, data, password) as document:
+        aliases = notes_pdf_aliases(pdfium.raw, document, query)
         pages = min(len(document), MAX_SEARCH_PAGES)
         for index in range(pages):
             with closing(document[index]) as page, closing(page.get_textpage()) as text_page:
-                with closing(text_page.search(query)) as matches:
-                    while (occurrence := matches.get_next()) is not None:
+                with closing(pdf_page_matches(pdfium, page, text_page, query, aliases)) as matches:
+                    for occurrence in matches:
                         rects = min(text_page.count_rects(*occurrence), MAX_MATCH_RECTS)
                         boxes = [box for i in range(rects)
                                  if (box := match_rect(pdfium.raw, page, text_page.get_rect(i)))]
@@ -453,20 +506,42 @@ def text(data,total):
                 message='Preview limited to the first 256 KiB / 100,000 characters.' if truncated else ('Some bytes could not be decoded.'if '\ufffd'in value else ''))
 
 
-def open_thumbnail(path, expected):
+def open_listed_file(path, expected, *, conflict=False):
     # Resolve a file descriptor before opening for reads. A replaced link
     # can lead to a special file even when the scanned target was regular.
-    reference = os.open(path, os.O_PATH)
+    reference = os.open(path, os.O_PATH | (os.O_NOFOLLOW if conflict else 0))
     try:
         target = identity(os.fstat(reference))
-        if target != expected or not stat.S_ISREG(target['mode']) or target['size'] > THUMBNAIL_MAX_FILE:
+        limit = CONFLICT_TEXT_BYTES if conflict else THUMBNAIL_MAX_FILE
+        if target != expected or not stat.S_ISREG(target['mode']) or target['size'] > limit:
+            if conflict:
+                raise ValueError('The conflicting file is no longer available for text preview.')
             raise ValueError('The thumbnail source is no longer the listed image.')
         return os.open(f'/proc/self/fd/{reference}', os.O_RDONLY | os.O_NONBLOCK)
     finally:
         os.close(reference)
 
 
+def conflict_text(item):
+    path, expected = item['path'], item['identity']
+    fd = open_listed_file(path, expected, conflict=True)
+    try:
+        data = os.read(fd, expected['size'])
+        if (len(data) != expected['size'] or identity(os.fstat(fd)) != expected
+                or identity(os.lstat(path)) != expected):
+            raise ValueError('The file changed while reading its text.')
+        result = text(data, len(data))
+        if result['status'] != 'ready' or result['message']:
+            raise ValueError('Text preview is unavailable.')
+        return result['text']
+    finally:
+        os.close(fd)
+
+
 def preview(request):
+    if 'compare_with' in request:
+        # Never send a conflict through the image, SVG or PDF decoders.
+        return dict(status='ready', texts=[conflict_text(request), conflict_text(request['compare_with'])])
     path=request['path'];before=identity(os.lstat(path))
     thumbnail = request.get('thumbnail') is True
     clipboard=request.get('clipboard',False)
@@ -481,7 +556,7 @@ def preview(request):
         raise ValueError('Enter a valid PDF password.')
     if before!=request['identity']:raise ValueError('The selected item changed. Refresh the folder and try again.')
     if thumbnail:
-        fd = open_thumbnail(path, request['listed_target_identity'])
+        fd = open_listed_file(path, request['listed_target_identity'])
     else:
         fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
     try:

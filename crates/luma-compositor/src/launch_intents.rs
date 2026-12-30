@@ -1451,7 +1451,7 @@ impl Luma {
                     if decimal(&v["shell_generation"])? != origin.shell.generation {
                         return Err("shell_generation_mismatch");
                     }
-                    let permit = self.shell_input.inspect_window_pair(
+                    let permit = self.shell_input.inspect_content_pair(
                         source.press,
                         source.release,
                         origin,

@@ -2,7 +2,7 @@ import unittest
 
 from unittest.mock import patch
 
-from shell.menu_label import BROWSER_EXECUTABLES, external_browser_entry, menu_label
+from shell.menu_label import BROWSER_EXECUTABLES, external_browser_entry, launched_browser_icon, menu_label
 
 
 class MenuLabelTests(unittest.TestCase):
@@ -50,6 +50,53 @@ class MenuLabelTests(unittest.TestCase):
             self.assertIsNone(external_browser_entry(window, self.app, catalog))
             lookup.side_effect = FileNotFoundError()
             self.assertIsNone(external_browser_entry(window, self.app, catalog))
+
+    def browser_artwork_fixture(self):
+        window = dict(self.window, pid=42, app_id='chromium')
+        launch = dict(self.launch, desktop_id='example.desktop', pid=42)
+        catalog = {
+            'example.desktop': dict(desktop_id='example.desktop'),
+            'chromium.desktop': dict(desktop_id='chromium.desktop', system_browser_launcher=True, icon='chromium'),
+        }
+        return window, launch, catalog
+
+    def test_browser_artwork_for_a_matching_unclaimed_launch_only(self):
+        window, launch, catalog = self.browser_artwork_fixture()
+        executable = next(path for path, key in BROWSER_EXECUTABLES.items() if key == 'chromium.desktop')
+        with patch('shell.menu_label.os.readlink', return_value=executable) as lookup:
+            for change in (dict(backend='x11'), dict(launch_instance_generation='9'), dict(pid=51),
+                           dict(app_id='unrelated'), dict(app_id_truncated=True)):
+                self.assertFalse(launched_browser_icon(dict(window, **change), self.app, launch, catalog))
+            for change in (dict(desktop_id='chromium.desktop'), dict(identity_source='session_launch')):
+                self.assertFalse(launched_browser_icon(window, dict(self.app, **change), launch, catalog))
+            self.assertFalse(launched_browser_icon(window, self.app, dict(launch, state='failed'), catalog))
+            lookup.assert_not_called()
+            self.assertEqual(launched_browser_icon(window, self.app, launch, catalog), 'chromium')
+            lookup.assert_called_once_with('/proc/42/exe')
+            lookup.return_value = '/tmp/chromium'
+            self.assertFalse(launched_browser_icon(window, self.app, launch, catalog))
+            catalog['google-chrome.desktop'] = dict(desktop_id='google-chrome.desktop',
+                                                    system_browser_launcher=True, icon='google-chrome')
+            lookup.return_value = next(path for path, key in BROWSER_EXECUTABLES.items()
+                                       if key == 'google-chrome.desktop')
+            self.assertFalse(launched_browser_icon(window, self.app, launch, catalog))
+            lookup.side_effect = FileNotFoundError()
+            self.assertFalse(launched_browser_icon(window, self.app, launch, catalog))
+
+    def test_unavailable_browser_artwork_never_reads_the_executable(self):
+        for key, change in (('example.desktop', None), ('example.desktop', dict(icon='custom')),
+                            ('example.desktop', dict(launch_blocked=True)), ('chromium.desktop', None),
+                            ('chromium.desktop', dict(system_browser_launcher=False)),
+                            ('chromium.desktop', dict(launch_blocked=True)), ('chromium.desktop', dict(icon='')),
+                            ('chromium.desktop', dict(desktop_id='unrelated.desktop'))):
+            with self.subTest(key=key, change=change), patch('shell.menu_label.os.readlink') as lookup:
+                window, launch, catalog = self.browser_artwork_fixture()
+                if change is None:
+                    del catalog[key]
+                else:
+                    catalog[key].update(change)
+                self.assertFalse(launched_browser_icon(window, self.app, launch, catalog))
+                lookup.assert_not_called()
 
     def test_first_frame_matches_registered_name(self):
         registered = dict(self.app, name='Files', identity_source='session_launch',

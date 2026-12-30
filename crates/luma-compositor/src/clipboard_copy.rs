@@ -184,23 +184,21 @@ impl Luma {
         keyboard: &KeyboardHandle<Self>,
         source: Option<InputSource>,
         modifiers: &ModifiersState,
-        keysym: KeysymHandle<'_>,
+        keysym: &KeysymHandle<'_>,
     ) {
-        if !modifiers.ctrl
+        if modifiers.ctrl == modifiers.logo
             || modifiers.alt
-            || modifiers.shift
-            || modifiers.logo
             || modifiers.iso_level3_shift
             || modifiers.iso_level5_shift
-            || !matches!(
-                keysym
-                    .raw_latin_sym_or_raw_current_sym()
-                    .and_then(|sym| sym.key_char()),
-                Some('c' | 'x')
-            )
         {
             return;
         }
+        let Some(letter @ ('c' | 'x')) = keysym
+            .raw_latin_sym_or_raw_current_sym()
+            .and_then(|sym| sym.key_char())
+        else {
+            return;
+        };
         let Some(source) =
             source.filter(|source| Some(*source) == self.remote_input.input_source())
         else {
@@ -208,9 +206,23 @@ impl Luma {
         };
         // The key may go through the IME first. Delivery to this surface confirms the intent.
         self.clipboard_copy = None;
-        let Some(KeyboardFocus::Wayland(surface)) = keyboard.current_focus() else {
+        let Some(focus) = keyboard.current_focus() else {
             return;
         };
+        let terminal = focus.wayland_app_matches(|id| id == "org.luma.Terminal");
+        let copy = if terminal {
+            // Ctrl+C interrupts a foreground command. Ctrl+X is shell input.
+            letter == 'c' && modifiers.shift != modifiers.logo
+        } else {
+            !modifiers.shift
+                && (modifiers.ctrl || focus.wayland_app_matches(|id| id == "org.luma.Probe"))
+        };
+        let KeyboardFocus::Wayland(surface) = focus else {
+            return;
+        };
+        if !copy {
+            return;
+        }
         let Some(client) = surface.client() else {
             return;
         };

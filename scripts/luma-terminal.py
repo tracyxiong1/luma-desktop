@@ -29,6 +29,15 @@ WINDOW_LABELS = {
     'Tile left': '靠左平铺', 'Tile right': '靠右平铺', 'Tile top': '靠上平铺', 'Tile bottom': '靠下平铺',
     'Tile top left': '左上角平铺', 'Tile top right': '右上角平铺',
     'Tile bottom left': '左下角平铺', 'Tile bottom right': '右下角平铺',
+    'New Tab': '新建标签页', 'Close Tab': '关闭标签页', 'Shell': '终端', 'Cancel': '取消',
+    'Close this terminal?': '关闭此终端？',
+    'Closing will end the running processes.': '关闭将终止正在运行的进程。',
+    'Paste as a single line?': '粘贴为单行？',
+    'Replace line breaks and tabs with spaces before pasting into the terminal.':
+        '将换行符和制表符替换为空格后粘贴到终端。',
+    'Paste as One Line': '粘贴为单行',
+    'Cannot paste control characters into the terminal.': '无法将控制字符粘贴到终端。',
+    'Could not start another shell.': '无法启动另一个终端。',
 }
 
 
@@ -60,6 +69,23 @@ def titlebar_css(colors, alpha, high_contrast):
             background: none; border: none; box-shadow: none; text-shadow: none;
         }}
         headerbar.luma-terminal button label {{ font: bold 10px sans-serif; color: transparent; }}
+        headerbar.luma-terminal .add-tab label {{ color: {colors['text']}; font: 20px sans-serif; }}
+        headerbar.luma-terminal .add-tab:hover {{ background: {colors['panel']}; border-radius: 6px; }}
+        notebook.terminal-tabs, notebook.terminal-tabs stack {{ background: transparent; border: none; }}
+        notebook.terminal-tabs > header {{ padding: 0; background: {colors['header']}; }}
+        notebook.terminal-tabs tab {{
+            min-height: 30px; padding: 0 8px; margin: 0; color: {colors['muted']};
+            background: none; border: none; box-shadow: none;
+        }}
+        notebook.terminal-tabs tab:checked {{
+            color: {colors['text']}; background: {colors['panel']};
+            box-shadow: inset 0 -2px {colors['accent']};
+        }}
+        notebook.terminal-tabs tab button {{
+            min-height: 20px; min-width: 20px; padding: 0; margin: 0; background: none;
+            border: none; box-shadow: none; color: inherit;
+        }}
+        notebook.terminal-tabs tab button:hover {{ background: {colors['border']}; }}
         headerbar.luma-terminal button .disc {{
             min-height: 12px; min-width: 12px; border-radius: 50%;
             box-shadow: inset 0 0 0 1px rgba(0,0,0,0.12);
@@ -382,6 +408,7 @@ def install_layout_menu(window, overlay, green):
     green.connect('pressed', dismiss)
     window.connect('focus-out-event', dismiss)
     window.connect('window-state-event', dismiss)
+    window.connect('destroy', lambda _window: cancel_timer())
 
     def escape(_widget, event):
         if event.keyval != Gdk.KEY_Escape or not panel.get_visible():
@@ -476,7 +503,16 @@ def install_titlebar(window, overlay):
         return False
 
     window.connect('key-press-event', exit_fullscreen)
-    return blur
+
+    def cleanup(*_args):
+        window.theme_monitor.cancel()
+        if timer is not None:
+            GLib.source_remove(timer)
+        Gtk.StyleContext.remove_provider_for_screen(window.get_screen(), provider)
+        blur.close()
+
+    window.connect('destroy', cleanup)
+    return header
 
 
 def configure(terminal, settings):
@@ -500,6 +536,320 @@ def configure(terminal, settings):
     return columns, rows
 
 
+class TerminalWindow(Gtk.Window):
+    """One managed GTK toplevel. Every notebook page owns a separate VTE and PTY."""
+
+    def __init__(self, app, title):
+        super().__init__(title=title)
+        self.app = app
+        self.next_tab = 1
+        self.pending_paste = None
+        self.held = set()
+        self.dialog = None
+        self.tabs = Gtk.Notebook(show_tabs=False, show_border=False, scrollable=True)
+        self.tabs.get_style_context().add_class('terminal-tabs')
+        self.tabs.connect_after('switch-page', self.selected)
+        overlay = Gtk.Overlay()
+        header = install_titlebar(self, overlay)
+        if app.interactive:
+            add = Gtk.Button(label='+', focus_on_click=False)
+            add.get_style_context().add_class('add-tab')
+            add.set_tooltip_text(window_label('New Tab') + '   ⌘T')
+            add.get_accessible().set_name(window_label('New Tab'))
+            add.connect('clicked', lambda _button: self.new_tab())
+            header.pack_end(add)
+        # Paint behind VTE so the profile is opaque except for the padded corners.
+        body = Gtk.EventBox()
+        body.get_style_context().add_class('terminal-body')
+        background = color(app.settings['colors']['background']).to_string()
+        css = Gtk.CssProvider()
+        css.load_from_data(f"""
+            .terminal-body {{ background: {background}; border-radius: 0 0 14px 14px; }}
+            window.maximized .terminal-body, window.fullscreen .terminal-body {{ border-radius: 0; }}
+        """.encode())
+        body.get_style_context().add_provider(css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+        body.add(self.tabs)
+        body.show_all()
+        overlay.add(body)
+        self.add(overlay)
+        self.connect('delete-event', self.close_requested)
+        self.connect('key-press-event', self.press)
+        self.connect('key-release-event', self.release)
+        self.connect('focus-out-event', self.blur)
+        self.connect('destroy', self.destroyed)
+        self.realize()
+
+    def append_shell(self, command, directory):
+        terminal = Vte.Terminal()
+        columns, rows = configure(terminal, self.app.settings)
+        terminal.set_clear_background(False)
+        label = Gtk.Box(spacing=6)
+        number = self.next_tab
+        name = window_label('Shell') + ' ' + str(number)
+        caption = Gtk.Label(label=name, ellipsize=Pango.EllipsizeMode.END, max_width_chars=26, xalign=0)
+        close = Gtk.Button(label='×', focus_on_click=False)
+        close.set_tooltip_text(window_label('Close Tab') + '   ⌘W')
+        close.get_accessible().set_name(window_label('Close Tab') + ' ' + str(number))
+        close.connect('clicked', lambda _button: self.close_tab(terminal))
+        label.pack_start(caption, True, True, 0)
+        label.pack_end(close, False, False, 0)
+        label.show_all()
+
+        def update_caption(widget, *_args):
+            # A shell-provided OSC title must remain plain, bounded text.
+            title = ' '.join((widget.get_window_title() or '')[:160].split())
+            caption.set_text(f'{number} · {title}' if title else name)
+
+        terminal.connect('window-title-changed', update_caption)
+        index = self.tabs.append_page(terminal, label)
+        self.tabs.child_set_property(terminal, 'tab-expand', True)
+        terminal.show()
+        terminal.realize()
+        if not index:
+            terminal.set_size(columns, rows)
+            padding = terminal.get_style_context().get_padding(Gtk.StateFlags.NORMAL)
+            self.set_default_size(columns * terminal.get_char_width() + padding.left + padding.right,
+                                  rows * terminal.get_char_height() + padding.top + padding.bottom)
+        # Only the first page inherits a directory held by the Files launch gate.
+        try:
+            spawned, terminal.shell_pid = terminal.spawn_sync(
+                Vte.PtyFlags.DEFAULT, directory, command, None, GLib.SpawnFlags.SEARCH_PATH,
+                None, None, None)
+        except GLib.Error as error:
+            print(f'Could not start the shell: {error.message}', file=sys.stderr)
+            spawned = False
+        if not spawned:
+            terminal.destroy()
+            return False
+        terminal.child_handler = terminal.connect('child-exited', self.child_exited)
+        self.next_tab += 1
+        self.tabs.set_show_tabs(index > 0)
+        self.tabs.set_current_page(index)
+        terminal.grab_focus()
+        return True
+
+    def new_tab(self):
+        if not self.append_shell(self.app.shell, GLib.get_home_dir()):
+            self.message('Could not start another shell.')
+
+    def current(self):
+        return self.tabs.get_nth_page(self.tabs.get_current_page())
+
+    def selected(self, _tabs, terminal, _index):
+        self.pending_paste = None
+        terminal.grab_focus()
+
+    def blur(self, *_args):
+        self.pending_paste = None
+        self.held.clear()
+        return False
+
+    def current_target(self, terminal):
+        return (self.is_active() and self.current() is terminal and terminal.has_focus()
+                and terminal.get_input_enabled())
+
+    def message(self, title, detail=None, action=None, accept=None):
+        if self.dialog:
+            return
+        dialog = Gtk.MessageDialog(transient_for=self, modal=True, destroy_with_parent=True,
+                                   text=window_label(title), message_type=Gtk.MessageType.WARNING)
+        self.dialog = dialog
+        if detail:
+            dialog.format_secondary_text(window_label(detail))
+        dialog.add_button(window_label('Cancel' if action else 'Close'), Gtk.ResponseType.CANCEL)
+        if action:
+            dialog.add_button(window_label(action), Gtk.ResponseType.ACCEPT)
+        dialog.set_default_response(Gtk.ResponseType.CANCEL)
+
+        def response(widget, choice):
+            confirmed = widget.is_active() and choice == Gtk.ResponseType.ACCEPT
+            widget.destroy()
+            self.dialog = None
+            if confirmed and accept:
+                accept()
+
+        dialog.connect('response', response)
+        dialog.show()
+
+    @staticmethod
+    def foreground_group(terminal):
+        try:
+            pty = terminal.get_pty()
+            return os.tcgetpgrp(pty.get_fd()) if pty else None
+        except OSError:
+            return None
+
+    def paste(self, terminal):
+        # Only the focused terminal may consume the requested session clipboard.
+        # Never re-read a newer offer after the user has confirmed the text.
+        group = self.foreground_group(terminal)
+        if not group or group < 0:
+            return
+        pending = self.pending_paste = object()
+
+        def received(_clipboard, text, *_args):
+            if self.pending_paste is not pending or not self.current_target(terminal):
+                return
+            self.pending_paste = None
+            if not text or group != self.foreground_group(terminal):
+                return
+            if any((ord(c) < 32 and c not in '\r\n\t') or 127 <= ord(c) < 160 for c in text):
+                self.message('Cannot paste control characters into the terminal.')
+            elif any(c in text for c in '\r\n\t'):
+                line = text.replace('\r\n', '\n').replace('\n', ' ').replace('\r', ' ').replace('\t', ' ')
+
+                def insert():
+                    # A foreground program may have exited while the dialog was
+                    # visible. Its paste must not be redirected to the shell.
+                    if (self.current() is terminal and terminal.get_input_enabled()
+                            and group == self.foreground_group(terminal)):
+                        terminal.paste_text(line)
+                        terminal.grab_focus()
+
+                self.message('Paste as a single line?',
+                             'Replace line breaks and tabs with spaces before pasting into the terminal.',
+                             'Paste as One Line', insert)
+            else:
+                terminal.paste_text(text)
+
+        terminal.get_clipboard(Gdk.SELECTION_CLIPBOARD).request_text(received)
+
+    def press(self, _window, event):
+        self.pending_paste = None
+        terminal = self.current()
+        if not terminal or not self.current_target(terminal):
+            return False
+        mods = Gdk.ModifierType
+        state = event.state
+        key = Gdk.keyval_to_lower(event.keyval)
+        command = bool(state & (mods.MOD4_MASK | mods.SUPER_MASK))
+        shift = bool(state & mods.SHIFT_MASK)
+        ctrl = bool(state & mods.CONTROL_MASK)
+        # Terminal=true entries use their own app ID and input conventions.
+        # The compositor's protected clipboard bindings apply to APP_ID only.
+        if not self.app.interactive:
+            return command
+        if state & (mods.MOD1_MASK | mods.MOD5_MASK):
+            return command
+        if ctrl and not command and key in (Gdk.KEY_Tab, Gdk.KEY_ISO_Left_Tab):
+            self.tabs.set_current_page((self.tabs.get_current_page() + (-1 if shift else 1))
+                                       % self.tabs.get_n_pages())
+            return True
+        if command and shift and not ctrl and key in (Gdk.KEY_braceleft, Gdk.KEY_braceright):
+            delta = -1 if key == Gdk.KEY_braceleft else 1
+            self.tabs.set_current_page((self.tabs.get_current_page() + delta) % self.tabs.get_n_pages())
+            return True
+        # Keep plain Ctrl+C (interrupt), Ctrl+V (quoted insert), Alt and IME chords intact.
+        if not ((command and not ctrl and not shift) or (not command and ctrl and shift)):
+            return command
+        if event.hardware_keycode in self.held:
+            return True
+        if key == Gdk.KEY_c:
+            if terminal.get_has_selection():
+                terminal.copy_clipboard_format(Vte.Format.TEXT)
+        elif key == Gdk.KEY_v:
+            self.paste(terminal)
+        elif key == Gdk.KEY_a and command:
+            terminal.select_all()
+        elif key == Gdk.KEY_w:
+            self.close_tab(terminal)
+        elif key == Gdk.KEY_t:
+            self.new_tab()
+        elif key == Gdk.KEY_n:
+            if not self.app.open_window(self.app.shell, GLib.get_home_dir()):
+                self.message('Could not start another shell.')
+        elif command and Gdk.KEY_1 <= key <= Gdk.KEY_9:
+            index = key - Gdk.KEY_1
+            if index < self.tabs.get_n_pages():
+                self.tabs.set_current_page(index)
+        else:
+            # Unsupported Command chords must never become ordinary shell input.
+            return command
+        self.held.add(event.hardware_keycode)
+        return True
+
+    def release(self, _widget, event):
+        if event.hardware_keycode not in self.held:
+            return False
+        self.held.remove(event.hardware_keycode)
+        return True
+
+    def busy(self, terminal):
+        return not self.app.interactive or self.foreground_group(terminal) != terminal.shell_pid
+
+    def close_tab(self, terminal):
+        def close():
+            if self.tabs.page_num(terminal) >= 0:
+                terminal.disconnect(terminal.child_handler)
+                self.retire(terminal)
+        if self.busy(terminal):
+            self.message('Close this terminal?', 'Closing will end the running processes.',
+                         'Close Tab', close)
+        else:
+            close()
+
+    def close_requested(self, *_args):
+        if self.tabs.get_n_pages() > 1 or self.busy(self.current()):
+            self.message('Close this terminal?', 'Closing will end the running processes.',
+                         'Close', self.destroy)
+            return True
+        return False
+
+    def retire(self, terminal):
+        self.pending_paste = None
+        index = self.tabs.page_num(terminal)
+        if self.current() is terminal and self.tabs.get_n_pages() > 1:
+            self.tabs.set_current_page(index - 1 if index else 1)
+        self.tabs.remove_page(index)
+        terminal.destroy()
+        count = self.tabs.get_n_pages()
+        if count:
+            self.tabs.set_show_tabs(count > 1)
+            self.current().grab_focus()
+        else:
+            self.destroy()
+
+    def child_exited(self, terminal, wait_status):
+        if self.tabs.get_n_pages() == 1 and len(self.app.windows) == 1:
+            code = os.waitstatus_to_exitcode(wait_status)
+            self.app.status = 128 - code if code < 0 else code
+        self.retire(terminal)
+
+    def destroyed(self, *_args):
+        self.pending_paste = None
+        for terminal in self.tabs.get_children():
+            # Explicit window close must not become a failed launch in the Dock.
+            terminal.disconnect(terminal.child_handler)
+        self.app.windows.discard(self)
+        if not self.app.windows and Gtk.main_level():
+            Gtk.main_quit()
+
+
+class TerminalApplication:
+    def __init__(self, settings, args, command):
+        self.settings = settings
+        self.title = args.title
+        # Terminal=true applications own their original argv and exit status.
+        # They must never replay that command or turn into an extra login shell.
+        self.interactive = args.app_id == APP_ID and not command
+        self.shell = [os.environ.get('SHELL') or GLib.get_user_shell()]
+        self.status = 0
+        self.windows = set()
+
+    def open_window(self, command, directory):
+        when = Gtk.get_current_event_time() if self.windows else None
+        window = TerminalWindow(self, self.title)
+        if not window.append_shell(command, directory):
+            window.destroy()
+            return False
+        self.windows.add(window)
+        window.show_all()
+        if when is not None:
+            window.present_with_time(when)
+        window.current().grab_focus()
+        return True
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--working-directory')
@@ -515,70 +865,12 @@ def main():
     settings['main']['font'] = 'DejaVu Sans Mono:size=11'
     settings.read(config, encoding='utf-8')
 
-    window = Gtk.Window(title=args.title)
-    overlay = Gtk.Overlay()
-    blur = install_titlebar(window, overlay)
-    terminal = Vte.Terminal()
-    columns, rows = configure(terminal, settings)
-    # Paint the profile background behind VTE so only the padded corners
-    # are transparent. VTE still draws cell backgrounds and selections.
-    terminal.set_clear_background(False)
-    body = Gtk.EventBox()
-    body.get_style_context().add_class('terminal-body')
-    background = color(settings['colors']['background']).to_string()
-    css = Gtk.CssProvider()
-    css.load_from_data(f"""
-        .terminal-body {{ background: {background}; border-radius: 0 0 14px 14px; }}
-        window.maximized .terminal-body, window.fullscreen .terminal-body {{ border-radius: 0; }}
-    """.encode())
-    body.get_style_context().add_provider(css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
-    body.add(terminal)
-    body.show()
-    overlay.add(body)
-    window.add(overlay)
-    window.realize()
-    terminal.show()
-    terminal.realize()
-    terminal.set_size(columns, rows)
-    padding = terminal.get_style_context().get_padding(Gtk.StateFlags.NORMAL)
-    window.set_default_size(columns * terminal.get_char_width() + padding.left + padding.right,
-                            rows * terminal.get_char_height() + padding.top + padding.bottom)
     command = args.command[1:] if args.command[:1] == ['--'] else args.command
-    if not command:
-        command = [os.environ.get('SHELL') or GLib.get_user_shell()]
-    status = 0
-
-    def shell_exited(_terminal, wait_status):
-        nonlocal status
-        code = os.waitstatus_to_exitcode(wait_status)
-        status = 128 - code if code < 0 else code
-        Gtk.main_quit()
-
-    def close_requested(_window, _event):
-        # Destroying the VTE widget can terminate its child before Gtk.main()
-        # returns. Only a child that exits on its own determines our status.
-        terminal.disconnect(child_exit_handler)
-        return False
-
-    child_exit_handler = terminal.connect('child-exited', shell_exited)
-    window.connect('delete-event', close_requested)
-    window.connect('destroy', Gtk.main_quit)
-    try:
-        # An omitted directory inherits the directory held by the Files launch gate.
-        spawned, _ = terminal.spawn_sync(Vte.PtyFlags.DEFAULT, args.working_directory, command,
-                                        None, GLib.SpawnFlags.SEARCH_PATH, None, None, None)
-    except GLib.Error as error:
-        print(f'Could not start the shell: {error.message}', file=sys.stderr)
+    app = TerminalApplication(settings, args, command)
+    if not app.open_window(command or app.shell, args.working_directory):
         return 1
-    if not spawned:
-        return 1
-    window.show_all()
-    terminal.grab_focus()
-    try:
-        Gtk.main()
-    finally:
-        blur.close()
-    return status
+    Gtk.main()
+    return app.status
 
 
 if __name__ == '__main__':

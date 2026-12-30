@@ -3,8 +3,171 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
 const source = readFileSync(new URL('../remote/text-input.js', import.meta.url));
-const { needsPeriodFallback, TextInputPanel, ViewerKeyGuard } =
+const { macCommandKeysym, macOptionCommand, needsPeriodFallback, restoreMacOption, TextInputPanel, ViewerKeyGuard } =
   await import(`data:text/javascript;base64,${source.toString('base64')}`);
+
+test('only physical Command keys receive a Super keysym on Mac', () => {
+  const event = {code: 'MetaLeft', key: 'Meta', isTrusted: true, metaKey: true};
+  assert.equal(macCommandKeysym(event), 0xffeb);
+  assert.equal(macCommandKeysym({...event, code: 'MetaRight'}), 0xffec);
+  for (const change of [{key: 'Alt'}, {code: 'AltLeft'}, {code: 'AltRight'}, {code: 'KeyF'},
+                         {metaKey: false}, {isTrusted: false}, {isComposing: true}, {defaultPrevented: true}]) {
+    assert.equal(macCommandKeysym({...event, ...change}), null);
+  }
+});
+
+test('Mac left Option follows an actual Command on the same canvas, in either press order', () => {
+  const edges = [];
+  const keyboard = {
+    _keyDownList: {},
+    _sendKeyEvent(sym, code, down) {
+      edges.push([sym, down]);
+      if (down) this._keyDownList[code] = sym;
+      else delete this._keyDownList[code];
+    },
+  };
+  const option = {type: 'keydown', code: 'AltLeft', key: 'Alt', altKey: true, metaKey: true,
+                  isTrusted: true, getModifierState: () => false};
+  const command = {...option, key: 'Meta', code: 'MetaRight'};
+  const keys = keyboard._keyDownList;
+  const companions = new Set();
+  const handle = event => macOptionCommand(event, keyboard, companions);
+  assert.equal(handle(option), false);
+  keys.MetaRight = 0xffec;
+  for (const change of [{code: 'AltRight'}, {repeat: true}, {isTrusted: false}, {altKey: false},
+                         {ctrlKey: true}, {metaKey: false}, {isComposing: true}, {shiftKey: true},
+                         {defaultPrevented: true}, {key: 'AltGraph'}]) {
+    assert.equal(handle({...option, ...change}), false);
+  }
+  assert.deepEqual(edges, []);
+  keys.KeyC = 99;
+  assert.equal(handle(option), false);
+  companions.add('KeyC');
+  assert.equal(handle({...option, getModifierState: () => true}), true);
+  assert.equal(keys.KeyC, 99);
+  delete keys.KeyC;
+  companions.clear();
+  assert.deepEqual(keys, {MetaRight: 0xffec, AltLeft: 0xffe9});
+  assert.equal(handle({...command, type: 'keyup', metaKey: false}), true);
+  assert.deepEqual(keys, {AltLeft: 0xff7e});
+  assert.deepEqual(edges, [[0xffe9, true], [0xffec, false], [0xffe9, false], [0xff7e, true]]);
+  edges.length = 0;
+  keys.KeyB = 98;
+  assert.equal(handle(command), false);
+  delete keys.KeyB;
+  assert.deepEqual(edges, []);
+  assert.equal(handle(command), false);
+  assert.deepEqual(keys, {AltLeft: 0xffe9});
+  assert.deepEqual(edges, [[0xff7e, false], [0xffe9, true]]);
+  keys.MetaRight = 0xffec;
+  restoreMacOption(keyboard);
+  assert.equal(keys.AltLeft, 0xffe9);
+  delete keys.MetaRight;  // lost release retired by input cleanup
+  restoreMacOption(keyboard);
+  assert.deepEqual(keys, {AltLeft: 0xff7e});
+  delete keys.AltLeft;
+  restoreMacOption(keyboard);
+  assert.deepEqual(keys, {});
+});
+
+test('left Option glyphs resolve only for the corresponding physical Command shortcut', () => {
+  const sent = [];
+  const keys = {MetaLeft: 0xffeb, AltLeft: 0xffe9};
+  const keyboard = {_keyDownList: keys, _sendKeyEvent(...edge) { sent.push(edge); }};
+  const base = {type: 'keydown', isTrusted: true, metaKey: true, altKey: true};
+  for (const [code, key] of [['KeyD', '∂'], ['KeyF', 'ƒ'], ['KeyL', '¬'], ['KeyO', 'ø'], ['KeyV', '√']]) {
+    assert.equal(macOptionCommand({...base, code, key}, keyboard, new Set()), true);
+    assert.deepEqual(sent.pop(), [code.at(-1).toLowerCase().charCodeAt(0), code, true]);
+  }
+  const move = {...base, code: 'KeyV', key: '√'};
+  for (const change of [{isComposing: true}, {isTrusted: false}, {metaKey: false}, {altKey: false},
+                         {repeat: true}, {ctrlKey: true}, {shiftKey: true}, {code: 'KeyD'}, {key: 'v'}]) {
+    assert.equal(macOptionCommand({...move, ...change}, keyboard, new Set()), false);
+  }
+  keys.AltRight = 0xfe03;
+  assert.equal(macOptionCommand(move, keyboard, new Set()), false);
+  delete keys.AltRight;
+  delete keys.MetaLeft;
+  assert.equal(macOptionCommand(move, keyboard, new Set()), false);
+  assert.deepEqual(sent, []);
+});
+
+test('a live final Command release finishes only an unambiguous press on its own canvas', () => {
+  const guard = new ViewerKeyGuard();
+  const canvas = {};
+  const doc = canvas.ownerDocument = {activeElement: canvas, hasFocus: () => true};
+  const release = {type: 'keyup', isTrusted: true, target: canvas, code: 'MetaRight', key: 'Meta'};
+  function finishes(code, change = {}, keys = {}, missing = [code]) {
+    return guard.completesMacShortcut({...release, ...change}, canvas, {MetaRight: 0xffec, [code]: 1, ...keys}, missing);
+  }
+  for (const code of ['Tab', 'Space', 'KeyO', 'ArrowDown', 'F9', 'F10', 'Backquote']) {
+    assert.equal(finishes(code), true);
+  }
+  for (const code of ['KeyW', 'KeyC', 'KeyI', 'Enter', 'Backspace']) assert.equal(finishes(code), false);
+  for (const change of [{isTrusted: false}, {target: {}}, {type: 'pointermove'}, {type: 'keydown'},
+                         {defaultPrevented: true}, {isComposing: true}, {repeat: true}, {metaKey: true},
+                         {code: 'MetaLeft'}, {key: 'Alt'}, {shiftKey: true}, {altKey: true}, {ctrlKey: true}]) {
+    assert.equal(finishes('Space', change), false);
+  }
+  assert.equal(finishes('Tab', {shiftKey: true}, {ShiftLeft: 0xffe1}), true);
+  for (const code of ['Tab', 'Backquote', 'Space', 'KeyO']) {
+    const again = {...release, type: 'keydown', key: code, code, metaKey: true};
+    const held = {MetaLeft: 0xffeb, [code]: 1};
+    const canCycle = (event, wasCompanion) => guard.completesMacShortcut(event, canvas, held, [code], wasCompanion);
+    assert.equal(canCycle(again, true), code === 'Tab' || code === 'Backquote');
+    assert.equal(canCycle(again, false), false);
+    assert.equal(canCycle({...again, repeat: true}, true), false);
+    assert.equal(canCycle({...again, metaKey: false}, true), false);
+  }
+  assert.equal(finishes('Space', {}, {MetaLeft: 0xffeb}), false);
+  assert.equal(finishes('Space', {}, {KeyA: 97}), false);
+  assert.equal(finishes('Space', {}, {}, ['Space', 'KeyO']), false);
+  assert.equal(finishes('Space', {}, {}, []), false);
+  doc.activeElement = null;
+  assert.equal(finishes('Tab'), false);
+  doc.activeElement = canvas;
+  doc.hasFocus = () => false;
+  assert.equal(finishes('Tab'), false);
+});
+
+test('a missing Mac keyup is cancelled once, without retiring held modifiers or a key pressed earlier', () => {
+  const guard = new ViewerKeyGuard();
+  const canvas = {};
+  const down = {KeyA: 97, MetaLeft: 0xffeb, MetaRight: 0xffec};
+  function input(code, type, metaKey, modifier = false, repeat = false) {
+    const event = {target: canvas, type, code, metaKey, repeat};
+    assert.equal(guard.consumes(event, canvas), false);
+    return guard.missingCommandUps(event, canvas, down, modifier);
+  }
+  assert.deepEqual(input('KeyA', 'keydown', true, false, true), []);
+  assert.deepEqual(input('ShiftLeft', 'keydown', true, true), []);
+  down.ShiftLeft = 0xffe1;
+  assert.deepEqual(input('KeyF', 'keydown', true), []);
+  down.KeyF = 102;
+  assert.deepEqual(input('KeyF', 'keyup', true), []);
+  delete down.KeyF;
+  assert.deepEqual(input('KeyW', 'keydown', true), []);
+  down.KeyW = 119;
+  assert.deepEqual(input('MetaLeft', 'keyup', true, true), []);
+  delete down.MetaLeft;
+  assert.deepEqual(input('MetaRight', 'keyup', false, true), ['KeyW']);
+  assert.deepEqual(guard.missingCommandUps({type: 'pointerdown'}, canvas, down), []);
+  for (const type of ['keydown', 'keyup']) {
+    assert.equal(guard.consumes({target: canvas, type, code: 'KeyW', repeat: type === 'keydown'}, canvas), true);
+  }
+  assert.deepEqual(input('KeyW', 'keydown', false), []);
+});
+
+test('Mac cancellation state does not survive a fresh key press or a canvas change', () => {
+  const guard = new ViewerKeyGuard();
+  const canvas = {}, keys = {MetaLeft: 0xffeb, KeyT: 116};
+  const press = {type: 'keydown', target: canvas, code: 'KeyT', metaKey: true};
+  guard.missingCommandUps(press, canvas, keys);
+  assert.deepEqual(guard.missingCommandUps({...press, metaKey: false}, canvas, keys), []);
+  guard.missingCommandUps(press, canvas, keys);
+  guard.beginCanvas();
+  assert.deepEqual(guard.missingCommandUps({type: 'pointerdown'}, canvas, keys), []);
+});
 
 test('only plain physical Period with an unusable host IME symbol needs a fallback', () => {
   const event = {code: 'Period', key: '。', getModifierState: () => false};

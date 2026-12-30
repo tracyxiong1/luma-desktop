@@ -18,15 +18,129 @@ export function needsPeriodFallback(event) {
     ['。', '．', 'Process', 'Unidentified'].includes(event.key);
 }
 
+// noVNC 1.3 sends left Command as Alt and right Command as left Super.
+// Luma uses the physical Super pair.
+export function macCommandKeysym(event) {
+  if (!event.isTrusted || event.defaultPrevented || event.isComposing ||
+      event.key !== 'Meta' || !event.metaKey) return null;
+  if (event.code === 'MetaLeft') return 0xffeb;
+  if (event.code === 'MetaRight') return 0xffec;
+  return null;
+}
+
+const modeSwitch = 0xff7e, leftAlt = 0xffe9;
+// Some layouts report the Option glyph even with Command held. Match
+// both the physical key and its symbol, leaving other layouts to noVNC.
+const optionGlyphs = {KeyD: '∂', KeyF: 'ƒ', KeyL: '¬', KeyO: 'ø', KeyV: '√'};
+
+function swapLeftOption(keyboard, symbol) {
+  keyboard._sendKeyEvent(keyboard._keyDownList.AltLeft, 'AltLeft', false);
+  keyboard._sendKeyEvent(symbol, 'AltLeft', true);
+}
+
+// Also used after a missing Command keyup. Never infer a new press from
+// event flags alone, or restore a key that blur/cleanup already released.
+export function restoreMacOption(keyboard) {
+  const keys = keyboard._keyDownList;
+  if (keys.AltLeft === leftAlt && !keys.AltRight && !keys.MetaLeft && !keys.MetaRight) {
+    swapLeftOption(keyboard, modeSwitch);
+  }
+}
+
+// noVNC sends left Option as Mode_switch. In an Option+Command chord
+// Qt can then see plain Command+V (copy instead of Move Here). Change
+// only a physical left Option held on this canvas, in either press order.
+// Use noVNC's own key ledger for keyup, interrupted input and blur.
+export function macOptionCommand(event, keyboard, commandKeys) {
+  // Firefox on macOS reports AltGraph for either Option. Require the
+  // left Alt key itself or its recorded Mode_switch, never ISO_Level3.
+  if (!event.isTrusted || event.defaultPrevented || event.isComposing || event.repeat ||
+      !event.altKey) return false;
+  const keys = keyboard._keyDownList;
+  if (event.type === 'keyup') {
+    // Command released first: restore normal Option for the next character.
+    if (event.metaKey || keys.AltLeft !== leftAlt ||
+        !((event.code === 'MetaLeft' && keys.MetaLeft === 0xffeb) ||
+          (event.code === 'MetaRight' && keys.MetaRight === 0xffec))) return false;
+    keyboard._sendKeyEvent(keys[event.code], event.code, false);
+    restoreMacOption(keyboard);
+    return true;
+  }
+  if (!event.metaKey || event.ctrlKey || event.shiftKey) return false;
+  if (event.type === 'keydown' && keys.AltLeft === leftAlt && !keys.AltRight &&
+      (keys.MetaLeft === 0xffeb || keys.MetaRight === 0xffec) &&
+      Object.hasOwn(optionGlyphs, event.code) && optionGlyphs[event.code] === event.key) {
+    keyboard._sendKeyEvent(event.code.toLowerCase().charCodeAt(3), event.code, true);
+    return true;
+  }
+  // macOS may omit C-up between ⌘C and ⌥⌘V while Command stays down.
+  // Leave those companions under the existing keyup guard. A key held
+  // before Command, or another physical modifier, still blocks remapping.
+  if (Object.keys(keys).filter(code => !commandKeys.has(code)).length !== 1) return false;
+  if (event.code === 'AltLeft' && event.key === 'Alt' &&
+      (keys.MetaLeft === 0xffeb || keys.MetaRight === 0xffec)) {
+    keyboard._sendKeyEvent(leftAlt, 'AltLeft', true);
+    return true;
+  }
+  if (keys.AltLeft === modeSwitch && macCommandKeysym(event)) swapLeftOption(keyboard, leftAlt);
+  return false;  // the ordinary Command handler still owns its press
+}
+
 // Focus can move between the viewer and the desktop before a physical
 // key is released. Keep repeats and the release in the original context.
 export class ViewerKeyGuard {
   held = new Map();
   canvasScope = Symbol();
+  commandKeys = new Set();
 
   // A foreground refresh can reuse the same canvas after releasing all keys.
   beginCanvas() {
     this.canvasScope = Symbol();
+    this.commandKeys.clear();
+  }
+
+  // Some Mac browsers omit keyup for keys pressed while Command is down.
+  // Retire just those keys before forwarding the final Command release.
+  // A key held before the chord, another modifier or a fresh press survives.
+  missingCommandUps(event, canvas, down, modifier) {
+    const press = event.type === 'keydown' && !event.repeat;
+    if (press || event.type === 'keyup') this.commandKeys.delete(event.code);
+    if (event.metaKey) {
+      if (press && event.target === canvas && event.code && !modifier &&
+          (down.MetaLeft === 0xffeb || down.MetaRight === 0xffec)) this.commandKeys.add(event.code);
+      return [];
+    }
+    const missing = [];
+    for (const code of this.commandKeys) {
+      if (code in down) {
+        missing.push(code);
+        // Discard late repeats and the matching physical release as well.
+        this.held.set(code, Symbol());
+      }
+    }
+    this.commandKeys.clear();
+    return missing;
+  }
+
+  // Search, Open, the switcher and overview need a normal release.
+  // Recover it at a real Command-up, or between two physical Tab or
+  // backquote presses while cycling. Ambiguous or stale input cancels.
+  completesMacShortcut(event, canvas, down, missing, wasCompanion) {
+    if (missing.length !== 1 || !event.isTrusted || event.ctrlKey || event.altKey ||
+        event.defaultPrevented || event.isComposing || event.repeat ||
+        event.target !== canvas || canvas.ownerDocument.activeElement !== canvas ||
+        !canvas.ownerDocument.hasFocus()) return false;
+    const [code] = missing;
+    if (!(code in down)) return false;
+    const command = down.MetaLeft === 0xffeb ? 'MetaLeft' : down.MetaRight === 0xffec ? 'MetaRight' : null;
+    if (!command) return false;
+    const switcher = code === 'Tab' || code === 'Backquote';
+    const released = event.type === 'keyup' && event.key === 'Meta' && event.code === command && !event.metaKey;
+    const cycle = switcher && wasCompanion && event.type === 'keydown' && event.metaKey && event.code === code;
+    if (!released && !cycle) return false;
+    if (!switcher && (event.shiftKey || !['Space', 'KeyO', 'ArrowDown', 'F9', 'F10'].includes(code))) return false;
+    return Object.keys(down).every(key => key === code || key === command ||
+      (switcher && event.shiftKey && (key === 'ShiftLeft' || key === 'ShiftRight')));
   }
 
   consumes(event, canvas) {

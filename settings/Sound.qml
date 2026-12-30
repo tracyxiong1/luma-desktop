@@ -196,5 +196,14 @@ ScrollView {
             wrapMode: Text.WordWrap
             color: theme.tokens.colors.muted
         }
+        Label {
+            Layout.fillWidth: true
+            Layout.leftMargin: theme.tokens.space.page
+            Layout.rightMargin: theme.tokens.space.page
+            visible: root.settingsWindow.displayState.remote && !root.sound.configured
+            text: qsTr("For sound in a new session, ask the host to start Luma with luma desktop --audio. Then choose “播放声音” (Play Sound) in the viewer toolbar.")
+            wrapMode: Text.Wrap
+            color: theme.tokens.colors.text
+        }
     }
 }

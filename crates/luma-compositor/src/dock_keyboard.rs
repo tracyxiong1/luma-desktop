@@ -78,6 +78,8 @@ struct DockFocus {
     order: u64,
     popups: Vec<WlSurface>,
     popup_escape: Option<(KeyEvent, Instant, bool)>,
+    // A direct search shortcut borrows the panel just for its popup.
+    direct_search: bool,
     desktop_dialog: Option<DockSurface>,
 }
 
@@ -459,7 +461,12 @@ impl Luma {
             && self.dock_keyboard.generation < u64::MAX
     }
 
-    pub(crate) fn enter_dock_keyboard(&mut self, event: KeyEvent, kind: ShellEntryTarget) {
+    pub(crate) fn enter_dock_keyboard(
+        &mut self,
+        event: KeyEvent,
+        kind: ShellEntryTarget,
+        direct_search: bool,
+    ) {
         let keyboard = self.seat.get_keyboard().unwrap();
         let focused = keyboard.current_focus();
         if self.dock_keyboard.current.as_ref().is_some_and(|s| {
@@ -470,6 +477,7 @@ impl Luma {
             self.discard_pending_ime_keys();
             self.note_input_focus_choice(event.gesture);
             saved.order = self.focus_choice_order();
+            saved.direct_search = direct_search;
             self.dock_keyboard.current = Some(saved);
             return;
         }
@@ -523,6 +531,7 @@ impl Luma {
             order: self.focus_choice_order(),
             popups: Vec::new(),
             popup_escape: None,
+            direct_search,
             desktop_dialog: None,
         });
         self.layout_shell();
@@ -583,6 +592,20 @@ impl Luma {
     }
 
     pub(crate) fn finish_menu_popup_escape(&mut self) {
+        // Direct Search borrowed the panel only to open one popup. Whether
+        // Escape, the shortcut, or a click dismissed it, never leave keyboard
+        // navigation on the first menu. An intervening focus choice wins.
+        if self.pending_activation.is_none()
+            && self
+                .focused_dock_root()
+                .is_some_and(|saved| saved.direct_search)
+        {
+            let saved = self.dock_keyboard.current.take().unwrap();
+            let target = self.resolve_dock_return(&saved.target);
+            self.system_keys.claim_dock_exit();
+            self.restore_dock_keyboard_focus(target, self.start_time.elapsed().as_millis() as u32);
+            return;
+        }
         let Some((event, at, true)) = self
             .dock_keyboard
             .current

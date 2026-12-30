@@ -785,6 +785,14 @@ async def exercise_center_search(desk, a11y, record, notify, close, event, note,
 
     search('RECEIPT', pointer=height!=240)
     visible_count(1)
+    if height != 240 and check_symbols:
+        click('Clear search')
+        a11y.node('Filter notifications', 'text', focused=True)
+        wait(lambda: center().get('count', 0) > 1, 'clearing brings the other notifications back')
+        assert center()['opening'] == opening
+        desk.send('type', '--clearmodifiers', '--', 'RECEIPT')
+        visible_count(1)
+        record('Clear search restores the list and leaves the same query field ready for typing')
     a11y.node('Accounting', 'heading')
     desk.send('key', 'Return')
     summary = a11y.node('Accounting. Archived report. Paid receipt', focused=True)

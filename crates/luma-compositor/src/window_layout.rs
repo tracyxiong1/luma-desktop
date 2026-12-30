@@ -1855,7 +1855,7 @@ impl Luma {
         })
     }
 
-    pub(crate) fn desktop_items_popup_on(
+    pub(crate) fn desktop_popup_on(
         &self,
         output: &Output,
         fullscreen: Option<&Window>,
@@ -1865,7 +1865,7 @@ impl Luma {
             (window
                 .toplevel()
                 .is_some_and(|top| top.wl_surface() == root)
-                && self.is_desktop_items(window)
+                && self.is_desktop_background(window)
                 && self.window_is_presented_on(window, output, fullscreen))
             .then_some((window, popup))
         })
@@ -1988,7 +1988,7 @@ impl Luma {
         }
         let output = self.output_at(pos)?;
         let fullscreen = self.foreground_fullscreen_on(output);
-        if let Some((window, _)) = self.desktop_items_popup_on(output, fullscreen.as_ref()) {
+        if let Some((window, _)) = self.desktop_popup_on(output, fullscreen.as_ref()) {
             let location = self.space.element_location(window)? - window.geometry().loc;
             if window
                 .surface_under(

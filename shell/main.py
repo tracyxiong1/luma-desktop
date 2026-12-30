@@ -13,6 +13,7 @@ import os
 from pathlib import Path
 import secrets
 import socket
+import stat
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
@@ -53,15 +54,18 @@ from workspace_actions import WorkspaceActions
 from system_actions import SystemActions, UNDO
 from automation import Automation
 from automation_draft import read_draft
-from launch_actions import LaunchActions
+from launch_actions import LaunchActions, hexadecimal
 from launch_owners import LaunchOwners, ITEM_ID as LAUNCH_ITEM_ID
 from clipboard_history import ClipboardHistory
 from content_open import ContentOpen
 from dock_pins import DockPins
 from control_frames import ControlFrames
 from file_search import FileSearch
+from search_calculation import calculate
+from settings_sections import take_shortcuts
 from gtk_menu import ApplicationMenu
-from menu_label import application_label, browser_entry, external_browser_entry, launcher_entry, menu_label
+from menu_label import (application_label, browser_entry, external_browser_entry, launched_browser_icon,
+                        launcher_entry, menu_label, workspace_summaries)
 from output_observer import OutputObserver
 
 
@@ -244,6 +248,7 @@ class ApplicationDirectory(QObject):
         self.sequence, self.revision = 0, -1
         self.buffer = bytearray()
         self.entries, self.launches = [], []
+        self._settings_actions = {}
         self.launcher_entries = []
         self.name_counts = Counter()
         self.recent_closed_apps = []
@@ -303,6 +308,33 @@ class ApplicationDirectory(QObject):
             self.desktop_menu = self.view_menu = False
             self.query = ''
         return self.showActions(FOLDER_HANDLER, 'go' if locations else 'file')
+
+    @Property(str, notify=changed)
+    def desktopFolderFingerprint(self):
+        return self.desktop_folder_action()[0]
+
+    def desktop_folder_action(self):
+        if not self.ready:
+            return '', ''
+        entry = next((row for row in self.entries if row['desktop_id'] == FOLDER_HANDLER), {})
+        if entry.get('launch_blocked'):
+            return '', ''
+        action = next((row for row in entry.get('actions', ()) if row['desktop_action'] == 'OpenDesktop'), {})
+        fingerprint = action.get('entry_fingerprint')
+        if action.get('launch_blocked') or not hexadecimal(fingerprint, 64):
+            return '', ''
+        # Use the same XDG location as Go and Files. Changes to its contents
+        # are harmless, but moving the location or replacing it cancels a press.
+        folder = standard_folders().get('Desktop')
+        if not folder:
+            return '', ''
+        try:
+            info = os.stat(folder)
+        except OSError:
+            return '', ''
+        if not stat.S_ISDIR(info.st_mode):
+            return '', ''
+        return fingerprint, f'{info.st_dev}:{info.st_ino}:{folder}'
 
     @Property(str, notify=changed)
     def dockTrashFingerprint(self):
@@ -401,11 +433,42 @@ class ApplicationDirectory(QObject):
 
     @Property(str, notify=changed)
     def fileFeedback(self):
-        return self.parent()._file_search.message
+        return self.parent()._file_search.feedback(lambda text: QGuiApplication.translate('Shell', text))
 
     @Property(bool, notify=changed)
     def fileBusy(self):
         return self.parent()._file_search.busy
+
+    @Property('QStringList', notify=changed)
+    def searchLocations(self):
+        return self.parent()._file_search.locations.enabledLocations
+
+    @Property(bool, notify=changed)
+    def searchLocationsError(self):
+        return bool(self.parent()._file_search.locations.message)
+
+    @Slot(str, result='QVariantMap')
+    def calculation(self, query):
+        return calculate(query)
+
+    @Slot(QObject, QObject, str, str, result=bool)
+    def copyCalculation(self, popup, item, query, receipt):
+        # Recompute only the currently displayed numeric result. Never accept
+        # a clipboard payload from the caller or override a text selection.
+        if (not self.ready or not self.popup_visible or self.system_menu or self.action_desktop_id
+                or self.fileMode or self.systemMode or self.count or query != self.query
+                or not self.parent().menu_input_current(popup, item, receipt)
+                or popup.property('calculationCopyItem') != item):
+            return False
+        value = calculate(query).get('value')
+        if not value or value != item.property('calculationResult'):
+            return False
+        QGuiApplication.clipboard().setText(value)
+        return True
+
+    @Property('QVariantMap', notify=changed)
+    def settingsActions(self):
+        return self._settings_actions if self.ready else {}
 
     @Property(str, notify=changed)
     def actionDesktop(self):
@@ -636,6 +699,7 @@ class ApplicationDirectory(QObject):
                     self.revision = message['revision']
                     state = message['state']
                     self.entries, self.launches = state['catalog'], state['launches']
+                    self._settings_actions = take_shortcuts(self.entries)
                     self.launcher_entries = [launcher_entry(row, QGuiApplication.translate) for row in self.entries]
                     self.name_counts = Counter(search_text(row['name']) for row in self.launcher_entries)
                     self.recent_closed_apps = state.get('recent_closed_apps', [])
@@ -852,6 +916,7 @@ class Desktop(QObject):
         self._menu_window = None
         self._top_panel_ui = {}
         self._desktop_items_ui = {}
+        self._wallpaper_ui = {}
         self._desktop_calendar_ui = {}
         self._panel_root_identities = set()
         self._panel_entry_receivers = {}
@@ -983,7 +1048,8 @@ class Desktop(QObject):
         self.focus_window_changed(QGuiApplication.focusWindow())
 
     @Slot(QObject)
-    def bindPanelRoot(self, window):
+    @Slot(QObject, bool)
+    def bindPanelRoot(self, window, keyboard_entry=True):
         if not isinstance(window, QWindow) or not shiboken6.isValid(window):
             return
         identity = window.property('_luma_panel_root_identity')
@@ -994,9 +1060,12 @@ class Desktop(QObject):
         self._panel_root_identities.add(identity)
         window.installEventFilter(self)
         window.installEventFilter(self._popups)
-        receiver = PanelEntryReceiver(self, identity)
-        self._panel_entry_receivers[identity] = receiver
-        receiver.observe(window)
+        # A wallpaper can parent a menu, but must never borrow keyboard
+        # focus as a navigable panel like the menu bar or desktop icons.
+        if keyboard_entry:
+            receiver = PanelEntryReceiver(self, identity)
+            self._panel_entry_receivers[identity] = receiver
+            receiver.observe(window)
         QObject.connect(window, SIGNAL('destroyed(QObject*)'), self,
                         lambda _destroyed, key=identity: self.panel_root_destroyed(key))
 
@@ -1010,7 +1079,9 @@ class Desktop(QObject):
     def observe_panel_entries(self):
         for window in QGuiApplication.allWindows():
             if self.is_panel_root(window):
-                self._panel_entry_receivers[window.property('_luma_panel_root_identity')].observe(window)
+                receiver = self._panel_entry_receivers.get(window.property('_luma_panel_root_identity'))
+                if receiver is not None:
+                    receiver.observe(window)
 
     def is_panel_root(self, window):
         return (isinstance(window, QWindow) and shiboken6.isValid(window)
@@ -1232,6 +1303,10 @@ class Desktop(QObject):
         return self.last_snapshot['state'].get('overview', {}) if self.last_snapshot else {}
 
     @Property('QVariantMap', notify=changed)
+    def workspaceSummaries(self):
+        return workspace_summaries(self.last_snapshot['state'], QGuiApplication.translate) if self.last_snapshot else {}
+
+    @Property('QVariantMap', notify=changed)
     def workRailStatus(self):
         state = self.last_snapshot['state'] if self.last_snapshot else {}
         return state.get('grouped_work', {}).get('keyboard_status') or {}
@@ -1403,6 +1478,12 @@ class Desktop(QObject):
     @Property(bool, constant=True)
     def headlessPreview(self):
         return os.environ.get('LUMA_HEADLESS_PREVIEW') == '1'
+
+    @Property(bool, constant=True)
+    def remoteSession(self):
+        # Presentation only. Core still decides whether history is available
+        # when its page opens. Do not prefetch clipboard contents for the tile.
+        return os.environ.get('LUMA_REMOTE_INPUT_SUPERVISED') == '1'
 
     @Slot(str, int)
     @Slot(str, int, bool)
@@ -1647,6 +1728,10 @@ class Desktop(QObject):
                         # interval; a new socket must never replace its owner.
                         self.socket.abort()
                         return
+            elif message.get("event") == "toggle_dock_auto_hide":
+                if (self.ready and message.get("epoch") == self.epoch
+                        and identity_string(message.get("shell_generation")) == self._dock_actions.generation):
+                    self._appearance.chooseDockAutoHide(not self._appearance.dockAutoHide)
             elif message.get("event") == "snapshot" and message.get("epoch") == self.epoch:
                 if message["revision"] < self.revision:
                     continue
@@ -1750,6 +1835,7 @@ class Desktop(QObject):
                 control_services_initialized=self._control_services is not None,
                 content_open=self._content_open.snapshot(), dock_trash=self._dock_trash.snapshot(),
                 desktop_items_ui=self._desktop_items_ui,
+                wallpaper_ui=self._wallpaper_ui,
                 desktop_calendar_ui=self._desktop_calendar_ui)
             temporary.write_text(json.dumps(diagnostic))
             temporary.replace(destination)
@@ -1758,6 +1844,12 @@ class Desktop(QObject):
     def recordDesktopItemsUi(self, value):
         if value != self._desktop_items_ui:
             self._desktop_items_ui = value
+            self.record_state()
+
+    @Slot('QVariantMap')
+    def recordWallpaperUi(self, value):
+        if value != self._wallpaper_ui:
+            self._wallpaper_ui = value
             self.record_state()
 
     @Slot('QVariantMap')
@@ -3013,6 +3105,9 @@ class Desktop(QObject):
                                 pin_candidate_name=candidate_entry['name'],
                                 pin_candidate_fingerprint=candidate_entry['entry_fingerprint'])
             icon = catalog.get('icon', '') if catalog else ''
+            if not catalog and len(members) == 1 and generation is not None:
+                icon = launched_browser_icon(members[0], application, launches_by_generation.get(generation),
+                                             catalog_by_id)
             rows[-1].update(has_icon=bool(icon), icon_url=icon_url(icon))
         rows = self.arrange_dock_pins(rows, catalog_by_id, preferred_pin)
         self.append_recent_dock_apps(rows, catalog_by_id)
@@ -3411,7 +3506,7 @@ def main(entry_ns=_STARTUP_ENTRY_NS, entry_cpu_ns=_STARTUP_ENTRY_CPU_NS):
         windows = NotesWindows(state_home, appearance, note_outputs,
                                Path(__file__).with_name('Probe.qml'), Probe)
         try:
-            return app.exec() if windows.start(note_mode == 'restore') else 1
+            return app.exec() if windows.start(note_mode == 'restore', document=args.document) else 1
         finally:
             windows.dispose()
     engine = QQmlApplicationEngine()

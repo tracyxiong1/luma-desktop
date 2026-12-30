@@ -457,42 +457,59 @@ def exercise_compact(desk, profile, document, record, result):
         return (0 <= box['x'] < box['x']+box['width'] <= view['width']
                 and 0 <= box['y'] < box['y']+box['height'] <= view['height'])
 
-    def footer_fit(view):
+    def content_fit(view, minimum_rows):
         ui = shell()['content_open']['ui']
-        rows = {name: ui[name] for name in ('defaults', 'cancel', 'open')}
-        return rows if all(fitted(view, box) for box in rows.values()) else None
+        buttons = {name: ui[name] for name in ('defaults', 'cancel', 'open')}
+        rows = [box for box in ui['handlers'] if box['in_view']]
+        if (ui['request'] == request and ui['list_focused'] and buttons['open']['enabled']
+                and len(rows) >= minimum_rows and any(box['index'] == 0 for box in rows)
+                and all(fitted(view, box) for box in [*rows, *buttons.values()])
+                and max(box['y']+box['height'] for box in rows) <= min(box['y'] for box in buttons.values())
+                and all(buttons[left]['x']+buttons[left]['width'] <= buttons[right]['x']
+                        for left, right in (('defaults', 'cancel'), ('cancel', 'open')))):
+            return buttons, len(rows)
 
     def geometry(view):
         return {key: view[key] for key in ('x', 'y', 'width', 'height', 'buffer')}
 
     def window_fit(width, height):
         window = panel('content_dialog')
-        if (window and window['active'] and 0 <= window['x'] < window['x']+window['width'] <= width
-                and 0 <= window['y'] < window['y']+window['height'] <= height):
+        dock = panel('dock')
+        if (window and dock and window['active'] and 0 <= window['x'] < window['x']+window['width'] <= width
+                and shell()['top_panel']['height'] <= window['y'] < window['y']+window['height'] <= dock['y'] <= height):
             return window
 
     resize(1280, 800)
     note = desk.open_app('Notes', 'org.luma.Probe', desktop_id='org.luma.Notes.desktop')
-    original, selection = open_chooser()
+    opening, selection = open_chooser()
     request = selection['request']
+    # Height follows the wrapped file path and the current theme. Compare to
+    # this opening after all seven ordinary rows and the footer are visible.
+    original = wait(lambda: window if (window := window_fit(640, 800)) and window['width'] == 600
+                    and content_fit(window, 7) else None, 'the ordinary chooser fits above the Dock')
+    assert original['id'] == opening['id']
+    ordinary_size = original['width'], original['height']
     resize(640, 480)
     view = wait(lambda: window_fit(320, 480), 'the active dialog fits the primary output')
-    buttons = wait(lambda: footer_fit(view), 'all three footer controls lie inside the visible dialog')
-    evidence = result['compact'] = {'window': geometry(view), 'buttons': buttons}
+    buttons, rows = wait(lambda: content_fit(view, 1), 'a list row and the footer controls fit the visible dialog')
+    evidence = result['compact'] = {'original': geometry(original), 'window': geometry(view),
+                                    'buttons': buttons, 'visible_rows': rows}
     assert original['id'] == view['id'] and shell()['content_open']['request'] == request
     record('the same open file dialog and all three footer buttons fit after shrinking the output')
 
     resize(1280, 800)
     expanded = wait(lambda: window if (window := window_fit(640, 800)) and
-                    (window['width'], window['height']) == (600, 500) else None,
+                    (window['width'], window['height']) == ordinary_size else None,
                     'the same dialog regains its ordinary size')
+    evidence['restored_buttons'], evidence['restored_rows'] = wait(
+        lambda: content_fit(expanded, 7), 'the ordinary list and footer are fully restored')
     evidence['restored'] = geometry(expanded)
     assert expanded['id'] == original['id'] and shell()['content_open']['request'] == request
     record('the original file request survives restoring the larger output')
 
     resize(640, 480)
     view = wait(lambda: window_fit(320, 480), 'the original chooser again fits the compact output')
-    buttons = wait(lambda: footer_fit(view), 'the compact footer has settled')
+    buttons, _ = wait(lambda: content_fit(view, 1), 'the compact footer has settled')
     desk.click(view, buttons['cancel'])
     wait(lambda: not panel('content_dialog') and desk.window('org.luma.Probe')['active'],
          'the pointer Cancel returns to the original Notes')

@@ -13,6 +13,7 @@ Popup {
     required property var network
     required property var power
     required property var profiles
+    required property var notificationController
     required property point parentPosition
     required property int bottomLimit
     readonly property bool explicitPosition: true
@@ -23,6 +24,8 @@ Popup {
     readonly property var wifiNetworks: network.networks.view
     readonly property var supply: power.view
     readonly property var mode: profiles.view
+    readonly property Item settingsActionItem: displayButton
+    property bool displayRejected: false
     property bool devicesExpanded: false
     property bool clipboardOpen: false
     property bool bluetoothOpen: false
@@ -222,6 +225,7 @@ Popup {
         devicesExpanded = false
         lockRequest = ""
         lockRejected = false
+        displayRejected = false
         appearanceError.visible = false
         audio.watch(false)
         bluetooth.watch(false)
@@ -2437,9 +2441,13 @@ Popup {
                         Layout.columnSpan: audioHeading.columns - (audioHeading.compact ? 1 : 0)
                         readonly property string details: controls.sound.available ? controls.sound.name : !controls.sound.configured
                             ? qsTr("Audio service is not configured for this session")
+                            : controls.sound.loading ? qsTr("Checking audio outputs…")
                             : controls.sound.error === "unavailable" ? qsTr("Audio service unavailable") : qsTr("No audio output")
+                        readonly property bool remoteAudioOff: controls.bridge.remoteSession && !controls.sound.configured
                         Accessible.name: details
-                        text: audioHeading.compact && !controls.sound.configured ? qsTr("Not configured") : details
+                        Accessible.description: remoteAudioOff ? text : ""
+                        text: remoteAudioOff ? qsTr("Off. See System Settings → Sound for setup.")
+                            : audioHeading.compact && !controls.sound.configured ? qsTr("Not configured") : details
                         textFormat: Text.PlainText
                         font.pixelSize: audioHeading.compact || controls.sound.available ? theme.tokens.font.small : theme.tokens.font.body
                         wrapMode: Text.WordWrap
@@ -2577,8 +2585,39 @@ Popup {
             }
         }
         ControlGroup {
+            id: displayGroup
+            property Item disclosure: SettingsLaunchButton {
+                id: displayButton
+                parent: displayGroup
+                anchors.fill: parent
+                z: 1
+                appearance: theme
+                bridge: controls.bridge
+                popup: controls
+                launchDesktopAction: "OpenDisplays"
+                horizontalPadding: 10
+                visible: available
+                text: qsTr("Open Display Settings")
+                Accessible.name: text
+                background: Rectangle {
+                    radius: displayGroup.radius
+                    color: Qt.alpha(theme.tokens.colors.text, displayButton.down ? 0.12 : displayButton.hovered ? 0.06 : 0)
+                    border.width: displayButton.visualFocus ? 2 : 0
+                    border.color: theme.tokens.colors.focus
+                }
+                contentItem: Item {
+                    ControlGlyph {
+                        glyph: "disclosure"
+                        ink: theme.tokens.colors.muted
+                        anchors.right: parent.right
+                        anchors.verticalCenter: parent.verticalCenter
+                    }
+                }
+                onRejected: controls.displayRejected = true
+            }
             paired: controlPage.pairDisplay
             GridLayout {
+                Layout.rightMargin: displayButton.visible ? 16 : 0
                 columns: 2
                 columnSpacing: 7
                 rowSpacing: 1
@@ -2609,6 +2648,19 @@ Popup {
                     }
                 }
             }
+            Label {
+                Layout.fillWidth: true
+                Layout.rightMargin: displayButton.visible ? 16 : 0
+                visible: controls.displayRejected || (!displayButton.available && controls.bridge.directory.ready)
+                text: !controls.bridge.remoteSession ? qsTr("Open Displays in System Settings.")
+                    : controls.bridge.headlessPreview
+                        ? qsTr("To resize, choose “桌面 %1×%2” in the viewer toolbar.")
+                            .arg(controls.bridge.outputWidth).arg(controls.bridge.outputHeight)
+                        : qsTr("To resize, choose “桌面尺寸” in the viewer toolbar.")
+                wrapMode: Text.Wrap
+                color: theme.tokens.colors.muted
+                onVisibleChanged: if (visible && controls.opened) Accessible.announce(text, Accessible.Polite)
+            }
         }
         ControlGroup {
             paired: controlPage.pairDisplay
@@ -2632,6 +2684,7 @@ Popup {
                     Accessible.role: Accessible.Heading
                 }
                 Luma.PowerStatusLabel {
+                    id: powerReadout
                     Layout.fillWidth: true
                     Layout.minimumWidth: 0
                     font.pixelSize: parent.columns === 2 ? theme.tokens.font.small : theme.tokens.font.body
@@ -2639,6 +2692,14 @@ Popup {
                     compact: controlPage.pairDisplay
                     supply: controls.supply
                     color: controls.supply.warning >= 3 ? theme.tokens.colors.errorStrong : theme.tokens.colors.muted
+                    readonly property bool localHint: controls.bridge.remoteSession
+                        && (supply.status === "unavailable" || supply.status === "absent")
+                    Accessible.description: localHint ? qsTr("Check the battery on your local device.") : ""
+                    Binding on text {
+                        when: powerReadout.localHint
+                        value: (powerReadout.supply.status === "absent" ? powerReadout.details + " · " : "")
+                            + qsTr("Check locally")
+                    }
                 }
             }
             RowLayout {
@@ -2872,6 +2933,98 @@ Popup {
                 color: theme.tokens.colors.text
             }
         }
+        ControlGroup {
+            visible: controls.notificationController.centerAvailable
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: theme.tokens.space.sm
+                ReceiptButton {
+                    id: quietToggle
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 0
+                    Layout.preferredHeight: 32
+                    padding: 0
+                    hoverEnabled: true
+                    text: qsTr("Do Not Disturb")
+                    checked: controls.notificationController.doNotDisturb
+                    readonly property double untilMs: controls.notificationController.quietUntilMs
+                    targetRevision: checked + "/" + untilMs
+                    Accessible.role: Accessible.CheckBox
+                    Accessible.checkable: true
+                    Accessible.checked: checked
+                    Accessible.description: quietDescription.text
+                    onSubmit: accessible => controls.notificationController.centerAction(
+                        controls, checked ? "resume" : "quiet", "", "", accessible)
+                    background: Rectangle {
+                        radius: height / 2
+                        color: quietToggle.hovered || quietToggle.down ? theme.tokens.colors.selection : "transparent"
+                        border.width: quietToggle.visualFocus ? 2 : 0
+                        border.color: theme.tokens.colors.focus
+                    }
+                    contentItem: RowLayout {
+                        spacing: theme.tokens.space.sm
+                        Rectangle {
+                            implicitWidth: 32
+                            implicitHeight: 32
+                            radius: 16
+                            color: !quietToggle.checked ? theme.tokens.colors.border
+                                : theme.highContrast ? theme.tokens.colors.accent : "#7048c7"
+                            PanelSymbol {
+                                anchors.centerIn: parent
+                                glyph: "notifications"
+                                quiet: true
+                                ink: !quietToggle.checked ? theme.tokens.colors.text
+                                    : theme.highContrast ? theme.tokens.colors.onAccent : "white"
+                            }
+                        }
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 0
+                            Label {
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 0
+                                text: quietToggle.text
+                                font.bold: true
+                                color: theme.tokens.colors.text
+                                elide: Text.ElideRight
+                            }
+                            Label {
+                                id: quietDescription
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 0
+                                text: !quietToggle.checked ? qsTr("Off")
+                                    : quietToggle.untilMs > 0 ? qsTr("Until %1").arg(
+                                        Qt.formatTime(new Date(quietToggle.untilMs), "HH:mm")) : qsTr("On")
+                                color: theme.tokens.colors.muted
+                                elide: Text.ElideRight
+                                onTextChanged: if (controls.opened && controlPage.visible)
+                                    Accessible.announce(quietToggle.text + " " + text, Accessible.Polite)
+                            }
+                        }
+                    }
+                }
+                ReceiptButton {
+                    text: qsTr("1 hour")
+                    Accessible.name: qsTr("Turn on Do Not Disturb for 1 hour")
+                    capsule: true
+                    horizontalPadding: 12
+                    Layout.preferredHeight: 30
+                    targetRevision: quietToggle.targetRevision
+                    onSubmit: accessible => controls.notificationController.centerAction(
+                        controls, "quiet_hour", "", "", accessible)
+                }
+            }
+            Label {
+                Layout.fillWidth: true
+                visible: text.length > 0
+                text: controls.notificationController.preferenceError === "save_failed"
+                    ? qsTranslate("NotificationCenter", "Could not save Do Not Disturb. The change applies to this session.")
+                    : controls.notificationController.preferenceError === "load_failed"
+                        ? qsTranslate("NotificationCenter", "Could not load Do Not Disturb. It is off until you change it.") : ""
+                color: theme.tokens.colors.errorStrong
+                wrapMode: Text.WordWrap
+            }
+        }
         ReceiptButton {
             Layout.columnSpan: controlPage.columns
             id: clipboardButton
@@ -2881,6 +3034,8 @@ Popup {
             Layout.preferredHeight: tileMode ? 52 : implicitHeight
             horizontalPadding: tileMode ? 10 : 6
             text: qsTr("Clipboard History")
+            Accessible.name: text
+            Accessible.description: controls.bridge.remoteSession ? qsTr("Local sessions only") : ""
             background: TileSurface {
                 Rectangle {
                     anchors.fill: parent
@@ -2892,7 +3047,7 @@ Popup {
                 }
             }
             contentItem: Label {
-                text: clipboardButton.text
+                text: controls.bridge.remoteSession ? qsTr("Clipboard History · Local only") : clipboardButton.text
                 color: theme.tokens.colors.text
                 verticalAlignment: Text.AlignVCenter
                 font.bold: clipboardButton.tileMode

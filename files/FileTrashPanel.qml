@@ -192,10 +192,28 @@ Item {
             onTriggered: trashBrowser.updateFilterAndFocus()
         }
         Shortcut {
-            sequence: "Ctrl+F"
+            sequences: ["Ctrl+F", "Meta+F"]
             enabled: trashBrowser.opened && !trashRestoreTo.visible && !trashDelete.visible
             autoRepeat: false
             onActivated: trashBrowser.openFilter()
+        }
+        // Only the focused list or its selected-items action can put
+        // anything back. A dialog, a text field or stale rows cannot.
+        Shortcut {
+            sequence: "Meta+Backspace"
+            autoRepeat: false
+            enabled: trashBrowser.opened && panel.hostWindow.active && !trashBrowser.waiting
+                && !trashRestoreTo.visible && !trashDelete.visible
+                && (trashContents.view.currentItem?.rowFocused === true || trashRestoreSelected.activeFocus)
+            onActivated: {
+                if (trashBrowser.selection.count > 0) {
+                    if (trashRestoreSelected.enabled) trashRestoreSelected.clicked()
+                    return
+                }
+                const row = trashContents.view.currentItem
+                if (row?.rowFocused && row.modelData.can_restore)
+                    panel.hostWindow.restoreTrashItem(row.modelData.id)
+            }
         }
         Connections {
             target: trashContents.view
@@ -237,8 +255,10 @@ Item {
             TrashActionButton {
                 id: trashRestoreSelected
                 objectName: "trash-restore-selected"
-                text: panel.hostWindow.compactWidth ? qsTranslate("Files", "Restore") : qsTranslate("Files", "Restore Selected")
-                Accessible.name: qsTranslate("Files", "Restore selected items")
+                text: panel.hostWindow.compactWidth ? qsTranslate("Files", "Put Back") : qsTranslate("Files", "Put Back Selected")
+                Accessible.name: qsTranslate("Files", "Put Back Selected")
+                ToolTip.visible: hovered || visualFocus
+                ToolTip.text: qsTranslate("Files", "Put Back (⌘⌫)")
                 visible: trashBrowser.selection.count > 0
                 enabled: !trashBrowser.waiting && trashBrowser.selection.original
                 onClicked: {
@@ -377,6 +397,7 @@ Item {
                         }
                     }
                     objectName: "trash-name-filter"
+                    Keys.onPressed: event => Luma.TextCommands.handle(trashNameFilter, event)
                     Layout.fillWidth: true
                     Layout.minimumWidth: 0
                     placeholderText: qsTranslate("Files", "Filter Trash by name")
@@ -609,7 +630,9 @@ Item {
                             id: trashRestoreOriginal
                             background: TrashButtonFace {}
                             objectName: "restore-trash-" + modelData.id
-                            text: qsTranslate("Files", "Restore")
+                            text: qsTranslate("Files", "Put Back")
+                            ToolTip.visible: hovered || visualFocus
+                            ToolTip.text: qsTranslate("Files", "Put Back (⌘⌫)")
                             focusPolicy: trashRow.current ? Qt.StrongFocus : Qt.ClickFocus
                             Accessible.description: modelData.location
                             visible: modelData.can_restore

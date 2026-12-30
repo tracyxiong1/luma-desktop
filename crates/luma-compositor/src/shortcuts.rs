@@ -258,7 +258,7 @@ impl Luma {
         Some(ACTIONS[matched])
     }
 
-    fn shortcut_letter(&mut self, code: Keycode) -> Option<u8> {
+    pub(crate) fn shortcut_letter(&mut self, code: Keycode) -> Option<u8> {
         let keyboard = self.seat.get_keyboard()?;
         let symbol = keyboard.with_xkb_state(self, |context| {
             let xkb = context.xkb().lock().unwrap();
@@ -268,6 +268,27 @@ impl Luma {
         })?;
         let letter = u8::try_from(symbol).ok()?.to_ascii_lowercase();
         letter.is_ascii_lowercase().then_some(letter)
+    }
+
+    pub(crate) fn minimize_shortcut(&mut self, code: Keycode) -> bool {
+        if self.shortcut_letter(code) != Some(b'm')
+            || self.active_shell_popup().is_some()
+            || self.popup_grab.is_some()
+            || self.remote_text_input.composing()
+        {
+            return false;
+        }
+        let Some(window) = self.active_window.clone() else {
+            return false;
+        };
+        let focused = self
+            .seat
+            .get_keyboard()
+            .and_then(|k| k.current_focus())
+            .and_then(|focus| self.window_for_keyboard_focus(&focus));
+        focused.as_ref() == Some(&window)
+            && self.allows_control(&window, crate::placement_protocol::Control::Minimize)
+            && self.minimize_window(&window)
     }
 
     pub(crate) fn apply_window_shortcut(&mut self, code: Keycode, paired: bool) -> bool {
