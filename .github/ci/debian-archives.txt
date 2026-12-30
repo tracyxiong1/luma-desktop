@@ -101,11 +101,17 @@ d5f6d4238d50c20d8596ea0d9575b8af55bf92a3  pam/libpam0g-dev_1.5.2-6+deb12u2_amd64
 ad4ee58eda4d5a1a34d2f56ff3a8e15e7f528093  pixman/libpixman-1-0_0.42.2-1_amd64.deb
 f3c08c6fb161601889c038ee37251adfb3cfd55b  pixman/libpixman-1-dev_0.42.2-1_amd64.deb
 c6261330a99a2f2f6597ea662103eaa3d893addf  pygobject/python3-gi_3.42.2-3+b1_amd64.deb
+2e5d159c941b1a1c719b4a171f9cb7e02c22026b  qtbase-opensource-src/libqt5core5a_5.15.8+dfsg-11+deb12u3_amd64.deb
+60ba5589d75c17b17b8e72c1b8eec88395f44b6b  qtbase-opensource-src/libqt5gui5_5.15.8+dfsg-11+deb12u3_amd64.deb
+096bbb370ab8b4a2fa667aa805ab8332a829c8fd  qtbase-opensource-src/qtbase5-dev-tools_5.15.8+dfsg-11+deb12u3_amd64.deb
+715a147e613ea95df086ecc84d1eb54bf597bcc6  qtbase-opensource-src/qtbase5-dev_5.15.8+dfsg-11+deb12u3_amd64.deb
+44110d97d5aa75979662dbe6252198e59f32689a  qtbase-opensource-src/qtbase5-private-dev_5.15.8+dfsg-11+deb12u3_amd64.deb
 fe4d296ec92dd1e0f296712fa6827538009a4411  rhash/librhash0_1.4.3-3_amd64.deb
 71c31c7f10166f354314ca87af4d043f79bc99b1  vte2.91/gir1.2-vte-2.91_0.70.6-2~deb12u1_amd64.deb
 310740d5f19c0ac5bc6d82e283522e31224831b7  vte2.91/libvte-2.91-0_0.70.6-2~deb12u1_amd64.deb
 31e35ed15a393c4e721442b5309afd13b9049a2f  vte2.91/libvte-2.91-common_0.70.6-2~deb12u1_amd64.deb
 f433e2ca419a6b6ef4a3ee35e33792deef83862e  vulkan-loader/libvulkan-dev_1.3.239.0-1_amd64.deb
+e741eafe886e0eb9577a093d7a7036faa31dd51d  wayland-protocols/wayland-protocols_1.31-1_all.deb
 7b28e357f1240d1f9494ed223fe44a2618f638d1  wayland-protocols/wayland-protocols_1.43-1~bpo12+1_all.deb
 83b4d8fbb9168640c13aedd20c650a109a997a9e  wayland/libwayland-bin_1.21.0-1_amd64.deb
 c802807bfa947425fe9ea0bf607f89740fe32873  wayland/libwayland-client0_1.21.0-1_amd64.deb

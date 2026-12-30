@@ -70,6 +70,7 @@ if __name__ == '__main__':
         prepare('xwayland-build', 'xwayland-debs')
         prepare('ime-backports', 'fcitx-backports-debs')
         prepare('fcitx5/xim-build', 'fcitx-backports-debs')
+        prepare('fcitx5/qt5-build', 'fcitx-backports-debs')
         prepare('compat', 'compat-debs', unpack='compat',
                 packages={'fcitx5-frontend-gtk4', 'fcitx5-frontend-qt5', 'libfcitx5-qt1', 'libfcitx5gclient2'})
     elif mode == 'qt':

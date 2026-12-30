@@ -26,6 +26,8 @@ WEBKIT_SYSFS = ('/sys/block', '/sys/bus', '/sys/class', '/sys/dev', '/sys/device
 WINDOWS = 'verify-linux-windows.py'
 EDITOR = 'verify-editor-paste.py'
 WORKFLOW = 'verify-linux-workflows.py'
+QT_SAVE = re.compile(rb'^CI_EDITOR_SAVE ((?:latin replace|mixed append) readback '
+                     + reports.SAVE_RESULT + rb')$', re.MULTILINE)
 REPLACEMENT = 'verify-x11-replacement.py'
 MEASURE = 'measure-linux-apps.py'
 METRICS = {'notes_launch_ms', 'notes_key_ms', 'mousepad_launch_ms', 'mousepad_edit_save_ms',
@@ -156,6 +158,8 @@ def diagnosis(script, tail):
         data = tail.encode()
         if match := reports.EDITOR_START.search(data) or reports.EDITOR_SAVE.search(data):
             return location + ' ' + match[1].decode()
+    if script == WORKFLOW and (match := QT_SAVE.search(tail.encode())):
+        return location + ' ' + match[1].decode()
     for pattern, category in [('No usable sandbox', 'sandbox-unavailable'),
                               ('SUID sandbox helper binary', 'sandbox-helper'),
                               ('Failed to move to new namespace', 'namespace'),

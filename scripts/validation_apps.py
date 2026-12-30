@@ -92,6 +92,59 @@ def foreground(desk, match=lambda w: True):
                  and w['mapped'] and w['visible'] and w['buffer'] and w['active'] and match(w)), None)
 
 
+def saved(path, value):
+    # Some editors append one final newline on save. Never strip other content.
+    try:
+        data = path.read_bytes()
+        return data == value.encode() or (not value.endswith('\n') and data == (value + '\n').encode())
+    except FileNotFoundError:
+        return False
+
+
+def readback_result(path, before, expected):
+    """Classify a failed synthetic save without exposing bytes or lengths."""
+    try:
+        data = path.read_bytes()
+    except FileNotFoundError:
+        return 'missing'
+    if data == before:
+        return 'unchanged'
+    text = data.rstrip(b'\r\n')
+    want = expected.encode().rstrip(b'\r\n')
+    if not text:
+        return 'blank'
+    if text == want:
+        return 'matched' if data == expected.encode() else 'line-ending'
+    if before.rstrip(b'\r\n') in text:
+        return 'residual'
+    if text in want:
+        return 'partial'
+    if want in text:
+        return 'extra'
+    return 'changed'
+
+
+def save_edit(desk, doc, value, stage, operation, *, modified=None, timeout=6):
+    """Require a new, byte-exact save and, where observable, a dirty-to-clean transition."""
+    assert not saved(doc, value), 'a previous save could mask a missed paste or key'
+    before = doc.read_bytes()
+    step = 'modified'
+    try:
+        if modified is not None:
+            wait(lambda: modified(True), 'Editor received the edit')
+        step = 'readback'
+        desk.send('key', 'ctrl+s')
+        wait(lambda: saved(doc, value), 'exact contents in the original file', timeout)
+        if modified is not None:
+            # The file can change before the editor has finished saving.
+            # Do not reuse its dirty indicator on the following edit.
+            step = 'clean'
+            wait(lambda: modified(False), 'Editor finished saving the edit')
+    except AssertionError:
+        print('CI_EDITOR_SAVE', stage, operation, step, readback_result(doc, before, value), flush=True)
+        raise
+
+
 def startup_result(run, desktop_id):
     """Classify a failed launch without disclosing arguments, titles, paths or raw logs."""
     try:

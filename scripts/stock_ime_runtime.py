@@ -17,6 +17,7 @@ BACKPORTS = Path('.local/fcitx-backports')
 BACKPORTS_PACKAGES = 'dependencies/ime-backports-packages.sha256'
 BACKPORTS_RECEIPT = 'dependencies/ime-backports-runtime.sha256'
 XIM_SOURCE = 'ime/xim.cpp'
+QT5_SOURCE = 'ime/qt5_input.cpp'
 
 
 def default_runtime(product_root=ROOT):
@@ -94,6 +95,9 @@ def bundle_metadata(product_root, *, runtime='system'):
         if (product_root / XIM_SOURCE).is_file():
             from fcitx_xim import MODULE, load
             result['xim_sha256'] = digest(load(product_root) / MODULE)
+        if (product_root / QT5_SOURCE).is_file():
+            from fcitx_qt5 import MODULE as QT5_MODULE, load as load_qt5
+            result['qt5_sha256'] = digest(load_qt5(product_root) / QT5_MODULE)
     elif runtime != 'system' or os.path.lexists(product_root / BACKPORTS):
         raise ValueError(f'Invalid Debian Fcitx runtime selection: {runtime}')
     return result

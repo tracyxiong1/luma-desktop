@@ -344,7 +344,9 @@ scripts/run-session.sh --with-demo --with-gtk --with-chromium --with-ime
 
 当前版本的 `releasectl.py stage` 会自动装配 Backports 运行时，启动时传入 `--with-ime` 即可。历史版本使用其封存清单中的运行时。有明确的系统 Fcitx 兼容性验证需求时，工作区使用 `--with-ime --stock-ime`，装配使用 `stage --with-stock-ime`。
 
-运行 `scripts/bootstrap-compat.sh` 准备 GTK、Qt 5 输入法模块和 Backports Fcitx。启用 `--with-ime` 后，外部 Qt 5 应用可通过 Fcitx 输入中文。兼容多个输入法后端的 Qt 版本优先使用 Wayland。内置应用沿用原有设置。
+运行 `scripts/bootstrap-compat.sh` 准备兼容组件。在已有工作区更新输入法时，重新运行 `scripts/bootstrap-fcitx-backports.sh`。
+
+默认的 Backports 会话为外部 Qt 5 Wayland 应用加载 [Luma 输入法插件](../ime/qt5_input.cpp)。普通按键和拼音都由桌面按顺序交给 Fcitx。插件通过 Wayland 的 text-input-v3 协议接收预编辑和提交结果。X11 应用继续使用发行版插件。支持多个输入法后端的 Qt 版本优先使用 Wayland。内置应用沿用原有设置。
 
 启动时加入 `--with-x11 --with-ime --with-x11-ime`，XWayland 上的 GTK 应用优先通过 Fcitx 模块连接本会话的私有 D-Bus。GTK3 使用会话内模块注册表。GTK3 找不到 Fcitx 模块时可回退到 XIM，内置的 X11 验证样例也使用 XIM。原生 Wayland GTK3 和 GTK4 使用 text-input-v3。
 

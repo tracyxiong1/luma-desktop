@@ -48,6 +48,16 @@ class ApplicationEnvironment(unittest.TestCase):
             self.assertEqual(enabled['QT_PLUGIN_PATH'], '/custom:'+root)
             self.assertEqual(enabled['QT_IM_MODULE'], 'fcitx')
             self.assertEqual(enabled['QT_IM_MODULES'], 'wayland;fcitx')
+            private = Path(root)/'private'
+            wayland = dict(session, QT_QPA_PLATFORM='wayland')
+            bus = external_environment(wayland, with_ime=True, qt5_plugins=private)
+            self.assertEqual(bus['QT_PLUGIN_PATH'], f'/custom:{private}:{root}')
+            self.assertEqual(bus, application_environment(wayland, app, 'app', browser_gtk=False,
+                                                          with_ime=True, qt5_plugins=private))
+            for override in (dict(QT_QPA_PLATFORM='xcb'), dict(QT_IM_MODULE='fcitx'),
+                             dict(QT_IM_MODULE='custom'), dict(FCITX_QT_ENABLE_SURROUNDING_TEXT='0')):
+                env = external_environment(wayland | override, with_ime=True, qt5_plugins=private)
+                self.assertEqual(env['QT_PLUGIN_PATH'], '/custom:' + root)
             self.assertEqual(enabled, external_environment(enabled, with_ime=True))
             self.assertEqual(enabled, application_environment(session, app, 'app', browser_gtk=False, with_ime=True))
             self.assertNotIn('QT_QUICK_BACKEND', enabled)
@@ -58,6 +68,9 @@ class ApplicationEnvironment(unittest.TestCase):
             self.assertEqual(disabled['QT_PLUGIN_PATH'], '/custom')
             builtin = replace(app, desktop_id='org.luma.Notes.desktop')
             self.assertEqual(application_environment(session, builtin, 'app', browser_gtk=False, with_ime=True), session)
+            self.assertEqual(application_environment(session, builtin, 'app', browser_gtk=False,
+                                                     with_ime=True, qt5_plugins=private), session)
+            self.assertEqual(external_environment(session, with_ime=False, qt5_plugins=private), disabled)
         self.assertEqual(session['QT_QUICK_BACKEND'], 'software')
         override = external_environment(dict(QT_IM_MODULE='custom', QT_QUICK_BACKEND='custom'), with_ime=True)
         self.assertEqual(override['QT_IM_MODULE'], 'custom')

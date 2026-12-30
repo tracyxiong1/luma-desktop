@@ -202,8 +202,15 @@ The default XIM frontend for sessions using the private Backports runtime is
 [part of Luma](ime/xim.cpp). It links to Fcitx 5, xcb-imdkit, XCB and
 xkbcommon using the [pinned development packages](dependencies/fcitx5/xim-build-packages.txt).
 The build stores the frontend separately from the unmodified Debian runtime.
-Qt 5 applications can use the Debian Fcitx Qt plugin in the
-[compatibility packages](dependencies/compat-packages.txt).
+
+For external Qt 5 Wayland applications the Backports session supplies a
+[Luma text-input-v3 client](ime/qt5_input.cpp). It is built against unmodified
+[Debian Qt 5 and Wayland packages](dependencies/fcitx5/qt5-build-packages.txt).
+The [build](scripts/build-fcitx-qt5.sh) uses wayland-scanner and the packaged
+[text-input-unstable-v3 protocol](licenses/Wayland-text-input-v3.txt).
+Applications supply their own Qt libraries.
+The Debian Fcitx Qt plugin in the [compatibility packages](dependencies/compat-packages.txt)
+remains available for XCB and stock sessions.
 
 Early native IME validation used the host's unmodified Fcitx 5.0.21, Chinese Addons
 5.0.16 and libime 1.0.16 packages. Exact Debian package versions are checked

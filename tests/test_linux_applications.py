@@ -14,7 +14,8 @@ SCRIPTS = Path(__file__).resolve().parents[1]/'scripts'
 with patch.object(sys, 'path', [str(SCRIPTS), *sys.path]):
     from application_environment import application_environment
     from desktop_catalog import read_entry
-    from validation_apps import code_command, desktop, launch, SESSION, startup_result
+    from validation_apps import (code_command, desktop, launch, readback_result, saved, save_edit, SESSION,
+                                 startup_result)
     from validation_office import check_sheet, contains, wps, wps_editor, writer_saved
     windows = runpy.run_path(str(SCRIPTS/'verify-linux-windows.py'))
     editor = runpy.run_path(str(SCRIPTS/'verify-editor-paste.py'))
@@ -113,18 +114,18 @@ class LinuxApplications(unittest.TestCase):
     def test_file_readback_does_not_trim_text_or_extra_lines(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory)/'test.txt'
-            self.assertFalse(editor['saved'](path, '你好'))
+            self.assertFalse(saved(path, '你好'))
             for suffix in ('', '\n', '\n\n', ' ', 'x', '\0'):
                 with self.subTest(suffix=suffix):
                     path.write_text('你好' + suffix)
-                    self.assertEqual(editor['saved'](path, '你好'), suffix in ('', '\n'))
-                    self.assertEqual(editor['saved'](path, '你好\n'), suffix == '\n')
+                    self.assertEqual(saved(path, '你好'), suffix in ('', '\n'))
+                    self.assertEqual(saved(path, '你好\n'), suffix == '\n')
 
     def test_failed_readback_exposes_only_a_fixed_result(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory)/'edit.txt'
             def result():
-                return editor['readback_result'](path, b'old\n', 'seed\n')
+                return readback_result(path, b'old\n', 'seed\n')
 
             self.assertEqual(result(), 'missing')
             for data, label in ((b'old\n', 'unchanged'), (b'\n', 'blank'), (b'seed', 'line-ending'),
@@ -133,6 +134,40 @@ class LinuxApplications(unittest.TestCase):
                 with self.subTest(label=label):
                     path.write_bytes(data)
                     self.assertEqual(result(), label)
+
+    def test_save_requires_a_fresh_edit_and_a_completed_save(self):
+        with tempfile.TemporaryDirectory() as directory:
+            doc = Path(directory)/'edit.txt'
+            desk = Mock()
+            doc.write_text('original')
+            events = []
+            states = iter([False, True, True, False])
+
+            def modified(dirty):
+                events.append(dirty)
+                return next(states) == dirty
+
+            def send(*args):
+                events.append(args)
+                doc.write_text('luma42\n')
+
+            desk.send.side_effect = send
+            save_edit(desk, doc, 'luma42', 'latin', 'replace', modified=modified)
+            self.assertEqual(events, [True, True, ('key', 'ctrl+s'), False, False])
+            with self.assertRaisesRegex(AssertionError, 'previous save'):
+                save_edit(desk, doc, 'luma42', 'latin', 'replace', modified=modified)
+            desk.send.assert_called_once()
+
+    def test_save_fails_on_a_lost_first_letter_without_retyping_or_resaving(self):
+        with tempfile.TemporaryDirectory() as directory:
+            doc = Path(directory)/'edit.txt'
+            doc.write_text('original')
+            desk = Mock()
+            desk.send.side_effect = lambda *args: doc.write_bytes(b'uma42\n')
+            with patch('builtins.print') as output, self.assertRaisesRegex(AssertionError, 'exact contents'):
+                save_edit(desk, doc, 'luma42', 'latin', 'replace', timeout=0.01)
+            desk.send.assert_called_once_with('key', 'ctrl+s')
+            output.assert_called_once_with('CI_EDITOR_SAVE', 'latin', 'replace', 'readback', 'partial', flush=True)
 
     def test_paste_starts_clean_for_text_and_preserves_one_unsaved_line_for_empty(self):
         for name in editor['EDITORS']:

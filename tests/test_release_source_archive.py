@@ -9,6 +9,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
 
+import fcitx_qt5
 import fcitx_xim
 import releasectl
 import stock_ime_runtime as ime
@@ -45,7 +46,7 @@ class ReleaseSourceArchiveTests(unittest.TestCase):
                 log.seek(0)
                 self.assertIn(b'transport.py', log.read())
 
-    def test_extracted_debian_launcher_validates_backports_with_and_without_xim(self):
+    def test_extracted_launcher_upgrades_and_rolls_back_across_input_frontends(self):
         with tempfile.TemporaryDirectory() as temporary:
             stage = Path(temporary)
 
@@ -67,7 +68,7 @@ class ReleaseSourceArchiveTests(unittest.TestCase):
             versions = stage/SYSTEM_ROOT.relative_to('/')/'versions'
             versions.mkdir()
             slots = []
-            for name in ('legacy', 'current'):
+            for name in ('legacy', 'xim', 'current'):
                 bundle = stage/name
                 compositor = bundle/'target/release/luma-compositor'
                 compositor.parent.mkdir(parents=True)
@@ -81,7 +82,7 @@ class ReleaseSourceArchiveTests(unittest.TestCase):
                 (bundle/ime.BACKPORTS_PACKAGES).touch()
                 (bundle/ime.BACKPORTS).mkdir()
                 (bundle/ime.BACKPORTS_RECEIPT).write_text(ime.runtime_digest(bundle/ime.BACKPORTS))
-                if name == 'current':
+                if name != 'legacy':
                     for source in fcitx_xim.INPUTS:
                         (bundle/source).parent.mkdir(parents=True, exist_ok=True)
                         (bundle/source).touch()
@@ -90,8 +91,22 @@ class ReleaseSourceArchiveTests(unittest.TestCase):
                     (frontend/'addon/lumaxim.conf').touch()
                     (frontend/fcitx_xim.MODULE).write_bytes(b'xim')
                     (frontend/'module.sha256').write_text(ime.digest(frontend/fcitx_xim.MODULE))
+                if name == 'current':
+                    for source in fcitx_qt5.INPUTS:
+                        (bundle/source).parent.mkdir(parents=True, exist_ok=True)
+                        (bundle/source).touch()
+                    plugin = fcitx_qt5.destination(bundle)
+                    module = plugin/fcitx_qt5.MODULE
+                    module.parent.mkdir(parents=True)
+                    module.write_bytes(b'qt5')
+                    (plugin/'module.sha256').write_text(ime.digest(module))
+                    module.write_bytes(b'changed')
+                    with self.assertRaisesRegex(ValueError, 'Qt 5 frontend'):
+                        ime.bundle_metadata(bundle, runtime='backports')
+                    module.write_bytes(b'qt5')
                 metadata = ime.bundle_metadata(bundle, runtime='backports')
-                self.assertEqual('xim_sha256' in metadata, name == 'current')
+                self.assertEqual('xim_sha256' in metadata, name != 'legacy')
+                self.assertEqual('qt5_sha256' in metadata, name == 'current')
                 manifest = dict(schema=releasectl.BUNDLE_SCHEMA, name=name, commit='1'*40, profile='release',
                                 ime=metadata, payload=releasectl.fingerprint(bundle, seal=True))
                 (bundle/releasectl.MANIFEST).write_text(json.dumps(manifest))
@@ -99,7 +114,8 @@ class ReleaseSourceArchiveTests(unittest.TestCase):
                 bundle.rename(versions/slot)
                 slots.append('system:' + slot)
                 self.assertEqual(run('activate', slots[-1])['active'], slots[-1])
-            self.assertEqual(run('rollback')['active'], slots[0])
+            self.assertEqual(run('rollback')['active'], slots[1])
+            self.assertEqual(run('activate', slots[0])['active'], slots[0])
 
     def test_stock_bundle_rejects_resealed_novnc_asset_changes(self):
         with tempfile.TemporaryDirectory() as temporary:

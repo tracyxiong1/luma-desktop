@@ -7,7 +7,7 @@ import tempfile
 from linux_applications import EDITORS
 from selection_fixture import SelectionFixture, build_client
 from validation import wait
-from validation_apps import CODE_APP_IDS, ROOT, code_command, desktop, executable, launch, startup_result
+from validation_apps import CODE_APP_IDS, ROOT, code_command, desktop, executable, launch, save_edit, startup_result
 from validation_dock import activate_window
 
 
@@ -25,38 +25,6 @@ def transferred(state, generation, size, after=0):
     reads = [row for row in rows if row['id'] > after]
     return bool(reads) and all(row['done'] and not row['error'] and
                                row['bytes'] == row['size'] == size for row in reads)
-
-
-def saved(path, value):
-    # Some editors append one final newline on save. Never strip other content.
-    try:
-        data = path.read_bytes()
-        return data == value.encode() or (not value.endswith('\n') and data == (value + '\n').encode())
-    except FileNotFoundError:
-        return False
-
-
-def readback_result(path, before, expected):
-    """Classify a failed synthetic save without exposing bytes or lengths."""
-    try:
-        data = path.read_bytes()
-    except FileNotFoundError:
-        return 'missing'
-    if data == before:
-        return 'unchanged'
-    text = data.rstrip(b'\r\n')
-    want = expected.encode().rstrip(b'\r\n')
-    if not text:
-        return 'blank'
-    if text == want:
-        return 'matched' if data == expected.encode() else 'line-ending'
-    if before.rstrip(b'\r\n') in text:
-        return 'residual'
-    if text in want:
-        return 'partial'
-    if want in text:
-        return 'extra'
-    return 'changed'
 
 
 def prepare_paste(desk, editor, payload, seed, modified):
@@ -98,28 +66,12 @@ def exercise(base, desk, page, editor, source):
                        doc.name in w['title'] and w['title'].startswith(marker) == dirty)
 
     def save(value, operation):
-        assert not saved(doc, value), 'a previous save could mask a missed paste or key'
         if editor == 'xfwrite':
             # The XIM commit and the next accelerator need separate event
             # turns. Use the editor's modified indicator as the receipt.
             wait(lambda: visible(lambda w: w['id'] == window['id'] and '(changed)' in w['title']),
                  'XFWrite has processed the edit')
-        before = doc.read_bytes()
-        step = 'modified'
-        try:
-            if editor in ('code', 'gedit'):
-                wait(lambda: modified(True), 'Editor received the edit')
-            step = 'readback'
-            desk.send('key', 'ctrl+s')
-            wait(lambda: saved(doc, value), 'exact contents in the original file', 6)
-            if editor in ('code', 'gedit'):
-                # The file changes before the application finishes saving.
-                # Do not reuse a stale dirty indicator on the following edit.
-                step = 'clean'
-                wait(lambda: modified(False), 'Editor finished saving the edit')
-        except AssertionError:
-            print('CI_EDITOR_SAVE', stage, operation, step, readback_result(doc, before, value), flush=True)
-            raise
+        save_edit(desk, doc, value, stage, operation, modified=modified if editor in ('code', 'gedit') else None)
         if editor == 'xfwrite':
             wait(lambda: visible(lambda w: w['id'] == window['id'] and w['title'] == window['title']),
                  'XFWrite finished saving')

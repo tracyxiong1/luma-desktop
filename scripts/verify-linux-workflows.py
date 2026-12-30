@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Local application workflows. Use a disposable, offline Devbox with the selected packages installed."""
 import argparse
+from contextlib import nullcontext
 from functools import partial
 from io import BytesIO
 import json
@@ -12,8 +13,8 @@ import xml.etree.ElementTree as ET
 
 from PIL import Image
 
-from validation import wait
-from validation_apps import ROOT, desktop, executable, foreground, launch
+from validation import paused_process, wait
+from validation_apps import ROOT, desktop, executable, foreground, launch, save_edit
 from validation_office import libreoffice, wps
 
 
@@ -47,24 +48,27 @@ def chinese(desk, page):
     def mode():
         return subprocess.check_output(['fcitx5-remote'], env=bus, timeout=3).strip()
 
-    def xim_candidate():
-        windows = desk.state()['windows']
-        assert any(w['id'] == editor['id'] and w['active'] for w in windows), 'editor lost XIM focus'
+    def candidate():
+        state = desk.state()
+        windows = state['windows']
+        owner = next((w for w in windows if w['id'] == editor['id'] and w['active']), None)
+        assert owner, 'editor lost input focus'
+        if editor['backend'] == 'wayland':
+            assert state['input_method_keyboard_grabbed'], 'native input method lost the keyboard'
+            return bool(owner['input_popups'])
         return any(w['visible'] and w['buffer'] and w['title'] == 'Fcitx5 Input Window'
                    and (w.get('x11_owner') or {}).get('pid') == desk.session['ime_pid'] for w in windows)
 
+    if editor['backend'] == 'wayland':
+        wait(lambda: desk.state()['input_method_keyboard_grabbed'], 'native text input active')
     wait(lambda: mode() == b'1', 'Fcitx accepts Latin input')
     desk.send('key', 'ctrl+space')
     wait(lambda: mode() == b'2', 'Fcitx accepts pinyin')
     for letter in 'nihao':
         page.keyboard.press(letter, delay=90)
-    # XIM handles selection asynchronously. The native Qt input plugin can
-    # show its own candidates without creating an XWayland popup.
-    if editor['backend'] == 'x11':
-        wait(xim_candidate, 'Fcitx XIM candidates for the focused editor')
+    wait(candidate, 'Fcitx candidates for the focused editor')
     page.keyboard.press('Space', delay=90)
-    if editor['backend'] == 'x11':
-        wait(lambda: not xim_candidate(), 'XIM candidate dismissed after selection')
+    wait(lambda: not candidate(), 'candidate dismissed after selection')
     desk.send('key', 'ctrl+space')
     wait(lambda: mode() == b'1', 'return to Latin input')
     page.keyboard.press('x', delay=90)
@@ -76,15 +80,22 @@ def qt_input(home, desk, page, app):
     launch(desk, [executable(app), doc])
     window = wait(lambda: foreground(desk, lambda w: doc.name in w['title']), 'Qt editor')
     assert window['backend'] == 'wayland'
-    desk.send('key', 'ctrl+a', 'type', '--clearmodifiers', 'luma42', 'key', 'ctrl+s')
-    wait(lambda: doc.read_bytes() in (b'luma42', b'luma42\n'), 'Qt editor processed the Latin edit')
-    assert foreground(desk, lambda w: w['id'] == window['id'])
+    # Keep Select All, the first letter and Save back to back. A clipboard
+    # round trip or waiting for the title would hide out-of-order key replies.
+    for value, stall in (('luma42', False), ('editor17', True), ('luma42', False)):
+        if stall:
+            wait(lambda: desk.state()['input_method_keyboard_grabbed'], 'private input method owns the keyboard')
+        # The middle edit forces several key events to wait for Fcitx.
+        # SIGCONT is guaranteed even if the viewer disconnects.
+        with paused_process(desk.session['ime_pid']) if stall else nullcontext():
+            desk.send('key', 'ctrl+a', 'type', '--clearmodifiers', value)
+        save_edit(desk, doc, value, 'latin', 'replace', timeout=15)
+        assert foreground(desk, lambda w: w['id'] == window['id'] and doc.name in w['title'])
     # FeatherPad can append a newline on save and move to the empty line.
     desk.send('key', 'ctrl+Home', 'key', 'End')
     chinese(desk, page)
-    desk.send('key', 'ctrl+s')
-    wait(lambda: doc.read_bytes() in ('luma42你好x'.encode(), 'luma42你好x\n'.encode()),
-         'exact English, composed Chinese and English in the saved file', 6)
+    save_edit(desk, doc, 'luma42你好x', 'mixed', 'append')
+    assert foreground(desk, lambda w: w['id'] == window['id'] and doc.name in w['title'])
 
 
 def blender(home, desk, page):
