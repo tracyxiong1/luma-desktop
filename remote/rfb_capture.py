@@ -8,6 +8,8 @@ VERSION = b'RFB 003.008\n'
 SERVER_PREFIX = VERSION + b'\x01\x01' + bytes(4)
 SERVER_HEADER_SIZE = len(SERVER_PREFIX) + 24
 MAX_DESKTOP_NAME = 4096
+SECONDARY_INPUT = 253
+SECONDARY_HEADER = 9  # type and the 64-bit lock generation
 FIXED_CLIENT_SIZES = {0: 20, 3: 10, 4: 8, 5: 6, 150: 10, 254: 9, 255: 12}
 
 
@@ -20,6 +22,7 @@ class KeyEvent:
     keysym: int
     pressed: bool
     scancode: int | None = None
+    secondary_lock_generation: int | None = None
 
 
 @dataclass(frozen=True)
@@ -27,6 +30,7 @@ class PointerEvent:
     mask: int
     x: int
     y: int
+    secondary_lock_generation: int | None = None
 
 
 @dataclass(frozen=True)
@@ -74,6 +78,13 @@ class CaptureProtocol:
         if kind in FIXED_CLIENT_SIZES:
             return FIXED_CLIENT_SIZES[kind]
         available = len(self._pending) - start
+        if kind == SECONDARY_INPUT:
+            if available <= SECONDARY_HEADER:
+                return None
+            inner = self._pending[start + SECONDARY_HEADER]
+            if inner not in (4, 5, 255):
+                raise CaptureProtocolError('rfb_client_message')
+            return SECONDARY_HEADER + FIXED_CLIENT_SIZES[inner]
         if kind == 2:
             return 4 + 4 * struct.unpack_from('!H', self._pending, start + 2)[0] if available >= 4 else None
         if kind == 6:
@@ -119,15 +130,20 @@ class CaptureProtocol:
                 raise CaptureProtocolError('input_limit')
             if offset + size > len(self._pending):
                 break
-            message = self._pending[offset:offset + size]
+            start = offset
+            generation = None
+            if self._pending[start] == SECONDARY_INPUT:
+                generation = struct.unpack_from('!Q', self._pending, start + 1)[0]
+                start += SECONDARY_HEADER
+            message = self._pending[start:offset + size]
             kind = message[0]
             if kind == 4:
                 down, keysym = struct.unpack_from('!BxxI', message, 1)
                 if down not in (0, 1):
                     raise CaptureProtocolError('rfb_client_message')
-                events.append(KeyEvent(keysym, bool(down)))
+                events.append(KeyEvent(keysym, bool(down), secondary_lock_generation=generation))
             elif kind == 5:
-                events.append(PointerEvent(*struct.unpack_from('!BHH', message, 1)))
+                events.append(PointerEvent(*struct.unpack_from('!BHH', message, 1), secondary_lock_generation=generation))
             elif kind == 254:
                 # Luma-only logical pixels in sixteenths, never sent to the exporter.
                 scroll = ScrollEvent(*struct.unpack_from('!HHhh', message, 1))
@@ -138,7 +154,7 @@ class CaptureProtocol:
                 subtype, down, keysym, scancode = struct.unpack_from('!BHII', message, 1)
                 if subtype or down not in (0, 1):
                     raise CaptureProtocolError('rfb_client_message')
-                events.append(KeyEvent(keysym, bool(down), scancode))
+                events.append(KeyEvent(keysym, bool(down), scancode, generation))
             elif kind != 6:
                 forwarded.extend(message)
             offset += size
