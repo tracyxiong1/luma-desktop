@@ -2019,7 +2019,8 @@ class ClearRFB extends RFB {
       if (interactive && (event.type === 'pointerdown' || event.type === 'wheel' ||
           (event.type === 'keydown' && !event.repeat))) this.health?.noteInput();
     }
-    const pointer = event instanceof PointerEvent;
+    // A pointer in another window has a different PointerEvent prototype.
+    const pointer = event.type.startsWith('pointer');
     if (pointer && (event.pointerType !== 'mouse' ||
         (event.type === 'pointermove' && event.button !== -1))) return;
     if (!pointer && event.isComposing) return;

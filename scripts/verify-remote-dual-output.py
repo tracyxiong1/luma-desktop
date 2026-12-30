@@ -1370,6 +1370,8 @@ def exercise_secondary_window(desk, report, right, viewport, leases, socket, rec
     warning = popup.locator('aside [role=timer]')
     warning.wait_for(state='visible', timeout=10000)
     assert warning.inner_text().strip() and popup.locator('aside [role=alert]').inner_text().strip()
+    warning.click(timeout=2500)
+    assert popup.evaluate("document.activeElement === document.querySelector('canvas')")
     popup.keyboard.press('F8')
     warning.wait_for(state='hidden', timeout=5000)
     record('the secondary shows the idle warning and its key resets the deadline with the main tab hidden')
@@ -1436,14 +1438,35 @@ def exercise_secondary_window(desk, report, right, viewport, leases, socket, rec
         socket.remove_listener('framesent', secondary_key)
     record('secondary Linux and simulated Mac key edges match the original canvas including missing releases')
 
+    # Omit Shift-up and provide fresh physical state on the next trusted
+    # event. The seat must see the release before clicking or scrolling.
+    for kind in ('mousePressed', 'mouseWheel'):
+        popup.keyboard.down('Shift')
+        wait(lambda: metrics()['keyboard_modifiers']['shift'], 'Shift reaches the secondary')
+        mouse = dict(x=point[0], y=point[1], modifiers=0)
+        if kind == 'mousePressed':
+            cdp.send('Input.dispatchMouseEvent', dict(mouse, type=kind, button='left', buttons=1, clickCount=1))
+            wait(lambda: metrics()['pointer_buttons_pressed'] == 1, 'unmodified press reaches the secondary')
+        else:
+            cdp.send('Input.dispatchMouseEvent', dict(mouse, type=kind, deltaX=0, deltaY=80))
+        wait(lambda: not metrics()['keyboard_modifiers']['shift'], 'the pointer clears stale Shift', timeout=3)
+        if kind == 'mousePressed':
+            cdp.send('Input.dispatchMouseEvent', dict(mouse, type='mouseReleased', button='left', buttons=0, clickCount=1))
+        popup.keyboard.up('Shift')
+        wait(released, 'the secondary releases all pointer buttons')
+    record('secondary clicks and wheel events recover a missed modifier release')
+
+    popup.mouse.move(*point)
     popup.keyboard.down('Shift')
-    popup.mouse.down()
+    cdp.send('Input.dispatchMouseEvent', dict(type='mousePressed', x=point[0], y=point[1], button='left',
+                                              buttons=1, modifiers=8, clickCount=1))
     wait(lambda: (s := metrics())['keyboard_modifiers']['shift'] and s['pointer_buttons_pressed'] == 1,
          'the popup holds a remote button and Shift')
     activate(page)
     wait(released, 'moving focus to the primary releases the popup drag and modifier')
     popup.keyboard.up('Shift')
-    popup.mouse.up()
+    cdp.send('Input.dispatchMouseEvent', dict(type='mouseReleased', x=point[0], y=point[1], button='left',
+                                              buttons=0, modifiers=0, clickCount=1))
     activate(page)
     if page.locator('#display-tools:popover-open').count():
         page.locator('#display-options').click()

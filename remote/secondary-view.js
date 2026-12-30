@@ -24,7 +24,9 @@ export class SecondaryView {
         const warning = this.mirrorIdleWarning(canvas.ownerDocument);
         return () => { unbind(); warning?.disconnect(); };
       },
-      pointer: (x, y, mask) => this.pointer(x, y, mask),
+      pointer: (x, y, mask, event) => {
+        if (this.reconcile(event)) this.pointer(x, y, mask);
+      },
       wheel: (x, y, event) => this.wheel(x, y, event),
       release: () => {
         this.wheelCarry = null;
@@ -107,7 +109,8 @@ export class SecondaryView {
     const {panel, countdown} = this.client.idleWarning;
     const warning = doc.createElement('aside');
     warning.style.cssText = 'position:fixed;top:8px;max-width:85vw;padding:8px 12px;border-radius:8px;' +
-      'background:#fff2cc;color:#422b00;font:16px system-ui;pointer-events:none';
+      'background:#fff2cc;color:#422b00;font:16px system-ui';
+    warning.addEventListener('pointerdown', event => event.preventDefault());
     const label = doc.createElement('span');
     label.setAttribute('role', 'alert');
     label.textContent = panel.querySelector('[role=alert]').textContent;
@@ -125,6 +128,12 @@ export class SecondaryView {
     return observer;
   }
 
+  reconcile(event) {
+    this.client.secondaryInput = true;
+    this.client.reconcileInput(event, this.window.canvas);
+    return this.ready();
+  }
+
   bindKeyboard(canvas) {
     const client = this.client;
     const key = event => {
@@ -133,9 +142,7 @@ export class SecondaryView {
         event.preventDefault();
         return;
       }
-      client.secondaryInput = true;
-      client.reconcileInput(event, canvas);
-      if (this.ready() && !client.normalizeCanvasKey(event)) client._keyboard._eventHandlers[event.type](event);
+      if (this.reconcile(event) && !client.normalizeCanvasKey(event)) client._keyboard._eventHandlers[event.type](event);
       event.preventDefault();
     };
     canvas.addEventListener('keydown', key);
@@ -152,7 +159,6 @@ export class SecondaryView {
         (mask & 7) !== (client._mouseButtonMask & 7))) this.wheelCarry = null;
     const changed = mask !== client._mouseButtonMask;
     client.clearPendingMouseMove();
-    client.secondaryInput = true;
     client.lastPointer = [x, y];
     client._mouseButtonMask = mask;
     RFB.messages.pointerEvent(client._sock, x, y, mask);
@@ -163,6 +169,7 @@ export class SecondaryView {
   }
 
   wheel(x, y, event) {
+    if (!this.reconcile(event)) return;
     this.wheelCarry = secondaryWheel(this.wheelCarry, x, y, event);
     const mask = this.client._mouseButtonMask;
     for (const bit of this.wheelCarry.steps) {
