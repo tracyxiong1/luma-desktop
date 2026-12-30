@@ -56,7 +56,7 @@ MICROPHONE_TRACE_LIMIT = 512
 VIEWER_ASSETS = ('/viewer.js', '/logout.js', '/toolbar.js', '/collaboration.js', '/canvas-damage.js', '/connection-health.js',
                  '/secondary-window.js', '/secondary-view.js',
                  '/wheel-input.js', '/audio.js', '/files.js', '/transfer-capabilities.js', '/quality.js', '/annotations.js',
-                 '/text-input.js', '/video.js', '/microphone.js', '/microphone-processor.js', '/style.css')
+                 '/text-input.js', '/shortcuts.js', '/video.js', '/microphone.js', '/microphone-processor.js', '/style.css')
 LOGIN_WALLPAPER = '/blue-hour.jpg'
 
 

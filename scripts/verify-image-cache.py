@@ -338,6 +338,7 @@ def verify(version):
     decoder += '\nconst launch = {\n' + viewer[start:viewer.index('  _handleKeyEvent(', start)] + '};\n'
     start = viewer.index('  _sendMouse(')
     decoder += f"const {{wholePixels, wheelBurst, wheelUnit}} = require({json.dumps(str(ROOT/'remote/wheel-input.js'))});\n"
+    decoder += f"const {{sendChord}} = require({json.dumps(str(ROOT/'remote/shortcuts.js'))});\n"
     decoder += f"const {{ViewerKeyGuard}} = require({json.dumps(str(ROOT/'remote/text-input.js'))});\n"
     wheel = viewer.index('  _handleWheel(event)')
     mouse = viewer.index('  _handleMouse(event)')
@@ -376,7 +377,7 @@ class PointerProbe extends class {
   requestInputFrame() {}
   resumeViewportResize() {}
   extendLaunchPreview() {}
-''' + viewer[viewer.index('  sendControlKey('):viewer.index('  requestInputFrame() {')] + viewer[
+''' + viewer[
         viewer.index('  _handleKeyEvent('):viewer.index('  get touchInputInProgress()')] + viewer[
         viewer.index('  _sendEncodings(', release):viewer.index('\n}', release)] + '}\n'
     test = """
@@ -1093,19 +1094,19 @@ const encodings = {encodingCopyRect:1, pseudoEncodingQualityLevel0:-32};
     sendKey(symbol,code,down) { sent.push([code,down]); },
     requestInputFrame() { sent.push('pull'); return true; },
   });
-  chord.sendControlKey(0xff09,'Tab',true);
-  assert.deepEqual(sent.splice(0), [['ControlLeft',true],['ShiftLeft',true],['Tab',undefined],
+  sendChord(chord,['ctrl','shift'],'Tab');
+  assert.deepEqual(sent.splice(0), [['ControlLeft',true],['ShiftLeft',true],['Tab',true],['Tab',false],
     ['ShiftLeft',false],['ControlLeft',false],'pull']);
   now += 31;
   chord._handleKeyEvent(97,'KeyA',true);
   chord._handleKeyEvent(97,'KeyA',false);
   assert.deepEqual(sent.splice(0), [['KeyA',true],['KeyA',false]]);
   now += 1;
-  chord.sendControlKey(0x20,'Space');
-  assert.deepEqual(sent.splice(0), [['ControlLeft',true],['Space',undefined],['ControlLeft',false],'pull']);
+  sendChord(chord,['ctrl'],'Space');
+  assert.deepEqual(sent.splice(0), [['ControlLeft',true],['Space',true],['Space',false],['ControlLeft',false],'pull']);
   now += 32;
   const dock = ['MetaLeft','AltLeft','KeyD'];
-  chord.sendDockShortcut();
+  sendChord(chord,['super','alt'],'d');
   const edges = n => [...dock.slice(0,n).map(k => [k,true]), ...dock.slice(0,n).reverse().map(k => [k,false])];
   assert.deepEqual(sent.splice(0), [...edges(3),'pull']);
   // A failed send must not strand an earlier modifier or queue a later key.
@@ -1114,7 +1115,7 @@ const encodings = {encodingCopyRect:1, pseudoEncodingQualityLevel0:-32};
       sent.push([code,down]);
       if (sent.length === i) throw Error('interrupted send');
     };
-    assert.throws(() => chord.sendDockShortcut(), /interrupted send/);
+    assert.throws(() => sendChord(chord,['super','alt'],'d'), /interrupted send/);
     assert.deepEqual(sent.splice(0), edges(Math.min(i,3)));
   }
   now = start;
