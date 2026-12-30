@@ -17,7 +17,8 @@ import time
 import unicodedata
 from zipfile import ZipFile, ZipInfo
 
-MAX_FILE_BYTES = 32 * 1024 * 1024
+MAX_FILE_BYTES = 128 * 1024 * 1024
+MAX_MEMBER_BYTES = 32 * 1024 * 1024
 MAX_INBOX_BYTES = 256 * 1024 * 1024
 MAX_ITEMS = 128
 MAX_LIST_SCAN = 1024
@@ -38,7 +39,8 @@ UPLOAD_RESUME_SECONDS = 600
 # Allow large transfers time to move their bytes on a narrow link. Socket
 # inactivity and the lease and file checks are enforced separately.
 TRANSFER_BUDGET_BYTES_PER_SECOND = 64 * 1024
-CAPABILITY = dict(max_bytes=MAX_FILE_BYTES, inbox_bytes=MAX_INBOX_BYTES, max_items=MAX_ITEMS,
+CAPABILITY = dict(max_bytes=MAX_FILE_BYTES, member_bytes=MAX_MEMBER_BYTES,
+                  inbox_bytes=MAX_INBOX_BYTES, max_items=MAX_ITEMS,
                   batch_files=MAX_BATCH_FILES, batch_bytes=MAX_BATCH_BYTES, archive_bytes=MAX_ARCHIVE_BYTES,
                   directory_entries=MAX_DIRECTORY_ENTRIES, directory_depth=MAX_DIRECTORY_DEPTH,
                   directory_path_bytes=MAX_ARCHIVE_PATH_BYTES, directory_manifest_bytes=MAX_DIRECTORY_MANIFEST_BYTES,
@@ -238,7 +240,7 @@ def directory_upload_manifest(manifest):
             if type(size) is not int or size < 0:
                 raise FileError('file_request', 400)
             total += size
-            if size > MAX_FILE_BYTES or total > MAX_BATCH_BYTES:
+            if size > MAX_MEMBER_BYTES or total > MAX_BATCH_BYTES:
                 raise FileError('archive_limits', 413)
             files.append((path,size))
     if any(path[:-1] not in directories for path in directories if path) or any(
@@ -581,7 +583,7 @@ class FileTransfer:
                 authorize()
                 source, size = close.enter_context(self.download(name, expected))
                 total += size
-                if total > MAX_BATCH_BYTES:
+                if size > MAX_MEMBER_BYTES or total > MAX_BATCH_BYTES:
                     raise FileError('archive_limits', 413)
                 files.append((name, expected, source, size))
             staging, = close.enter_context(self.directories('.staging'))
@@ -657,7 +659,7 @@ class FileTransfer:
                         entry_count += 1
                         total += state.st_size
                         if (entry_count > MAX_DIRECTORY_ENTRIES or total > MAX_BATCH_BYTES
-                                or state.st_size > MAX_FILE_BYTES):
+                                or state.st_size > MAX_MEMBER_BYTES):
                             raise FileError('archive_limits', 413)
                         fd = pin(folder, leaf, state)
                         with os.fdopen(fd, 'rb', closefd=False) as source:
