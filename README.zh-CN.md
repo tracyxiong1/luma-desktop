@@ -17,10 +17,10 @@ Luma 是一套可以通过浏览器访问的 Linux 桌面环境。它在独立�
 
 ## 在 Devbox 一键安装
 
-在 x86-64、Debian 12 兼容的 Devbox 上，用自己的普通账号执行一次。已有系统 Python 3.11 和[桌面运行库](.github/ci/devbox-runtime.txt)时，无需 sudo 或编译工具。如果脚本提示缺包，请参阅[缺少系统依赖时](docs/devbox.md#缺少系统依赖时)。
+在 x86-64、Debian 12 兼容的 Devbox 上，用自己的普通账号执行一次。已有系统 Python 3.11 和[桌面运行库](.github/ci/devbox-runtime.txt)时，无需 sudo 或编译工具。如果[缺少系统依赖](docs/devbox.md#缺少系统依赖时)，安装器会列出缺少的包，等你确认后用 APT 补装。
 
 ```sh
-curl -fsSL https://github.com/tracyxiong1/luma-desktop/releases/download/v0.1.0-beta.1/install.sh | sh
+curl -fsSL https://github.com/tracyxiong1/luma-desktop/releases/download/v0.1.0-beta.2/install.sh | sh
 ```
 
 运行 `~/.local/bin/luma start` 启动。保持终端打开，按[连接说明](docs/devbox.md#启动和连接)在个人电脑用 SSH 转发端口，在浏览器打开会话目录中 `remote-url` 的私密链接。个人电脑无需安装 Luma。
