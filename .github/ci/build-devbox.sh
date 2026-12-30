@@ -12,7 +12,8 @@ else
 fi
 apt-get update -qq
 apt-get install -y -qq --no-install-recommends git build-essential patch pkg-config python3-venv python3-pip
-git config --global --add safe.directory /source
+# git-upload-pack checks the Git directory of this read-only runner mount.
+git config --global --add safe.directory /source/.git
 git init -q /product
 cd /product
 git fetch -q --depth=1 --no-tags /source "$GITHUB_SHA"
