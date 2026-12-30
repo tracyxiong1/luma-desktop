@@ -95,6 +95,7 @@
     <button id="files-open" aria-haspopup="dialog" disabled title="此会话未启用文件传输">文件<span id="files-background-label" hidden></span></button>
     <button id="video-mode" type="button" aria-pressed="false" hidden>实时画面</button>
     <span id="video-status" role="status" class="visually-hidden"></span>
+    <button id="logout" type="button" hidden aria-haspopup="dialog" title="退出此浏览器在当前桌面的登录">退出登录</button>
     <button type="button" id="more-options" hidden popovertarget="more-tools">更多</button>
     <div id="more-tools" class="tool-group" role="group" aria-label="更多工具" popover></div>
   </div>
@@ -163,7 +164,7 @@
   <div class="login-mark" aria-hidden="true">
     <svg viewBox="0 0 24 24"><path fill="currentColor" d="M12 0C13.5 8.5 15.5 10.5 24 12 15.5 13.5 13.5 15.5 12 24 10.5 15.5 8.5 13.5 0 12 8.5 10.5 10.5 8.5 12 0Z"/></svg>
   </div>
-  <p id="connection-detail"></p>
+  <p id="connection-detail" tabindex="-1"></p>
   <p id="handoff-context" hidden></p>
   <form id="password-form" hidden method="post">
     <label for="access-password" class="visually-hidden">桌面访问密码</label>
@@ -221,6 +222,17 @@
   <figcaption id="shared-status" role="status">正在等待共享画面…</figcaption>
 </figure>
 <span id="preview-pan-help" hidden>原比例下，用方向键移动视野。按 Enter 或 Esc 返回远端桌面。</span>
+<dialog id="logout-panel" aria-labelledby="logout-title" aria-describedby="logout-detail">
+  <div class="dialog-heading"><h2 id="logout-title">退出此浏览器的登录？</h2></div>
+  <div class="dialog-body">
+    <p id="logout-detail">此浏览器中打开这个桌面的所有标签页都会断开。桌面应用继续运行，其他浏览器仍可使用。</p>
+    <p id="logout-error" role="alert"></p>
+  </div>
+  <div class="logout-actions">
+    <button id="logout-cancel" type="button" autofocus>取消</button>
+    <button id="logout-confirm" type="button">退出登录</button>
+  </div>
+</dialog>
 <dialog id="fixed-size-panel" aria-labelledby="fixed-size-title">
   <form id="fixed-size-form">
     <div class="dialog-heading">
