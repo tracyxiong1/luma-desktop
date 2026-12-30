@@ -8,7 +8,7 @@ from pathlib import Path
 import secrets
 import sys
 import tempfile
-from threading import Event, Lock, Thread
+from threading import BoundedSemaphore, Event, Lock, Thread
 import unittest
 from unittest.mock import Mock, patch
 import uuid
@@ -51,6 +51,7 @@ class RemoteLogoutTest(unittest.TestCase):
         server.follow_window = server.ime = server.interactive_preview = False
         server.transfers = gateway.TransferPermissions(False, False, False, False)
         server.clipboard_image = False
+        server.clipboard_text_slots = BoundedSemaphore(2)
         server.audio = server.microphone = server.video = server.files = server.reveal = None
         server.auth_plugin = server.token_plugin = server.last_transport = server.browser = None
         server.input_owner = Mock()
