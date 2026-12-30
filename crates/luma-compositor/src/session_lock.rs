@@ -557,6 +557,10 @@ impl Luma {
         if locked && matches!(self.session_lock.retry, LockerRetry::WaitingFrame) {
             self.session_lock.retry = LockerRetry::Scheduled(Instant::now() + LOCKER_RESTART_DELAY);
         }
+        if locked {
+            // Keep unrelated viewers waiting until the first protected repaint.
+            self.session_lock.leave.protected_frame();
+        }
         self.session_lock.frame_hint.submitted(locked);
     }
 

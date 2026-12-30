@@ -12,6 +12,7 @@ pub(crate) enum LeaveLock {
     Idle,
     Controlled,
     Pending { left: Instant, grace: Duration },
+    Sealing,
 }
 
 impl LeaveLock {
@@ -51,11 +52,17 @@ impl LeaveLock {
     }
 
     pub(crate) fn pending(&self) -> bool {
-        matches!(self, Self::Pending { .. })
+        matches!(self, Self::Pending { .. } | Self::Sealing)
     }
 
     pub(super) fn sealed(&mut self) {
         if self.pending() {
+            *self = Self::Sealing;
+        }
+    }
+
+    pub(super) fn protected_frame(&mut self) {
+        if matches!(self, Self::Sealing) {
             *self = Self::Idle;
         }
     }
@@ -87,6 +94,9 @@ mod tests {
         assert!(!lock.due(now + RECONNECT - Duration::from_millis(1)));
         assert!(lock.due(now + RECONNECT));
         lock.sealed();
+        assert!(lock.pending());
+        assert!(!lock.due(now + RECONNECT));
+        lock.protected_frame();
         assert!(!lock.pending());
     }
 

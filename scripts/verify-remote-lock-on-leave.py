@@ -152,10 +152,13 @@ def exercise(browser, run, live, control, commands, enabled, check):
     state(first, 'disconnected')
     fenced()
     assert seat().get('lock_pending')
-    assert guest.evaluate("""async () => {
-        const session = await (await fetch('/session')).json();
-        return session.busy && !session.previous_connection;
-    }"""), 'a different viewer must wait for the lock'
+    # Wait out the pump's final cleanup so busy cannot mean the old socket.
+    guest.wait_for_function("""async old => {
+        const path = '/session?' + new URLSearchParams({previous_lease: old});
+        const headers = {'X-Luma-Viewer': crypto.randomUUID().replaceAll('-', '')};
+        const session = await (await fetch(path, {headers})).json();
+        return session.previous_connection === false && session.remote_input.lock_pending && session.busy;
+    }""", arg=old, timeout=4000)
     guest.close()
     wait(lambda: (commands/'locked').exists() and control.request('metrics')['session_lock'] == 'locked',
          'automatic lock after the controller disconnects', timeout=10)
@@ -192,6 +195,8 @@ def exercise(browser, run, live, control, commands, enabled, check):
 
 
 def main():
+    if not __debug__:
+        raise RuntimeError('Verification requires Python assertions')
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     args = parser.parse_args()
