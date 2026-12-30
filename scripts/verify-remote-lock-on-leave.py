@@ -29,14 +29,6 @@ def state(page, name):
 def viewer(browser, run, width, scale, locale):
     page = browser.new_page(viewport=dict(width=width, height=844), device_scale_factor=scale, locale=locale)
     page.set_default_timeout(15000)
-    # Keep the real socket so we can interrupt just the desktop transport.
-    page.add_init_script("""window.WebSocket = new Proxy(WebSocket, {
-        construct(Type, args) {
-            const socket = new Type(...args);
-            if (new URL(socket.url).pathname === '/websocket') window.testDesktop = socket;
-            return socket;
-        }
-    })""")
     try:
         page.goto((run/'remote-url').read_text().strip())
     except PlaywrightError:
@@ -90,9 +82,16 @@ def exercise(browser, run, live, control, commands, enabled, check):
 
     type_in_note(first, 'a', 'a')
     before = seat()
+    # Retire from the gateway while the page is offline. Closing a browser
+    # WebSocket locally can leave its close handshake pending during the outage.
+    base = live['remote']['url'].rstrip('/')
     first.context.set_offline(True)
-    first.evaluate('window.testDesktop.close(4000)')
+    first.wait_for_function('!navigator.onLine')
+    response = first.request.post(base + '/disconnect', data={'lease': before['browser_lease']},
+                                  headers={'Origin': base})
+    assert response.status == 202
     fenced()
+    assert seat().get('lock_pending')
     state(first, 'retrying')
     first.wait_for_timeout(1000)
     unlocked()
