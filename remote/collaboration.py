@@ -5,6 +5,7 @@ who may attempt the next connection, after the compositor's ordinary fence.
 """
 from dataclasses import dataclass
 import secrets
+import threading
 import time
 
 if __package__:
@@ -17,6 +18,8 @@ REQUEST_SECONDS = 45
 PRESENCE_SECONDS = 15
 HANDOFF_SECONDS = 20
 FRAME_SECONDS = 3
+INK_SECONDS = 30
+SPOT_SECONDS = 2
 
 
 @dataclass
@@ -47,12 +50,67 @@ class Frame:
     key: str
 
 
+class Ink:
+    """One participant's replaceable strokes, independent of the other pen."""
+
+    def __init__(self):
+        self.sequence = 0
+        self.changed = threading.Event()
+        self.lines = []
+        self.spot = []
+        self.updated = 0
+
+    def accept(self, data, now):
+        sequence, lines, spot = data.get('sequence'), data.get('lines'), data.get('spot')
+        if (type(sequence) is not int or not self.sequence < sequence < 2**53
+                or not isinstance(lines, list) or len(lines) > 16 or [] in lines
+                or not isinstance(spot, list) or len(spot) not in (0, 2)):
+            return False
+        remaining = 2048
+        for line in [*lines, spot]:
+            if not isinstance(line, list) or len(line) % 2 or len(line) > remaining:
+                return False
+            if any(type(n) is not int or not 0 <= n <= 10000 for n in line):
+                return False
+            remaining -= len(line)
+        self.sequence, self.lines, self.spot, self.updated = sequence, lines, spot, now
+        self.changed.set()
+        self.changed = threading.Event()
+        return True
+
+    def expire(self, now):
+        if self.spot and now - self.updated >= SPOT_SECONDS:
+            self.spot = []
+        if self.lines and now - self.updated >= INK_SECONDS:
+            self.lines = []
+
+    def snapshot(self, board, now):
+        age = now - self.updated
+        return dict(board=board, sequence=self.sequence,
+                    lines=self.lines if age < INK_SECONDS else [],
+                    spot=self.spot if age < SPOT_SECONDS else [],
+                    age_ms=round(min(age, INK_SECONDS) * 1000))
+
+
+class Annotations:
+    """Both directions are scoped to the same live, approved preview."""
+
+    def __init__(self, controller, observer):
+        self.key = secrets.token_hex(16)
+        self.pens = {controller: Ink(), observer: Ink()}
+
+    def close(self):
+        for pen in self.pens.values():
+            pen.changed.set()
+
+
 class Collaboration:
     def __init__(self, clock=time.monotonic):
         self.now = clock
         self.controller = None
         self.handoff = None
         self.assistance = None
+        self.annotations = None
         self.locked = False
         self.reset()
 
@@ -63,7 +121,20 @@ class Collaboration:
         self.generation = None
         self.last_seen = 0
         self.stream = None
+        self.clear_frame()
+
+    def clear_frame(self):
         self.frame = None
+        if self.annotations:
+            self.annotations.close()
+            self.annotations = None
+
+    def annotation_waiter(self, viewer, data):
+        board = self.annotations
+        if board and viewer in board.pens and data.get('board') == board.key:
+            peer = board.pens[self.observer if viewer == self.controller else self.controller]
+            if data.get('sequence') == peer.sequence:
+                return peer.changed
 
     def revoke(self):
         self.cancel_assistance()
@@ -79,7 +150,10 @@ class Collaboration:
         if self.assistance and now > self.assistance.expires:
             self.cancel_assistance()
         if self.frame and now - self.frame.updated > FRAME_SECONDS:
-            self.frame = None
+            self.clear_frame()
+        if self.annotations:
+            for pen in self.annotations.pens.values():
+                pen.expire(now)
         if self.request and now > self.request.expires:
             self.request = None
         if (self.request or self.observer) and now - self.last_seen > PRESENCE_SECONDS:
@@ -124,7 +198,7 @@ class Collaboration:
         self.observer = viewer
         self.last_seen = self.now()
         self.stream = secrets.token_hex(16)
-        self.frame = None
+        self.clear_frame()
 
     def needs_output(self, action):
         if self.assistance or action in ACTIONS:
@@ -193,7 +267,7 @@ class Collaboration:
                 return dict(error='invalid_assistance')
             self.assistance = job
             self.generation = job.lock
-            self.frame = None
+            self.clear_frame()
             return dict(role='owner', **job.describe())
         if not job:
             return dict(error='assistance_ended')
@@ -245,8 +319,8 @@ class Collaboration:
                 self.cancel_assistance()
             if self.generation is not None and generation != self.generation:
                 self.revoke()
-            if self.frame and self.frame.configuration != configuration:
-                self.frame = None
+            if self.frame and (self.frame.configuration != configuration or self.frame.foreground != foreground):
+                self.clear_frame()
         if self.handoff:
             if controller:
                 return dict(role='yielding')
@@ -255,6 +329,19 @@ class Collaboration:
             return dict(role='waiting', reserved=True)
         if self.assistance or action in ACTIONS:
             return self.intervene(viewer, action, data, output)
+        if action in ('annotate', 'annotations', 'clear-annotations'):
+            board = self.annotations
+            if not output or not board or data.get('board') != board.key or viewer not in board.pens:
+                return dict(accepted=False)
+            if action == 'annotations':
+                peer = board.pens[self.observer if controller else self.controller]
+                return peer.snapshot(board.key, now)
+            if action == 'clear-annotations':
+                # Rotate the board so a delayed full snapshot cannot undo a user's clear.
+                board.close()
+                self.annotations = Annotations(self.controller, self.observer)
+                return dict(accepted=True, board=self.annotations.key)
+            return dict(accepted=board.pens[viewer].accept(data, now))
         if controller:
             published = None
             if action in ('allow', 'decline'):
@@ -276,6 +363,8 @@ class Collaboration:
                   and data.get('configuration') == configuration):
                 if data.get('image'):
                     self.frame = Frame(now, configuration, data['image'], foreground, secrets.token_hex(12))
+                    if not self.annotations:
+                        self.annotations = Annotations(self.controller, self.observer)
                     published = self.frame.key
                 elif self.frame and data.get('refresh') == self.frame.key:
                     # Unchanged pixels still require a fresh publication
@@ -286,6 +375,8 @@ class Collaboration:
             result = dict(role='owner', sharing=bool(self.observer), delegated=self.delegated)
             if self.observer:
                 result.update(stream=self.stream, foreground=output[2] if output else None, published=published)
+                if self.annotations and output:
+                    result.update(board=self.annotations.key, configuration=configuration)
             if self.request:
                 result.update(request=self.request.key, mode=self.request.mode, number=self.request.number)
             return result
@@ -312,7 +403,7 @@ class Collaboration:
             self.last_seen = now
             result.update(role='watching', reclaim=self.delegated)
             if self.frame and output and data.get('hidden') is not True:
-                result.update(frame=self.frame.key, foreground=self.frame.foreground,
+                result.update(frame=self.frame.key, foreground=self.frame.foreground, board=self.annotations.key,
                               age_ms=round((now - self.frame.updated) * 1000))
                 if data.get('received') != self.frame.key:
                     result.update(image=self.frame.image)

@@ -43,6 +43,8 @@ scripts/run-session.sh --desktop-preview --with-remote
 
 在启动终端按 **Ctrl+C** 结束会话。仅关闭浏览器会保留运行中的桌面。
 
+在源码工作区可用 `./luma password set` 设置[固定访问密码](docs/guide.md#固定访问密码)，再用 `./luma desktop --password` 为本次会话启用密码登录。连接时点「网络」查看实时质量。获准观看后，你可以用[指示和画笔](docs/collaboration.md#远程指示和画笔)标注画面，也可以让 [Agent 圈出位置](docs/collaboration.md#让-agent-标注画面)，无需交出键鼠控制权。
+
 ## 文档
 
 | 主题 | 入口 |

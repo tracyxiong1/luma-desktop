@@ -8,6 +8,7 @@ import GestureHandler from '/novnc/core/input/gesturehandler.js';
 import { releaseCapture, setCapture, stopEvent } from '/novnc/core/util/events.js';
 import { installCanvasDamage, copyVisibleStrip, largeScrollBand, scrollCopySamples } from '/canvas-damage.js';
 import { ConnectionHealth } from '/connection-health.js';
+import { connectionPanel } from '/quality.js';
 import { wholePixels, wheelBurst, wheelUnit } from '/wheel-input.js';
 import { RemoteVideo } from '/video.js';
 import { RemoteAudio } from '/audio.js';
@@ -2322,6 +2323,16 @@ let textInputCapability = null;
 const viewerKeys = new ViewerKeyGuard();
 const textInput = new TextInputPanel(release, () => rfb?.focus(), () => rfb?.health.check());
 const collaboration = new Collaboration(() => rfb, state, () => disconnectViewer(true));
+// The local JSON-lines client may draw on this viewer's live board only.
+export function annotate(command) {
+  return collaboration.ink.annotate(command);
+}
+
+const showQuality = connectionPanel(() => rfb);
+const passwordForm = document.querySelector('#password-form');
+const passwordField = document.querySelector('#access-password');
+const passwordFeedback = document.querySelector('#password-feedback');
+const revealPassword = document.querySelector('#reveal-password');
 let waitForConsent = previewOptions.get('join') === '1';
 
 function loadSessionOptions(key) {
@@ -2395,12 +2406,20 @@ function updatePanButton() {
 function state(name, text, canCancelConnect = false) {
   responseNotice.textContent = '';
   document.body.dataset.state = name;
-  const shortStatus = { connected: '我在操作', resizing: '调整中', busy: '已占用', available: '可接手',
+  document.body.classList.toggle('entry-view', ['password', 'busy', 'available'].includes(name));
+  const shortStatus = { password: '等待登录', connected: '我在操作', resizing: '调整中', busy: '已占用', available: '可接手',
     watching: '仅观看', disconnected: '已断开', retrying: '重连中', failed: '连接失败', blocked: '已暂停',
     lost: '已中断', unauthorized: '链接失效', draining: '交接中', validating: '验证中', connecting: '连接中' };
-  status.textContent = interactive ? shortStatus[name] ?? text : text;
+  status.textContent = interactive || name === 'watching' ? shortStatus[name] ?? text : text;
   const panel = document.querySelector('#connection-panel');
-  panel.hidden = name === 'connected' || (!interactive && !['busy', 'available', 'watching', 'resizing', 'blocked'].includes(name));
+  document.querySelector('#handoff-context').hidden = name !== 'available';
+  panel.hidden = name === 'connected' || (!interactive && !['busy', 'available', 'watching', 'resizing', 'blocked', 'password'].includes(name));
+  passwordForm.hidden = name !== 'password';
+  if (passwordForm.hidden) {
+    passwordField.value = '';
+    showPassword(false);
+    passwordError('');
+  }
   document.querySelector('#connection-detail').textContent = name === 'resizing' ? text + ' 暂时无法输入。' : text;
   reconnect.textContent = name === 'retrying' ? '立即重试' : name === 'available' ? '接手桌面' : '重新连接';
   if (name === 'retrying') reconnect.disabled = !navigator.onLine;
@@ -2446,11 +2465,14 @@ function state(name, text, canCancelConnect = false) {
   }
   // The regular viewer also supports reconnecting a live lease. Keep that
   // action with its scrollable tools until it becomes the way back in.
+  if (name === 'available') panel.append(reconnect);
+  else if (reconnect.parentElement === panel) disconnect.before(reconnect);
   if (!interactive) {
     if (activeLease && reconnect.parentElement !== toolbar) toolbar.append(reconnect);
     if (!activeLease && reconnect.parentElement === toolbar) disconnect.before(reconnect);
   }
-  reconnect.hidden = Boolean(interactive && activeLease) || name === 'watching';
+  reconnect.hidden = Boolean(interactive && activeLease) || name === 'watching' || name === 'password';
+  showQuality(Boolean(activeLease));
   disconnect.hidden = disconnect.disabled;
   secondaryDisplay.disabled = !connected || secondaryDisplay.hidden;
   secondaryRotation.disabled = !connected || secondaryOrientation.hidden;
@@ -2721,6 +2743,11 @@ async function connect(recovering = false) {
       if (!current()) return;
     }
     if (!session.authenticated) {
+      if (session.password_login) {
+        state('password', 'Luma Desktop');
+        passwordField.focus();
+        return;
+      }
       state('unauthorized', '入口已失效，请用会话目录中最新的连接链接。');
       offerReconnect();
       return;
@@ -2751,7 +2778,7 @@ async function connect(recovering = false) {
       return;
     }
     if (waitForConsent) {
-      state('available', '桌面已空闲，可以接手。');
+      state('available', '桌面已空闲');
       offerReconnect();
       return;
     }
@@ -3880,6 +3907,52 @@ window.addEventListener('pagehide', () => {
 }, true);
 window.addEventListener('pageshow', event => {
   if (event.persisted) offerReconnect();
+});
+
+function showPassword(visible) {
+  passwordField.type = visible ? 'text' : 'password';
+  revealPassword.title = visible ? '隐藏密码' : '显示密码';
+  revealPassword.setAttribute('aria-label', revealPassword.title);
+}
+
+function passwordError(text) {
+  passwordField.setAttribute('aria-invalid', String(Boolean(text)));
+  passwordFeedback.textContent = text;
+}
+
+revealPassword.addEventListener('click', () => {
+  showPassword(passwordField.type === 'password');
+  passwordField.focus({ preventScroll: true });
+});
+passwordField.addEventListener('input', () => passwordError(''));
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) showPassword(false);
+});
+passwordForm.addEventListener('submit', async event => {
+  event.preventDefault();
+  if (passwordForm.hidden || linkAbort) return;
+  const controller = linkAbort = new AbortController();
+  const submit = passwordForm.querySelector('button[type=submit]');
+  const label = submit.querySelector('span');
+  submit.disabled = passwordField.disabled = revealPassword.disabled = true;
+  label.textContent = '正在验证…';
+  showPassword(false);
+  passwordError('');
+  const body = JSON.stringify({password: passwordField.value});
+  passwordField.value = '';
+  let response;
+  try {
+    response = await fetch('/session', {method: 'POST', headers: {'Content-Type': 'application/json'},
+      body, signal: AbortSignal.any([controller.signal, AbortSignal.timeout(8000)])});
+  } catch { /* Report transport failure without echoing the request. */ }
+  submit.disabled = passwordField.disabled = revealPassword.disabled = false;
+  label.textContent = '连接桌面';
+  if (linkAbort !== controller) return;
+  linkAbort = null;
+  if (response?.ok) return connect();
+  passwordError(response?.status === 429 ? '尝试过于频繁，请稍后再试。' :
+    response?.status === 403 ? '访问密码不正确，请重试。' : '无法连接，请稍后再试。');
+  passwordField.focus();
 });
 
 async function connectFromLink(event) {

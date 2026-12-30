@@ -13,6 +13,99 @@ with patch.object(sys, 'path', [str(ROOT/'scripts'), *sys.path]):
 
 
 class CollaborationClientTests(unittest.TestCase):
+    def test_annotation_tools_preserve_pixel_geometry_and_fit_the_wire_limits(self):
+        def draw(tool, **options):
+            return collaborate.coordinates(dict(tool=tool, **options), [1200, 600], {'launcher': [300, 480]})
+
+        self.assertEqual(draw('point', control='launcher'), [2500, 8000])
+        self.assertEqual(draw('point', x=600, y=60), [5000, 1000])
+        self.assertEqual(draw('pen', points=[[120, 60], [900, 0], [1200, 600]]),
+                         [1000, 1000, 7500, 0, 10000, 10000])
+        self.assertEqual(draw('box', points=[[300, 120], [600, 240]]),
+                         [2500, 2000, 5000, 2000, 5000, 4000, 2500, 4000, 2500, 2000])
+        oval = draw('ellipse', points=[[600, 240], [300, 120]])
+        self.assertEqual(oval[:2], oval[-2:])
+        self.assertEqual([min(oval[::2]), max(oval[::2]), min(oval[1::2]), max(oval[1::2])],
+                         [2500, 5000, 2000, 4000])
+        edge = draw('arrow', points=[[300, 0], [1200, 0]])
+        self.assertEqual(edge[:4], [2500, 0, 10000, 0])
+        self.assertTrue(all(0 <= n <= 10000 for n in edge))
+        self.assertEqual(draw('undo'), [])
+        self.assertEqual(draw('clear'), [])
+
+    def test_annotation_rejects_out_of_frame_and_ambiguous_geometry(self):
+        for request in [
+            dict(), dict(tool='type'), dict(tool='point', control='launcher', x=1, y=1),
+            dict(tool='point', x=True, y=20), dict(tool='point', x=float('nan'), y=60),
+            dict(tool='point', x=800, y=601), dict(tool='point', x=-1, y=0),
+            dict(tool='pen', points=[[1, 2]] * 513), dict(tool='pen', points=['12', '23']),
+            dict(tool='pen', points=[[0, 0, 1], [1, 1]]), dict(tool='pen', points=[[1, 1]]),
+            dict(tool='arrow', points=[[2, 2], [2, 2]]), dict(tool='box', points=[[0, 1], [1, 1]]),
+            dict(tool='ellipse', points=[[0, 0], [1, 2], [3, 4]]), dict(tool='undo', points=[]),
+        ]:
+            with self.subTest(request=request), self.assertRaises(ValueError):
+                collaborate.coordinates(request, [800, 600])
+        with self.assertRaisesRegex(collaborate.Unavailable, '^unknown_control$'):
+            collaborate.coordinates(dict(tool='point', control='launcher'), [800, 600])
+
+    def test_read_only_ink_is_bound_to_a_capture_and_does_not_inspect_or_type(self):
+        viewer = collaborate.Viewer(Path('chosen'), Mock())
+        viewer.ink_revision = '7'
+        viewer.ink_capture = ('ink-fresh', [900, 600])
+        viewer.page = Mock()
+        viewer.page.evaluate.return_value = None
+        viewer.inspect = Mock(side_effect=AssertionError('no control'))
+        request = dict(action='annotate', tool='point', target='ink-fresh', x=450, y=120)
+        view = dict(state='watching', actions=['annotate'], input=False)
+        with self.assertRaisesRegex(collaborate.Unavailable, '^capture_again$'):
+            viewer.annotate(dict(request, target='ink-old'), {}, view)
+        with self.assertRaisesRegex(collaborate.Unavailable, '^no_frame$'):
+            viewer.annotate(request, {}, dict(view, actions=[]))
+        viewer.page.evaluate.assert_not_called()
+        self.assertTrue(viewer.annotate(request, {}, view)['annotated'])
+        self.assertEqual(viewer.page.evaluate.call_args.args[1], dict(revision='7', tool='point', points=[5000, 2000]))
+        viewer.page.evaluate.return_value = 'capture_again'
+        with self.assertRaisesRegex(collaborate.Unavailable, '^capture_again$'):
+            viewer.annotate(request, {}, view)
+        viewer.inspect.assert_not_called()
+        viewer.page.mouse.click.assert_not_called()
+        viewer.page.keyboard.press.assert_not_called()
+
+    def test_annotation_targets_expire_when_board_changes_or_viewer_closes(self):
+        viewer = collaborate.Viewer(Path('chosen'), Mock())
+        viewer.page = Mock()
+        viewer.page.evaluate.side_effect = [
+            dict(state='watching', frame=True, actions=[], revision='1'),
+            dict(state='watching', frame=True, actions=[], revision='2'),
+            dict(state='watching', frame=True, actions=[], revision='2'),
+        ]
+        with patch.object(collaborate, 'status', return_value=dict(locked=False, input=False)) as status:
+            session = dict(runtime='fixture')
+            view = viewer.view(session)
+            self.assertEqual(collaborate.commands.viewer_commands(view)['annotate'], ['target', 'tool'])
+            self.assertNotIn('revision', view)
+            viewer.ink_capture = ('ink-one', [640, 480])
+            next_view = viewer.view(session)
+            self.assertIsNone(viewer.ink_capture)
+            with self.assertRaisesRegex(collaborate.Unavailable, '^capture_again$'):
+                viewer.annotate(dict(target='ink-one', tool='undo'), session, next_view)
+            status.return_value['locked'] = True
+            self.assertNotIn('annotate', collaborate.commands.viewer_commands(viewer.view(session)))
+            viewer.close()
+            self.assertIsNone(viewer.ink_revision)
+
+    def test_tab_worker_cannot_request_desktop_annotations(self):
+        viewer = collaborate.Viewer(Path('chosen'), Mock())
+        viewer.worker = 'worker'
+        viewer.resolve = Mock(return_value=({'runtime': 'fixture'}, False))
+        viewer.view = Mock(return_value=dict(state='watching', actions=['annotate'], input=False, frame=True))
+        viewer.browser_action = Mock(return_value={})
+        viewer.annotate = Mock()
+        self.assertNotIn('annotate', viewer.execute(dict(action='capabilities'))['capabilities'])
+        with self.assertRaisesRegex(collaborate.Unavailable, '^scope_denied$'):
+            viewer.execute(dict(action='annotate', tool='undo'))
+        viewer.annotate.assert_not_called()
+
     def test_different_session_in_same_directory_is_not_followed(self):
         viewer = collaborate.Viewer(Path('chosen'), Mock())
         viewer.identity = (123, '456')

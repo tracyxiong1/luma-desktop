@@ -52,6 +52,8 @@ Keep the terminal open. The launcher prints a session directory. Open the link s
 
 Press **Ctrl+C** in the launcher terminal to end the session. Closing the browser leaves it running.
 
+In a source checkout, run `./luma password set`, then `./luma desktop --password` to enable [password access](docs/guide.md#固定访问密码) for that session. Use the Network panel to check live connection quality. Approved viewers can [point and draw](docs/collaboration.md#远程指示和画笔). An [agent can highlight a control](docs/collaboration.md#让-agent-标注画面) while you keep the keyboard and mouse.
+
 ## Documentation
 
 | Topic | Guide |

@@ -12,7 +12,26 @@
     <button id="return-desktop" type="button" aria-keyshortcuts="Escape" aria-label="返回远端桌面" hidden><kbd>Esc</kbd> 返回</button>
   </div>
   <span id="link-status" class="viewer-notice" role="status"></span>
+  <div id="annotation-tools" role="group" aria-label="协作标注" hidden>
+    <button id="point-tool" type="button" title="点击或按住拖动，指示位置" aria-pressed="true">
+      <svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="2"/><path d="M12 2v3m0 14v3M2 12h3m14 0h3"/></svg><span>指示</span>
+    </button>
+    <button id="pen-tool" type="button" title="拖动画笔，停止标注 30 秒后清除" aria-pressed="false">
+      <svg aria-hidden="true" viewBox="0 0 24 24"><path d="m4 16 12-12q2-2 4 0t0 4L8 20l-5 1zM14 6l4 4"/></svg><span>画笔</span>
+    </button>
+    <span class="tool-divider" aria-hidden="true"></span>
+    <button id="undo-ink" type="button" disabled title="撤销自己的上一笔" aria-label="撤销上一笔">
+      <svg aria-hidden="true" viewBox="0 0 24 24"><path d="m9 5-6 6 6 6M3 11h11a6 6 0 0 1 6 6v2"/></svg>
+    </button>
+    <button id="clear-ink" type="button" disabled title="清除全部标注" aria-label="清除全部标注">
+      <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 6h18M9 6V3h6v3m4 0-1 14a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1L5 6m5 4v7m4-7v7"/></svg>
+    </button>
+  </div>
   <div class="actions" role="group" aria-label="远程桌面工具">
+    <button type="button" id="quality-open" hidden popovertarget="quality-panel" title="网络质量">
+      <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 19v-2m6 2v-6m6 6V9m6 10V5" stroke-width="3"/></svg>
+      <span>网络</span>
+    </button>
     <label hidden id="lite-control" class="view-option" title="高清按屏幕像素密度渲染并使用无损编码。取消勾选以节省带宽。两种模式均使用本地指针和断线重试。"><input id="preview-hd" type="checkbox">高清</label>
     <button type="button" id="display-options" hidden popovertarget="display-tools" title="显示选项">
       <svg aria-hidden="true" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="13" rx="2"/><path d="M8 21h8m-4-4v4"/></svg>
@@ -78,6 +97,10 @@
   <div class="session-actions" role="group" aria-label="会话操作">
     <div id="shared-tools" hidden>
       <span id="shared-target"></span>
+      <button id="clear-shared-ink" type="button" title="清除全部标注" aria-label="清除全部标注" hidden>
+        <svg aria-hidden="true" viewBox="0 0 24 24"><path d="m3 14 10-10q1-1 2 0l6 6q1 1 0 2l-9 9H8l-5-5q-1-1 0-2ZM7 10l9 9m-4 2h9"/></svg>
+        <span>清除标注</span>
+      </button>
       <button id="stop-sharing" type="button" hidden>停止共享</button>
       <button id="return-control" type="button" hidden>交还控制</button>
     </div>
@@ -100,14 +123,68 @@
     <button id="finish-help" type="button">交还 Agent</button>
   </div>
 </aside>
+<aside id="quality-panel" popover="manual" aria-labelledby="quality-title">
+  <div class="dialog-heading">
+    <h2 id="quality-title">网络质量</h2>
+    <button type="button" popovertarget="quality-panel" popovertargetaction="hide" aria-label="关闭网络质量">
+      <svg aria-hidden="true" viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></svg>
+    </button>
+  </div>
+  <div class="quality-summary">
+    <span>往返延迟</span>
+    <span id="quality-status">正在测量</span>
+    <div class="latency"><strong id="quality-rtt">—</strong> ms</div>
+    <svg viewBox="0 0 264 54" preserveAspectRatio="none" aria-hidden="true">
+      <defs>
+        <linearGradient id="quality-wash" x2="0" y2="1">
+          <stop stop-color="currentColor" stop-opacity=".23"/>
+          <stop offset="1" stop-color="currentColor" stop-opacity=".015"/>
+        </linearGradient>
+      </defs>
+      <path d="M4 8H260M4 27H260M4 46H260" stroke="currentColor" stroke-opacity=".16" stroke-dasharray="3 4"/>
+      <path id="quality-area" fill="url(#quality-wash)"/>
+      <path id="quality-trend" stroke="currentColor" fill="none" stroke-width="2"/>
+      <circle id="quality-now" cx="260" cy="46" r="3.5" fill="currentColor" stroke="white" stroke-width="1.5"/>
+    </svg>
+    <span id="quality-history"></span><span>现在</span>
+  </div>
+  <dl>
+    <dt><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M2 12h5l3-8 4 16 3-8h5"/></svg>画面更新</dt><dd id="quality-fps">—</dd>
+    <dt><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 3v13m-5-5 5 5 5-5M4 20h16"/></svg>下行速率</dt><dd id="quality-rate">—</dd>
+    <dt><svg aria-hidden="true" viewBox="0 0 24 24"><rect x="2.5" y="4" width="19" height="13" rx="2"/><path d="M8 21h8m-4-4v4"/></svg>画面分辨率</dt><dd id="quality-size">—</dd>
+  </dl>
+  <p>仅统计 RFB 连接，画面静止时流量会降低。</p>
+</aside>
 <section id="connection-panel" hidden aria-labelledby="connection-detail">
+  <div class="login-mark" aria-hidden="true">
+    <svg viewBox="0 0 24 24"><path fill="currentColor" d="M12 0C13.5 8.5 15.5 10.5 24 12 15.5 13.5 13.5 15.5 12 24 10.5 15.5 8.5 13.5 0 12 8.5 10.5 10.5 8.5 12 0Z"/></svg>
+  </div>
   <p id="connection-detail"></p>
+  <p id="handoff-context" hidden></p>
+  <form id="password-form" hidden method="post">
+    <label for="access-password" class="visually-hidden">桌面访问密码</label>
+    <div class="password-entry">
+      <svg aria-hidden="true" viewBox="0 0 24 24"><rect x="5" y="10" width="14" height="11" rx="2.5"/><path d="M8 10V7a4 4 0 0 1 8 0v3m-4 5v2"/></svg>
+      <input id="access-password" type="password" autocomplete="current-password" required
+        placeholder="输入桌面访问密码" aria-describedby="password-feedback" spellcheck="false" autocapitalize="off">
+      <button type="button" id="reveal-password" aria-label="显示密码" title="显示密码" aria-controls="access-password">
+        <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M2 12S5 5 12 5s10 7 10 7-3 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/><path d="M3 3l18 18"/></svg>
+      </button>
+    </div>
+    <button type="submit"><span>连接桌面</span>
+      <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 12h16m-6-6 6 6-6 6"/></svg>
+    </button>
+    <p id="password-feedback" role="alert"></p>
+  </form>
   <div id="join-actions" hidden>
     <p id="join-context" role="status"></p>
     <div class="collaboration-actions">
       <button id="assist-request" type="button" hidden>接手协助</button>
-      <button id="request-watch" type="button" hidden>请求观看</button>
-      <button id="request-control" type="button" hidden>请求接手</button>
+      <button id="request-watch" type="button" hidden>
+        <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M2 12S5 5 12 5s10 7 10 7-3 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg>
+        请求观看
+      </button>
+      <button id="request-control" type="button" hidden title="接手后会向对方共享画面，对方可收回控制">请求接手</button>
       <button id="withdraw-request" type="button" hidden>取消请求</button>
       <button id="reclaim-control" type="button" hidden>收回控制</button>
       <button id="stop-watching" type="button" hidden>退出观看</button>
@@ -115,7 +192,13 @@
   </div>
 </section>
 <aside id="owner-panel" hidden aria-label="桌面协作">
-  <p id="owner-message" role="status"></p>
+  <div id="owner-message" role="status">
+    <div class="request-heading">
+      <strong id="request-title"></strong>
+      <span>编号 <b id="request-number"></b></span>
+    </div>
+    <p id="request-info"></p>
+  </div>
   <div class="collaboration-actions">
     <button id="decline-request" type="button" hidden>拒绝</button>
     <button id="allow-request" type="button" hidden>允许观看</button>

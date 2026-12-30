@@ -16,6 +16,12 @@
 
 普通交接中，主控窗口按编号确认。请求约 45 秒失效。每秒查一次 `status`，等 `connect` 明确出现再接手，保留期约 20 秒。仅在用户明确授权且编号与模式一致时使用 `allow` 并带原始字符串 `number`，要拒绝则 `decline`。撤回请求用 `withdraw`。原主控可 `reclaim`。只发送 `status.actions` 当前列出的控制动作。不要代用户批准自己的请求。
 
+## 在共享画面上指示位置
+
+用户需要指引时，请求观看并由用户同意即可。保持同一客户端，等 `status.actions` 中出现 `annotate`。用 `image = desk.call("capture")` 读取私有 PNG 的 `path` 和 `size`。按图片像素从左上角量取位置，用 `desk.act(image, "annotate", tool="point", x=x, y=y)` 指示，或用 `tool="ellipse", points=[[x1,y1],[x2,y2]]` 圈出目标。也可使用 `box`、`arrow` 和连续 2 至 512 点的 `pen`。用 `undo` 撤回自己的上一笔，用 `clear` 清除自己的笔迹。用后删除截图。
+
+截图目标仅可用于标注。取得控制权后也可用最新的 `inspect` 结果指定控件，如 `desk.act(seen, "annotate", tool="point", control="launcher")`。共享失效或人工接管时停止标注。收到 `capture_again` 时重新截图，收到 `inspect_again` 时重新确认目标。先核对不确定的结果，再决定是否重新绘制。
+
 ## 托管桌面
 
 只在任务允许时创建。默认在工作树的私有 `.local/agents` 注册，每次启动使用新 HOME、桌面会话和运行目录。同一 Unix 用户的进程仍共享系统文件权限，隔离敏感租户需要独立用户或虚拟机。
