@@ -11,7 +11,7 @@ else
     bash /source/.github/ci/build-qt.sh
 fi
 apt-get update -qq
-apt-get install -y -qq --no-install-recommends git build-essential patch pkg-config python3-venv python3-pip
+apt-get install -y -qq --no-install-recommends git build-essential patch pkg-config python3-venv python3-pip zlib1g-dev
 # git-upload-pack checks the Git directory of this read-only runner mount.
 git config --global --add safe.directory /source/.git
 git init -q /product
