@@ -304,8 +304,16 @@ export class ConnectionHealth {
     const interval = this.limits.probe_interval_s * 1000;
     const extra = now < this.nextProbe;
     if (extra) {
-      if (!this.inputProbeDue || this.extraSent || this.nextProbe - now > interval / 2 ||
-          this.nextProbe - now < 2 * CHECK_INTERVAL_MS) return;
+      // Firefox may keep reporting a delivered write as buffered after a
+      // layout stall. Confirm the prefix before its original deadline,
+      // even if this is the last tick before the next regular probe.
+      const oldest = this.sendQueue[0];
+      const age = oldest ? now - oldest.started : 0;
+      const limit = this.limits.send_age_s * 1000;
+      const confirm = oldest && oldest.kind !== 'probe' && age >= limit / 2 && age < limit;
+      const input = this.inputProbeDue && !this.extraSent && this.nextProbe - now <= interval / 2 &&
+        this.nextProbe - now >= 2 * CHECK_INTERVAL_MS;
+      if (!confirm && !input) return;
       this.extraSent = true;
     } else {
       this.nextProbe = now + interval;
@@ -319,7 +327,7 @@ export class ConnectionHealth {
     // The echo acknowledges every write before the probe, including the
     // framebuffer request if the browser still reports it as buffered.
     const nonce = 'luma-health:' + crypto.randomUUID().replaceAll('-', '');
-    if (this.sendAgeRecheck !== null && this.socket.bufferedAmount + nonce.length > this.limits.send_bytes) return;
+    if (extra && this.socket.bufferedAmount + nonce.length > this.limits.send_bytes) return;
     this.pending = { nonce,
       started: performance.now(), extra, received: this.receivedBytes };
     this.socket.send(this.pending.nonce);

@@ -191,11 +191,44 @@ def paste_on_private_display(browser, text):
     browser.page.keyboard.press('Control+v')
 
 
+def check_paged_draft(desk, text):
+    previous = desk.panel.locator('#clipboard-previous')
+    following = desk.panel.locator('#clipboard-next')
+    position = desk.panel.locator('#clipboard-page-position')
+    expect(following).to_be_disabled()
+    expect(previous).to_be_enabled()
+    expect(position).to_be_visible()
+    total = (text.count('\n') + 4095) // 4096
+    tail = desk.field.input_value()
+    assert tail.count('\n') == 4096 and text.endswith(tail)
+    assert desk.field.evaluate('e => e.selectionStart === e.value.length && e.selectionEnd === e.value.length')
+    parts = [tail]
+    # Use the real page controls without moving keyboard focus off the
+    # editor between the over-limit paste and Backspace or Select All.
+    for number in range(total, 0, -1):
+        assert position.evaluate(r'el => el.textContent.match(/\d+/g).map(Number)') == [number, total]
+        if number > 1:
+            previous.evaluate('button => button.click()')
+            parts.append(desk.field.input_value())
+    expect(previous).to_be_disabled()
+    assert ''.join(reversed(parts)) == text
+    assert all(part.count('\n') <= 4096 for part in parts)
+    for part in reversed(parts[:-1]):
+        following.evaluate('button => button.click()')
+        assert desk.field.input_value() == part
+    expect(following).to_be_disabled()
+    expect(desk.field).to_be_focused()
+    assert desk.field.evaluate('e => e.selectionStart === e.value.length && e.selectionEnd === e.value.length')
+
+
 def check_long_edits(desk, browser, fixture, language, record):
     page = desk.page
     lease = desk.leases[-1]
     chinese = '汉\n' * (TEXT_LIMIT // 4)
     digits = '12\n' * (TEXT_LIMIT // 3) + '!'
+    chromium = browser.browser.browser_type.name == 'chromium'
+    # Distinguish consecutive pages even at 131072 line breaks.
+    dense = ''.join((letter + '\n') * 4096 for letter in 'abcdefghijklmnopqrstuvwxyz012345')
     send = desk.panel.locator('#clipboard-send')
     units = 'bytes' if language == 'en' else '字节'
     requests = []
@@ -209,9 +242,25 @@ def check_long_edits(desk, browser, fixture, language, record):
         assert state == 'connected', (state, reason)
         assert desk.leases == [lease] and desk.owner()['browser_lease'] == lease
 
+    def check_draft(draft):
+        paged = chromium and draft.count('\n') >= 32768
+        expect(desk.panel.locator('#clipboard-pages')).to_be_visible(visible=paged)
+        if paged:
+            check_paged_draft(desk, draft)
+        else:
+            connected()
+            assert desk.field.input_value() == draft, (len(desk.field.input_value()), len(draft))
+
     page.on('request', track)
-    for index, method in enumerate(('fill', 'paste-edit', 'paste', 'paste-replace')):
-        text = digits if method == 'paste-replace' else chinese
+    cases = [('fill', chinese), ('paste-edit', chinese), ('paste', chinese), ('paste-replace', digits),
+             ('dense-replace', dense)]
+    for index, (method, text) in enumerate(cases):
+        # Chromium's automated fill can take over 30 s for 65536 line
+        # breaks even on a bare textarea. Use longer lines for that driver
+        # step only. Both browsers paste the same dense drafts via X11.
+        if method == 'fill' and chromium:
+            text = ('汉' * 85 + '\n') * (TEXT_LIMIT // 256)
+        excess = 'xx' if method == 'dense-replace' else 'x'
         generation = desk.generation()
         previous = fixture.command('sync')['offer_generation']
         if not desk.button.is_visible():
@@ -219,18 +268,29 @@ def check_long_edits(desk, browser, fixture, language, record):
         desk.button.click()
         expect(desk.field).to_be_focused()
         if method == 'fill':
+            desk.field.fill('abc')
+            desk.field.evaluate('e => e.setSelectionRange(1, 2)')
+            paste_on_private_display(browser, '中文')
+            assert desk.field.input_value() == 'a中文c'
+            page.keyboard.press('Control+z')
+            assert desk.field.input_value() == 'abc'
             desk.field.fill(text + 'x')
         else:
-            paste_on_private_display(browser, text if method == 'paste' else text + 'x')
+            paste_on_private_display(browser, text if method == 'paste' else text + excess)
         if method != 'paste':
             connected()
-            expect(desk.panel.locator('#clipboard-limit')).to_have_text(f'{TEXT_LIMIT+1} / {TEXT_LIMIT} {units}')
+            expect(desk.panel.locator('#clipboard-limit')).to_have_text(
+                f'{TEXT_LIMIT + len(excess)} / {TEXT_LIMIT} {units}')
             expect(send).to_be_disabled()
-            assert desk.field.input_value() == text + 'x'
+            assert desk.field.evaluate('e => e.selectionStart === e.value.length && e.selectionEnd === e.value.length')
+            check_draft(text + excess)
             assert len(requests) == index and desk.generation() == generation
+            if method == 'paste-edit' and chromium:
+                page.keyboard.press('Control+a')
+                desk.field.evaluate('e => e.setSelectionRange(e.value.length - 1, e.value.length)')
             if method == 'fill':
                 desk.field.fill(text)
-            elif method == 'paste-replace':
+            elif method in ('paste-replace', 'dense-replace'):
                 page.keyboard.press('Control+a')
                 paste_on_private_display(browser, text)
             else:
@@ -238,7 +298,18 @@ def check_long_edits(desk, browser, fixture, language, record):
         connected()
         expect(desk.panel.locator('#clipboard-limit')).to_have_text(f'{TEXT_LIMIT} / {TEXT_LIMIT} {units}')
         expect(send).to_be_enabled()
-        assert desk.field.input_value() == text
+        check_draft(text)
+        if method == 'paste' and chromium:
+            page.keyboard.press('Control+a')
+            page.keyboard.press('Control+c')
+            copied = subprocess.check_output(['xclip', '-selection', 'clipboard', '-out', '-target', 'UTF8_STRING'],
+                                             env=browser.env, timeout=5)
+            assert copied == text.encode()
+            page.keyboard.press('Backspace')
+            expect(send).to_be_disabled()
+            expect(desk.field).to_have_value('')
+            page.keyboard.press('Control+z')
+            check_draft(text)
         assert len(requests) == index and desk.generation() == generation
         with page.expect_response(lambda r: urlsplit(r.url).path == '/clipboard') as response:
             send.click()
@@ -253,6 +324,12 @@ def check_long_edits(desk, browser, fixture, language, record):
         assert len(requests) == index + 1 and desk.generation() == generation + 1
         page.keyboard.press('Escape')
         expect(desk.panel).to_be_hidden()
+        if method == 'paste' and chromium:
+            desk.button.click()
+            page.keyboard.press('Control+z')
+            expect(desk.field).to_have_value('')
+            expect(send).to_be_disabled()
+            page.keyboard.press('Escape')
         connected()
         record(f'{language} {method} keeps the original connection and sends 256 KiB to Wayland exactly once')
     assert not desk.errors
@@ -690,6 +767,22 @@ def exercise(desk, browser, playwright, commands, fixture_binary, record, *, che
         record('quick transfers share the 256 KiB limit and leave the local clipboard intact on overflow')
         assert desk.receive_text('文本超出') == ''
         desk.close_panel()
+        dense = '汉\n' * (TEXT_LIMIT // 4)
+        offer_long(dense)
+        desk.receive_text()
+        viewport = page.viewport_size
+        page.set_viewport_size({'width':390, 'height':740})
+        for button in ('previous', 'next'):
+            action = desk.panel.locator('#clipboard-' + button)
+            expect(action).to_be_in_viewport()
+            action.click()
+        check_paged_draft(desk, dense)
+        desk.panel.locator('#clipboard-copy').click()
+        expect(desk.status).to_contain_text('已复制到本机')
+        assert page.evaluate('navigator.clipboard.readText()') == dense
+        desk.close_panel()
+        page.set_viewport_size(viewport)
+        record('the 390 px panel pages a dense Wayland draft and copies the full selection')
         offer(' \n\t')
         assert desk.receive_text() == ' \n\t'
         desk.close_panel()
@@ -1197,6 +1290,7 @@ def main():
         'dependencies/smithay/0034-x11-clipboard-owner-transition.patch',
         'dependencies/smithay/source.json',
         'remote/clipboard_buffer.py',
+        'remote/clipboard-pages.js',
         'remote/connection-health.js',
         'remote/i18n.js',
         'remote/gateway.py',

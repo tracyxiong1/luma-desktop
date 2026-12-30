@@ -122,6 +122,10 @@ const english = {
   '开启麦克风': 'Start mic',
   '此会话未启用剪贴板传输': 'Clipboard transfer is off for this session',
   '剪贴板': 'Clipboard',
+  '上一页': 'Previous',
+  '下一页': 'Next',
+  '已全选 {total} 页': 'All {total} pages selected',
+  '第 {page} / {total} 页 · 发送和复制按钮使用全文': 'Page {page} of {total} · Send and Copy use all pages',
   '粘贴本机纯文本到远端，不支持直接插入时送到远端剪贴板（Ctrl+Alt+Shift+V 或 ⌘+⌥+Shift+V）':
     'Paste plain text into the remote app or send it to the remote clipboard if direct insertion is unavailable (Ctrl+Alt+Shift+V or ⌘+⌥+Shift+V)',
   '粘贴到远端': 'Paste remotely',
