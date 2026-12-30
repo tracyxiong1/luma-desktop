@@ -31,7 +31,7 @@ def probe(scenario):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]/'files'))
     from main import Appearance, FilesWindows, OutputObserver
     from PySide6.QtCore import QObject, QPointF, Qt
-    from PySide6.QtTest import QTest
+    from PySide6.QtTest import QSignalSpy, QTest
     from PySide6.QtWidgets import QApplication
 
     def wait(predicate):
@@ -199,16 +199,27 @@ def probe(scenario):
         directory = folder/'Projects.v1'
         directory.mkdir()
         wait(lambda: ready() and browser.rowCount() == 2)
+
+        def folder_name_point():
+            # The caption switches to icon mode before the grid lays it out.
+            # Its old list center can land on the neighbouring file.
+            rendered = QSignalSpy(window.frameSwapped)
+            window.update()
+            wait(lambda: rendered.count() and ready() and not listing.property('moving')
+                 and (browser.sole_selection() or {}).get('_name') == directory.name)
+            row = listing.property('currentItem')
+            assert listing.property('iconView') and row.property('twoLineCaption') and row.property('entrySelected')
+            point = name_point()
+            assert row.contains(row.mapFromScene(point))
+            return point
+
         windows.setIconView(True)
         QTest.keyClick(window, Qt.Key_Home)
-        wait(lambda: listing.property('iconView') and (browser.sole_selection() or {}).get('_name') == directory.name)
-        wait(lambda: listing.property('currentItem').property('twoLineCaption'))
-        point = name_point()
+        point = folder_name_point()
         QTest.keyClick(window, Qt.Key_F2)
         check_inline(point, directory.name)
         QTest.keyClick(window, Qt.Key_Escape)
-        wait(ready)
-        QTest.mouseDClick(window, Qt.LeftButton, Qt.NoModifier, point)
+        QTest.mouseDClick(window, Qt.LeftButton, Qt.NoModifier, folder_name_point())
         wait(lambda: ready() and Path(browser.current.path) == directory)
         QTest.qWait(app.styleHints().mouseDoubleClickInterval()+50)
         assert not editor.property('activeFocus') and ready()

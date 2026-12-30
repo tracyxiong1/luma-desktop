@@ -87,6 +87,11 @@ jobs:
             !target/debug/**/luma*
             !target/debug/**/libluma*
           key: cargo-ubuntu24-${{ runner.arch }}-debug-v1-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', 'Cargo.toml', 'crates/*/Cargo.toml', 'dependencies/smithay*/**', 'dependencies/winit/**', 'scripts/bootstrap-smithay.py') }}
+      - name: Restore pinned font archives for Notes PDF tests
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: .local/downloads/fonts
+          key: fonts-v1-${{ hashFiles('dependencies/fonts/source.json') }}
       - name: Prepare build tools and pinned dependencies
         run: |
           sudo apt-get update
@@ -97,6 +102,8 @@ jobs:
           python -m pip install --require-hashes --only-binary=:all: --no-deps -r shell/search-requirements.txt
           python scripts/bootstrap-smithay.py
           python scripts/bootstrap-portal.py
+          python scripts/bootstrap-preview.py
+          python scripts/bootstrap-fonts.py
       - name: Build compositor and run protocol and unit checks
         id: check
         run: |
