@@ -183,6 +183,8 @@ dialog::backdrop { background: rgb(24 29 44 / 55%); }
 #clipboard-text, #local-text { display: block; width: 100%; margin-top: 5px; padding: 9px;
   font: inherit; border: 1px solid #cdd4e0; border-radius: 7px; resize: vertical; }
 #clipboard-limit, #clipboard-status, #local-text-count, #local-text-status { color: #526079; font-size: 13px; }
+#clipboard-quick-hint { margin: 8px 0 0; color: #526079; font-size: 13px; line-height: 1.6; }
+#clipboard-quick-hint kbd { color: #263047; font: 600 13px system-ui, sans-serif; white-space: nowrap; }
 #clipboard-image { max-width: 100%; max-height: 132px; margin: 10px auto 0; object-fit: contain; }
 #clipboard-image:not([hidden]) { display: block; }
 #clipboard-status, #local-text-status { min-height: 1.25em; margin-bottom: 0; }
@@ -471,7 +473,7 @@ body.interactive-preview .actions {
 }
 .interactive-preview header .actions > #display-options[hidden] ~ #toggle-fit { display: none; }
 .interactive-preview header #toggle-fit { white-space: nowrap; }
-#connection-panel, #pan-hint, #file-reveal-notice:not(:empty) {
+#connection-panel, #pan-hint, :is(#file-reveal-notice, #clipboard-quick-status):not(:empty) {
   position: fixed; z-index: 1; inset: 53% auto auto 50%; transform: translate(-50%, -50%);
   padding: 16px 20px; width: max-content; max-width: min(440px, 94vw); max-height: calc(100dvh - 56px);
   overflow: auto; border-radius: 14px; background: #f9fafc; color: #263047; line-height: 1.6;
@@ -622,7 +624,7 @@ body:is([data-state=connecting], [data-state=resizing], [data-state=validating])
   #connection-detail::before { animation: waiting .9s linear infinite; }
   @keyframes waiting { to { transform: rotate(1turn); } }
 }
-#pan-hint, #file-reveal-notice:not(:empty) {
+#pan-hint, :is(#file-reveal-notice, #clipboard-quick-status):not(:empty) {
   inset-block: auto 12px; transform: translateX(-50%); padding: 6px 10px; font-size: 12px; pointer-events: none;
 }
 /* Share the status cell. A floating button would intercept the first menu
@@ -707,7 +709,7 @@ body[data-state=watching] {
 }
 body[data-state=watching] > header:has(.actions),
 body[data-state=watching] #connection-panel { display: contents; text-align: start; color: inherit; }
-body[data-state=watching] :is(#desktop,.actions,.session-actions,.fullscreen-control,footer,#file-reveal-notice:empty) {
+body[data-state=watching] :is(#desktop,.actions,.session-actions,.fullscreen-control,footer,#file-reveal-notice:empty,#clipboard-quick-status:empty) {
   display: none;
 }
 body[data-state=watching] header > strong {
