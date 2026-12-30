@@ -14,6 +14,7 @@ from ci_desktop import application_checks, application_completed, scenarios
 from dev_runtime import build, environment, provision
 from dev_session import collaborate, describe, discard_preview, start, stop
 from dev_workspace import Workspace, lock, private, remove_tree, write_json
+from transfer_options import add_transfer_options, transfer_flags
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -136,8 +137,7 @@ def parser():
     source.add_argument('--if-available', action='store_true',
                         help='allow a source-only Codex worktree when there is no prepared runtime')
     preview = sub.add_parser('start', help='build and start this worktree’s browser preview', allow_abbrev=False)
-    preview.add_argument('--clipboard', action='store_true', help='enable manual clipboard transfers')
-    preview.add_argument('--files', action='store_true', help='enable file transfers')
+    add_transfer_options(preview)
     sub.add_parser('status', help='show the private session path, without credentials')
     client = sub.add_parser('collaborate', help='use the existing collaboration client for this preview')
     client.add_argument('--stdio', action='store_true', help='use the private JSON-lines viewer')
@@ -212,7 +212,7 @@ def execute(workspace, args):
             record = {}
             prepare(workspace, private(preview), 'debug', args, record)
             write_json(preview/'build.json', record)
-            flags = ['--with-remote-'+name for name in ('clipboard', 'files') if getattr(args, name)]
+            flags = transfer_flags(args, session=True)
             start(workspace, preview, (cache, lease), flags)
 
 
