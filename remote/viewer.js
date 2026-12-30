@@ -5,6 +5,7 @@ import { clientToElement } from '/novnc/core/util/element.js';
 import { isMac } from '/novnc/core/util/browser.js';
 import RFB from '/novnc/core/rfb.js';
 import { encodings } from '/novnc/core/encodings.js';
+import { TouchpadPointer } from '/touchpad-pointer.js';
 import GestureHandler from '/novnc/core/input/gesturehandler.js';
 import { releaseCapture, setCapture, stopEvent } from '/novnc/core/util/events.js';
 import { installCanvasDamage, copyVisibleStrip, largeScrollBand, scrollCopySamples } from '/canvas-damage.js';
@@ -225,10 +226,9 @@ function initialFramebufferProbe() {
 }
 
 class BrowserGestures extends GestureHandler {
-  constructor(interrupt, finish, discarding = false) {
+  constructor(client, discarding = false) {
     super();
-    this.interrupt = interrupt;
-    this.finish = finish;
+    this.client = client;
     this.discarding = discarding;
     this.contactsRemain = discarding;
   }
@@ -239,11 +239,24 @@ class BrowserGestures extends GestureHandler {
       event.stopPropagation();
       event.preventDefault();
       if (this.discarding) this.discarding = this.contactsRemain;
-      else this.interrupt();
+      else this.client.cancelTouchInput();
       return;
     }
-    super._eventHandler(event);
-    if (event.type === 'touchend' && !this.contactsRemain) this.finish();
+    const client = this.client;
+    if (touchpad.checked) {
+      stopEvent(event);
+      if (client !== rfb || !connected || document.hidden || client.pad.locked || !client.inputConnected() ||
+          (client._mouseButtonMask & heldMouseMask & ~client.touchButtonMask)) {
+        // Let a physical drag finish, ignoring this entire touch sequence.
+        this.discarding = this.contactsRemain;
+        client.pad.gesture.reset();
+        return;
+      }
+      client.pad.handle(event);
+    } else {
+      super._eventHandler(event);
+    }
+    if (event.type === 'touchend' && !this.contactsRemain) client.resumeViewportResize();
   }
 }
 
@@ -288,6 +301,7 @@ class ClearRFB extends RFB {
     this.previewFrame.append(this.previewContent);
     this._canvas.style.margin = '';
     this.previewContent.append(this._canvas);
+    this.pad = new TouchpadPointer(this);
     this.trackMouseCapture();
   }
 
@@ -323,9 +337,14 @@ class ClearRFB extends RFB {
   }
 
   _connect() {
-    this._gestures = new BrowserGestures(() => this.cancelTouchInput(), () => this.resumeViewportResize());
+    this._gestures = new BrowserGestures(this);
     this.touchButtonMask = 0;
     super._connect();
+  }
+
+  showTouchpad() {
+    if (this.pad.locked) return;
+    this.pad.show(previewTransforms[this.previewRegions[this.previewView]?.rotation ?? 0]);
   }
 
   resetTouchGestures() {
@@ -334,8 +353,8 @@ class ClearRFB extends RFB {
     // A fresh recognizer discards timers, tracked fingers and partial gestures.
     // Fingers still down must all lift before the next gesture can begin.
     gestures.detach();
-    this._gestures = new BrowserGestures(
-      () => this.cancelTouchInput(), () => this.resumeViewportResize(), gestures.contactsRemain);
+    this.pad.gesture.reset();
+    this._gestures = new BrowserGestures(this, gestures.contactsRemain);
     if (target) this._gestures.attach(target);
     this._gestureLastTapTime = null;
   }
@@ -1038,6 +1057,7 @@ class ClearRFB extends RFB {
     }
     if (this === rfb) showPreviewScale(this._display.scale / native);
     this._fixScrollbars();
+    if (this.pad && !this.pad.ring.hidden) this.showTouchpad();
   }
   updatePreviewRegions(primary, secondary) {
     const region = (output, x) => ({
@@ -1070,6 +1090,7 @@ class ClearRFB extends RFB {
   }
   restorePreviewScroll(position) {
     this._screen.scrollTo(...position);
+    if (!this.pad.ring.hidden) this.pad.position(0, 0);
   }
   inputConnected() {
     return this.transportConnected && this._rfbConnectionState === 'connected' && !this.viewOnly;
@@ -1194,6 +1215,7 @@ class ClearRFB extends RFB {
   }
   _handleMouse(event) {
     if (this.touchInputInProgress) return stopEvent(event);
+    if (event.type === 'mousemove' || event.type === 'mousedown') this.pad?.hide();
     if (event.type === 'mousedown' || event.type === 'mouseup') {
       this.pixelCarry = null;
       this.wheelAxes = null;
@@ -1565,6 +1587,7 @@ class ClearRFB extends RFB {
     this.sceneChanges = 0;
     if (this.touchInputInProgress) return stopEvent(event);
     if (!this.inputConnected()) return super._handleWheel(event);
+    this.pad?.hide();
     const now = performance.now();
     this.wheelBurst = wheelBurst(this.wheelBurst, event, now);
     const notches = this.wheelBurst?.count ?? 1;
@@ -2063,13 +2086,18 @@ class ClearRFB extends RFB {
     this.wheelAxes = null;
     this.wheelBurst = null;
     if (cancelTouch && this._gestures.contactsRemain) this.resetTouchGestures();
+    else if (cancelTouch) this.pad?.gesture.reset();
     const canSend = this.inputConnected() && this.health?.check();
     const release = () => {
       this._keyboard._allKeysUp();
       this.clearPendingMouseMove();
       this.touchButtonMask = 0;
       this._mouseButtonMask = 0;
-      if (canSend && this.inputConnected() && Number.isFinite(this._mousePos.x)) {
+      if (!canSend || !this.inputConnected()) return;
+      if (this.pad && !this.pad.ring.hidden) {
+        // A scale change can invalidate the previous CSS mouse position.
+        if (this.lastPointer) RFB.messages.pointerEvent(this._sock, ...this.lastPointer, 0);
+      } else if (Number.isFinite(this._mousePos.x)) {
         this._sendMouse(this._mousePos.x, this._mousePos.y, 0, true);
       }
     };
@@ -2215,6 +2243,8 @@ const fixedWidth = document.querySelector('#fixed-width');
 const fixedHeight = document.querySelector('#fixed-height');
 const defaultFixedSize = { width: 1280, height: 800 };
 let fixedSize = defaultFixedSize;
+const touchpad = document.querySelector('#touchpad');
+const padHelp = document.querySelector('#touchpad-help');
 const previewPan = document.querySelector('#preview-pan');
 const toolbar = document.querySelector('.actions');
 const displayOptionsKey = 'luma.viewer.display';
@@ -2422,6 +2452,10 @@ function state(name, text, canCancelConnect = false) {
   connected = name === 'connected';
   document.querySelector('#return-desktop').hidden = !connected;
   document.querySelector('#pan-hint').hidden = true;
+  padHelp.hidden = true;
+  touchpad.disabled = !connected;
+  if (!connected) rfb?.pad.hide();
+  else if (touchpad.checked) rfb.showTouchpad();
   updatePanButton();
   if (!connected && name !== 'resizing') {
     desktopSize.textContent = '';
@@ -3730,6 +3764,20 @@ toolbar.addEventListener('wheel', event => {
   toolbar.scrollLeft += event.deltaY * unit;
   if (toolbar.scrollLeft !== before) event.preventDefault();
 }, { passive: false });
+let padHintTimer;
+touchpad.addEventListener('change', () => {
+  const client = rfb;
+  if (!client?.inputConnected()) return;
+  client.cancelTouchInput();
+  if (touchpad.checked) {
+    client.showTouchpad();
+    if (!collaboration.deciding) void collaboration.exchange();
+  } else client.pad.hide();
+  clearTimeout(padHintTimer);
+  padHelp.hidden = !touchpad.checked;
+  if (!padHelp.hidden) padHintTimer = setTimeout(() => { padHelp.hidden = true; }, 5000);
+  focusDesktop();
+});
 let panHintTimer;
 toggleFit.addEventListener('click', () => fit.click());
 fit.addEventListener('change', () => {
