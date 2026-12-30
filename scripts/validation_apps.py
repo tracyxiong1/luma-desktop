@@ -111,8 +111,10 @@ def startup_result(run, desktop_id):
             for pattern, reason in ((b'SUID sandbox helper binary', 'sandbox-helper'),
                                     (b'No usable sandbox', 'sandbox-unavailable'),
                                     (b'Failed to move to new namespace', 'namespace'),
+                                    (b'Failed to fully launch dbus-proxy', 'nested-sandbox'),
                                     (b'error while loading shared libraries', 'library'),
                                     (b'Failed to connect to Wayland display', 'display'),
+                                    (b'Unable to find default local file monitor type', 'file-monitor'),
                                     (b'ENAMETOOLONG', 'path-length')):
                 if pattern in output:
                     return reason

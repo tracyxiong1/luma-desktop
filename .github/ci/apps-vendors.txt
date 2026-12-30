@@ -1,0 +1,8 @@
+bytedance-feishu-stable  5212a8706d24c34fdf472850295a8e0d5a2f6843b46274905fbd896474bcbd46  https://sf3-cn.feishucdn.com/obj/ee-appcenter/3f2411ec/Feishu-linux_x64-8.4.23.deb
+code  a640c30d7111d6d0bddf9e8aa3ebec9a9a541a43d2299453eb75ad77123f7d93  https://packages.microsoft.com/repos/code/pool/main/c/code/code_1.151.1-1797643246_amd64.deb
+google-chrome-stable  a656b2db00a8cb7f13a1d754f6aad91f84014906452c6dfb7f3ead93035da03b  https://dl.google.com/linux/chrome/deb/pool/main/g/google-chrome-stable/google-chrome-stable_158.0.8127.88-1_amd64.deb
+linuxqq  68da7d61a0798f79e65788fb8c07497e1800954c3b7110e510a576d21312f48c  https://qqdl.gtimg.cn/qqfile/QQNT/9.9.38/beta/1f13231a/linuxqq_3.2.36-55723_amd64.deb  https://mirrors.sdu.edu.cn/spark-store-repository/store/chat/linuxqq/linuxqq_3.2.36-55723_amd64.deb
+microsoft-edge-stable  3e53834d9d6e505bc57e6bff44d92cfe8cf0bed9064e88efc5b0d8f1c75f70fa  https://packages.microsoft.com/repos/edge/pool/main/m/microsoft-edge-stable/microsoft-edge-stable_155.0.4283.62-1_amd64.deb
+obsidian  e9423adc37eda5fd60abb335a4c3b5e008c204ec90dfb59b7ab68dc557bcaeaf  https://github.com/obsidianmd/obsidian-releases/releases/download/v1.16.2/obsidian_1.16.2_amd64.deb
+wechat  d5b21c6e21186a58b2c2fd41712a4ef90f9452735931a6b8500e85c5b0913b0b  https://dldir1v6.qq.com/weixin/Universal/Linux/WeChatLinux_x86_64.deb
+wps-office  ca6be0aa3d803c8fb810dc95f888e7221a95d173dc81e2ea5a3e54535b7e9b48  https://wdl1.pcfg.cache.wpscdn.com/wpsdl/wpsoffice/download/linux/wps-office.deb

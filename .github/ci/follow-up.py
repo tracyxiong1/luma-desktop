@@ -6,9 +6,12 @@ import subprocess
 
 REPO = 'tracyxiong1/luma-desktop'
 URL = f'https://github.com/{REPO}'
-TITLES = {'desktop': '[CI] Desktop checks · 待跟进的失败'}
+TITLES = {'desktop': '[CI] Desktop checks · 待跟进的失败',
+          'applications': '[CI] Linux 应用兼容性 · 待跟进的失败'}
+WORKFLOWS = {'desktop': 'ci.yml', 'applications': 'linux-applications.yml'}
 LABELS = {'failed': '检查失败', 'timeout': '超时', 'intermittent': '首次失败，复测通过',
-          'reproduced': '连续两次失败', 'incomplete': '准备或报告异常'}
+          'reproduced': '连续两次失败', 'incomplete': '准备或报告异常',
+          'unavailable': '安装包不可用或校验失败', 'limited': '密钥环弹窗影响初始焦点'}
 NAME = re.compile(r'[a-zA-Z0-9][a-zA-Z0-9_.-]{0,79}')
 MARK = '<!-- luma-ci-v1 '
 
@@ -37,10 +40,10 @@ def tracked_issue(title):
         page += 1
 
 
-def previous_green(number):
+def previous_green(domain, number):
     # Ordinary pushes may have exercised only docs or smoke. Use only a
     # scheduled, first-attempt full run as a comparison point.
-    runs = api('actions/workflows/ci.yml/runs?branch=main&event=schedule&status=success&per_page=50')
+    runs = api(f'actions/workflows/{WORKFLOWS[domain]}/runs?branch=main&event=schedule&status=success&per_page=50')
     return next((r['head_sha'] for r in runs['workflow_runs']
                  if r['run_number'] < number and r['run_attempt'] == 1
                  and re.fullmatch('[0-9a-f]{40}', r['head_sha'])), None)
@@ -94,7 +97,7 @@ def update(domain, outcomes, number, run, sha):
         return
     lines = [header, f'[本轮检查]({URL}/actions/runs/{run}) · [提交 `{sha[:9]}`]({URL}/commit/{sha})', '']
     if pending:
-        green = previous_green(number)
+        green = previous_green(domain, number)
         if green and green != sha:
             lines += [f'[自最近一次定时首轮通过以来的变更]({URL}/compare/{green}...{sha})。'
                       '此范围仅用于排查。', '']
@@ -134,10 +137,41 @@ def desktop(env):
         result['desktop-' + plan] = 'passed'
     result['source'] = 'passed'
     result['portable'] = 'passed' if env['PORTABLE'] == 'success' else 'failed'
+    # A green desktop run may have skipped the optional installer entirely.
+    if env.get('DEVBOX_REQUESTED') == 'true':
+        result['devbox'] = {'success': 'passed', 'failure': 'failed'}.get(env['DEVBOX'], 'incomplete')
     if env['BASELINE'] != 'success' and all(value == 'passed' for value in result.values()):
         result['baseline'] = 'incomplete'
     elif env['BASELINE'] == 'success':
         result['baseline'] = 'passed'
+    return result
+
+
+def applications(env):
+    plan = env['PLAN']
+    shards = {'full': 4, 'quick': 1}[plan]
+    outputs = json.loads(env['OUTCOMES'] or '{}')
+    result = {}
+    for index in range(shards):
+        group = f'apps-{plan}-{index}'
+        data = json.loads(outputs.get(f'shard{index}') or '{}')
+        if not data:
+            result[group] = 'incomplete'
+            continue
+        if not isinstance(data, dict) or result.keys() & data.keys():
+            raise ValueError('Invalid application group')
+        result.update(data)
+        result[group] = 'passed'
+    # Upload, setup and validation errors can occur outside the case driver.
+    passed = all(value == 'passed' for value in result.values())
+    if env['APPLICATIONS'] == 'success' and passed:
+        result['apps-' + plan] = 'passed'
+        if plan == 'full':
+            # Full coverage includes every quick case. A healthy nightly run
+            # also verifies a previously broken quick environment.
+            result['apps-quick'] = result['apps-quick-0'] = 'passed'
+    elif passed:
+        result['apps-' + plan] = 'incomplete'
     return result
 
 
@@ -146,7 +180,9 @@ def main(env):
             or env['GITHUB_EVENT_NAME'] not in ('push', 'schedule', 'workflow_dispatch')
             or env['GITHUB_RUN_ATTEMPT'] != '1'):
         return
-    update('desktop', desktop(env), int(env['GITHUB_RUN_NUMBER']), int(env['GITHUB_RUN_ID']), env['GITHUB_SHA'])
+    domain = env.get('DOMAIN', 'desktop')
+    outcomes = {'desktop': desktop, 'applications': applications}[domain](env)
+    update(domain, outcomes, int(env['GITHUB_RUN_NUMBER']), int(env['GITHUB_RUN_ID']), env['GITHUB_SHA'])
 
 
 if __name__ == '__main__':

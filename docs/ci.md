@@ -24,6 +24,25 @@
 
 分支规则要求 GitHub Actions 的 `baseline` 通过。它在前置任务失败或跳过后仍会检查结果。仅文档变更跳过 `portable`、`desktop` 和 `devbox`。代码变更必须完成对应的编译、测试和桌面场景。桌面报告的提交、组别、用例列表和每项结果必须匹配本次运行。PR 验证的是 GitHub 生成的合并提交。启用步骤和外部贡献流程见[交付与审核](delivery.md)。
 
+### Linux 应用兼容性
+
+[Linux applications](../.github/workflows/linux-applications.yml) 独立于 `baseline`，不加入分支必过项。日常 PR 沿用上表。只有改动应用测试工作流、环境准备脚本、分组逻辑或清单的 PR 才额外预跑四组。失败不会拦住日常合入。
+
+| 何时执行 | 范围 |
+| --- | --- |
+| 相关改动合入 `main` 后 | 单组快测。Chrome、Firefox、Geeqie、Writer 的窗口，VS Code 和 Mousepad 的 2× 输入，FeatherPad 和 Xfe 的实际操作 |
+| 北京时间每天 03:37，或手动运行 Linux applications | 四组并行执行[完整清单](../scripts/ci_applications.py)。一组失败时其他组继续 |
+
+全量共 144 项。按包分组，覆盖[清单](../tests/fixtures/linux-windows.csv)里的 107 个包、114 个窗口入口（90 个 Wayland、24 个 X11）。每项检查启动、初始焦点、窗口归属、Dock 和可见范围，并按清单验证最小化、恢复、填满、还原、关闭和窗口交接。另有 8 个编辑器各跑 1× 和 2× 输入法两种配置，逐项验证带选区和不带选区的空粘贴、文本粘贴及保存结果。11 组操作覆盖文件管理、中文输入、文档保存、播放和媒体编辑。X11 窗口替换检查四种时序。1×、2× 各采样三次 Notes 和 Mousepad 的输入、启动、保存耗时与内存，保留中位数供比较。
+
+- 在 GitHub 托管运行器上用 Docker 构建 Debian 12 环境。将同一份文件系统导出到本组临时目录，再断网解包经校验的厂商软件。安装包来源见 [Debian 清单](../.github/ci/debian-archives.txt)和[厂商地址及 SHA-256](../.github/ci/apps-vendors.txt)。不运行厂商安装脚本，不上传应用、镜像或用户目录。
+- QQ 优先使用[该版本的 Flathub 清单](https://github.com/flathub/com.qq.QQ/blob/847291b7b4627f46e0f59938f47aaf0b6ddd3784/com.qq.QQ.yaml)列出的腾讯直链。下载失败时改用[山东大学镜像](https://mirrors.sdu.edu.cn/spark-store-repository/store/chat/linuxqq/)。两处均与官网 Linux 下载页提供的 3.2.36-55723 安装包逐字节一致，共用同一份 SHA-256。摘要或包名不符直接报错。升级时重新核对官网包名、版本和摘要。
+- 只有运行 Totem 的组安装 `tracker-miner-fs`，为视频库提供本地索引服务，避免缺少服务时的启动错误对话框。WebKit 子进程需要的五个设备信息目录以只读方式挂载到独立的 `/sys`，不映射宿主机的设备节点。
+- 每次用 [Bubblewrap](https://github.com/containers/bubblewrap) 创建独立的用户、网络和进程命名空间。应用以普通用户运行，只读挂载系统和代码，清空外部环境变量。保留 Chromium 和 WebKit 自身的沙箱。每组先检查隔离、进程监控、XWayland、输入法和 Chromium 查看器。启动失败时整组标记为未完成，避免把公共环境故障重复记到每个应用上。
+- 下载前先验证嵌套沙箱。如果 [Ubuntu 24.04 的用户命名空间限制](https://documentation.ubuntu.com/release-notes/24.04/#unprivileged-user-namespace-restrictions)阻止启动，仅在临时托管机上为专用的 Bubblewrap 可执行文件加载带 `userns` 权限的 AppArmor 配置，随后重新验证。保留系统的全局限制和原有 Bubblewrap 配置。
+- 首启许可和账号登录只验证到提示窗口。托管运行器使用 [WPS Linux 国际版](https://www.wps.com/office/linux/) 12.1.2.29182，测试文字、表格、演示和 PDF 的首启窗口。国内个人版和国际版的许可界面可能不同。需要同意条款或使用账号的文档编辑、消息和云同步必须在有授权的隔离环境另行验证，CI 不代为同意，不接入真实账号。
+- 失败项在全新的隔离环境复测一次。安装包缺失或校验失败记为 `unavailable`，Chromium 的密钥环抢焦点记为 `limited`，两者都不计通过。在 Actions 查看 `applications-*` 附件，包含首次与复测的 JSON 和 JUnit，保留 7 天。外部版本变更先核对来源和版本，再通过 PR 更新摘要。
+
 ## 3. 场景与证据
 
 代码快测运行 8 个桌面场景，`full` 共运行 20 个，具体以[场景清单](../scripts/ci_desktop.py)为准。CI 不会遍历全部 `verify-*.py`。[Linux 应用回归](linux-applications.md)说明了本机的窗口矩阵、输入法、文档和性能检查。
@@ -48,7 +67,8 @@ PR、标签和分支规则沿用原来的 `baseline`。只要有首次失败，�
 
 - 主干推送、每日定时和在 `main` 上手动触发的首次运行，会对已失败或超时的桌面场景单独复测一次。每次启动新会话。原组和 `recheck-组名` 分别输出 JSON、JUnit 和允许的截图。复测通过也保留首次失败。依赖、构建和报告异常直接记录，避免把无法运行当作用例失败。
 - 主仓库的独立任务 `desktop-follow-up` 在门禁结束后核对状态。出错时它维护一个 [Desktop checks 跟进 Issue](https://github.com/tracyxiong1/luma-desktop/issues?q=is%3Aissue+%22Desktop+checks%22)。每个场景保留首次和最近一次失败的链接。存在此前首轮通过的定时任务时，Issue 附上变更范围，供定位使用。用例复测通过时，先按偶发失败跟踪。
-- 后续独立运行首次执行就通过该项，才会从待跟进表中移除。快测未覆盖的扩展用例继续保留。取消、手动重跑同一次 Actions、缺失或不匹配的结果都不能证明恢复。全部恢复后关闭 Issue，复发时重新打开。排查结论请留在评论里，自动任务会更新正文。
+- 应用兼容性使用独立的 [Linux 应用跟进 Issue](https://github.com/tracyxiong1/luma-desktop/issues?q=is%3Aissue+%22Linux+应用兼容性%22)。每项只采用覆盖该项的最新轮次，避免快测先结束后遗漏全量失败。两条工作流的 Issue 任务只在上游主干首次运行时有写权限，使用干净环境，不下载测试附件。
+- 后续独立运行首次执行就通过该项，才会从待跟进表中移除。快测未覆盖的扩展用例继续保留。Devbox 安装检查单独跟踪，未执行该检查的轮次不能清除它的失败。取消、手动重跑同一次 Actions、缺失或不匹配的结果都不能证明恢复。全部恢复后关闭 Issue，复发时重新打开。排查结论请留在评论里，自动任务会更新正文。
 - 核对两次结果后，先排除环境问题，再用相同版本复现。确认产品回归时，修复和最小回归用例一起提 PR。影响桌面启动、数据完整性或核心输入的故障需要先处理再发布。
 
 写 Issue 的权限只授予上游 `main` 的独立任务。它在新运行器上读取固定分类及当前提交的脚本，不加载应用日志、测试附件或 PR 的代码。跟进任务失败不改变 `baseline` 的结果。检查 GitHub Issues 是否启用及工作流权限后，可在主干手动开始一次新的完整检查。
@@ -73,7 +93,7 @@ LUMA_CI_BASE=origin/main scripts/check-ci.sh --devbox
 
 Devbox 还会检查 XWayland 软件 GLX 渲染和 GTK 窗口的驱动加载、XIM 按键顺序、输入法与 XWayland 分别重启时的中文输入、X11 启动画面与放映焦点、GTK 应用归属，以及开启输入法后的 Chrome 粘贴和跨标签页查找复制。X11 首启替换窗口检查覆盖延迟确认、用户改选、确认过期和窗口迟到。更新已有开发环境时，用 `scripts/bootstrap-xwayland.sh` 和 `scripts/bootstrap-compat.sh` 准备这些组件。
 
-应用兼容性清单需要单独运行。专有软件的实际文档编辑和保存需在有授权的隔离环境复测。
+手动复现见 [Linux 应用兼容性](linux-applications.md)。专有软件的实际文档编辑和保存需在有授权的隔离环境复测。
 
 已有 Release 构建时，可以单跑与托管环境相同的场景。快测无需下载 Firefox。扩展组中的 Firefox 使用项目锁定的 Playwright 版本，浏览器缓存与其他项目隔离。
 
@@ -108,7 +128,7 @@ python scripts/verify-direct-firefox.py --installed-bundle "$TEST_STORE" "$NAME"
 python scripts/verify-remote-firefox.py --profile release --native-firefox "$TEST_FIREFOX" --native-switcher-focus --expect-switcher-blur missed
 ```
 
-- 在 Actions 摘要中查看失败场景及脚本位置。每组继续收集其余场景，每次执行单项上限 240 秒。PR 只执行一次。构建、依赖准备失败时直接查看相应步骤。
+- 在 Actions 摘要中查看失败场景及脚本位置。每组继续收集其余场景，每次执行单项上限 240 秒。PR 的门禁场景只执行一次。构建、依赖准备失败时直接查看相应步骤。
 - 下载运行附带的 `desktop-checks-*` 获取 JSON 与 JUnit XML，保留 7 天。仅 Notes 场景失败且画布可用时附带画布截图。私有日志只能在本地复跑时读取，目录由脚本打印。排查问题先用同一提交、浏览器版本、倍率复现。
 - 在隔离的测试发行仓库预先准备 `before`、`after` 两个不同版本后，执行 `python scripts/verify-release-bundle.py --store "$TEST_STORE" --before before --after after`。该命令会切换测试仓库的版本，禁止指向体验环境。
 - 若新检查持续阻塞正常开发，先用相同提交手动复现，区分依赖故障和产品回归。需要撤回时回退对应 CI 提交，保留原有启动、重连和单元检查。

@@ -4,51 +4,18 @@ Run from the repository root. Starts a fresh home and desktop per entry. The
 caller supplies OS and network isolation. No acceptance dialogs are confirmed.
 """
 import argparse
-import csv
 import json
 import os
 from pathlib import Path
-import re
 import sys
 import tempfile
 import time
 
 from application_model import install_fixture_entry
+from linux_applications import entries
 from validation import wait
 from validation_apps import CODE_APP_IDS, ROOT, SESSION, code_command, desktop, executable, startup_result
 from validation_dock import activate_window, activate_window_menu
-
-MANIFEST = ROOT / 'tests/fixtures/linux-windows.csv'
-
-
-def entries(path=MANIFEST):
-    applications = {}
-    with path.open(encoding='utf-8', newline='') as file:
-        table = csv.DictReader(file)
-        if table.fieldnames != ['id', 'package', 'backend', 'app_id', 'minimize', 'fill', 'close']:
-            raise ValueError('unexpected window test columns')
-        for row in table:
-            name = row['id']
-            if (None in row or None in row.values() or name in applications or
-                    not all(re.fullmatch(r'[a-zA-Z0-9_.-]+', row[k]) for k in ('id', 'package')) or
-                    (not row['app_id'] and name != 'google-chrome') or
-                    row['backend'] not in ('wayland', 'x11') or
-                    any(row[k] not in ('0', '1') for k in ('minimize', 'fill', 'close'))):
-                raise ValueError(f'invalid window manifest line {table.line_num}')
-            checks = dict.fromkeys(('launcher', 'initial_focus', 'active', 'dock', 'in_view'), True)
-            if name == 'geeqie':
-                checks['handoff'] = True
-            if row['minimize'] == '1':
-                checks.update(minimize=True, resume=True)
-            if row['fill'] == '1':
-                checks.update(fill=True, restore=True)
-            if row['close'] == '1':
-                checks['close'] = True
-            applications[name] = dict(id=name, backend=row['backend'], window_app_id=row['app_id'], checks=checks)
-    if not applications:
-        raise ValueError('empty window manifest')
-    return applications
-
 
 def prepare(desk, home, name):
     for folder in ('Desktop', 'Documents', 'Downloads', 'Pictures', 'Music', 'Videos'):

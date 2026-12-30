@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from scripts import ci_desktop as desktop
+from scripts import ci_applications, ci_desktop as desktop
 
 SHA = 'a' * 40
 ROOT = Path(__file__).resolve().parents[1]
@@ -182,6 +182,38 @@ class TrackerTests(unittest.TestCase):
                       PORTABLE='failure')
         self.assertIn('`portable`', self.issue['body'])
 
+    def test_green_desktop_without_installer_cannot_clear_a_devbox_failure(self):
+        ok = dict(DESKTOP='success', OUTCOMES='{"startup":"passed"}')
+        self.exercise(**ok, DEVBOX_REQUESTED='true', DEVBOX='failure')
+        self.assertEqual(follow['read_state'](self.issue)[1], {'devbox': [100, 100, 'failed']})
+        self.exercise(**ok, GITHUB_RUN_NUMBER='11', BASELINE='success', DEVBOX_REQUESTED='', DEVBOX='skipped')
+        self.assertEqual(self.issue['state'], 'open')
+        self.exercise(**ok, GITHUB_RUN_NUMBER='12', DEVBOX_REQUESTED='true', DEVBOX='skipped')
+        self.assertEqual(follow['read_state'](self.issue)[1]['devbox'][2], 'incomplete')
+        self.exercise(**ok, GITHUB_RUN_NUMBER='13', BASELINE='success', DEVBOX_REQUESTED='true', DEVBOX='success')
+        self.assertEqual(self.issue['state'], 'closed')
+
+    def test_all_application_failures_fit_one_issue_and_require_matching_recovery(self):
+        def matrix(plan, status):
+            return json.dumps({f'shard{index}': json.dumps({case.name: status for case in
+                               ci_applications.cases(plan, index)}) for index in range(4 if plan == 'full' else 1)})
+
+        self.exercise(DOMAIN='applications', APPLICATIONS='failure', OUTCOMES=matrix('full', 'intermittent'))
+        self.assertEqual(self.issue['title'], follow['TITLES']['applications'])
+        self.assertLess(len(self.issue['body'].encode()), 65536)
+        self.assertEqual(len(follow['read_state'](self.issue)[1]), 144)
+        self.assertTrue(any(path.startswith('actions/workflows/linux-applications.yml/') for path, _, _ in self.calls))
+        self.exercise(DOMAIN='applications', APPLICATIONS='success', PLAN='quick', GITHUB_RUN_NUMBER='11',
+                      GITHUB_RUN_ID='110', OUTCOMES=matrix('quick', 'passed'))
+        pending = follow['read_state'](self.issue)[1]
+        self.assertEqual(len(pending), 144 - len(ci_applications.QUICK))
+        self.assertNotIn('window-google-chrome', pending)
+        self.assertIn('window-gnome-system-monitor', pending)
+        self.exercise(DOMAIN='applications', APPLICATIONS='success', GITHUB_RUN_NUMBER='12',
+                      GITHUB_RUN_ID='120', OUTCOMES=matrix('full', 'passed'))
+        self.assertEqual(self.issue['state'], 'closed')
+        self.assertEqual(follow['read_state'](self.issue)[1], {})
+
     def test_private_fields_and_diagnostic_text_cannot_be_published(self):
         for case in ({'unknown|@mention': 'failed'}, {'startup': 'private data'}, {'plugin\nvalue': 'timeout'}):
             with self.assertRaises(ValueError):
@@ -200,6 +232,8 @@ class TrackerTests(unittest.TestCase):
         self.assertNotIn("pull_request", job)
         self.assertNotIn('download-artifact', job)
         self.assertNotIn('desktop-follow-up', gate)
-        self.assertIn('needs: [source, portable, desktop, baseline]', job)
+        self.assertIn('needs: [source, portable, desktop, devbox, baseline]', job)
+        self.assertIn('DEVBOX_REQUESTED: ${{ needs.source.outputs.devbox }}', job)
+        self.assertIn('DEVBOX: ${{ needs.devbox.result }}', job)
         self.assertIn("steps.firefox.outcome == 'success'", setup)
         self.assertIn("github.event_name != 'pull_request'", setup)
