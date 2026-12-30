@@ -35,6 +35,7 @@
 全量共 144 项。按包分组，覆盖[清单](../tests/fixtures/linux-windows.csv)里的 107 个包、114 个窗口入口（90 个 Wayland、24 个 X11）。每项检查启动、初始焦点、窗口归属、Dock 和可见范围，并按清单验证最小化、恢复、填满、还原、关闭和窗口交接。另有 8 个编辑器各跑 1× 和 2× 输入法两种配置，逐项验证带选区和不带选区的空粘贴、文本粘贴及保存结果。11 组操作覆盖文件管理、中文输入、文档保存、播放和媒体编辑。X11 窗口替换检查四种时序。1×、2× 各采样三次 Notes 和 Mousepad 的输入、启动、保存耗时与内存，保留中位数供比较。
 
 - 在 GitHub 托管运行器上用 Docker 构建 Debian 12 环境。将同一份文件系统导出到本组临时目录，再断网解包经校验的厂商软件。安装包来源见 [Debian 清单](../.github/ci/debian-archives.txt)和[厂商地址及 SHA-256](../.github/ci/apps-vendors.txt)。不运行厂商安装脚本，不上传应用、镜像或用户目录。
+- QQ 使用[该版本的 Flathub 清单](https://github.com/flathub/com.qq.QQ/blob/847291b7b4627f46e0f59938f47aaf0b6ddd3784/com.qq.QQ.yaml)列出的腾讯直链。路径含 `beta`，已逐字节核对，与官网 Linux 下载页提供的 3.2.36-55723 安装包相同。升级时重新核对官网包名、版本和摘要。
 - 每次用 [Bubblewrap](https://github.com/containers/bubblewrap) 创建独立的用户、网络和进程命名空间。应用以普通用户运行，只读挂载系统和代码，清空外部环境变量。保留 Chromium 和 WebKit 自身的沙箱。每组先检查隔离、进程监控、XWayland、输入法和 Chromium 查看器。启动失败时整组标记为未完成，避免把公共环境故障重复记到每个应用上。
 - 下载前先验证嵌套沙箱。如果 [Ubuntu 24.04 的用户命名空间限制](https://documentation.ubuntu.com/release-notes/24.04/#unprivileged-user-namespace-restrictions)阻止启动，仅在临时托管机上为专用的 Bubblewrap 可执行文件加载带 `userns` 权限的 AppArmor 配置，随后重新验证。保留系统的全局限制和原有 Bubblewrap 配置。
 - 首启许可和账号登录只验证到提示窗口。托管运行器使用 [WPS Linux 国际版](https://www.wps.com/office/linux/) 12.1.2.29182，测试文字、表格、演示和 PDF 的首启窗口。国内个人版和国际版的许可界面可能不同。需要同意条款或使用账号的文档编辑、消息和云同步必须在有授权的隔离环境另行验证，CI 不代为同意，不接入真实账号。

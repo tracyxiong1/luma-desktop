@@ -2,6 +2,7 @@
 from collections import Counter
 from contextlib import nullcontext
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -56,30 +57,25 @@ class ApplicationPlanTests(unittest.TestCase):
             self.assertRegex(digest, '^[a-f0-9]{64}$')
             self.assertTrue(url.startswith('https://') and url.endswith('.deb'))
 
-    def test_public_download_requires_the_same_hash_and_package_name_on_both_paths(self):
+    def test_vendor_download_checks_hash_and_package_name_before_publication(self):
         download = runpy.run_path(str(ROOT / '.github/ci/apps-download.py'))['download']
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp)
             content = b'fake package'
             expected = hashlib.sha256(content).hexdigest()
-            def fetch(command):
+
+            def fetch(command, *, check):
+                self.assertTrue(check)
+                self.assertIn('=https', command)
                 Path(command[-2]).write_bytes(content)
-                return Mock(returncode=0)
 
-            def website(file):
-                file.write_bytes(content)
-
-            with patch.dict(download.__globals__, download_qq=website), patch('subprocess.run', fetch), patch(
-                    'subprocess.check_output', return_value='linuxqq'):
+            with patch('subprocess.run', fetch), patch('subprocess.check_output', return_value='linuxqq'):
                 with self.assertRaises(ValueError):
                     download('linuxqq', '0' * 64, 'https://example.test/one', folder)
                 with self.assertRaises(ValueError):
                     download('code', expected, 'https://example.test/one', folder)
                 self.assertFalse(list(folder.iterdir()))
-                with patch('subprocess.run', return_value=Mock(returncode=22)):
-                    with self.assertRaises(ValueError):
-                        download('linuxqq', '0' * 64, 'https://example.test/two', folder)
-                    download('linuxqq', expected, 'https://example.test/two', folder)
+                download('linuxqq', expected, 'https://example.test/one', folder)
                 self.assertEqual((folder/'linuxqq.deb').read_bytes(), content)
 
     def test_windows_require_every_check_and_keep_the_known_prompt_visible(self):
@@ -105,18 +101,16 @@ class ApplicationPlanTests(unittest.TestCase):
         detail = check(dict(status='failed', stage='untrusted', startup='private-value'), 'failed')
         self.assertEqual(detail, dict(status='failed', location=apps.WINDOWS + ' unknown'))
 
-    def test_stalled_download_uses_one_fresh_browser_without_reusing_partial_files(self):
-        website = runpy.run_path(str(ROOT / '.github/ci/apps-download.py'))['download_qq']
-        browser = Mock(side_effect=[TimeoutError(), TimeoutError()])
-        with tempfile.TemporaryDirectory() as tmp, patch('time.sleep'), patch.dict(
-                'sys.modules', {'playwright.sync_api': Mock(Error=TimeoutError)}), patch.dict(
-                website.__globals__, qq_page=browser):
-            target = Path(tmp) / 'partial.deb'
-            target.write_bytes(b'partial')
-            with self.assertRaises(TimeoutError):
-                website(target)
-            self.assertEqual(browser.call_count, 2)
-            self.assertFalse(target.exists())
+    def test_failed_vendor_does_not_skip_other_downloads_or_install_an_unverified_package(self):
+        prepare = runpy.run_path(str(ROOT / '.github/ci/apps-download.py'))['main']
+        fetch = Mock(side_effect=[TimeoutError(), None])
+        with tempfile.TemporaryDirectory() as tmp, patch('builtins.print'), patch(
+                'sys.stdin', io.StringIO('linuxqq\nobsidian\nxterm\n')), patch.dict(prepare.__globals__, download=fetch):
+            folder = Path(tmp)
+            prepare(folder)
+            self.assertEqual([call.args[0] for call in fetch.call_args_list], ['linuxqq', 'obsidian'])
+            self.assertEqual((folder / 'unavailable').read_text().splitlines(), ['linuxqq'])
+            self.assertEqual((folder / 'packages').read_text().splitlines(), ['xterm'])
 
     def test_diagnosis_excludes_untrusted_titles_and_private_paths(self):
         tail = ('File "/private/home/secrets/verify-editor-paste.py", line 39, in paste\n'

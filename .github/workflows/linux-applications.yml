@@ -104,11 +104,7 @@ jobs:
           mkdir "$image"
           cp dependencies/ime-host-packages.tsv "$image"
           python3 scripts/ci_applications.py packages "$PLAN" "$SHARD" > "$RUNNER_TEMP/packages"
-          python3 -m venv "$RUNNER_TEMP/downloads"
-          if grep -qx linuxqq "$RUNNER_TEMP/packages"; then
-            "$RUNNER_TEMP/downloads/bin/pip" install --only-binary=:all: -r dependencies/remote-test-requirements.txt
-          fi
-          timeout 15m "$RUNNER_TEMP/downloads/bin/python" .github/ci/apps-download.py "$image" < "$RUNNER_TEMP/packages"
+          timeout 15m python3 .github/ci/apps-download.py "$image" < "$RUNNER_TEMP/packages"
           docker build -f .github/ci/apps.Dockerfile --build-arg UID="$(id -u)" --build-arg GID="$(id -g)" -t luma-apps "$image"
       - name: Build the release desktop, XWayland and Fcitx for this revision
         id: build
