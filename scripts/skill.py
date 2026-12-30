@@ -86,7 +86,7 @@ def install(operation, parent, source=SOURCE):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser = argparse.ArgumentParser(prog='luma skill', description=__doc__, allow_abbrev=False)
     parser.add_argument('operation', choices=('path', 'status', 'install', 'update'))
     where = parser.add_mutually_exclusive_group()
     where.add_argument('--agent', choices=('codex', 'claude'), default='codex')

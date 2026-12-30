@@ -3,6 +3,7 @@ from contextlib import contextmanager
 from http.client import HTTPConnection
 import json
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import threading
@@ -77,6 +78,17 @@ class SkillTest(PrivateTest):
 
 
 class ManagementTest(PrivateTest):
+    def test_reading_an_empty_registry_does_not_create_it(self):
+        registry = self.root/'unused'
+        for command, expected, code in [
+                (['list'], dict(desktops=[]), 0),
+                (['status', 'missing'], dict(error='unknown_desktop'), 1)]:
+            run = subprocess.run([ROOT/'luma', 'agent', '--root', registry, *command],
+                                 capture_output=True, timeout=10)
+            self.assertEqual(run.returncode, code)
+            self.assertEqual(json.loads(run.stdout), expected)
+            self.assertFalse(registry.exists())
+
     def test_missing_browser_is_rejected_before_creating_a_desktop(self):
         with patch.object(agent.subprocess, 'Popen') as launch:
             with self.assertRaisesRegex(Unavailable, 'invalid_browser'):

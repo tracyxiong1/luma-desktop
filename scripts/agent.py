@@ -137,9 +137,11 @@ class Desktop(Selected):
 
 
 def load(root, name, expected=None):
-    parent = private_directory(root/check_name(name))
     try:
+        parent = private_directory(root/check_name(name))
         desk = Desktop(parent, json.loads(private_file(parent/'current.json')))
+    except FileNotFoundError:
+        raise Unavailable('unknown_desktop') from None
     except (KeyError, ValueError, TypeError):
         raise Unavailable('invalid_record') from None
     if expected is not None and desk.generation != expected:
@@ -233,15 +235,20 @@ class StartupFailure(Unavailable):
 
 def main():
     os.umask(0o077)
-    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser = argparse.ArgumentParser(prog='luma agent', description=__doc__, allow_abbrev=False)
     parser.add_argument('--root', type=Path, default=ROOT/'.local/agents', help='private managed session registry')
     sub = parser.add_subparsers(dest='action', required=True)
     sub.add_parser('list', help='list managed desktops without revealing credentials')
-    dashboard = sub.add_parser('dashboard', help='serve an authenticated operator dashboard on loopback until interrupted')
+    dashboard = sub.add_parser('dashboard', allow_abbrev=False,
+                               help='serve an authenticated operator dashboard on loopback until interrupted')
     dashboard.add_argument('--session', type=Path, action='append', default=[],
                            help='also show this explicit local session, without managing its lifetime')
-    for action in ('start', 'status', 'use', 'stop'):
-        child = sub.add_parser(action, allow_abbrev=False)
+    for action, description in (
+            ('start', 'start an independent desktop and print its directory and generation'),
+            ('status', 'check one managed desktop without joining it'),
+            ('use', 'start a passive JSON-lines viewer for this run'),
+            ('stop', 'stop the selected managed desktop and its applications')):
+        child = sub.add_parser(action, help=description, allow_abbrev=False)
         child.add_argument('name')
         if action == 'start':
             child.add_argument('--minimal', action='store_true', help='Wayland only, without XWayland or Fcitx text input')
@@ -255,7 +262,13 @@ def main():
         if action == 'use':
             child.add_argument('--stdio', action='store_true', required=True)
     args = parser.parse_args()
-    root = private_directory(args.root.expanduser().absolute(), create=True).resolve()
+    try:
+        root = private_directory(args.root.expanduser().absolute(), create=args.action in ('start', 'dashboard')).resolve()
+    except FileNotFoundError:
+        if args.action == 'list':
+            print(json.dumps(dict(desktops=[])))
+            return
+        raise Unavailable('unknown_desktop') from None
     if args.action == 'dashboard':
         from agent_dashboard import serve
         extra = {desk.name: desk for desk in map(Selected, args.session)}

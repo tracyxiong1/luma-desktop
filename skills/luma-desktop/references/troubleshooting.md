@@ -2,6 +2,7 @@
 
 | 回应 | 接下来 |
 | --- | --- |
+| `unknown_desktop` | 在同一个工作区和注册目录执行 `agent list`，核对名字和运行代次。找不到原桌面时不要自行启动同名替代品 |
 | `invalid_browser`、`start_failed` | 核对所选 Chromium 可执行文件、release 构建及当前环境的 XWayland 和输入法。启动失败时可在本机查看 `private_log`，不要把原始日志或入口链接发到聊天中 |
 | `session_unavailable` | 用同一个运行目录做单次只读查询。检查私有目录权限、源码环境的 Playwright、Chromium 和短临时目录是否可用。不打印私有日志，不换会话重试 |
 | `sensitive_page`、`unsupported_page` | 停止读取页面。需要登录或确认时由人接手，不能改用截屏读取敏感字段 |
