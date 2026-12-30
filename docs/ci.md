@@ -34,10 +34,10 @@
 
 全量共 144 项。按包分组，覆盖[清单](../tests/fixtures/linux-windows.csv)里的 107 个包、114 个窗口入口（90 个 Wayland、24 个 X11）。每项检查启动、初始焦点、窗口归属、Dock 和可见范围，并按清单验证最小化、恢复、填满、还原、关闭和窗口交接。另有 8 个编辑器各跑 1× 和 2× 输入法两种配置，逐项验证带选区和不带选区的空粘贴、文本粘贴及保存结果。11 组操作覆盖文件管理、中文输入、文档保存、播放和媒体编辑。X11 窗口替换检查四种时序。1×、2× 各采样三次 Notes 和 Mousepad 的输入、启动、保存耗时与内存，保留中位数供比较。
 
-- 在 GitHub 托管运行器上构建 Debian 12 环境。每次启动单独的断网容器，普通用户运行，只读挂载测试代码。安装包来源见 [Debian 清单](../.github/ci/debian-archives.txt)和[厂商地址及 SHA-256](../.github/ci/apps-vendors.txt)。仅临时解包测试，遵循各厂商的许可，不将软件、用户目录或镜像上传。
-- 容器使用固定版本的 [Docker 默认 seccomp 配置](https://github.com/moby/moby/blob/v28.3.3/profiles/seccomp/default.json)，按 [Playwright 的说明](https://playwright.dev/docs/docker)允许浏览器沙箱创建命名空间。每组先检查进程监控、XWayland、输入法和 Chromium 查看器。启动失败时整组标记为未完成，避免把公共环境故障重复记到每个应用上。
+- 在 GitHub 托管运行器上用 Docker 构建 Debian 12 环境。将同一份文件系统导出到本组临时目录，再断网解包经校验的厂商软件。安装包来源见 [Debian 清单](../.github/ci/debian-archives.txt)和[厂商地址及 SHA-256](../.github/ci/apps-vendors.txt)。不运行厂商安装脚本，不上传应用、镜像或用户目录。
+- 每次用 [Bubblewrap](https://github.com/containers/bubblewrap) 创建独立的用户、网络和进程命名空间。应用以普通用户运行，只读挂载系统和代码，清空外部环境变量。保留 Chromium 和 WebKit 自身的沙箱。每组先检查隔离、进程监控、XWayland、输入法和 Chromium 查看器。启动失败时整组标记为未完成，避免把公共环境故障重复记到每个应用上。
 - 首启许可和账号登录只验证到提示窗口。托管运行器使用 [WPS Linux 国际版](https://www.wps.com/office/linux/) 12.1.2.29182，测试文字、表格、演示和 PDF 的首启窗口。国内个人版和国际版的许可界面可能不同。需要同意条款或使用账号的文档编辑、消息和云同步必须在有授权的隔离环境另行验证，CI 不代为同意，不接入真实账号。
-- 失败项单独换容器复测一次。安装包缺失或校验失败记为 `unavailable`，Chromium 的密钥环抢焦点记为 `limited`，两者都不计通过。在 Actions 查看 `applications-*` 附件，包含首次与复测的 JSON 和 JUnit，保留 7 天。外部版本变更先核对来源和版本，再通过 PR 更新摘要。
+- 失败项在全新的隔离环境复测一次。安装包缺失或校验失败记为 `unavailable`，Chromium 的密钥环抢焦点记为 `limited`，两者都不计通过。在 Actions 查看 `applications-*` 附件，包含首次与复测的 JSON 和 JUnit，保留 7 天。外部版本变更先核对来源和版本，再通过 PR 更新摘要。
 
 ## 3. 场景与证据
 

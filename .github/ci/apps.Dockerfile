@@ -24,17 +24,6 @@ RUN set -eu; export DEBIAN_FRONTEND=noninteractive; \
     rm -rf /var/lib/apt/lists/*; \
     groupadd --gid "$GID" luma; useradd --create-home --uid "$UID" --gid "$GID" luma; \
     dbus-uuidgen --ensure
-# Extract verified archives without running vendor install scripts or adding apt repositories.
-RUN --mount=type=bind,target=/input --network=none set -eu; \
-    for archive in /input/*.deb; do \
-        if [ -f "$archive" ]; then dpkg-deb -x "$archive" /; fi; \
-    done; \
-    if [ -x /opt/wechat/wechat ]; then ln -sf /opt/wechat/wechat /usr/bin/wechat; fi; \
-    if [ -x /opt/bytedance/feishu/bytedance-feishu ]; then \
-        ln -sf /opt/bytedance/feishu/bytedance-feishu /usr/bin/bytedance-feishu-stable; \
-    fi; \
-    if [ -x /opt/google/chrome/google-chrome ]; then ln -sf /opt/google/chrome/google-chrome /usr/bin/google-chrome; fi; \
-    update-desktop-database /usr/share/applications
 ENV LANG=C.UTF-8 LC_ALL=C.UTF-8 USER=luma LOGNAME=luma HOME=/home/luma SHELL=/bin/bash
 USER luma
 WORKDIR /luma

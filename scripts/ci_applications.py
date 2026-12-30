@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import re
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
@@ -48,6 +49,13 @@ def cases(plan, shard):
     # four WPS launchers. They share the download, never an application home.
     packages = list(dict.fromkeys(item['package'] for item in manifest.values()))
     group = set(packages[shard::SHARDS])
+    # LibreOffice's desktop entries share one binary and component registry.
+    # Exercise all six launchers on the same installation as the save tests.
+    office = {name for name in packages if name.startswith('libreoffice-')}
+    if 'libreoffice-writer' in group:
+        group.update(office)
+    else:
+        group.difference_update(office)
     all_cases = [Case('window-' + key, item['package'], WINDOWS, (key,)) for key, item in manifest.items()]
     for scale in ('1', '2'):
         for editor in EDITORS:
@@ -74,13 +82,7 @@ def cases(plan, shard):
 
 
 def packages(plan, shard):
-    selected = cases(plan, shard)
-    required = {case.package for case in selected}
-    # The Files workflow edits a text document, spreadsheet and presentation
-    # in one session, regardless of where their window-only tests run.
-    if any(case.script == WORKFLOW and case.args[0] == 'libreoffice' for case in selected):
-        required.update({'libreoffice-calc', 'libreoffice-impress'})
-    return sorted(required)
+    return sorted({case.package for case in cases(plan, shard)})
 
 
 def window_result(case, row):
@@ -161,10 +163,18 @@ def diagnosis(script, tail):
     return location
 
 
+def isolated():
+    return (os.geteuid() != 0 and {name for _, name in socket.if_nameindex()} == {'lo'}
+            and all(os.statvfs(path).f_flag & os.ST_RDONLY for path in ('/', reports.ROOT)))
+
+
 def probe():
     """Fail the shard setup once if even a blank desktop cannot start."""
     from validation_apps import desktop
 
+    if not isolated():
+        print('Application environment failed isolation check')
+        return 1
     with tempfile.TemporaryDirectory(dir='/tmp', prefix='luma-') as temp:
         base = Path(temp)
         stage = 'pidfd'

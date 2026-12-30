@@ -116,18 +116,15 @@ jobs:
           export RUSTUP_HOME="$RUNNER_TEMP/app-rustup"
           rustup toolchain install "$channel" --profile minimal --no-self-update
           rust=$(rustc +"$channel" --print sysroot)
-          # Keep Docker's pidfd and glibc clone3 rules for the desktop. Add
-          # only the three namespace calls used by Playwright's browser sandbox.
-          curl -fsSL --proto '=https' --retry 3 --max-time 60 \
-            https://raw.githubusercontent.com/moby/moby/v28.3.3/profiles/seccomp/default.json \
-            -o "$RUNNER_TEMP/docker-seccomp.json"
-          echo "01536f1d1df938ae611eba20d6349e0de7a99b6ecdee1549427a0b01b8301e28  $RUNNER_TEMP/docker-seccomp.json" | sha256sum --check --strict
-          jq '.syscalls += [{"names":["clone","setns","unshare"],"action":"SCMP_ACT_ALLOW"}]' \
-            "$RUNNER_TEMP/docker-seccomp.json" > "$RUNNER_TEMP/apps-seccomp.json"
           docker run --rm --init -v "$PWD:/luma" -v "$rust:/opt/rust:ro" \
             -e CARGO_INCREMENTAL=0 -e PYTHONDONTWRITEBYTECODE=1 luma-apps bash .github/ci/apps-build.sh
+          if ! command -v bwrap >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends bubblewrap
+          fi
+          bash .github/ci/apps-rootfs.sh
           bash .github/ci/apps-run.sh scripts/ci_applications.py probe
-      - name: Exercise applications offline and repeat only failed cases in fresh containers
+      - name: Exercise applications offline and repeat only failed cases in fresh namespaces
         run: |
           python3 scripts/ci_applications.py run "$PLAN" "$SHARD" --report-dir "$RUNNER_TEMP/results" \
             --driver .github/ci/apps-run.sh --unavailable "$RUNNER_TEMP/image/unavailable"

@@ -37,11 +37,12 @@ class ApplicationPlanTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 apps.cases(plan, shard)
 
-    def test_office_sessions_have_all_their_editors_even_across_shards(self):
-        for shard in range(4):
-            if any(case.name == 'workflow-libreoffice-1x' for case in apps.cases('full', shard)):
-                self.assertTrue({'libreoffice-writer', 'libreoffice-calc', 'libreoffice-impress'}
-                                .issubset(apps.packages('full', shard)))
+    def test_office_launchers_share_the_complete_workflow_installation(self):
+        office = {'libreoffice-' + app for app in ('writer', 'calc', 'impress', 'base', 'math', 'draw')}
+        groups = [i for i in range(4) if office.intersection(apps.packages('full', i))]
+        self.assertEqual(len(groups), 1)
+        self.assertTrue(office.issubset(apps.packages('full', groups[0])))
+        self.assertIn('workflow-libreoffice-1x', {c.name for c in apps.cases('full', groups[0])})
         self.assertIn('libreoffice-writer', apps.packages('quick', 0))
         self.assertNotIn('libreoffice-impress', apps.packages('quick', 0))
 
@@ -104,6 +105,19 @@ class ApplicationPlanTests(unittest.TestCase):
         detail = check(dict(status='failed', stage='untrusted', startup='private-value'), 'failed')
         self.assertEqual(detail, dict(status='failed', location=apps.WINDOWS + ' unknown'))
 
+    def test_stalled_download_uses_one_fresh_browser_without_reusing_partial_files(self):
+        website = runpy.run_path(str(ROOT / '.github/ci/apps-download.py'))['download_qq']
+        browser = Mock(side_effect=[TimeoutError(), TimeoutError()])
+        with tempfile.TemporaryDirectory() as tmp, patch('time.sleep'), patch.dict(
+                'sys.modules', {'playwright.sync_api': Mock(Error=TimeoutError)}), patch.dict(
+                website.__globals__, qq_page=browser):
+            target = Path(tmp) / 'partial.deb'
+            target.write_bytes(b'partial')
+            with self.assertRaises(TimeoutError):
+                website(target)
+            self.assertEqual(browser.call_count, 2)
+            self.assertFalse(target.exists())
+
     def test_diagnosis_excludes_untrusted_titles_and_private_paths(self):
         tail = ('File "/private/home/secrets/verify-editor-paste.py", line 39, in paste\n'
                 'CI_EDITOR_SAVE marked-empty paste readback unchanged\n'
@@ -114,7 +128,21 @@ class ApplicationPlanTests(unittest.TestCase):
         self.assertEqual(apps.diagnosis(apps.WINDOWS, 'No usable sandbox for private-value'),
                          'verify-linux-windows.py sandbox-unavailable')
 
-    def test_preflight_requires_pidfd_and_a_complete_session_without_exposing_its_logs(self):
+    def test_isolation_requires_unprivileged_offline_read_only_execution(self):
+        with patch('os.geteuid', return_value=1001) as uid, patch('socket.if_nameindex',
+                return_value=[(1, 'lo')]) as network, patch('os.statvfs', return_value=Mock(f_flag=os.ST_RDONLY)) as fs:
+            self.assertTrue(apps.isolated())
+            uid.return_value = 0
+            self.assertFalse(apps.isolated())
+            uid.return_value = 1001
+            network.return_value.append((2, 'eth0'))
+            self.assertFalse(apps.isolated())
+            network.return_value.pop()
+            fs.side_effect = [Mock(f_flag=os.ST_RDONLY), Mock(f_flag=0)]
+            self.assertFalse(apps.isolated())
+
+    @patch.object(apps, 'isolated', return_value=True)
+    def test_preflight_requires_pidfd_and_a_complete_session_without_exposing_its_logs(self, isolated):
         driver = Mock()
         driver.desktop.return_value = nullcontext()
         with patch.dict('sys.modules', validation_apps=driver), patch('builtins.print') as output:
@@ -202,10 +230,14 @@ class ApplicationPlanTests(unittest.TestCase):
 
     def test_extra_workflow_is_offline_and_not_required_by_baseline(self):
         runner = (ROOT / '.github/ci/apps-run.sh').read_text()
-        self.assertIn('--network=none', runner)
-        self.assertIn('--read-only', runner)
-        for flag in ('--privileged', '--no-sandbox', 'GITHUB_TOKEN', 'GITHUB_ENV', 'GITHUB_OUTPUT'):
+        for flag in ('--unshare-net', '--unshare-user', '--unshare-pid', '--clearenv', '--cap-drop ALL',
+                     '--ro-bind "$PWD" /luma', '--ro-bind "$RUNNER_TEMP/apps-root" /'):
+            self.assertIn(flag, runner)
+        for flag in ('--privileged', '--no-sandbox', 'WEBKIT_DISABLE_SANDBOX', 'GITHUB_TOKEN', 'GITHUB_ENV', 'GITHUB_OUTPUT'):
             self.assertNotIn(flag, runner)
+        rootfs = (ROOT / '.github/ci/apps-rootfs.sh').read_text()
+        self.assertIn('--network=none', rootfs)
+        self.assertIn('dpkg-deb -x', rootfs)
         workflow = (ROOT / '.github/workflows/linux-applications.yml').read_text()
         checks, writer = workflow.split('\n  application-follow-up:\n')
         self.assertNotIn('issues: write', checks)
@@ -216,7 +248,6 @@ class ApplicationPlanTests(unittest.TestCase):
         self.assertNotIn('download-artifact', writer)
         self.assertIn('fail-fast: false', checks)
         self.assertIn('apps-run.sh scripts/ci_applications.py probe', checks)
-        self.assertIn('apps-seccomp.json', runner)
-        self.assertNotIn('seccomp=unconfined', runner)
+        self.assertIn('bash .github/ci/apps-rootfs.sh', checks)
         self.assertNotIn('continue-on-error', checks)
         self.assertNotIn('linux-applications', (ROOT / '.github/workflows/ci.yml').read_text())

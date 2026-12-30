@@ -1,16 +1,18 @@
 #!/usr/bin/env bash
-# One networkless, disposable machine per invocation. No Actions credentials,
-# workflow command files, user profiles or writable checkout inside the container.
+# Give each test a private Linux desktop. WebKit needs its own nested
+# bubblewrap sandbox, which cannot mount inside a default Docker container.
 set -euo pipefail
-exec docker run --rm --init --read-only --network=none --shm-size=1g \
-    --security-opt "seccomp=$RUNNER_TEMP/apps-seccomp.json" \
-    --tmpfs /tmp:exec,mode=1777 --tmpfs /var/tmp:mode=1777 \
-    --tmpfs "/home/luma:mode=0700,uid=$(id -u),gid=$(id -g)" \
-    -v "$PWD:/luma:ro" --tmpfs "/luma/.local/verification:exec,mode=0700,uid=$(id -u),gid=$(id -g)" \
-    -e LIBGL_ALWAYS_SOFTWARE=1 -e PYTHONDONTWRITEBYTECODE=1 luma-apps \
-    timeout -k 5 225 bash -ec '
+exec timeout -k 5 225 bwrap \
+    --unshare-user --unshare-pid --unshare-net --unshare-ipc --unshare-uts --unshare-cgroup-try \
+    --die-with-parent --new-session --cap-drop ALL --clearenv \
+    --ro-bind "$RUNNER_TEMP/apps-root" / --proc /proc --dev /dev \
+    --tmpfs /run --tmpfs /tmp --tmpfs /var/tmp \
+    --tmpfs /home/luma --ro-bind "$PWD" /luma --tmpfs /luma/.local/verification \
+    --setenv PATH /usr/local/bin:/usr/bin:/bin:/usr/games --setenv HOME /home/luma \
+    --setenv USER luma --setenv LOGNAME luma --setenv SHELL /bin/bash \
+    --setenv LANG C.UTF-8 --setenv LC_ALL C.UTF-8 --setenv PYTHONDONTWRITEBYTECODE 1 \
+    --setenv LIBGL_ALWAYS_SOFTWARE 1 --chdir /luma -- /bin/bash -ec '
         mkdir -m 1777 /tmp/.X11-unix
         source scripts/env.sh
-        export PATH="$PATH:/usr/games"
         exec python -B "$@"
     ' apps "$@"

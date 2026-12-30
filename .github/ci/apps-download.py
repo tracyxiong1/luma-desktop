@@ -4,9 +4,23 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 
 
 def download_qq(target):
+    # The public download page and its CDN can time out independently.
+    # Give a stalled navigation one new browser, never retry a checksum error.
+    from playwright.sync_api import Error
+
+    try:
+        qq_page(target)
+    except Error:
+        target.unlink(missing_ok=True)
+        time.sleep(5)
+        qq_page(target)
+
+
+def qq_page(target):
     # The QQ site distributes its Linux packages through a web download button.
     # Use a disposable browser context. Never visit a sign-in or accept terms.
     from playwright.sync_api import sync_playwright
@@ -15,12 +29,12 @@ def download_qq(target):
         browser = driver.chromium.launch(channel='chrome', chromium_sandbox=True)
         try:
             page = browser.new_page(accept_downloads=True, viewport={'width': 1600, 'height': 960})
-            page.set_default_timeout(60000)
+            page.set_default_timeout(90000)
             page.goto('https://im.qq.com/linuxqq/index.shtml', wait_until='domcontentloaded')
             # The x86-64 package formats are shown only while the menu is open.
             page.get_by_text('X86 版下载', exact=True).filter(visible=True).first.hover()
             button = page.get_by_text('deb', exact=True).filter(visible=True).first
-            with page.expect_download(timeout=60000) as download:
+            with page.expect_download(timeout=90000) as download:
                 button.click()
             download.value.save_as(target)
         finally:
