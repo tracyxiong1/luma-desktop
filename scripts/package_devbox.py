@@ -14,7 +14,7 @@ import zipapp
 from font_profile import validate as validate_fonts
 from novnc_assets import verify as verify_novnc
 from release_channels import parse
-from release_deb import LAUNCHER_MODULES
+from release_deb import LAUNCHER_MODULES as DEB_LAUNCHER_MODULES
 from remote_exporter import HeadlessCapture
 from releasectl import (BUNDLE_SCHEMA, BundleWork, Releases, archive_revision, compile_applications,
                         fingerprint, remove_worktree)
@@ -24,6 +24,7 @@ from terminal_session import verify_vte_terminal
 ROOT = Path(__file__).resolve().parents[1]
 ARCHIVE = 'luma-linux-x86_64.tar.gz'
 LAUNCHER = 'luma.pyz'
+LAUNCHER_MODULES = (*DEB_LAUNCHER_MODULES, 'transfer_options.py')
 INSTALLER = 'install.sh'
 
 

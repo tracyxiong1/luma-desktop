@@ -49,7 +49,8 @@ class RemoteLogoutTest(unittest.TestCase):
         server.idle = None
         server.attention = Mock()
         server.follow_window = server.ime = server.interactive_preview = False
-        server.clipboard = server.clipboard_image = False
+        server.transfers = gateway.TransferPermissions(False, False, False, False)
+        server.clipboard_image = False
         server.audio = server.microphone = server.video = server.files = server.reveal = None
         server.auth_plugin = server.token_plugin = server.last_transport = server.browser = None
         server.input_owner = Mock()

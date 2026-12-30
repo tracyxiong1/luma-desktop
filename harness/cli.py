@@ -14,6 +14,7 @@ import tempfile
 
 from scripts.remote_idle_options import add_idle_options, idle_flags
 from scripts.remote_password import default_path, set_password
+from scripts.transfer_options import add_transfer_options, transfer_flags
 
 from .evaluate import STALL_MS, evaluate, status
 
@@ -119,9 +120,9 @@ def desktop_command(args):
     for feature in ('widgets', 'screen_keyboard', 'usage_time'):
         if getattr(args, feature):
             flags.append('--with-' + feature.replace('_', '-'))
-    for feature in ('clipboard', 'files', 'audio'):
-        if getattr(args, feature):
-            flags.append('--with-remote-' + feature)
+    flags.extend(transfer_flags(args, session=True))
+    if args.audio:
+        flags.append('--with-remote-audio')
     if args.installed_bundle:
         store, name = args.installed_bundle
         return ['/usr/bin/python3', str(ROOT/'scripts/releasectl.py'), '--store',
@@ -170,8 +171,7 @@ def main(argv=None):
     desktop.add_argument('--widgets', action='store_true', help='show the built-in clock and uptime widgets')
     desktop.add_argument('--screen-keyboard', action='store_true', help='show the on-screen keyboard button')
     desktop.add_argument('--usage-time', action='store_true', help='offer local app usage controls in Settings')
-    desktop.add_argument('--clipboard', action='store_true', help='enable manual clipboard transfer')
-    desktop.add_argument('--files', action='store_true', help='enable file uploads and downloads')
+    add_transfer_options(desktop)
     desktop.add_argument('--audio', action='store_true', help='offer audio playback in the browser')
     desktop.add_argument('--dry-run', action='store_true', help='print the command without starting a session')
     collaborate = sub.add_parser('collaborate', help='check or join one private local desktop', allow_abbrev=False)
