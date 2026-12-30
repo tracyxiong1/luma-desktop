@@ -43,6 +43,7 @@ def probe():
             width: 640; height: 650; visible: true
             property int menuWidth: 360
             property bool nativeDock: false
+            readonly property var desktopIds: ["1", "2", "4", "9000000000000000001"]
             readonly property var menuWindow: popup.nativeMenuWindow
             property string layoutStatus: "saved"
             property string nameStatus: "saved"
@@ -52,6 +53,9 @@ def probe():
             readonly property bool editing: popup.editingName
             function showMenu() { clicked = ""; popup.open() }
             function hideMenu() { popup.close() }
+            function hasAction(name: string): bool {
+                return popup.workspaceSnapshot(panel.contentItem).some(row => row.name === name)
+            }
             function point(): point {
                 const row = popup.workspaceSnapshot(panel.contentItem).find(a => a.name === "Switch to Desktop 2")
                 if (!row?.visible || !row.enabled) return Qt.point(-1, -1)
@@ -62,8 +66,11 @@ def probe():
                 id: rows
                 dynamicRoles: true
                 Component.onCompleted: {
-                    for (const id of ["1", "2", "4"])
-                        append({workspaceTarget: id, workspaceInfo: panel.desktop(id)})
+                    for (const id of panel.desktopIds) {
+                        const info = panel.desktop(id)
+                        info.id = Number(id)
+                        append({workspaceTarget: id, workspaceInfo: info})
+                    }
                 }
             }
             function desktop(id) {
@@ -79,7 +86,7 @@ def probe():
                     property var workspaceEntries: rows
                     property var menuInfo: ({window: "8"})
                     property var shortcutLabels: ({show_desktop: "", workspace_overview: "", application_overview: ""})
-                    property var workspaces: ({active: "4", entries: ["1","2","4"].map(panel.desktop), revision: "10",
+                    property var workspaces: ({active: "4", entries: panel.desktopIds.map(panel.desktop), revision: "10",
                         overview_revision: "8", last_window: "8", storage: {status: panel.layoutStatus},
                         name_storage: {status: panel.nameStatus}})
                     signal nativeFocusChanged()
@@ -158,6 +165,7 @@ def probe():
     QTest.qWait(50)
     window = panel.property('menuWindow')
     assert window and window != panel and window.width() == 196
+    assert panel.hasAction('Switch to Desktop 9000000000000000001')
     wrapped = window.height()
     panel.setProperty('menuWidth', 360)
     QTest.qWait(50)

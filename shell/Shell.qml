@@ -7517,7 +7517,7 @@ ApplicationWindow {
                                                 menu: windowsMenu
                                                 destinationWorkspace: workspaceTarget
                                                 readonly property string destinationName: workspaceInfo.custom_name == null
-                                                    ? qsTranslate("WorkspaceMenu", "Desktop %1").arg(workspaceInfo.id) : workspaceInfo.name
+                                                    ? qsTranslate("WorkspaceMenu", "Desktop %1").arg(workspaceTarget) : workspaceInfo.name
                                                 modelData: ({operation: "move_window_to_workspace",
                                                     label: qsTranslate("Dock", "Move to %1").arg(destinationName)})
                                                 visible: menu.windowInfo.available

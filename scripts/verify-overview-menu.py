@@ -213,8 +213,8 @@ def exercise_compact_menus(desk, record, result, profile, *, recovery=False, lon
     def shell():
         return helpers.read(desk.run/'shell-state.json')
 
-    def surface(role):
-        return next((row for row in desk.state()['windows'] if row.get('shell_panel') == role
+    def surface(role, state=None):
+        return next((row for row in (state or desk.state())['windows'] if row.get('shell_panel') == role
                      and row['visible'] and row['buffer']), None)
 
     def popup():
@@ -259,10 +259,17 @@ def exercise_compact_menus(desk, record, result, profile, *, recovery=False, lon
 
     def open_dock(button, view, *, shortcut=None):
         def current_dock():
-            dock = surface('dock')
+            state = desk.state()
+            dock = surface('dock', state)
             if not dock or not recovery:
                 return dock
-            snapshot = next((row for row in shell()['state']['windows'] if row['id'] == dock['id']), {})
+            # Core can retire the popup before Shell has closed the old menu
+            # and published the new desktop. Do not reuse its focus snapshot.
+            ui = shell()
+            if (dock['layout_pending'] or ui['switcher_ui'][view]['visible']
+                    or ui['state']['workspaces']['revision'] != state['workspaces']['revision']):
+                return None
+            snapshot = next((row for row in ui['state']['windows'] if row['id'] == dock['id']), {})
             if dock['x'] > 160 and all(snapshot.get(key) == dock[key] for key in ('x', 'y', 'width', 'height')):
                 return dock
 
@@ -426,11 +433,27 @@ def exercise_compact_menus(desk, record, result, profile, *, recovery=False, lon
                indicator=after, desktop=LONG_DESKTOPS[-1])
         return
 
-    if recovery:
+    def move_dock_right():
         preference = profile/'config/luma/appearance.json'
+        preference.parent.mkdir(parents=True, exist_ok=True)
         write_private_json(preference, dict(version=1, scheme='light', dock_position='right'))
-        wait(lambda: desk.state()['dock_position'] == 'right' and (dock := surface('dock')) and dock['x'] > 160,
-             'the right Dock is presented on the compact primary')
+
+        def presented():
+            # The new origin can arrive with the old horizontal buffer. Don't
+            # record the editor's recovery bounds while its work area moves.
+            state = desk.state()
+            dock = surface('dock', state)
+            width = state['outputs'][0]['width']
+            return (state['dock_position'] == 'right' and dock and not dock['layout_pending']
+                    and width // 2 < dock['x'] < dock['x'] + dock['width'] <= width
+                    and (not recovery or any(row['pid'] == desk.session['demo_pid'] and row['mapped']
+                                             and row['buffer'] and not row['layout_pending']
+                                             for row in state['windows'])))
+
+        wait(presented, 'the right Dock and original editor finish layout on the compact primary')
+
+    if recovery:
+        move_dock_right()
         exercise_dock_menu_recovery(desk, record, result, dock_entries, open_dock, dock_ui, popup)
         return
 
@@ -574,11 +597,7 @@ def exercise_compact_menus(desk, record, result, profile, *, recovery=False, lon
         close_menu()
     record('neither Dock desktop entry creates a workspace when a held confirmation crosses a resize')
 
-    preference = profile/'config/luma/appearance.json'
-    preference.parent.mkdir(parents=True, exist_ok=True)
-    write_private_json(preference, dict(version=1, scheme='light', dock_position='right'))
-    wait(lambda: desk.state()['dock_position'] == 'right' and surface('dock'),
-         'the real Dock moves to the right side')
+    move_dock_right()
     focus_dock('desktops')
     desk.send('key', 'Down')
     wait(lambda: dock_ui().get('dock_focus') == 'top-menus', 'Down still moves between side Dock rows')

@@ -722,7 +722,8 @@ Popup {
                         DesktopAction {
                             id: switchEntry
                             wrapLabel: true
-                            text: workspaceInfo.custom_name == null ? qsTr("Desktop %1").arg(workspaceInfo.id) : workspaceInfo.name
+                            // The model's numeric id can lose precision in JavaScript.
+                            text: workspaceInfo.custom_name == null ? qsTr("Desktop %1").arg(workspaceTarget) : workspaceInfo.name
                             operation: "switch"; destination: workspaceTarget
                             Accessible.name: qsTr("Switch to %1").arg(switchEntry.text)
                             Accessible.description: qsTr("Press F2 to rename this desktop")
