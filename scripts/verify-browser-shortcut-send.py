@@ -25,7 +25,9 @@ CONTROL = 0xffe3
 CANCEL = 0xffd5
 
 
-def check_command_keys(page, frames, clean):
+def check_command_keys(page, frames, clean, *, viewer=None):
+    # The same noVNC instance interprets events from both browser windows.
+    viewer = viewer or page
     # Trusted Chromium events exercise noVNC's Mac translation on this Linux
     # fixture. An actual Mac can still reserve shortcuts before the viewer.
     def edges(start, expected):
@@ -42,7 +44,7 @@ def check_command_keys(page, frames, clean):
     chord('MetaRight', 0xffec)
     chord('AltLeft', 0xffe9)
     chord('AltRight', 0xffea)
-    page.evaluate("Object.defineProperty(navigator, 'platform', {value:'MacIntel', configurable:true})")
+    viewer.evaluate("Object.defineProperty(navigator, 'platform', {value:'MacIntel', configurable:true})")
     try:
         chord('MetaLeft', 0xffeb)
         chord('MetaRight', 0xffec)
@@ -107,7 +109,7 @@ def check_command_keys(page, frames, clean):
         page.keyboard.press('i')
         edges(start, [(ord('i'), True), (ord('i'), False)])
     finally:
-        page.evaluate('delete navigator.platform')
+        viewer.evaluate('delete navigator.platform')
 
 
 def exercise(base, session, run, home, result, record, extended, command_support):

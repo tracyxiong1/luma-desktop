@@ -1363,6 +1363,31 @@ def exercise_secondary_window(desk, report, right, viewport, leases, socket, rec
         const pixel = document.querySelector('canvas').getContext('2d').getImageData(90, 90, 1, 1).data;
         return pixel[0] === 36 && pixel[1] === 179 && pixel[2] === 92;
     }""")
+    keys = []
+
+    def secondary_key(frame):
+        if not isinstance(frame, bytes) or frame[:1] != b'\xfd':
+            return
+        event = frame[9:]
+        if len(event) == 8 and event[0] == 4:
+            keys.append((int.from_bytes(event[4:], 'big'), bool(event[1])))
+        elif len(event) == 12 and event[:2] == b'\xff\0':
+            keys.append((int.from_bytes(event[4:8], 'big'), bool(event[3])))
+
+    socket.on('framesent', secondary_key)
+    try:
+        check = runpy.run_path(str(ROOT/'scripts/verify-browser-shortcut-send.py'))['check_command_keys']
+        check(popup, keys, released, viewer=page)
+        keys.clear()
+        for kind in ('rawKeyDown', 'keyUp'):
+            cdp.send('Input.dispatchKeyEvent', dict(type=kind, code='Period', key='。', windowsVirtualKeyCode=190))
+        popup.evaluate('document.hasFocus()')
+        assert keys == [(ord('.'), True), (ord('.'), False)], keys
+        wait(released, 'period fallback releases the physical key')
+    finally:
+        socket.remove_listener('framesent', secondary_key)
+    record('secondary Linux and simulated Mac key edges match the original canvas including missing releases')
+
     popup.keyboard.down('Shift')
     popup.mouse.down()
     wait(lambda: (s := metrics())['keyboard_modifiers']['shift'] and s['pointer_buttons_pressed'] == 1,
@@ -2089,7 +2114,8 @@ def main():
             for path in ('remote/secondary-window.js', 'remote/secondary-view.js', 'remote/canvas-damage.js',
                          'remote/rfb_capture.py', 'remote/transport.py'):
                 sources[path] = hashlib.sha256((product/path).read_bytes()).hexdigest()
-            for path in ('scripts/verify-session-lock.py', 'tests/clients/session-lock.c'):
+            for path in ('scripts/verify-session-lock.py', 'tests/clients/session-lock.c',
+                         'scripts/verify-browser-shortcut-send.py'):
                 sources[path] = hashlib.sha256((ROOT/path).read_bytes()).hexdigest()
         with helpers.launch(run, home, profile, remote=not args.direct_desktop, extra_args=flags,
                             session_root=product, launcher=launcher) as (_, session):

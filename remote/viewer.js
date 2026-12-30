@@ -2001,9 +2001,25 @@ class ClearRFB extends RFB {
     if (this._mouseMoveTimer !== null) clearTimeout(this._mouseMoveTimer);
     this._mouseMoveTimer = null;
   }
-  reconcileInput(event) {
+  // Both canvases must inspect the original event before preventing the
+  // browser default. Keep noVNC's key ledger for physical release and blur.
+  normalizeCanvasKey(event) {
+    if (isMac() && macOptionCommand(event, this._keyboard, viewerKeys.commandKeys)) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      return true;
+    }
+    if (event.type !== 'keydown') return false;
+    const command = isMac() && macCommandKeysym(event);
+    if (!command && !needsPeriodFallback(event)) return false;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    if (!event.repeat) this._keyboard._sendKeyEvent(command || 0x2e, event.code, true);
+    return true;
+  }
+  reconcileInput(event, canvas = this._canvas) {
     if (!event.isTrusted || !this.inputConnected()) return;
-    if (event.type !== 'pointermove' && this._screen.contains(event.target)) {
+    if (event.type !== 'pointermove' && (event.target === canvas || this._screen.contains(event.target))) {
       if (recoveryAttempts) this.firstRecoveryInput ??= performance.now();
       if (interactive && (event.type === 'pointerdown' || event.type === 'wheel' ||
           (event.type === 'keydown' && !event.repeat))) this.health?.noteInput();
@@ -2019,7 +2035,7 @@ class ClearRFB extends RFB {
     const freshPress = event.type === 'keydown' && !event.repeat;
     const wasCompanion = freshPress && viewerKeys.commandKeys.has(event.code);
     const stale = (freshPress || viewerKeys.commandKeys.size) && isMac() ?
-      viewerKeys.missingCommandUps(event, this._canvas, keys, currentModifier) : [];
+      viewerKeys.missingCommandUps(event, canvas, keys, currentModifier) : [];
     for (const code of Object.keys(keys)) {
       const flag = modifierFlags.get(code);
       if (altGraph && (flag === 'ctrlKey' || flag === 'altKey')) continue;
@@ -2040,11 +2056,11 @@ class ClearRFB extends RFB {
       mask &= observed | this.touchButtonMask | ~heldMouseMask;
     }
     const pointerChanged = mask !== this._mouseButtonMask;
-    const recoverOption = event.target === this._canvas && event.altKey && !event.metaKey &&
+    const recoverOption = event.target === canvas && event.altKey && !event.metaKey &&
       keys.AltLeft === 0xffe9 && isMac();
     if (!stale.length && !pointerChanged && !recoverOption) return;
     if (!this.health?.check()) return;
-    if (isMac() && viewerKeys.completesMacShortcut(event, this._canvas, keys, stale, wasCompanion)) {
+    if (isMac() && viewerKeys.completesMacShortcut(event, canvas, keys, stale, wasCompanion)) {
       // Drain just the companion before noVNC forwards this physical event.
       // A later keyup after Command is suppressed by the guard.
       this._keyboard._sendKeyEvent(keys[stale[0]], stale[0], false);
@@ -2885,25 +2901,9 @@ async function connect(recovering = false) {
     client.resizeSession = false;
     client._canvas.setAttribute('aria-label', '远端桌面，按 Ctrl+Alt+Shift+P 进入本机工具栏');
     client._canvas.setAttribute('aria-keyshortcuts', 'Control+Alt+Shift+P');
-    const optionCommand = event => {
-      if (rfb !== client || !client.inputConnected() || !isMac()) return;
-      if (macOptionCommand(event, client._keyboard, viewerKeys.commandKeys)) {
-        event.preventDefault();
-        event.stopImmediatePropagation();
-      }
-    };
-    client._canvas.addEventListener('keyup', optionCommand, true);
-    client._canvas.addEventListener('keydown', optionCommand, true);
-    client._canvas.addEventListener('keydown', event => {
-      if (rfb !== client || !client.inputConnected()) return;
-      const command = isMac() && macCommandKeysym(event);
-      if (command || needsPeriodFallback(event)) {
-        event.preventDefault();
-        event.stopImmediatePropagation();
-        // Keep the keysym in noVNC so keyup and blur release the same key.
-        if (!event.repeat) client._keyboard._sendKeyEvent(command || 0x2e, event.code, true);
-        return;
-      }
+    const handleCanvasKey = event => {
+      if (rfb !== client || !client.inputConnected() || client.normalizeCanvasKey(event)) return;
+      if (event.type !== 'keydown') return;
       if (event.code !== 'KeyP' ||
           !event.ctrlKey || !event.altKey || !event.shiftKey || event.metaKey || event.getModifierState('AltGraph')) return;
       event.preventDefault();
@@ -2912,7 +2912,9 @@ async function connect(recovering = false) {
         if (displayTools.popover) displayTools.showPopover();
         fit.focus();
       }
-    }, true);
+    };
+    client._canvas.addEventListener('keyup', handleCanvasKey, true);
+    client._canvas.addEventListener('keydown', handleCanvasKey, true);
     const scrollView = client._screen;
     scrollView.classList.add('preview-scroll');
     scrollView.tabIndex = -1;

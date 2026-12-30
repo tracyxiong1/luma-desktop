@@ -1,6 +1,6 @@
 import RFB from '/novnc/core/rfb.js';
 import { SecondaryWindow } from '/secondary-window.js';
-import { wheelUnit } from '/wheel-input.js';
+import { secondaryWheel } from '/wheel-input.js';
 
 const CHECK_INTERVAL_MS = 400;
 const VALID_FOR_MS = 2000;
@@ -23,11 +23,10 @@ export class SecondaryView {
       pointer: (x, y, mask) => this.pointer(x, y, mask),
       wheel: (x, y, event) => this.wheel(x, y, event),
       release: () => {
-        this.dx = this.dy = 0;
+        this.wheelCarry = null;
         if (client.secondaryInput) client.releaseInput();
       },
     });
-    this.dx = this.dy = 0;
   }
 
   ready() {
@@ -100,12 +99,15 @@ export class SecondaryView {
   bindKeyboard(canvas) {
     const client = this.client;
     const key = event => {
-      event.preventDefault();
       if (!event.isTrusted || !this.window.canInput() || this.keys.consumes(event, canvas) ||
-          (event.repeat && !Object.hasOwn(client._keyboard._keyDownList, event.code))) return;
+          (event.repeat && !Object.hasOwn(client._keyboard._keyDownList, event.code))) {
+        event.preventDefault();
+        return;
+      }
       client.secondaryInput = true;
-      client.reconcileInput(event);
-      if (this.ready()) client._keyboard._eventHandlers[event.type](event);
+      client.reconcileInput(event, canvas);
+      if (this.ready() && !client.normalizeCanvasKey(event)) client._keyboard._eventHandlers[event.type](event);
+      event.preventDefault();
     };
     canvas.addEventListener('keydown', key);
     canvas.addEventListener('keyup', key);
@@ -117,6 +119,8 @@ export class SecondaryView {
 
   pointer(x, y, mask) {
     const client = this.client;
+    if (this.wheelCarry && (x !== this.wheelCarry.x || y !== this.wheelCarry.y ||
+        (mask & 7) !== (client._mouseButtonMask & 7))) this.wheelCarry = null;
     const changed = mask !== client._mouseButtonMask;
     client.clearPendingMouseMove();
     client.secondaryInput = true;
@@ -130,14 +134,10 @@ export class SecondaryView {
   }
 
   wheel(x, y, event) {
-    const unit = wheelUnit(event.deltaMode);
-    this.dx += event.deltaX * unit;
-    this.dy += event.deltaY * unit;
+    this.wheelCarry = secondaryWheel(this.wheelCarry, x, y, event);
     const mask = this.client._mouseButtonMask;
-    for (const [axis, negative, positive] of [['dx', 32, 64], ['dy', 8, 16]]) {
-      if (Math.abs(this[axis]) < 50 || !this.ready()) continue;
-      const bit = this[axis] < 0 ? negative : positive;
-      this[axis] = 0;
+    for (const bit of this.wheelCarry.steps) {
+      if (!this.ready()) return;
       this.pointer(x, y, mask | bit);
       if (this.ready()) this.pointer(x, y, mask);
     }
