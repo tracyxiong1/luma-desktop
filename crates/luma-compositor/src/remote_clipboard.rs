@@ -1,6 +1,7 @@
 //! Explicit clipboard transfer for the currently authorized browser lease.
 use std::{
-    os::fd::OwnedFd,
+    fs::File,
+    os::{fd::OwnedFd, unix::fs::FileExt},
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -11,15 +12,16 @@ use smithay::wayland::selection::{data_device, SelectionTarget};
 
 use crate::{
     clipboard_history::{
-        clipboard_formats_allowed, clipboard_text_mime, ClipboardCapture, SelectionOwner,
-        TEXT_TYPES,
+        clipboard_formats_allowed, clipboard_text_mime, ClipboardCapture, ClipboardReadError,
+        SelectionOwner, TEXT_TYPES,
     },
     remote_clipboard_png::{PngClipboard, PNG},
     remote_input::InputSource,
     Luma,
 };
 
-const MAX_BYTES: usize = 3072;
+const INLINE_BYTES: usize = 3072;
+const TEXT_BYTES: usize = 256 * 1024;
 const HTML: &str = "text/html";
 const HTML_WAIT: Duration = Duration::from_millis(500);
 
@@ -44,33 +46,70 @@ struct Export {
     capture: ClipboardCapture,
     html: Option<ClipboardCapture>,
     html_deadline: Instant,
-    text: Option<String>,
+    text: Option<Result<String, &'static str>>,
+    target: Option<File>,
 }
 
 impl Export {
+    // Drain on pipe readiness, independent of the gateway polling interval.
+    // Only a fresh authorized poll may release the completed text to the gateway.
+    fn drain(&mut self, now: Instant) {
+        if self.text.is_none() {
+            self.text = Some(match self.capture.ready_paste_text(now) {
+                Ok(Some(text)) if allowed_text(&text) => Ok(text),
+                Ok(None) => return,
+                Err(ClipboardReadError::TooLarge) => Err("clipboard_text_size"),
+                _ => Err("clipboard_unavailable"),
+            });
+        }
+    }
+
     fn ready(&mut self, now: Instant) -> Result<Option<Value>, &'static str> {
-        let text = match self.text.take() {
-            Some(text) => text,
-            None => match self.capture.ready(now) {
-                Ok(Some(text)) if allowed_text(&text) => text,
-                Ok(None) => return Ok(None),
-                _ => return Err("clipboard_unavailable"),
-            },
+        self.drain(now);
+        let Some(text) = self.text.take().transpose()? else {
+            return Ok(None);
         };
-        if let Some(capture) = self.html.as_mut() {
+        if let Some(capture) = self.html.as_mut().filter(|_| text.len() < INLINE_BYTES) {
             match capture.ready(now) {
                 Ok(None) if now < self.html_deadline => {
-                    self.text = Some(text);
+                    self.text = Some(Ok(text));
                     return Ok(None);
                 }
-                Ok(Some(html)) if allowed_text(&html) && html.len() + text.len() <= MAX_BYTES => {
+                Ok(Some(html))
+                    if allowed_text(&html) && html.len() + text.len() <= INLINE_BYTES =>
+                {
                     return Ok(Some(json!({ "text": text, "html": html })));
                 }
                 _ => {}
             }
         }
-        Ok(Some(json!({ "text": text })))
+        text_reply(&text, self.target.take()).map(Some)
     }
+}
+
+fn text_reply(text: &str, target: Option<File>) -> Result<Value, &'static str> {
+    if text.len() <= INLINE_BYTES {
+        return Ok(json!({"text": text}));
+    }
+    let file = target.ok_or("clipboard_text_size")?;
+    let size =
+        PngClipboard::write_payload(file, text.as_bytes()).map_err(|_| "clipboard_unavailable")?;
+    Ok(json!({"size": size}))
+}
+
+fn read_text(file: File) -> Result<Arc<str>, &'static str> {
+    let size = PngClipboard::sealed_size(&file).map_err(|_| "clipboard_unavailable")?;
+    if !(1..=TEXT_BYTES as u64).contains(&size) {
+        return Err("clipboard_text_size");
+    }
+    let mut bytes = vec![0; size as usize];
+    file.read_exact_at(&mut bytes, 0)
+        .map_err(|_| "clipboard_unavailable")?;
+    let text = std::str::from_utf8(&bytes).map_err(|_| "clipboard_text")?;
+    if !allowed_text(text) {
+        return Err("clipboard_text");
+    }
+    Ok(text.into())
 }
 
 struct Selection {
@@ -109,21 +148,35 @@ impl RemoteClipboard {
         Ok(())
     }
 
-    pub(crate) fn expire_read(&mut self, handle: &LoopHandle<'static, Luma>) {
-        if self
-            .export
-            .as_ref()
-            .is_some_and(|read| read.capture.expired(Instant::now()))
-        {
-            self.export = None;
+    pub(crate) fn refresh_read(&mut self, handle: &LoopHandle<'static, Luma>) {
+        if let Some(read) = &mut self.export {
+            let now = Instant::now();
+            if read.capture.expired(now) {
+                self.export = None;
+            } else {
+                read.drain(now);
+            }
         }
         self.png.expire(handle);
     }
 }
 
+fn valid_generation(request: &Value, current: u64) -> bool {
+    match request["operation"].as_str() {
+        // Inline messages from older gateways omit the lock generation.
+        Some("send" | "receive" | "poll") => request
+            .get("generation")
+            .is_none_or(|value| value.as_u64() == Some(current)),
+        Some(
+            "send_text" | "receive_text" | "poll_text" | "send_image" | "receive_image"
+            | "poll_image",
+        ) => request["generation"].as_u64() == Some(current),
+        _ => true,
+    }
+}
+
 fn allowed_text(text: &str) -> bool {
     !text.is_empty()
-        && text.len() <= MAX_BYTES
         && text
             .chars()
             .all(|ch| !ch.is_control() || matches!(ch, '\t' | '\r' | '\n'))
@@ -262,24 +315,35 @@ impl Luma {
         Ok(json!({}))
     }
 
+    fn remote_text_file(&self, request: &Value, peer_pid: i32) -> Result<File, &'static str> {
+        let packet = request["packet"].as_str().ok_or("clipboard_unavailable")?;
+        self.remote_clipboard
+            .png
+            .file(packet, peer_pid)
+            .map_err(|_| "clipboard_unavailable")
+    }
+
     pub(crate) fn remote_clipboard_command(
         &mut self,
         request: &Value,
         peer_pid: i32,
     ) -> Result<Value, &'static str> {
         let lease = self.remote_clipboard_lease()?;
+        if !valid_generation(request, self.session_lock.generation) {
+            return Err("clipboard_locked");
+        }
         match request["operation"].as_str() {
             Some("send") => {
                 let text = request["text"]
                     .as_str()
-                    .filter(|text| allowed_text(text))
+                    .filter(|text| text.len() <= INLINE_BYTES && allowed_text(text))
                     .ok_or("clipboard_text")?;
                 let html = match request.get("html") {
                     Some(value) => Some(
                         value
                             .as_str()
                             .filter(|html| {
-                                allowed_text(html) && html.len() + text.len() <= MAX_BYTES
+                                allowed_text(html) && html.len() + text.len() <= INLINE_BYTES
                             })
                             .ok_or("clipboard_text")?,
                     ),
@@ -293,7 +357,24 @@ impl Luma {
                     },
                 )
             }
-            Some("receive") => {
+            Some("send_text") => {
+                let file = self.remote_text_file(request, peer_pid)?;
+                self.publish_remote_clipboard(
+                    lease,
+                    ImportPayload::Text {
+                        text: read_text(file)?,
+                        html: None,
+                    },
+                )
+            }
+            Some("receive" | "receive_text") => {
+                let target = if request["operation"] == "receive_text" {
+                    let file = self.remote_text_file(request, peer_pid)?;
+                    PngClipboard::check_target(&file).map_err(|_| "clipboard_unavailable")?;
+                    Some(file)
+                } else {
+                    None
+                };
                 self.remote_clipboard.export = None;
                 self.remote_clipboard.png.clear_read(&self.loop_handle);
                 let include_html = request["include_html"].as_bool().unwrap_or(false);
@@ -304,7 +385,7 @@ impl Luma {
                         if let Some(html) = html.as_deref().filter(|_| include_html) {
                             return Ok(json!({"text": text.as_ref(), "html": html}));
                         }
-                        return Ok(json!({"text": text.as_ref()}));
+                        return text_reply(text, target);
                     }
                     return Err("clipboard_unavailable");
                 }
@@ -317,9 +398,15 @@ impl Luma {
                     .ok_or("clipboard_unavailable")?;
                 let text_mime = selection.text.clone().ok_or("clipboard_unavailable")?;
                 let html_mime = selection.html.clone().filter(|_| include_html);
-                let capture = self.request_clipboard_capture(&text_mime, MAX_BYTES)?;
+                let limit = if target.is_some() {
+                    TEXT_BYTES
+                } else {
+                    INLINE_BYTES
+                };
+                let mut capture = self.request_clipboard_capture(&text_mime, limit)?;
+                capture.wake_on_readable(&self.loop_handle);
                 let html = html_mime
-                    .and_then(|mime| self.request_clipboard_capture(&mime, MAX_BYTES).ok());
+                    .and_then(|mime| self.request_clipboard_capture(&mime, INLINE_BYTES).ok());
                 self.remote_clipboard.export = Some(Export {
                     ticket,
                     lease,
@@ -328,10 +415,11 @@ impl Luma {
                     html,
                     html_deadline: Instant::now() + HTML_WAIT,
                     text: None,
+                    target,
                 });
                 Ok(json!({"pending": true}))
             }
-            Some("poll") => {
+            Some("poll" | "poll_text") => {
                 let ticket = request["ticket"].as_u64().ok_or("clipboard_read_expired")?;
                 let mut read = self
                     .remote_clipboard
@@ -341,6 +429,7 @@ impl Luma {
                 if read.lease != lease
                     || read.generation != self.clipboard_generation
                     || read.ticket != ticket
+                    || read.target.is_some() != (request["operation"] == "poll_text")
                 {
                     self.remote_clipboard.export = Some(read);
                     return Err("clipboard_read_expired");
@@ -358,9 +447,6 @@ impl Luma {
                 Ok(json!({ "generation": self.session_lock.generation }))
             }
             Some("send_image" | "receive_image") => {
-                if request["generation"].as_u64() != Some(self.session_lock.generation) {
-                    return Err("clipboard_locked");
-                }
                 let packet = request["packet"]
                     .as_str()
                     .ok_or("clipboard_image_unavailable")?;
@@ -399,9 +485,6 @@ impl Luma {
                 Ok(json!({ "pending": true }))
             }
             Some("poll_image") => {
-                if request["generation"].as_u64() != Some(self.session_lock.generation) {
-                    return Err("clipboard_locked");
-                }
                 let ticket = request["ticket"].as_u64().ok_or("clipboard_read_expired")?;
                 Ok(match self.remote_clipboard.png.poll(ticket)? {
                     Some(size) => json!({ "size": size }),
@@ -416,11 +499,104 @@ impl Luma {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rustix::fs::{memfd_create, MemfdFlags};
+    use std::io::Write;
+
+    fn buffer() -> File {
+        memfd_create("text-test", MemfdFlags::CLOEXEC | MemfdFlags::ALLOW_SEALING)
+            .unwrap()
+            .into()
+    }
+
+    fn sealed(bytes: &[u8]) -> File {
+        let file = buffer();
+        PngClipboard::write_payload(file.try_clone().unwrap(), bytes).unwrap();
+        file
+    }
+
+    #[test]
+    fn only_legacy_inline_transfers_may_omit_the_lock_generation() {
+        for op in [
+            "send",
+            "receive",
+            "poll",
+            "send_text",
+            "receive_text",
+            "poll_text",
+            "send_image",
+            "receive_image",
+            "poll_image",
+        ] {
+            let mut request = json!({"operation": op});
+            assert_eq!(valid_generation(&request, 1), !op.contains('_'));
+            request["generation"] = json!(1);
+            assert!(valid_generation(&request, 1));
+            assert!(!valid_generation(&request, 2));
+            request["generation"] = Value::Null;
+            assert!(!valid_generation(&request, 1));
+        }
+    }
+
+    #[test]
+    fn import_requires_sealed_bounded_utf8() {
+        let file = buffer();
+        file.write_all_at(b"test", 0).unwrap();
+        assert_eq!(read_text(file), Err("clipboard_unavailable"));
+        assert_eq!(read_text(sealed(b"")), Err("clipboard_text_size"));
+        assert_eq!(read_text(sealed(&[0xff])), Err("clipboard_text"));
+        assert_eq!(read_text(sealed(b"a\0b")), Err("clipboard_text"));
+        assert_eq!(
+            read_text(sealed(&vec![b'x'; TEXT_BYTES + 1])),
+            Err("clipboard_text_size")
+        );
+    }
+
+    #[test]
+    fn long_export_releases_complete_bytes_only_on_poll() {
+        let mut text = "字\t\r\n\\\"".repeat(TEXT_BYTES / 8);
+        assert_eq!(text.len(), TEXT_BYTES);
+        for oversized in [false, true] {
+            if oversized {
+                text.push('x');
+            }
+            let file = buffer();
+            let (capture, write) = ClipboardCapture::open(TEXT_BYTES).unwrap();
+            let now = Instant::now();
+            let mut export = Export {
+                ticket: 1,
+                lease: InputSource::Native,
+                generation: 1,
+                capture,
+                html: None,
+                html_deadline: now,
+                text: None,
+                target: Some(file.try_clone().unwrap()),
+            };
+            let mut writer = File::from(write);
+            for chunk in text.as_bytes().chunks(4096) {
+                writer.write_all(chunk).unwrap();
+                export.drain(now);
+            }
+            drop(writer);
+            export.drain(now);
+            assert_eq!(file.metadata().unwrap().len(), 0);
+            if oversized {
+                assert_eq!(export.ready(now), Err("clipboard_text_size"));
+                assert_eq!(file.metadata().unwrap().len(), 0);
+            } else {
+                assert_eq!(export.ready(now), Ok(Some(json!({"size": TEXT_BYTES}))));
+                assert_eq!(read_text(file).unwrap().as_ref(), text.as_str());
+            }
+        }
+    }
 
     #[test]
     fn remote_text_limit_counts_utf8_bytes_and_supports_line_endings() {
-        assert!(allowed_text(&"中文".repeat(512)));
-        assert!(!allowed_text(&"中文".repeat(513)));
+        assert!(text_reply(&"中文".repeat(512), None).is_ok());
+        assert_eq!(
+            text_reply(&"中文".repeat(513), None),
+            Err("clipboard_text_size")
+        );
         assert!(allowed_text("a\tb\r\nc\n"));
         assert!(!allowed_text("\0"));
         assert!(!allowed_text("\u{85}"));

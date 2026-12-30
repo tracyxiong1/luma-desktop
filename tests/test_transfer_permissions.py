@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 import socket
 import sys
-from threading import Lock
+from threading import BoundedSemaphore, Lock
 from types import SimpleNamespace
 import unittest
 
@@ -54,6 +54,9 @@ class TransferPermissionTests(unittest.TestCase):
                 grants = permissions('--clipboard-' + direction)
                 self.assertIsNone(grants.file_capability())
                 clipboard = grants.clipboard_capability(image=True)
+                self.assertEqual(clipboard['max_bytes'], 256 * 1024)
+                self.assertEqual(clipboard['html_max_bytes'], 3072)
+                self.assertEqual(grants.clipboard_capability(image=False)['max_bytes'], 3072)
                 self.assertGreater(clipboard['png_max_bytes'], 0)
                 self.assertNotIn('png_max_bytes', grants.clipboard_capability(image=False))
                 for op in ('send', 'receive'):
@@ -68,7 +71,8 @@ class GatewayTransferTests(unittest.TestCase):
     def post_without_lease(self, grants, path, body=b'{}', headers=''):
         from gateway import Handler
         server = SimpleNamespace(transfers=grants, files=object(), clipboard_image=True, clipboard_image_lock=Lock(),
-                                 cookie_name='fixture', logins=SimpleNamespace(lookup={'test': 'active'}.get),
+                                 clipboard_text_slots=BoundedSemaphore(2), cookie_name='fixture',
+                                 logins=SimpleNamespace(lookup={'test': 'active'}.get),
                                  password_login=None, https_host=None,
                                  state_lock=Lock(), connection=None, input_owner=None)
         client, peer = socket.socketpair()

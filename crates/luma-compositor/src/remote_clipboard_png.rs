@@ -133,11 +133,15 @@ impl PngClipboard {
         Err(UNAVAILABLE)
     }
 
-    pub(crate) fn read_import(mut file: File) -> Result<Arc<[u8]>, &'static str> {
-        if !fcntl_get_seals(&file).is_ok_and(|flags| flags.contains(SEALS)) {
+    pub(crate) fn sealed_size(file: &File) -> Result<u64, &'static str> {
+        if !fcntl_get_seals(file).is_ok_and(|flags| flags.contains(SEALS)) {
             return Err(UNAVAILABLE);
         }
-        let size = file.metadata().map_err(|_| UNAVAILABLE)?.len();
+        Ok(file.metadata().map_err(|_| UNAVAILABLE)?.len())
+    }
+
+    pub(crate) fn read_import(mut file: File) -> Result<Arc<[u8]>, &'static str> {
+        let size = Self::sealed_size(&file)?;
         if !(45..=PNG_MAX_BYTES as u64).contains(&size) {
             return Err("clipboard_image_size");
         }
