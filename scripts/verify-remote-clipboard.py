@@ -11,7 +11,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from playwright.sync_api import expect, sync_playwright
 
-from browser_fixture import BrowserFixture, read_clipboard_with_keyboard
+from browser_fixture import BrowserFixture, clipboard_action_layout, read_clipboard_with_keyboard
 from control_client import ControlClient
 from selection_fixture import SelectionFixture, build_client
 from validation import wait
@@ -25,6 +25,8 @@ READ = LOCK['HELPERS']['read']
 MIME = 'text/plain;charset=utf-8'
 UPLOADED = '浏览器 → 桌面\nManual clipboard'
 NATIVE = 'Text copied from Notes'
+TEXT_LIMIT = 256 * 1024
+LONG_TEXT = ''.join(f'\tprint("中文\\\\🙂") # {line:06d}\n' for line in range(8192))
 
 
 class Viewer:
@@ -117,6 +119,56 @@ class Viewer:
         return self.field.input_value()
 
 
+def check_long_panel(desk):
+    page = desk.page
+    limit = desk.panel.locator('#clipboard-limit')
+    send = desk.panel.locator('#clipboard-send')
+
+    def paste(text, html=''):
+        # Supply CRLF directly. Browser and system clipboards may normalize
+        # line endings before the paste event reaches the viewer.
+        desk.field.evaluate('''(field, [text, html]) => {
+            field.select();
+            const data = new DataTransfer();
+            data.setData('text/plain', text);
+            if (html) data.setData('text/html', html);
+            field.dispatchEvent(new ClipboardEvent('paste', {clipboardData:data, cancelable:true}));
+        }''', [text, html])
+
+    desk.button.click()
+    viewport = page.viewport_size
+    page.set_viewport_size({'width':390, 'height':740})
+    paste('中文', 'x'*3072)
+    expect(desk.status).to_contain_text('格式超出限额')
+    expect(limit).to_have_text(f'6 / {TEXT_LIMIT} 字节')
+    expect(send).to_be_enabled()
+    text = ('中' * 169 + '\t"\\\r\n') * (TEXT_LIMIT // 512)
+    paste(text + 'x')
+    expect(limit).to_have_text(f'{TEXT_LIMIT+1} / {TEXT_LIMIT} 字节')
+    expect(desk.status).to_contain_text('文本超出')
+    expect(desk.field).to_have_attribute('aria-invalid', 'true')
+    expect(send).to_be_disabled()
+    paste(text)
+    expect(limit).to_have_text(f'{TEXT_LIMIT} / {TEXT_LIMIT} 字节')
+    expect(desk.status).to_be_empty()
+    expect(desk.field).to_have_attribute('aria-invalid', 'false')
+    layout = clipboard_action_layout(desk.panel)
+    assert not layout['horizontalOverflow'] and all(action['hit'] for action in layout['actions'])
+    send.click()
+    expect(desk.status).to_contain_text('已发送')
+    desk.panel.locator('#clipboard-receive').click()
+    expect(desk.status).to_contain_text('已读取')
+    expect(limit).to_have_text(f'{TEXT_LIMIT} / {TEXT_LIMIT} 字节')
+    assert desk.field.input_value() == text.replace('\r\n', '\n')
+    desk.panel.locator('#clipboard-copy').click()
+    expect(desk.status).to_have_text('已复制到本机。')
+    assert page.evaluate('navigator.clipboard.readText()') == text
+    desk.field.fill('edited')
+    expect(limit).to_have_text(f'6 / {TEXT_LIMIT} 字节')
+    desk.close_panel()
+    page.set_viewport_size(viewport)
+
+
 def default_session(root, playwright, record, *, session_root=ROOT, profile='debug', launch=LAUNCH):
     home, run = root/'home', root/'session'
     home.mkdir(parents=True)
@@ -144,7 +196,8 @@ def exercise(desk, browser, playwright, commands, fixture_binary, record, *, che
     desk.ready()
     expect(desk.button).to_be_enabled()
     assert page.request.get(desk.base+'/session').json()['clipboard'] == {
-        'max_bytes':3072, 'html_send':True, 'html_receive':True, 'png_max_bytes':4194304
+        'max_bytes':TEXT_LIMIT, 'html_max_bytes':3072, 'html_send':True, 'html_receive':True,
+        'png_max_bytes':4194304
     }
     anonymous = playwright.request.new_context()
     try:
@@ -153,7 +206,8 @@ def exercise(desk, browser, playwright, commands, fixture_binary, record, *, che
         anonymous.dispose()
     assert desk.post(1, origin='http://localhost:1') == (403, {'error':'origin'})
     assert desk.post(0) == (400, {'error':'sequence'})
-    assert desk.post(1, 'send', '中文'*513) == (400, {'error':'clipboard_text'})
+    assert len(LONG_TEXT.encode()) == TEXT_LIMIT
+    assert desk.post(1, 'send', LONG_TEXT + 'x') == (413, {'error':'clipboard_text_size'})
     assert desk.post(1, 'send', '\0') == (400, {'error':'clipboard_text'})
     assert desk.post(1, 'send', 'plain', html='x'*3072) == (400, {'error':'clipboard_text'})
     assert desk.post(1, 'send', 'plain', html=['text/html']) == (400, {'error':'clipboard_text'})
@@ -327,6 +381,9 @@ def exercise(desk, browser, playwright, commands, fixture_binary, record, *, che
         desk.close_panel()
     record('completed local clipboard writes cannot update replacement dialogs or a new lease')
 
+    check_long_panel(desk)
+    record('390 px clipboard panel preserves 256 KiB CRLF text, drops excessive HTML and blocks oversize sends')
+
     with SelectionFixture(fixture_binary, desk.session, run) as fixture:
         rich_text = '中文加粗'
         markup = '<strong>中文加粗</strong>'
@@ -382,6 +439,15 @@ def exercise(desk, browser, playwright, commands, fixture_binary, record, *, che
             fixture.command('offer', MIME, item, *markers)
             wait(lambda: desk.generation() > before, 'published Wayland clipboard selection')
             fixture.command('sync')
+
+        def offer_long(text):
+            offer(text)
+            # The desktop first probes ordinary text for its smaller local
+            # snapshot. Wait for that pipe to close before asking for a live read.
+            generation = fixture.state()['source']['generation']
+            fixture.wait(lambda v: any(job['source_generation'] == generation and not job['active']
+                                       for job in v['send']['transfers']), 'snapshot probe finished')
+
         offer('sensitive fixture', 'x-kde-passwordManagerHint')
         assert desk.receive_text('没有可传输') == ''
         desk.close_panel()
@@ -389,8 +455,27 @@ def exercise(desk, browser, playwright, commands, fixture_binary, record, *, che
         page.keyboard.press('Control+a')
         page.keyboard.press('Control+v')
         wait(lambda: notes() == 'sensitive fixture', 'sensitive clipboard still pastes locally')
-        offer('a' * 3073)
-        assert desk.receive_text('没有可传输') == ''
+
+        desk.focus_window('org.luma.SelectionProtocol')
+        page.evaluate('text => navigator.clipboard.writeText(text)', LONG_TEXT)
+        previous = fixture.command('sync')['offer_generation']
+        desk.button.click()
+        page.keyboard.press('Control+v')
+        assert desk.field.input_value() == LONG_TEXT
+        send_open_dialog()
+        fixture.wait(lambda v: v['offer_generation'] > previous and MIME in v['mimes'], 'new long text offer')
+        assert selection_data(MIME, 'long-text.txt') == LONG_TEXT.encode()
+        native = LONG_TEXT[::-1]
+        offer_long(native)
+        assert desk.receive_text() == native
+        desk.panel.locator('#clipboard-copy').click()
+        expect(desk.status).to_contain_text('已复制到本机')
+        assert page.evaluate('navigator.clipboard.readText()') == native
+        desk.close_panel()
+        record('the real Chromium clipboard exchanges 256 KiB of UTF-8 code with Wayland byte for byte')
+
+        offer_long(LONG_TEXT + 'x')
+        assert desk.receive_text('文本超出') == ''
         desk.close_panel()
         offer(' \n\t')
         assert desk.receive_text() == ' \n\t'
@@ -411,7 +496,13 @@ def exercise(desk, browser, playwright, commands, fixture_binary, record, *, che
              'locker paints and receives keyboard focus')
         assert desk.receive_text('桌面已锁定') == ''
         desk.close_panel()
-        desk.send_text('blocked during lock', '桌面已锁定')
+        page.evaluate('text => navigator.clipboard.writeText(text)', LONG_TEXT)
+        desk.button.click()
+        expect(desk.field).to_be_focused()
+        page.keyboard.press('Control+v')
+        assert desk.field.input_value() == LONG_TEXT
+        desk.panel.locator('#clipboard-send').click()
+        expect(desk.status).to_contain_text('桌面已锁定')
         desk.close_panel()
         page.locator('canvas').focus()
         page.keyboard.press('a')
@@ -436,21 +527,42 @@ def exercise(desk, browser, playwright, commands, fixture_binary, record, *, che
         assert desk.post(103) == (200, {'text':'\n' * 3072})
         record('3 KiB of UTF-8 and JSON-escaped text fit the control channel, and replay is rejected')
 
+        assert desk.post(104, 'send', '汉' * 1025) == (200, {})
+        assert desk.post(105) == (200, {'text':'汉' * 1025})
+        escaped = '\r\n' * (TEXT_LIMIT // 2)
+        previous = fixture.command('sync')['offer_generation']
+        assert desk.post(106, 'send', escaped) == (200, {})
+        assert desk.post(107) == (200, {'text':escaped})
+        assert desk.post(108, 'send', escaped + 'x') == (413, {'error':'clipboard_text_size'})
+        fixture.wait(lambda v: v['offer_generation'] > previous and MIME in v['mimes'], 'CRLF offer')
+        assert selection_data(MIME, 'long-crlf.txt') == escaped.encode()
+        record('1025 Chinese characters and fully escaped 256 KiB CRLF text survive transport and rejected replacement')
+
+        # A paused Wayland receiver can drain its existing pipe after revocation,
+        # but the compositor must stop producing new bytes for it.
+        paused = run/'disconnected.txt'
+        capacity = fixture.command('receive', MIME, paused, '1', 'page')['receive']['pipe_capacity']
+        fixture.command('sync')
         former = desk.leases[-1]
         before = desk.generation()
         page.locator('#disconnect').click()
         wait(lambda: desk.owner()['phase'] == 'fenced', 'gateway retires browser lease')
         wait(lambda: desk.generation() > before, 'disconnect withdraws imported text')
+        fixture.command('read')
+        fixture.wait(lambda v: v['receive']['eof'], 'revoked long offer stops writing')
+        partial = paused.read_bytes()
+        assert 0 < len(partial) <= capacity < TEXT_LIMIT and escaped.encode().startswith(partial)
         page.locator('#reconnect').click()
         desk.ready()
         assert desk.leases[-1] != former
-        assert desk.post(104, lease=former) == (409, {'error':'stale_connection'})
+        assert desk.post(109, lease=former) == (409, {'error':'stale_connection'})
+        assert desk.post(110, 'send', LONG_TEXT, lease=former) == (409, {'error':'stale_connection'})
         assert desk.receive_text('没有可传输') == ''
         desk.close_panel()
         desk.send_text('new lease owns this')
         desk.close_panel()
         fixture.wait(lambda v: MIME in v.get('mimes', []), 'new lease Clipboard offer')
-        record('disconnect revokes imported text and a fresh browser lease cannot recover it')
+        record('disconnect cancels a blocked long write, rejects stale sends and leaves the new lease empty')
 
         offer('native clipboard survives reconnect')
         page.locator('#disconnect').click()
@@ -577,6 +689,22 @@ def read_xwayland(desk, client, record, *, firefox=False):
     desk.close_panel()
     record('the browser reads UTF-8 text copied by an actual XWayland selection owner')
 
+    def send_incremental(request, data):
+        client.start_incr(request, len(data))
+        # Deliberately split UTF-8 code points across X11 properties.
+        for offset in range(0, len(data), 65531):
+            wait(lambda: client.deleted(request), 'previous X11 property consumed')
+            client.change(request.requestor, request.property, request.target, data[offset:offset+65531])
+        wait(lambda: client.deleted(request), 'final X11 property consumed')
+        client.change(request.requestor, request.property, request.target, b'')
+
+    native = LONG_TEXT[::-1]
+    send_incremental(begin_read(owner), native.encode())
+    expect(desk.status).to_contain_text('已读取')
+    assert desk.field.input_value() == native
+    desk.close_panel()
+    record('the browser receives all 256 KiB from an incremental UTF-8 XWayland owner')
+
     owner = offer(('UTF8_STRING', 'text/html'))
     plain = '远端富文本'
     markup = '<strong>远端富文本</strong>'
@@ -641,18 +769,25 @@ def read_xwayland(desk, client, record, *, firefox=False):
     desk.close_panel()
     record('replacing an XWayland owner suspends browser reads while the new owner advertises formats')
 
-    for rejected in (b'x'*3073, b'\xff\x00'):
-        client.data(begin_read(owner), rejected)
-        expect(desk.status).to_contain_text('没有可传输')
-        expect(desk.field).to_have_value('')
-        desk.close_panel()
+    send_incremental(begin_read(owner), LONG_TEXT.encode() + b'x')
+    expect(desk.status).to_contain_text('文本超出')
+    expect(desk.field).to_have_value('')
+    desk.close_panel()
+    client.data(begin_read(owner), b'\xff\x00')
+    expect(desk.status).to_contain_text('没有可传输')
+    expect(desk.field).to_have_value('')
+    desk.close_panel()
     offer(('UTF8_STRING', 'application/x-luma-sensitive'))
     assert desk.receive_text('没有可传输') == ''
     desk.close_panel()
     record('XWayland text enforces UTF-8, byte limits and the sensitive MIME filter')
 
     owner = offer()
-    begin_read(owner)
+    pending = begin_read(owner)
+    client.start_incr(pending, TEXT_LIMIT)
+    wait(lambda: client.deleted(pending), 'X11 INCR request acknowledged')
+    client.change(pending.requestor, pending.property, pending.target, LONG_TEXT.encode()[:65536])
+    wait(lambda: client.deleted(pending), 'partial clipboard bytes consumed')
     generation = desk.generation()
     client.own(0)
     wait(lambda: desk.generation() > generation, 'XWayland selection cleared')
@@ -729,6 +864,31 @@ def xwayland_session(root, playwright, record, *, session_root=ROOT, profile='de
                     assert read_mime('UTF8_STRING') == text.encode()
                     assert read_mime('text/html') == markup.encode()
                     record('an injected browser paste sends both original representations to a real XWayland client')
+
+                    desk.button.click()
+                    expect(desk.field).to_be_focused()
+                    # Avoid synthesizing thousands of editor commands through
+                    # the browser automation protocol. The Wayland check above
+                    # separately pastes the same text from the system clipboard.
+                    desk.field.evaluate('''(field, text) => {
+                        field.value = text;
+                        field.dispatchEvent(new Event('input', {bubbles:true}));
+                    }''', LONG_TEXT)
+                    assert desk.field.input_value() == LONG_TEXT
+                    desk.panel.locator('#clipboard-send').click()
+                    expect(desk.status).to_contain_text('已发送')
+                    desk.close_panel()
+                    desk.focus_window('Luma X11 Probe')
+                    transfer = runpy.run_path(str(ROOT/'scripts/verify-selection-requestor-close.py'))
+                    client.convert(requestor, 'UTF8_STRING', property_name='_LUMA_LONG_TEXT')
+                    reply = wait(lambda: transfer['notice_for'](client, requestor, 'CLIPBOARD', 'UTF8_STRING'),
+                                 'X11 request for long browser text')
+                    prop = client.atom('_LUMA_LONG_TEXT')
+                    assert reply.property == prop
+                    assert client.property_value(requestor, prop)[:2] == (client.atom('INCR'), 32)
+                    wait(lambda: transfer['property_event'](client, requestor, prop), 'X11 INCR header')
+                    transfer['finish_transfer'](client, requestor, 'UTF8_STRING', prop, LONG_TEXT.encode())
+                    record('XWayland receives all 256 KiB of browser text through X11 incremental conversion')
 
                     read_xwayland(desk, client, record, firefox=firefox is not None)
                 finally:
@@ -810,11 +970,15 @@ def main():
         'crates/luma-compositor/src/clipboard_history.rs',
         'crates/luma-compositor/src/clipboard_snapshot.rs',
         'crates/luma-compositor/src/handlers/mod.rs',
+        'crates/luma-compositor/src/main.rs',
         'crates/luma-compositor/src/remote_clipboard.rs',
+        'crates/luma-compositor/src/remote_clipboard_png.rs',
         'crates/luma-compositor/src/xwayland.rs',
         'dependencies/smithay/0034-x11-clipboard-owner-transition.patch',
         'dependencies/smithay/source.json',
+        'remote/clipboard_buffer.py',
         'remote/gateway.py',
+        'remote/index.html',
         'remote/input_owner.py',
         'remote/viewer.js',
     )

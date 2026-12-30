@@ -33,11 +33,12 @@ sys.path.insert(0, str(ROOT / '.local/remote/usr/lib/python3/dist-packages'))
 sys.path.insert(0, str(ROOT / 'scripts'))
 from websockify.websocketproxy import LibProxyServer, ProxyRequestHandler
 from websockify.websocket import WebSocketWantReadError, WebSocketWantWriteError
-from clipboard_png import MAX_BYTES as PNG_MAX_BYTES, check_png, clipboard_buffer, load_png, store_png
+from clipboard_buffer import clipboard_buffer, load_payload, store_payload
+from clipboard_png import MAX_BYTES as PNG_MAX_BYTES, check_png
 from collaboration import Collaboration
 from assistance import ACTIONS as ASSISTANCE_ACTIONS, Attention
 from browser_bridge import BrowserBridge
-from input_owner import CLIPBOARD_MAX_BYTES, TEXT_INPUT_MAX_BYTES, InputOwner, OwnerError
+from input_owner import CLIPBOARD_INLINE_BYTES, CLIPBOARD_MAX_BYTES, TEXT_INPUT_MAX_BYTES, InputOwner, OwnerError
 from remote_audio import (AUDIO_FORMAT, AUDIO_PROFILES, VOICE_AUDIO_FORMAT, MICROPHONE_FORMAT, MICROPHONE_FRAME_BYTES,
                           AudioRuntime, AudioUnavailable, read_frame)
 from remote_files import (CAPABILITY, MAX_BATCH_BYTES, MAX_DIRECTORY_MANIFEST_BYTES, MAX_FILE_BYTES,
@@ -48,6 +49,8 @@ from remote_password import PasswordLogin
 from transport import BoundedWebSocket, BROWSER_LIMITS, DeliveryTrace, Expired, LIMITS, proxy
 from remote_video import MAX_OFFER, RemoteVideo, TurnRelay
 
+# JSON can represent a single ASCII byte as six bytes (a Unicode escape).
+CLIPBOARD_REQUEST_BYTES = 6 * CLIPBOARD_MAX_BYTES + 2048
 FILE_UPLOADS = ('/files/upload', '/files/upload/resume', '/files/upload-directory')
 FILE_ARCHIVES = ('/files/archive', '/files/archive-directory')
 FILE_ROUTES = (*FILE_UPLOADS, *FILE_ARCHIVES, '/files/upload/progress', '/files/list', '/files/download', '/files/reveal')
@@ -320,8 +323,11 @@ class Handler(ProxyRequestHandler):
                         state['previous_connection'] = (connection is not None and previous_digest ==
                             hashlib.sha256(connection.browser_lease.encode('ascii')).hexdigest())
                     state['follow_window'] = self.server.follow_window
-                    state['clipboard'] = {'max_bytes': CLIPBOARD_MAX_BYTES, 'html_send': True,
-                                          'html_receive': True} if self.server.clipboard else None
+                    state['clipboard'] = None
+                    if self.server.clipboard:
+                        state['clipboard'] = dict(max_bytes=CLIPBOARD_MAX_BYTES if self.server.clipboard_image
+                                                  else CLIPBOARD_INLINE_BYTES, html_max_bytes=CLIPBOARD_INLINE_BYTES,
+                                                  html_send=True, html_receive=True)
                     if self.server.clipboard_image:
                         state['clipboard']['png_max_bytes'] = PNG_MAX_BYTES
                     state['audio'] = AUDIO_FORMAT if self.server.audio else None
@@ -410,10 +416,10 @@ class Handler(ProxyRequestHandler):
             return self.json_response(403, {'error': 'files_disabled'}, close=True)
         if clipboard and not self.server.clipboard:
             return self.json_response(403, {'error': 'clipboard_disabled'}, close=True)
-        if image:
-            if not self.server.clipboard_image:
-                return self.json_response(403, {'error': 'clipboard_image_unavailable'}, close=True)
-            return self.clipboard_png()
+        if image and not self.server.clipboard_image:
+            return self.json_response(403, {'error': 'clipboard_image_unavailable'}, close=True)
+        if clipboard:
+            return self.transfer_clipboard(image)
         if audio and self.server.audio is None:
             return self.json_response(403, {'error': 'audio_disabled'}, close=True)
         if video and self.server.video is None:
@@ -428,7 +434,7 @@ class Handler(ProxyRequestHandler):
             return self.json_response(400, {'error': 'request'}, close=True)
         limit = (360000 if collaboration else 12288 if agent else MAX_OFFER + 2048 if self.path == '/video/offer' else
                  MAX_OUTBOX_LIST_REQUEST if self.path == '/files/list' else
-                 20480 if clipboard or text_input or self.path == '/files/archive' else 2048)
+                 20480 if text_input or self.path == '/files/archive' else 2048)
         if self.headers.get('Transfer-Encoding') or not 0 < size <= limit:
             return self.json_response(413, {'error': 'size'}, close=True)
         try:
@@ -471,15 +477,6 @@ class Handler(ProxyRequestHandler):
             # This is an intent ACK. The pump alone retires and closes target;
             # /session distinguishes browser closure from a completed fence.
             return self.json_response(202, {'disconnecting': True, **self.server.input_owner.status()})
-        if clipboard:
-            try:
-                connection = self.lease_connection(data.get('lease'))
-                result = self.server.input_owner.clipboard(connection.lease, data.get('sequence'),
-                                                           data.get('operation'), data.get('text'), data.get('html'),
-                                                           data.get('include_html', False))
-            except OwnerError as error:
-                return self.json_response(error.status, {'error': error.reason})
-            return self.json_response(200, result)
         if audio:
             return self.stream_audio(data.get('lease'), data.get('profile', 'stereo'),
                                      data.get('playback'), data.get('replace', False))
@@ -614,34 +611,48 @@ class Handler(ProxyRequestHandler):
             stop_connection(self.server, connection)
         return self.json_response(200, result)
 
-    def clipboard_png(self):
-        operation = self.headers.get('X-Luma-Clipboard-Operation')
-        sequence = self.headers.get('X-Luma-Clipboard-Sequence', '')
+    def transfer_clipboard(self, image):
         length = self.headers.get('Content-Length', '0')
-        if (operation not in ('send', 'receive') or not re.fullmatch(r'[0-9]{1,16}', sequence)
-                or not 0 < int(sequence) < 2**53 or not re.fullmatch(r'[0-9]{1,10}', length)
-                or self.headers.get('Transfer-Encoding') or self.headers.get('Content-Encoding')):
+        if (not re.fullmatch(r'[0-9]{1,10}', length) or self.headers.get('Transfer-Encoding')
+                or self.headers.get('Content-Encoding')):
             return self.json_response(400, {'error': 'request'}, close=True)
         size = int(length)
-        if operation == 'send':
-            if not 45 <= size <= PNG_MAX_BYTES:
-                return self.json_response(413, {'error': 'clipboard_image_size'}, close=True)
-            if self.headers.get('Content-Type') != 'image/png':
-                return self.json_response(400, {'error': 'clipboard_image_format'}, close=True)
-        elif size:
-            return self.json_response(400, {'error': 'request'}, close=True)
-        if not self.server.clipboard_image_lock.acquire(blocking=False):
-            return self.json_response(409, {'error': 'clipboard_image_busy'}, close=True)
+        if image:
+            operation = self.headers.get('X-Luma-Clipboard-Operation')
+            sequence = self.headers.get('X-Luma-Clipboard-Sequence', '')
+            if (operation not in ('send', 'receive') or not re.fullmatch(r'[0-9]{1,16}', sequence)
+                    or not 0 < int(sequence) < 2**53):
+                return self.json_response(400, {'error': 'request'}, close=True)
+            if operation == 'send':
+                if not 45 <= size <= PNG_MAX_BYTES:
+                    return self.json_response(413, {'error': 'clipboard_image_size'}, close=True)
+                if self.headers.get('Content-Type') != 'image/png':
+                    return self.json_response(400, {'error': 'clipboard_image_format'}, close=True)
+            elif size:
+                return self.json_response(400, {'error': 'request'}, close=True)
+        elif not 0 < size <= CLIPBOARD_REQUEST_BYTES:
+            return self.json_response(413, {'error': 'clipboard_text_size'}, close=True)
 
+        slots = self.server.clipboard_image_lock if image else self.server.clipboard_text_slots
+        if not slots.acquire(blocking=False):
+            reason = 'clipboard_image_busy' if image else 'control_busy'
+            return self.json_response(409, {'error': reason}, close=True)
         started = False
         self.close_connection = True
         try:
-            connection = self.lease_connection(self.headers.get('X-Luma-Lease'))
+            # Text still carries the lease in the JSON envelope. Pin the connection
+            # and lock generation before reading and check the supplied lease below.
+            with self.server.state_lock:
+                connection = self.server.connection
+                if connection is None or connection.stop.is_set() or connection.lease is None:
+                    raise OwnerError('stale_connection', 409)
+                lease = connection.lease
+            if image and self.lease_connection(self.headers.get('X-Luma-Lease')) is not connection:
+                raise OwnerError('stale_connection', 409)
             owner = self.server.input_owner
-            lease = connection.lease
-            generation = owner.clipboard_image_generation(lease)
+            generation = owner.clipboard_generation(lease)
             deadline = time.monotonic() + 10
-            next_check = 0
+            next_check = time.monotonic() + .05
             self.connection.settimeout(1.5)
 
             def authorize(force=False):
@@ -652,41 +663,55 @@ class Handler(ProxyRequestHandler):
                 if connection.stop.is_set() or self.server.stopping.is_set() or not owner.pump_allowed(lease):
                     raise OwnerError('stale_connection', 409)
                 if force or now >= next_check:
-                    if owner.clipboard_image_generation(lease) != generation:
+                    if owner.clipboard_generation(lease) != generation:
                         raise OwnerError('clipboard_locked', 409)
                     next_check = now + .05
 
-            with clipboard_buffer() as fd:
-                if operation == 'send':
-                    data = bytearray()
-                    while len(data) < size:
-                        authorize()
-                        block = self.rfile.read1(min(65536, size-len(data)))
-                        if not block:
-                            raise OwnerError('request', 400)
-                        data.extend(block)
-                    authorize()
+            data = bytearray()
+            while len(data) < size:
+                authorize()
+                block = self.rfile.read1(min(65536, size-len(data)))
+                if not block:
+                    raise OwnerError('request', 400)
+                data.extend(block)
+            authorize()
+            if image:
+                with clipboard_buffer() as fd:
+                    if operation == 'send':
+                        if not check_png(data):
+                            raise OwnerError('clipboard_image_format', 400)
+                        store_payload(fd, data)
+                        owner.clipboard_image(lease, int(sequence), operation, generation, fd)
+                        return self.json_response(200, {}, close=True)
+                    result = owner.clipboard_image(lease, int(sequence), operation, generation, fd)
+                    data = load_payload(fd, result.get('size'), 45, PNG_MAX_BYTES)
                     if not check_png(data):
-                        raise OwnerError('clipboard_image_format', 400)
-                    store_png(fd, data)
-                    owner.clipboard_image(lease, int(sequence), operation, generation, fd)
-                    return self.json_response(200, {}, close=True)
+                        raise OwnerError('clipboard_image_format', 422)
+            else:
+                try:
+                    request = json.loads(data.decode())
+                except (ValueError, RecursionError):
+                    raise OwnerError('request', 400) from None
+                if not isinstance(request, dict):
+                    raise OwnerError('request', 400)
+                if self.lease_connection(request.get('lease')) is not connection:
+                    raise OwnerError('stale_connection', 409)
+                result = owner.clipboard(lease, request.get('sequence'), request.get('operation'),
+                                         request.get('text'), request.get('html'), request.get('include_html', False),
+                                         generation=generation, buffered=self.server.clipboard_image)
+                data = json.dumps(result, ensure_ascii=False).encode()
 
-                result = owner.clipboard_image(lease, int(sequence), operation, generation, fd)
-                data = load_png(fd, result.get('size'))
-                if not check_png(data):
-                    raise OwnerError('clipboard_image_format', 422)
-                authorize(force=True)
-                self.send_response(200)
-                self.send_header('Content-Type', 'image/png')
-                self.send_header('Content-Length', str(len(data)))
-                self.send_header('Connection', 'close')
-                started = True
-                self.end_headers()
-                view = memoryview(data)
-                for offset in range(0, len(view), 65536):
-                    authorize()
-                    self.wfile.write(view[offset:offset+65536])
+            authorize(force=True)
+            self.send_response(200)
+            self.send_header('Content-Type', 'image/png' if image else 'application/json')
+            self.send_header('Content-Length', str(len(data)))
+            self.send_header('Connection', 'close')
+            started = True
+            self.end_headers()
+            view = memoryview(data)
+            for offset in range(0, len(view), 65536):
+                authorize()
+                self.wfile.write(view[offset:offset+65536])
         except OwnerError as error:
             if not started:
                 self.json_response(error.status, {'error': error.reason}, close=True)
@@ -696,11 +721,12 @@ class Handler(ProxyRequestHandler):
         except OSError:
             if not started:
                 try:
-                    self.json_response(503, {'error': 'clipboard_image_unavailable'}, close=True)
+                    reason = 'clipboard_image_unavailable' if image else 'clipboard_unavailable'
+                    self.json_response(503, {'error': reason}, close=True)
                 except OSError:
                     pass
         finally:
-            self.server.clipboard_image_lock.release()
+            slots.release()
 
     def reveal_upload(self, connection, generation, name, authorize):
         expected = connection.uploads.get(check_name(name))
@@ -1430,6 +1456,7 @@ def main():
     server.clipboard = args.clipboard
     server.clipboard_image = args.clipboard and (Path(server.runtime) / 'clipboard-png.sock').is_socket()
     server.clipboard_image_lock = threading.Lock()
+    server.clipboard_text_slots = threading.BoundedSemaphore(2)
     server.audio = AudioRuntime(server.runtime) if args.audio else None
     server.audio_condition = threading.Condition()
     server.audio_stream = None

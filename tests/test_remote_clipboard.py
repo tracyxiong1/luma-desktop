@@ -1,0 +1,96 @@
+"""Exercise clipboard transfer boundaries without opening a desktop or a socket."""
+from functools import partial
+from io import BytesIO
+from pathlib import Path
+import sys
+from threading import BoundedSemaphore, Event, Lock
+from types import SimpleNamespace
+import unittest
+from unittest.mock import Mock, patch
+
+ROOT = Path(__file__).resolve().parents[1]
+RUNTIME = ROOT/'.local/remote/usr/lib/python3/dist-packages/websockify/__init__.py'
+LIMIT = 256 * 1024
+
+
+class ClipboardLeaseTests(unittest.TestCase):
+    def test_lock_generation_checked_before_passing_a_descriptor(self):
+        with patch.object(sys, 'path', [str(ROOT/'remote'), str(ROOT/'scripts'), *sys.path]):
+            from input_owner import InputOwner, OwnerError
+
+        owner = InputOwner.__new__(InputOwner)
+        owner._request_lock = Lock()
+        owner._clipboard_sequence = 0
+        owner._active = Mock()
+        owner._clipboard_generation = Mock(return_value=4)
+        owner._clipboard_rpc = Mock()
+        with patch('input_owner.socket.socket') as channel:
+            for sequence, (operation, text) in enumerate((('send', '汉' * 1025), ('receive', None)), 1):
+                with self.subTest(operation=operation), self.assertRaisesRegex(OwnerError, 'clipboard_locked'):
+                    owner.clipboard(object(), sequence, operation, text, generation=3, buffered=True)
+            channel.assert_not_called()
+        owner._clipboard_rpc.assert_not_called()
+
+
+@unittest.skipUnless(RUNTIME.is_file(), 'requires the prepared remote runtime')
+class ClipboardHTTPTests(unittest.TestCase):
+    def setUp(self):
+        with patch.object(sys, 'path', [str(ROOT/'remote'), *sys.path]):
+            from gateway import Connection, Handler
+
+        self.owner = Mock()
+        self.owner.clipboard_generation.return_value = 3
+        self.owner.pump_allowed.return_value = True
+        self.owner.clipboard.return_value = {}
+        self.connection = Connection('first', lease=object())
+        server = SimpleNamespace(input_owner=self.owner, connection=self.connection, state_lock=Lock(),
+                                 stopping=Event(), clipboard_image=True, clipboard_text_slots=BoundedSemaphore(2))
+        self.handler = Mock(server=server)
+        self.handler.lease_connection = partial(Handler.lease_connection, self.handler)
+        self.transfer = partial(Handler.transfer_clipboard, self.handler, image=False)
+        self.clock = 0
+
+    def request(self, body, during_read=None):
+        source = BytesIO(body)
+
+        def read(size):
+            chunk = source.read(min(size, 4096))
+            if during_read:
+                self.clock += .1
+                during_read()
+            return chunk
+
+        self.handler.headers = {'Content-Length': str(len(body))}
+        self.handler.rfile.read1.side_effect = read
+        with patch('gateway.time', monotonic=lambda: self.clock):
+            self.transfer()
+
+    def test_lock_and_unlock_during_partial_upload(self):
+        def lock_cycle():
+            self.owner.clipboard_generation.return_value = 4
+
+        self.request(b'{"lease":"first","sequence":1,"operation":"send","text":"' + b'a'*LIMIT + b'"}', lock_cycle)
+        self.handler.json_response.assert_called_once_with(409, {'error':'clipboard_locked'}, close=True)
+        self.handler.rfile.read1.assert_called_once()
+        self.owner.clipboard.assert_not_called()
+
+    def test_worst_case_json_expansion_fits(self):
+        self.request(b'{"lease":"first","sequence":1,"operation":"send","text":"' + b'\\u0061'*LIMIT + b'"}')
+        self.handler.send_response.assert_called_once_with(200)
+        self.owner.clipboard.assert_called_once_with(self.connection.lease, 1, 'send', 'a'*LIMIT, None, False,
+                                                     generation=3, buffered=True)
+
+    def test_oversized_envelope_rejected_before_reading(self):
+        self.handler.headers = {'Content-Length': str(6 * LIMIT + 2049)}
+        self.transfer()
+        self.handler.json_response.assert_called_once_with(413, {'error':'clipboard_text_size'}, close=True)
+        self.handler.rfile.read1.assert_not_called()
+
+    def test_disconnect_stops_response_after_first_chunk(self):
+        self.owner.clipboard.return_value = {'text':'a'*LIMIT}
+        self.handler.wfile.write.side_effect = lambda data: self.connection.stop.set()
+        self.request(b'{"lease":"first","sequence":1,"operation":"receive"}')
+        self.handler.send_response.assert_called_once_with(200)
+        self.handler.wfile.write.assert_called_once()
+        self.assertTrue(0 < len(self.handler.wfile.write.call_args.args[0]) < LIMIT)
+        self.handler.json_response.assert_not_called()
