@@ -81,7 +81,8 @@ def window_result(case, row):
         stages = {'session', 'fixture', 'first_buffer', 'application', 'backend', 'complete', *spec['checks']}
         stage = row['stage'] if row['stage'] in stages else 'unknown'
         startup = row.get('startup')
-        if startup in ('exited', 'running', 'missing', 'rejected'):
+        if startup in ('exited', 'no-window', 'unconfirmed', 'other-window', 'sandbox-helper',
+                       'sandbox-unavailable', 'namespace', 'library', 'display', 'path-length'):
             stage += ' ' + startup
         return dict(status='failed', location=WINDOWS + ' ' + stage)
     limited = key == 'chromium' and row['status'] == 'limited' and row.get('external_prompt') is True

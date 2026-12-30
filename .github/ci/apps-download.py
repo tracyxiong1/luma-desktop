@@ -14,14 +14,20 @@ def browser_download(name, target):
     with sync_playwright() as driver:
         browser = driver.chromium.launch(channel='chrome', chromium_sandbox=True)
         try:
-            page = browser.new_page(accept_downloads=True)
+            page = browser.new_page(accept_downloads=True, viewport={'width': 1600, 'height': 960})
+            page.set_default_timeout(60000)
+            print(f'Loading official download page for {name}', flush=True)
             if name == 'wps-office':
-                page.goto('https://linux.wps.cn/', wait_until='domcontentloaded')
+                page.goto('https://linux.wps.cn/', wait_until='load')
                 page.locator('#banner_btn').click()
-                button = page.locator('a[onclick*=".deb"]:visible').first
+                button = page.locator('.pop a[onclick*=".deb"]').first
             else:
-                page.goto('https://im.qq.com/linuxqq/index.shtml', wait_until='domcontentloaded')
+                page.goto('https://im.qq.com/linuxqq/index.shtml', wait_until='load')
+                # The x86-64 package formats are shown only while the menu is open.
+                page.locator('.down-btn:visible').first.hover()
                 button = page.locator('.QQDownloadX64 .QQDownloadDeb:visible').first
+            button.wait_for(state='visible')
+            print(f'Requesting {name} from the Linux package selector', flush=True)
             with page.expect_download(timeout=60000) as download:
                 button.click()
             download.value.save_as(target)
@@ -32,11 +38,13 @@ def browser_download(name, target):
 def download(name, expected, url, folder):
     with tempfile.TemporaryDirectory(dir=folder) as work:
         archive = Path(work) / 'download.deb'
-        if name in ('wps-office', 'linuxqq'):
+        result = subprocess.run(['curl', '-fsSL', '--proto', '=https', '--retry', '2', '--max-time', '360',
+                                 '--retry-max-time', '420', '--max-filesize', '800000000', '-o', archive, url])
+        if result.returncode and name in ('wps-office', 'linuxqq'):
+            archive.unlink(missing_ok=True)
             browser_download(name, archive)
         else:
-            subprocess.run(['curl', '-fsSL', '--proto', '=https', '--retry', '3', '--max-time', '300',
-                            '--max-filesize', '800000000', '-o', archive, url], check=True)
+            result.check_returncode()
         with archive.open('rb') as data:
             if hashlib.file_digest(data, 'sha256').hexdigest() != expected:
                 raise ValueError('Unexpected vendor archive')

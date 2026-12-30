@@ -8,6 +8,7 @@ RUN set -eu; export DEBIAN_FRONTEND=noninteractive; \
     apt-get -q -o Acquire::Retries=3 update; \
     apt-get -q -o Acquire::Retries=3 install -y --no-install-recommends \
         build-essential ca-certificates curl git patch pkg-config python3-venv python3-pip \
+        zlib1g-dev libssl-dev libelf-dev libffi-dev libbsd-dev \
         python3-gi python3-pil gir1.2-gtk-3.0 libuv1 libxml2 libglib2.0-0 liblzo2-2 \
         dbus-daemon dbus-bin dbus-x11 procps file xz-utils libegl1 libgl1-mesa-dri libgl1 \
         libxkbcommon0 xkb-data libwayland-client0 libwayland-cursor0 libwayland-egl1 \
@@ -19,7 +20,7 @@ RUN set -eu; export DEBIAN_FRONTEND=noninteractive; \
         fonts-dejavu-core xfonts-base adwaita-icon-theme hicolor-icon-theme shared-mime-info \
         gsettings-desktop-schemas xdg-utils desktop-file-utils locales chromium chromium-sandbox \
         qtwayland5 qt6-wayland fcitx5-frontend-gtk3 fcitx5-frontend-qt5 fcitx5-frontend-qt6 \
-        libreoffice-gtk3 ffmpeg mpv $(awk '{print $1 "=" $2}' /tmp/ime) $(cat /tmp/packages); \
+        libreoffice-gtk3 ffmpeg mpv mediainfo frei0r-plugins $(awk '{print $1 "=" $2}' /tmp/ime) $(cat /tmp/packages); \
     rm -rf /var/lib/apt/lists/*; \
     groupadd --gid "$GID" luma; useradd --create-home --uid "$UID" --gid "$GID" luma; \
     dbus-uuidgen --ensure

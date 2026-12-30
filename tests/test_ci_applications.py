@@ -1,12 +1,13 @@
 """A successful job must identify the exact cases that it exercised."""
 from collections import Counter
+import hashlib
 import json
 import os
 from pathlib import Path
 import runpy
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from scripts import ci_applications as apps
 
@@ -44,6 +45,32 @@ class ApplicationPlanTests(unittest.TestCase):
             self.assertIn(name, packages)
             self.assertRegex(digest, '^[a-f0-9]{64}$')
             self.assertTrue(url.startswith('https://') and url.endswith('.deb'))
+
+    def test_public_download_requires_the_same_hash_and_package_name_on_both_paths(self):
+        download = runpy.run_path(str(ROOT / '.github/ci/apps-download.py'))['download']
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            content = b'fake package'
+            expected = hashlib.sha256(content).hexdigest()
+            def fetch(command):
+                Path(command[-2]).write_bytes(content)
+                return Mock(returncode=0)
+
+            def website(name, file):
+                file.write_bytes(content)
+
+            with patch.dict(download.__globals__, browser_download=website), patch('subprocess.run', fetch), patch(
+                    'subprocess.check_output', return_value='linuxqq'):
+                with self.assertRaises(ValueError):
+                    download('linuxqq', '0' * 64, 'https://example.test/one', folder)
+                with self.assertRaises(ValueError):
+                    download('code', expected, 'https://example.test/one', folder)
+                self.assertFalse(list(folder.iterdir()))
+                with patch('subprocess.run', return_value=Mock(returncode=22)):
+                    with self.assertRaises(ValueError):
+                        download('linuxqq', '0' * 64, 'https://example.test/two', folder)
+                    download('linuxqq', expected, 'https://example.test/two', folder)
+                self.assertEqual((folder/'linuxqq.deb').read_bytes(), content)
 
     def test_windows_require_every_check_and_keep_the_known_prompt_visible(self):
         case = apps.Case('window-chromium', 'chromium', apps.WINDOWS, ('chromium',))

@@ -97,6 +97,7 @@ jobs:
       - name: Download the pinned vendor packages and prepare Debian 12
         run: |
           set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           image="$RUNNER_TEMP/image"
           mkdir "$image"
           cp dependencies/ime-host-packages.tsv "$image"
