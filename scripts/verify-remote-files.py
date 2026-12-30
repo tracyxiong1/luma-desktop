@@ -3,7 +3,7 @@
 import argparse
 from contextlib import contextmanager
 import hashlib
-from http.client import HTTPConnection, IncompleteRead
+from http.client import HTTPConnection
 import json
 import os
 from pathlib import Path
@@ -25,7 +25,7 @@ from browser_fixture import (
 )
 from control_client import ControlClient
 from remote_files import (CAPABILITY, MAX_BATCH_FILES, MAX_DIRECTORY_DEPTH, MAX_DIRECTORY_ENTRIES,
-                          MAX_FILE_BYTES, MAX_INBOX_BYTES, MAX_ITEMS)
+                          MAX_FILE_BYTES, MAX_INBOX_BYTES, MAX_ITEMS, MAX_MEMBER_BYTES)
 from validation import wait
 from validation_files import invoke_file_action
 
@@ -222,7 +222,7 @@ def exercise_batch(desk, inbox, outbox, downloads, record):
     for i in range(5):
         path = outbox/f'batch-limit-{i}.bin'
         with path.open('wb') as stream:
-            stream.truncate(MAX_FILE_BYTES)
+            stream.truncate(MAX_MEMBER_BYTES)
         oversized.append(path)
     _, listing = desk.post('/files/list')
     offers = {row['name']:row for row in listing['files']}
@@ -307,8 +307,8 @@ def exercise_panel_reopen(desk, inbox, outbox, record):
         draft.unlink(missing_ok=True)
 
 
-def hold_download_prefix(page, endpoint, limit=64 * 1024):
-    page.evaluate("""([endpoint, limit]) => {
+def hold_download_prefix(page, endpoint, limit=64 * 1024, *, minimum=1):
+    page.evaluate("""([endpoint, limit, minimum]) => {
         const fetchFile = window.fetch;
         const probe = {requests: [], interrupt: false, waiting: false, prefix: 0,
                        restore: () => { window.fetch = fetchFile; }};
@@ -360,21 +360,21 @@ def hold_download_prefix(page, endpoint, limit=64 * 1024):
             if (!probe.interrupt || !response.ok) return response;
             probe.interrupt = false;
             const body = response.body.getReader();
-            let first = true;
+            let delivered = 0;
             let held = false;
             let remainder;
             return {ok: true, headers: response.headers, body: {getReader: () => counted({
                 async read() {
-                    if (first) {
-                        first = false;
+                    if (delivered < minimum) {
                         const chunk = await body.read();
                         if (chunk.done) return chunk;
                         // The browser can deliver the entire file in its first read.
-                        if (chunk.value.byteLength > limit) {
-                            remainder = chunk.value.subarray(limit);
-                            chunk.value = chunk.value.subarray(0, limit);
+                        if (chunk.value.byteLength > limit - delivered) {
+                            remainder = chunk.value.subarray(limit - delivered);
+                            chunk.value = chunk.value.subarray(0, limit - delivered);
                         }
-                        probe.prefix = chunk.value.byteLength;
+                        delivered += chunk.value.byteLength;
+                        probe.prefix = delivered;
                         return chunk;
                     }
                     if (!held) {
@@ -407,7 +407,7 @@ def hold_download_prefix(page, endpoint, limit=64 * 1024):
                 },
             }, attempt)}};
         };
-    }""", [endpoint, limit])
+    }""", [endpoint, limit, minimum])
 
 
 def pause_download_attempts(page, lease, name):
@@ -1149,7 +1149,7 @@ def exercise_paused_transfers(desk, inbox, outbox, staging, downloads, record, *
             path.unlink(missing_ok=True)
 
 
-def reconnect_upload(desk):
+def reconnect_transfer(desk):
     page = desk.page
     old = desk.leases[-1]
     status = page.evaluate("""async lease => (await fetch('/disconnect', {
@@ -1158,7 +1158,7 @@ def reconnect_upload(desk):
     assert status == 202
     page.locator('body[data-state="disconnected"], body[data-state="lost"]').wait_for()
     expect(desk.panel).to_be_hidden()
-    wait(lambda: desk.owner()['phase']=='fenced', 'original upload lease retires')
+    wait(lambda: desk.owner()['phase']=='fenced', 'original file transfer lease retires')
     page.locator('#reconnect').click()
     desk.ready()
     assert desk.leases[-1] != old
@@ -1174,7 +1174,7 @@ def exercise_resumable_upload(desk, inbox, staging, record):
     hold_upload_replies(page, prefix)
 
     def reconnect():
-        old = reconnect_upload(desk)
+        old = reconnect_transfer(desk)
         expect(page.locator('#files-upload')).to_be_enabled()
         expect(page.locator('#files-results')).to_contain_text(target.name)
         return old
@@ -1222,6 +1222,112 @@ def exercise_resumable_upload(desk, inbox, staging, record):
         page.evaluate('() => window.uploadProbe.restore()')
 
 
+def file_sha256(path):
+    with path.open('rb') as stream:
+        return hashlib.file_digest(stream, 'sha256').hexdigest()
+
+
+def exercise_large_files(desk, inbox, outbox, staging, downloads, record, *, download_event=False):
+    page = desk.page
+    name = 'large-round-trip.bin'
+    source, incoming, outgoing, saved = (root/name for root in (desk.run, inbox, outbox, downloads))
+    size, prefix = 128 * 1024 * 1024, 33 * 1024 * 1024 + 3
+    assert MAX_FILE_BYTES >= size
+    # Select an actual on-disk file. Neither Playwright nor Python should
+    # have to buffer an entire upload or download to verify the round trip.
+    with source.open('wb') as stream:
+        for index in range(size // (1024 * 1024)):
+            stream.write(hashlib.shake_256(f'large file block {index}'.encode()).digest(1024 * 1024))
+    expected = file_sha256(source)
+    desk.button.click()
+    picker = page.locator('#files-input')
+    upload = page.locator('#files-upload')
+    expect(picker).to_be_enabled()
+    oversized = desk.run/'over-limit.bin'
+    with oversized.open('wb') as stream:
+        stream.truncate(MAX_FILE_BYTES + 1)
+    picker.set_input_files(str(oversized))
+    expect(upload).to_be_disabled()
+    picker.set_input_files(str(source))
+    expect(upload).to_be_enabled()
+    oversized.unlink()
+    hold_upload_replies(page, prefix, held_replies=1)
+    try:
+        upload.click()
+        first = wait(lambda: value if (value := upload_observation(page))['responses'] else None,
+                     'gateway confirms a large partial upload', timeout=60)
+        assert first['responses'] == [dict(status=202, progress=dict(offset=prefix, complete=False))]
+        partial, = staging.glob('upload-*')
+        assert partial.stat().st_size == prefix and not incoming.exists()
+        reconnect_transfer(desk)
+        upload.click()
+        expect(desk.status).to_contain_text('已存入远端收件箱', timeout=90000)
+        before, after = upload_observation(page)['requests']
+        assert after == dict(ticket=before['ticket'], lease=desk.leases[-1], offset=prefix, length=size-prefix)
+        assert file_sha256(incoming) == expected and not list(staging.glob('upload-*'))
+        desk.close_panel()
+    finally:
+        page.evaluate('() => window.uploadProbe.restore()')
+    source.unlink()
+    incoming.rename(outgoing)
+    record('a 128 MiB browser upload reconnects beyond 32 MiB and publishes the complete original file')
+
+    hold_download_prefix(page, '/files/download', prefix, minimum=prefix)
+    action = page.locator('#files-outbox').get_by_role('button', name=name, exact=True)
+    resume = page.locator('#files-resume-download')
+
+    def interrupt():
+        page.evaluate('() => { window.downloadProbe.interrupt = true; window.downloadProbe.waiting = false; }')
+        action.click()
+        wait(lambda: page.evaluate('() => window.downloadProbe.waiting'), 'browser holds a large prefix', timeout=60)
+        expect(page.locator('#files-progress')).to_have_attribute('value', str(prefix))
+        assert not saved.exists()
+
+    try:
+        desk.button.click()
+        interrupt()
+        old = reconnect_transfer(desk)
+        expect(resume).to_be_enabled()
+        if download_event:
+            with page.expect_download(timeout=90000) as pending:
+                resume.click()
+            pending.value.save_as(saved)
+        else:
+            resume.click()
+        wait(lambda: saved.is_file() and saved.stat().st_size == size, 'browser saves 128 MiB', timeout=90)
+        assert file_sha256(saved) == expected
+        first, second = page.evaluate('() => window.downloadProbe.requests')
+        assert first['lease'] == old and first['name'] == name and first['offset'] == 0
+        assert second == dict(first, lease=desk.leases[-1], offset=prefix)
+        record('the browser resumes a 128 MiB download past 32 MiB and the round-trip SHA-256 matches')
+        saved.unlink()
+
+        page.evaluate('() => { window.downloadProbe.requests = []; window.downloadProbe.attempts = []; }')
+        interrupt()
+        page.keyboard.press('Escape')
+        expect(desk.panel).to_be_hidden()
+        wait(lambda: page.evaluate('() => window.downloadProbe.attempts[0].aborted'), 'Escape aborts the fetch')
+        wait(lambda: desk.post('/files/list')[0] == 200, 'cancelled download releases the gateway slot')
+        assert not saved.exists()
+        desk.button.click()
+        expect(action).to_be_enabled()
+        expect(resume).to_be_enabled()
+        with outgoing.open('r+b') as stream:
+            stream.write(b'changed')
+        resume.click()
+        expect(desk.status).to_contain_text('远端文件已变化')
+        expect(resume).to_be_hidden()
+        cancelled, rejected = pause_download_attempts(page, desk.leases[-1], name)
+        assert cancelled['bytes'] == prefix and not cancelled['complete']
+        assert rejected['status'] == 409 and rejected['offset'] == prefix and rejected['same_revision']
+        assert not saved.exists()
+        desk.close_panel()
+        record('Escape cancels the large download without saving and a changed source invalidates its checkpoint')
+    finally:
+        page.evaluate('() => window.downloadProbe.restore()')
+        outgoing.unlink()
+
+
 def exercise_resumable_folder_upload(desk, inbox, staging, record):
     page = desk.page
     source = desk.run/'目录续传'
@@ -1240,7 +1346,7 @@ def exercise_resumable_folder_upload(desk, inbox, staging, record):
                     'gateway receives the original directory upload fragment')
 
     def resume():
-        old = reconnect_upload(desk)
+        old = reconnect_transfer(desk)
         expect(send).to_be_enabled()
         expect(send).to_have_text('继续上传文件夹「目录续传」')
         return old
@@ -1376,6 +1482,7 @@ def exercise(desk, commands, downloads, playwright, record):
     exercise_batch(desk,inbox,outbox,downloads,record)
     exercise_resumable_download(desk,outbox,downloads,record)
     exercise_resumable_upload(desk,inbox,staging,record)
+    exercise_large_files(desk, inbox, outbox, staging, downloads, record)
     exercise_folder_upload(desk,inbox,staging,record)
     active_lease = desk.leases[-1]
     upload_long_folder_in_short_preview(page, desk.run, inbox)
@@ -1396,10 +1503,16 @@ def exercise(desk, commands, downloads, playwright, record):
         assert desk.response(connection)==(413,{'error':'file_size'})
     assert desk.upload_bytes('empty.bin',b'') == (201,{'name':'empty.bin'})
     assert (inbox/'empty.bin').stat().st_size==0
-    payload = bytes(range(256)) * (MAX_FILE_BYTES//256)
-    assert desk.upload_bytes('limit.bin',payload)==(201,{'name':'limit.bin'})
-    assert hashlib.sha256((inbox/'limit.bin').read_bytes()).digest()==hashlib.sha256(payload).digest()
-    record('stale download selection and over-limit upload are rejected, with byte-identical 32 MiB and empty upload boundaries')
+    block = bytes(range(256)) * 256
+    digest = hashlib.sha256()
+    with desk.raw() as (connection, headers):
+        desk.upload_begin(connection, headers, 'limit.bin', MAX_FILE_BYTES)
+        for _ in range(MAX_FILE_BYTES // len(block)):
+            connection.send(block)
+            digest.update(block)
+        assert desk.response(connection) == (201, {'name':'limit.bin'})
+    assert file_sha256(inbox/'limit.bin') == digest.hexdigest()
+    record('stale download and over-limit upload are rejected, with byte-identical maximum and empty uploads')
 
     with (inbox/'usage.bin').open('wb') as large:
         large.truncate(MAX_INBOX_BYTES)
@@ -1415,7 +1528,7 @@ def exercise(desk, commands, downloads, playwright, record):
     record('byte and entry quotas reject extra files and allow retry after space is restored')
 
     changing = outbox/'changing.bin'
-    changing.write_bytes(payload)
+    (inbox/'limit.bin').rename(changing)
     _,listing = desk.post('/files/list')
     info = next(row for row in listing['files'] if row['name']==changing.name)
     with desk.raw(receive_buffer=32768) as (connection, headers):
@@ -1424,20 +1537,37 @@ def exercise(desk, commands, downloads, playwright, record):
                            headers=dict(headers,**{'Content-Type':'application/json'}))
         response = connection.getresponse()
         assert response.status==200
-        assert response.read(4096)==payload[:4096]
+        assert response.read(4096)==block[:4096]
         with changing.open('r+b') as target:
             target.seek(-4,os.SEEK_END)
             target.write(b'diff')
-        try:
-            response.read()
-        except IncompleteRead as error:
-            assert len(error.partial)+4096 < MAX_FILE_BYTES
-        else:
-            raise AssertionError('modified download completed with a stale identity')
+        received = 4096
+        while chunk := response.read(len(block)):
+            received += len(chunk)
+        assert received < MAX_FILE_BYTES, 'modified download completed with a stale identity'
     record('a file modified during real streaming closes the response before the advertised size')
 
+    # Keep the source unchanged through the lock so only the lock generation
+    # can invalidate the browser's download checkpoint on the next listing.
+    resume = page.locator('#files-resume-download')
+    action = page.locator('#files-outbox').get_by_role('button', name=changing.name, exact=True)
+    hold_download_prefix(page, '/files/download')
+    try:
+        desk.button.click()
+        page.evaluate('() => { window.downloadProbe.interrupt = true; }')
+        action.click()
+        wait(lambda: page.evaluate('() => window.downloadProbe.waiting'), 'browser retains a pre-lock prefix')
+        page.locator('#files-pause').click()
+        expect(resume).to_be_enabled()
+        desk.close_panel()
+    finally:
+        page.evaluate('() => window.downloadProbe.restore()')
+    wait(lambda: desk.post('/files/list')[0] == 200, 'paused download releases the file slot')
+    desk.button.click()
+    expect(resume).to_be_enabled()
+    desk.close_panel()
     page.locator('canvas').focus()
-    offer = dict(ticket=uuid.uuid4().hex, name='locked-resume.bin', size=len(PAYLOAD))
+    offer = dict(ticket=uuid.uuid4().hex, name='locked-resume.bin', size=MAX_FILE_BYTES)
     with desk.raw() as (connection, headers):
         connection.putrequest('POST','/files/upload/resume')
         upload_headers = dict(headers, **{
@@ -1499,7 +1629,13 @@ def exercise(desk, commands, downloads, playwright, record):
     page.keyboard.press('Enter')
     wait(lambda:(commands/'unlocked').exists(),'real session unlock')
     assert desk.post('/files/upload/progress',offer) == (200, {'offset':0,'complete':False})
-    record('locking discards the resumable staging and a fresh unlock cannot recover the old checkpoint')
+    desk.button.click()
+    expect(action).to_be_enabled()
+    expect(resume).to_be_hidden()
+    assert not (downloads/changing.name).exists()
+    desk.close_panel()
+    changing.unlink()
+    record('locking discards the large upload checkpoint and unlock invalidates the paused download')
     assert desk.upload_bytes('locked.bin',PAYLOAD)==(201,{'name':'locked.bin'})
     record('lock cancels an incomplete upload before publication and normal retry works after unlock')
 
@@ -1728,6 +1864,8 @@ def browser_files_session(root, playwright, record, profile, firefox, *, launch,
                 (run/'focus-download-requests.json').write_text(json.dumps(requests, indent=2)+'\n')
                 record('a real resize aborts the held download reply and the new reply saves the file with keyboard focus on the same lease')
                 record('refresh and upload restore the original action after a real reply and preserve a later focus choice')
+            elif scope == 'large-files':
+                exercise_large_files(desk, inbox, outbox, staging, downloads, record, download_event=bool(firefox))
             elif scope == 'outbox-search':
                 lease = desk.leases[-1]
                 exercise_outbox_search(desk, outbox, downloads, record, firefox)
@@ -1751,6 +1889,8 @@ def main():
     scope = parser.add_mutually_exclusive_group()
     scope.add_argument('--resume-downloads', dest='scope', action='store_const', const='resume-downloads',
                        help='run the pause and download resume scenarios')
+    scope.add_argument('--large-files', dest='scope', action='store_const', const='large-files',
+                       help='verify a 128 MiB round trip with reconnects and source changes')
     scope.add_argument('--keyboard-focus', dest='scope', action='store_const', const='keyboard-focus',
                        help='verify the file actions across a real display resize')
     scope.add_argument('--outbox-search', dest='scope', action='store_const', const='outbox-search',
