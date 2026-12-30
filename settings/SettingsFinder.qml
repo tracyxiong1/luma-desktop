@@ -261,10 +261,24 @@ ColumnLayout {
         Layout.leftMargin: theme.tokens.space.page
         Layout.rightMargin: theme.tokens.space.page
         Layout.bottomMargin: theme.tokens.space.sm
-        model: root.matches
-        onModelChanged: {
-            currentIndex = count > 0 ? 0 : -1
-            positionViewAtBeginning()
+        // A change in available settings can rebuild the model while the
+        // user is navigating. Resolve the old result before ListView resets
+        // its index. A new query still starts at the first match.
+        property var incoming: root.matches
+        property string displayedQuery
+        onIncomingChanged: {
+            const previous = root.query && displayedQuery === root.query ? model?.[currentIndex] : null
+            const index = previous ? incoming.findIndex(entry =>
+                entry.section === previous.section && entry.title === previous.title) : -1
+            const offset = contentY - originY
+            const scrolledAway = currentItem && (currentItem.y + currentItem.height <= contentY
+                                                || currentItem.y >= contentY + height)
+            displayedQuery = root.query
+            model = incoming
+            currentIndex = index >= 0 ? index : count ? 0 : -1
+            if (index < 0) positionViewAtBeginning()
+            else if (scrolledAway) contentY = originY + Math.max(0, Math.min(offset, contentHeight - height))
+            else positionViewAtIndex(index, ListView.Contain)
         }
         // Enter acts on the highlighted row even while the field has focus.
         // Keep that row in view on resize unless the user scrolled away.

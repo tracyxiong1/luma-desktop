@@ -4,6 +4,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 
@@ -27,6 +28,12 @@ def probe():
     from PySide6.QtQuick import QQuickItem
     from PySide6.QtTest import QTest
 
+    def wait(predicate, detail=lambda: 'Settings search did not settle'):
+        deadline = time.monotonic() + 2
+        while not predicate():
+            assert time.monotonic() < deadline, detail()
+            QTest.qWait(10)
+
     def edit_search(window, field, query):
         assert field.hasActiveFocus() and field.property('text') == query
         QTest.keyClick(window, Qt.Key_A, Qt.MetaModifier)
@@ -41,47 +48,78 @@ def probe():
         QTest.keyClick(window, Qt.Key_A, Qt.MetaModifier)
         assert field.property('text') == query and not field.property('selectedText')
         QGuiApplication.sendEvent(field, QInputMethodEvent('', []))
+        wait(lambda: not field.property('inputMethodComposing'))
 
     def show(window, *args, **kwargs):
         window.resize(1280, 800)
         window.show()
         assert QTest.qWaitForWindowActive(window, 1000)
+        context = QQmlEngine.contextForObject(window)
+        # Drive display notifications explicitly. There is no compositor
+        # in this offscreen fixture to answer the periodic reconnect.
+        displays = context.contextProperty('displays')
+        displays.timer.stop()
         QTest.keyClick(window, Qt.Key_F, Qt.ControlModifier)
         QTest.keyClick(window, Qt.Key_A)
-        QTest.qWait(80)
-        context = QQmlEngine.contextForObject(window)
         finder = context.objectForName('finder')
         results = next(item for item in finder.findChildren(QQuickItem)
                        if item.inherits('QQuickListView'))
         field = window.activeFocusItem()
-        edit_search(window, field, 'a')
 
         def selected(index):
-            QTest.qWait(80)
-            assert results.property('currentIndex') == index
-            row = results.property('currentItem')
-            top = row.mapToItem(results, QPointF()).y()
-            assert 0 <= top <= results.height() - row.height(), (index, top, row.height(), results.height())
+            def visible():
+                row = results.property('currentItem')
+                if not row or results.property('currentIndex') != index:
+                    return False
+                top = row.mapToItem(results, QPointF()).y()
+                return 0 <= top <= results.height() - row.height()
 
-        for _ in range(14):
+            wait(visible, lambda: (index, results.property('currentIndex'), results.property('count'),
+                                   results.height(), field.property('text')))
+            return results.property('currentItem').property('text')
+
+        def shrink(width, height):
+            before = results.height()
+            window.resize(width, height)
+            wait(lambda: 0 < results.height() < before)
+
+        wait(lambda: results.property('count') > 15 and results.property('currentItem'))
+        edit_search(window, field, 'a')
+        wait(lambda: results.property('count') > 15 and results.property('currentItem'))
+        selected(0)
+        for index in range(1, 15):
             QTest.keyClick(window, Qt.Key_Down)
-        selected(14)
-        window.resize(950, 525)
-        selected(14)
+            actual = results.property('currentIndex')
+            assert actual == index, (index, actual, results.property('count'), field.hasActiveFocus())
+        title = selected(14)
+        shrink(950, 525)
+        assert selected(14) == title
         assert window.activeFocusItem() == field
         QTest.keyClick(window, Qt.Key_Tab)
-        window.resize(740, 420)
-        selected(14)
+        shrink(740, 420)
+        assert selected(14) == title
+        assert results.hasActiveFocus()
+
+        # A display update inserts another matching row above the selection.
+        # Enter should still open the same setting, even if its index moved.
+        displays.remote = False
+        displays.virtual_secondary_connected = False
+        displays.publish()
+        assert selected(15) == title
+        displays.disconnected()
+        assert selected(14) == title
         assert results.hasActiveFocus()
 
         # Scroll away from the selected row. Resizing must preserve the
         # browse position until the next navigation key.
         results.setProperty('contentY', results.property('originY'))
-        window.resize(640, 340)
-        QTest.qWait(80)
+        displays.remote = False
+        displays.publish()
+        shrink(640, 340)
+        QTest.qWait(30)
         assert results.property('contentY') == results.property('originY')
         QTest.keyClick(window, Qt.Key_Down)
-        selected(15)
+        selected(16)
         QTest.keyClick(window, Qt.Key_Escape)
 
         # No desktop catalog, MIME lookups or changes to the user's defaults.
