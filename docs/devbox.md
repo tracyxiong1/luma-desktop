@@ -55,7 +55,15 @@ ssh -N -L 127.0.0.1:18442:127.0.0.1:18442 my-devbox
 
 在线安装时，每个文件单次下载限时 20 分钟。如果下载桌面包时出现 `curl: (28)` 超时提示，可以先下载完整的安装文件，再按下面的步骤离线安装。
 
-从同一个[发布版本](https://github.com/tracyxiong1/luma-desktop/releases/tag/v0.1.0-beta.1)下载 `install.sh`、`luma.pyz`、`luma-linux-x86_64.tar.gz` 和 `SHA256SUMS`，放在同一目录。核对发布说明中的 `SHA256SUMS` 摘要，检查脚本，再执行安装。`luma-sources.tar` 只在查看或重建源码时需要。
+从同一个[发布版本](https://github.com/tracyxiong1/luma-desktop/releases/tag/v0.1.0-beta.1)下载 `install.sh`、`luma.pyz`、`luma-linux-x86_64.tar.gz` 和 `SHA256SUMS`，放在同一目录。`luma-sources.tar` 只在查看或重建源码时需要。
+
+也可以在空目录中用下面的命令下载这四个文件。将 `<tag>` 替换为发布页上的完整版本号，保留开头的 `v`。此命令没有 20 分钟的下载限制。
+
+```sh
+curl -fLO --retry 3 'https://github.com/tracyxiong1/luma-desktop/releases/download/<tag>/{install.sh,luma.pyz,luma-linux-x86_64.tar.gz,SHA256SUMS}'
+```
+
+核对发布说明中的 `SHA256SUMS` 摘要，检查脚本，再执行安装。
 
 ```sh
 sha256sum SHA256SUMS
