@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
-"""Verify explicit clipboard transfers in an isolated authenticated Chromium session."""
+"""Verify explicit clipboard transfers in isolated authenticated browser sessions."""
 import argparse
+from contextlib import closing
 import hashlib
 import json
 from pathlib import Path
 import runpy
 import shlex
+import subprocess
 import tempfile
 from urllib.parse import parse_qs, urlsplit
 
@@ -172,6 +174,113 @@ def check_long_panel(desk):
     expect(limit).to_have_text(f'6 / {TEXT_LIMIT} 字节')
     desk.close_panel()
     page.set_viewport_size(viewport)
+
+
+def paste_on_private_display(browser, text):
+    if not browser.display_lease or browser.env['DISPLAY'] != f':{browser.display_lease.number}':
+        raise RuntimeError('No private browser display')
+    argv = ['xclip', '-display', browser.env['DISPLAY'], '-selection', 'clipboard', '-target', 'UTF8_STRING']
+    payload = text.encode()
+    writer = subprocess.Popen([*argv, '-in', '-quiet'], env=browser.env, start_new_session=True,
+                              stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    browser.children.append(writer)
+    with writer.stdin:
+        writer.stdin.write(payload)
+    wait(lambda: subprocess.run([*argv, '-out'], env=browser.env, capture_output=True, timeout=5).stdout == payload,
+         'private X11 clipboard has the complete UTF-8 draft')
+    browser.page.keyboard.press('Control+v')
+
+
+def check_long_edits(desk, browser, fixture, language, record):
+    page = desk.page
+    lease = desk.leases[-1]
+    chinese = '汉\n' * (TEXT_LIMIT // 4)
+    digits = '12\n' * (TEXT_LIMIT // 3) + '!'
+    send = desk.panel.locator('#clipboard-send')
+    units = 'bytes' if language == 'en' else '字节'
+    requests = []
+
+    def track(request):
+        if urlsplit(request.url).path == '/clipboard':
+            requests.append(request)
+
+    def connected():
+        state, reason = page.evaluate('() => [document.body.dataset.state, document.body.dataset.healthReason]')
+        assert state == 'connected', (state, reason)
+        assert desk.leases == [lease] and desk.owner()['browser_lease'] == lease
+
+    page.on('request', track)
+    for index, method in enumerate(('fill', 'paste-edit', 'paste', 'paste-replace')):
+        text = digits if method == 'paste-replace' else chinese
+        generation = desk.generation()
+        previous = fixture.command('sync')['offer_generation']
+        if not desk.button.is_visible():
+            page.locator('#more-options').click()
+        desk.button.click()
+        expect(desk.field).to_be_focused()
+        if method == 'fill':
+            desk.field.fill(text + 'x')
+        else:
+            paste_on_private_display(browser, text if method == 'paste' else text + 'x')
+        if method != 'paste':
+            connected()
+            expect(desk.panel.locator('#clipboard-limit')).to_have_text(f'{TEXT_LIMIT+1} / {TEXT_LIMIT} {units}')
+            expect(send).to_be_disabled()
+            assert desk.field.input_value() == text + 'x'
+            assert len(requests) == index and desk.generation() == generation
+            if method == 'fill':
+                desk.field.fill(text)
+            elif method == 'paste-replace':
+                page.keyboard.press('Control+a')
+                paste_on_private_display(browser, text)
+            else:
+                page.keyboard.press('Backspace')
+        connected()
+        expect(desk.panel.locator('#clipboard-limit')).to_have_text(f'{TEXT_LIMIT} / {TEXT_LIMIT} {units}')
+        expect(send).to_be_enabled()
+        assert desk.field.input_value() == text
+        assert len(requests) == index and desk.generation() == generation
+        with page.expect_response(lambda r: urlsplit(r.url).path == '/clipboard') as response:
+            send.click()
+        assert response.value.ok
+        expect(desk.status).to_contain_text('Sent.' if language == 'en' else '已发送')
+        expect(desk.field).to_have_value('')
+        fixture.wait(lambda v: v['offer_generation'] > previous and MIME in v['mimes'], 'new Wayland text offer')
+        destination = desk.run / f'{method}.txt'
+        fixture.command('receive', MIME, destination, '0')
+        fixture.wait(lambda v: v['receive']['eof'], 'Wayland read completes')
+        assert destination.read_bytes() == text.encode()
+        assert len(requests) == index + 1 and desk.generation() == generation + 1
+        page.keyboard.press('Escape')
+        expect(desk.panel).to_be_hidden()
+        connected()
+        record(f'{language} {method} keeps the original connection and sends 256 KiB to Wayland exactly once')
+    assert not desk.errors
+
+
+def long_edit_session(root, playwright, record, *, session_root, profile, launch, firefox):
+    client = build_client(root/'fixture')
+    flags = ['--profile', profile, '--headless', '--with-virtual-dual-output', '--virtual-secondary-scale', '1',
+             '--with-remote-file-upload', '--with-remote-clipboard-send']
+    for language in ('en', 'zh-CN'):
+        home, run = root/language/'home', root/language/'session'
+        home.mkdir(parents=True)
+        with launch(run, home, None, remote=True, demo=False, extra_args=flags, session_root=session_root) as (_, session), \
+                ControlClient(session['runtime']) as control, closing(BrowserFixture(
+                    run, playwright, size=(1366, 820), firefox=firefox is not None, firefox_executable=firefox)) as browser:
+            desk = Viewer(browser.page, run, session, control)
+            link = urlsplit((run/'remote-url').read_text().strip())
+            desk.page.goto(link._replace(query='&'.join(filter(None, (link.query, 'lang=' + language)))).geturl())
+            desk.ready()
+            browser.focus()
+            expect(desk.page.locator('html')).to_have_attribute('lang', language)
+            assert len(control.state()['state']['outputs']) == 2
+            with SelectionFixture(client, session, run) as fixture:
+                desk.focus_window('org.luma.SelectionProtocol')
+                fixture.wait(lambda v: v.get('keyboard_focus'), 'Wayland recipient has keyboard focus')
+                check_long_edits(desk, browser, fixture, language, record)
+            version = browser.browser.version
+    return session['compositor_build']['sha256'], version
 
 
 def default_session(root, playwright, record, *, session_root=ROOT, profile='debug', launch=LAUNCH):
@@ -1052,10 +1161,14 @@ def main():
     source.add_argument('--session-root', type=Path, default=ROOT)
     source.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     parser.add_argument('--profile', choices=('debug', 'release'))
-    parser.add_argument('--firefox-executable', type=Path, help='run the XWayland checks in Firefox')
+    parser.add_argument('--firefox-executable', type=Path, help='use Firefox for the XWayland or editing checks')
+    parser.add_argument('--long-text-edit', action='store_true',
+                        help='only check 256 KiB drafts in both viewer languages on a private Xvfb with xclip')
     parser.add_argument('--check-one-shot', action='store_true',
                         help='verify exporting a source that finishes and retires before publication')
     args = parser.parse_args()
+    if args.long_text_edit and (args.check_one_shot or not __debug__):
+        parser.error('--long-text-edit requires assertions and cannot be combined with --check-one-shot')
     product, manifest, launch = args.session_root.resolve(strict=True), None, LAUNCH
     if args.installed_bundle:
         product, manifest, launch = LOCK['HELPERS']['installed_launch'](*args.installed_bundle)
@@ -1078,6 +1191,8 @@ def main():
         'dependencies/smithay/0034-x11-clipboard-owner-transition.patch',
         'dependencies/smithay/source.json',
         'remote/clipboard_buffer.py',
+        'remote/connection-health.js',
+        'remote/i18n.js',
         'remote/gateway.py',
         'remote/input_owner.py',
         'remote/transfer_permissions.py',
@@ -1098,13 +1213,18 @@ def main():
         print(message, flush=True)
     try:
         with sync_playwright() as playwright:
-            if args.firefox_executable is None:
-                default_session(base/'default', playwright, record, **options)
-                result['running_core_sha256'] = enabled_session(base/'enabled', playwright, record,
-                                                               check_one_shot=args.check_one_shot, **options)
-            digest, version = xwayland_session(base/'xwayland', playwright, record,
-                                              firefox=args.firefox_executable, **options)
-            result.update(xwayland_core_sha256=digest, xwayland_browser=version)
+            if args.long_text_edit:
+                digest, version = long_edit_session(base/'edit', playwright, record,
+                                                    firefox=args.firefox_executable, **options)
+                result.update(running_core_sha256=digest, edit_browser=version)
+            else:
+                if args.firefox_executable is None:
+                    default_session(base/'default', playwright, record, **options)
+                    result['running_core_sha256'] = enabled_session(base/'enabled', playwright, record,
+                                                                   check_one_shot=args.check_one_shot, **options)
+                digest, version = xwayland_session(base/'xwayland', playwright, record,
+                                                  firefox=args.firefox_executable, **options)
+                result.update(xwayland_core_sha256=digest, xwayland_browser=version)
         result['verifier_sha256'] = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
         result['passed'] = True
     finally:

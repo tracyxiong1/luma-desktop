@@ -156,6 +156,117 @@ test('a matching echo retires only writes through its probe', () => {
   });
 });
 
+test('a delayed timer confirms a write that aged across multiple layout tasks', () => {
+  withSocket(({ socket, health, lost, rechecks, at, nextTask }) => {
+    socket.send(new Uint8Array(10));
+    at(340);
+    socket.bufferedAmount = 2;
+    socket.send(new Uint8Array(30));
+    at(1043);
+    health.requestFrame = () => assert.fail('no fresh pull while confirming the write');
+    health.tick();
+    health.tick();
+    const {nonce} = health.pending;
+    assert.equal(socket.bufferedAmount, 32 + nonce.length);
+    assert.equal(rechecks.size, 1);
+    assert.deepEqual(lost, []);
+    socket.receive('unrelated');
+    assert.equal(health.sendQueue[0].started, 0);
+    socket.receive(nonce);
+    nextTask();
+    assert.equal(health.sendQueue.length, 0);
+    assert.equal(health.roundTripMs, null);
+    assert.equal(rechecks.size, 0);
+    assert.deepEqual(lost, []);
+  });
+});
+
+test('a missing confirmation echo leaves the original blocked prefix expired', () => {
+  for (const bytes of [8, limits.send_bytes]) {
+    withSocket(({ socket, health, lost, rechecks, at, nextTask }) => {
+      health.requestFrame = () => assert.fail('no new frame request');
+      socket.send(new Uint8Array(bytes));
+      at(340);
+      assert.equal(health.check(), true);
+      at(1043);
+      health.tick();
+      assert.equal(rechecks.size, 1);
+      assert.equal(health.pending !== null, bytes < limits.send_bytes);
+      assert.ok(socket.bufferedAmount <= limits.send_bytes);
+      nextTask();
+      assert.deepEqual(lost, ['send_timeout']);
+      assert.equal(rechecks.size, 0);
+    });
+  }
+});
+
+test('a pending probe keeps its deadline and cannot confirm later writes', () => {
+  withSocket(({ socket, health, lost, rechecks, at, nextTask }) => {
+    health.start(() => {});
+    const original = health.pending;
+    at(20);
+    socket.send(new Uint8Array(8));
+    at(340);
+    assert.equal(health.check(), true);
+    at(1043);
+    health.tick();
+    assert.equal(health.pending, original);
+    assert.equal(rechecks.size, 1);
+    socket.receive(original.nonce);
+    nextTask();
+    assert.deepEqual(lost, ['send_timeout']);
+  });
+});
+
+test('a delayed frame and its successor cannot give a stalled write a second sample', () => {
+  withSocket(({ socket, health, lost, details, rechecks, at, nextTask }) => {
+    socket.send(new Uint8Array(8));
+    at(108);
+    socket.bufferedAmount = 4;
+    socket.send(new Uint8Array(8));
+    at(1012);
+    health.frameDecoded();
+    socket.send(Uint8Array.of(3, 1, 0, 0, 0, 0, 5, 0, 3, 32));
+    assert.equal(socket.bufferedAmount, 22);
+    assert.equal(rechecks.size, 1);
+    at(1400);
+    nextTask();
+    assert.deepEqual(lost, ['send_timeout']);
+    assert.equal(details[0].oldestWrite.ageMs, 1400);
+    assert.equal(details[0].sinceLastCheckMs, 904);
+    assert.equal(rechecks.size, 0);
+  });
+});
+
+test('a split stall never excuses input, with or without a pending timer check', () => {
+  for (const timer of [false, true]) {
+    withSocket(({ socket, health, lost, rechecks, at }) => {
+      socket.send(new Uint8Array(8));
+      at(340);
+      assert.equal(health.check(), true);
+      at(1043);
+      if (timer) health.tick();
+      assert.equal(rechecks.size, Number(timer));
+      socket.send(Uint8Array.of(3, 1, 0, 0, 0, 0, 5, 0, 3, 32, 4, 1, 0, 0, 0, 0, 0, 65));
+      assert.deepEqual(lost, ['send_timeout']);
+      assert.equal(socket.bufferedAmount, 8);
+      assert.equal(rechecks.size, 0);
+    });
+  }
+});
+
+test('a normally scheduled check still expires a blocked write at its deadline', () => {
+  withSocket(({ socket, health, lost, rechecks, at }) => {
+    socket.send(new Uint8Array(8));
+    at(900);
+    health.tick();
+    at(1000);
+    health.tick();
+    assert.deepEqual(lost, ['send_timeout']);
+    assert.equal(rechecks.size, 0);
+  });
+});
+
 test('a late check confirms stale buffered bytes in the next task', () => {
   withSocket(({ socket, health, lost, rechecks, at, nextTask }) => {
     socket.send(new Uint8Array(8));

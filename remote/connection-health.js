@@ -36,11 +36,13 @@ export class ConnectionHealth {
     const send = socket.send.bind(socket);
     socket.send = data => {
       // noVNC can immediately pull the next frame after decoding a queued
-      // update. Only that standalone RFB request may share an existing
-      // response recheck. Never defer input checks or restart the timer.
-      const followUp = this.responseRecheck !== null && data instanceof Uint8Array &&
+      // update. Permit just this standalone request and our own nonce
+      // during confirmation. Never defer input or restart the timer.
+      const followUp = (this.responseRecheck !== null || this.sendAgeRecheck !== null) &&
+        data instanceof Uint8Array &&
         data.byteLength === 10 && data[0] === 3 && data[1] === 1;
-      const purpose = followUp ? 'response' : null;
+      const confirming = this.sendAgeRecheck !== null && data === this.pending?.nonce;
+      const purpose = followUp || confirming ? 'response' : null;
       if (!this.check(null, purpose)) return;
       if (socket.readyState !== WebSocket.OPEN) {
         this.fail('transport_closed');
@@ -153,6 +155,7 @@ export class ConnectionHealth {
       this.fail('connect_timeout');
       return false;
     }
+    let confirmSend = false;
     const buffered = this.socket.bufferedAmount;
     if (buffered) {
       // The aggregate can stay nonzero while previous writes drain and new
@@ -166,17 +169,26 @@ export class ConnectionHealth {
       const oldestStarted = oldest?.started ?? (bytesConfirmed ? now : this.connectStarted);
       const oldestAge = now - oldestStarted;
       const sendAgeLimit = this.limits.send_age_s * 1000;
-      if (buffered <= this.limits.send_bytes && oldestAge >= sendAgeLimit && sinceLastCheck >= sendAgeLimit &&
-          this.sendAgeRecheck === null && recheckGap === null) {
-        // A long task can see a stale bufferedAmount even after the browser
-        // transmitted the write. Give queued networking notifications one
-        // normal check interval to arrive, then confirm the expiry once.
-        this.sendAgeRecheck = setTimeout(() => {
+      // Several layout tasks can span the oldest write's deadline even
+      // when none lasts a full send interval. As with queued echoes, only
+      // a delayed timer or response may initiate this shorter-gap recheck.
+      const crossedDeadline = previousCheck < oldestStarted + sendAgeLimit &&
+        sinceLastCheck >= 2 * CHECK_INTERVAL_MS;
+      const passive = responseCheck !== null;
+      const expired = oldestAge >= sendAgeLimit;
+      if (buffered <= this.limits.send_bytes && expired && this.sendAgeRecheck === null &&
+          recheckGap === null && (sinceLastCheck >= sendAgeLimit || (passive && crossedDeadline))) {
+        const timer = setTimeout(() => {
           this.sendAgeRecheck = null;
           this.check(sinceLastCheck);
         }, CHECK_INTERVAL_MS);
+        this.sendAgeRecheck = {timer, passive};
+        confirmSend = passive;
       }
-      if (buffered > this.limits.send_bytes || (oldestAge >= sendAgeLimit && this.sendAgeRecheck === null)) {
+      // A pending passive sample must never admit input. A real write
+      // still has its original deadline, even if the queue partially drains.
+      if (buffered > this.limits.send_bytes || (expired &&
+          (this.sendAgeRecheck === null || (this.sendAgeRecheck.passive && !passive)))) {
         this.fail('send_timeout', {
           bufferedBytes: buffered,
           pendingWrites: this.sendQueue.length,
@@ -207,7 +219,14 @@ export class ConnectionHealth {
     const idleDeadline = lastActivity + frameTimeout;
     const graphicsExpired = this.framePending !== null && frameAge >= frameTimeout &&
       (now >= idleDeadline || now >= frameDeadline);
-    if (!probeExpired && !graphicsExpired) return true;
+    if (!probeExpired && !graphicsExpired) {
+      // Firefox may still report old bytes on the next timer after a
+      // second layout stall. A matching echo proves that FIFO prefix was
+      // sent. Keep the original sample deadline and any outstanding probe.
+      if (confirmSend && !this.pending && this.requestFrame && this.socket.readyState === WebSocket.OPEN)
+        this.sendProbe(true);
+      return responseCheck !== 'timer' || this.sendAgeRecheck === null;
+    }
 
     // A paused browser can wake with both a watchdog timer and real socket
     // responses already queued. Confirm once, keeping input checks strict.
@@ -286,9 +305,15 @@ export class ConnectionHealth {
       this.extraSent = false;
     }
     this.inputProbeDue = false;
+    this.sendProbe(extra);
+  }
+
+  sendProbe(extra) {
     // The echo acknowledges every write before the probe, including the
     // framebuffer request if the browser still reports it as buffered.
-    this.pending = { nonce: 'luma-health:' + crypto.randomUUID().replaceAll('-', ''),
+    const nonce = 'luma-health:' + crypto.randomUUID().replaceAll('-', '');
+    if (this.sendAgeRecheck !== null && this.socket.bufferedAmount + nonce.length > this.limits.send_bytes) return;
+    this.pending = { nonce,
       started: performance.now(), extra, received: this.receivedBytes };
     this.socket.send(this.pending.nonce);
   }
@@ -303,7 +328,7 @@ export class ConnectionHealth {
     this.stopped = true;
     this.clearNotice();
     clearInterval(this.timer);
-    clearTimeout(this.sendAgeRecheck);
+    clearTimeout(this.sendAgeRecheck?.timer);
     this.sendAgeRecheck = null;
     clearTimeout(this.responseRecheck);
     this.responseRecheck = null;
