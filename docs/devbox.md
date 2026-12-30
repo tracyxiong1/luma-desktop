@@ -7,7 +7,7 @@
 适用于 x86-64、Debian 12 兼容环境和系统 Python 3.11（`/usr/bin/python3`）。用自己的普通账号执行。需要能访问 GitHub Releases，并预留约 1 GB 可用空间。
 
 ```sh
-curl -fsSL https://github.com/tracyxiong1/luma-desktop/releases/download/v0.1.0-preview.1/install.sh | sh
+curl -fsSL https://github.com/tracyxiong1/luma-desktop/releases/download/v0.1.0-beta.1/install.sh | sh
 ```
 
 安装脚本会先检查平台和运行库，再下载约 170 MiB 的桌面包和启动器，核对两者的 SHA-256，最后安装到 `~/.local/share/luma-desktop/devbox`。无需安装 Git、Rust、C++ 编译器、pip 或 Qt 开发工具。安装器保留已有的同名命令。遇到冲突时请先确认 `~/.local/bin/luma` 的用途。
@@ -37,7 +37,9 @@ ssh -N -L 127.0.0.1:18442:127.0.0.1:18442 my-devbox
 
 ## 更新与回滚
 
-[更新日志](../CHANGELOG.md)按版本记录变化。`Unreleased` 是尚未发布的改动。已有的 `preview.1` 可以继续使用。后续的 `-beta.N` 用于试用新功能，`-rc.N` 是候选版，两者都标记为 GitHub **Pre-release**。没有后缀的版本号代表正式版。
+[更新日志](../CHANGELOG.md)按版本记录变化。`Unreleased` 是尚未发布的改动。`-beta.N` 是测试版，`-rc.N` 是候选版，两者都标记为 GitHub **Pre-release**。没有后缀的版本号代表正式版。
+
+已经安装早期预览包的用户可以直接执行上面的一键安装命令升级，无需卸载桌面。
 
 在 [GitHub Releases](https://github.com/tracyxiong1/luma-desktop/releases) 选择目标版本，执行该版本说明中的安装命令。重复安装同一版本不会覆盖回滚记录。新选择在下次启动时生效。已运行的会话继续使用启动时的版本，个人配置保存在安装目录的 `profile` 中。
 
@@ -51,7 +53,17 @@ ssh -N -L 127.0.0.1:18442:127.0.0.1:18442 my-devbox
 
 ## 离线安装与校验
 
-从同一个[发布版本](https://github.com/tracyxiong1/luma-desktop/releases/tag/v0.1.0-preview.1)下载 `install.sh`、`luma.pyz`、`luma-linux-x86_64.tar.gz` 和 `SHA256SUMS`，放在同一目录。核对发布说明中的 `SHA256SUMS` 摘要，检查脚本，再执行安装。`luma-sources.tar` 只在查看或重建源码时需要。
+在线安装时，每个文件单次下载限时 20 分钟。如果下载桌面包时出现 `curl: (28)` 超时提示，可以先下载完整的安装文件，再按下面的步骤离线安装。
+
+从同一个[发布版本](https://github.com/tracyxiong1/luma-desktop/releases/tag/v0.1.0-beta.1)下载 `install.sh`、`luma.pyz`、`luma-linux-x86_64.tar.gz` 和 `SHA256SUMS`，放在同一目录。`luma-sources.tar` 只在查看或重建源码时需要。
+
+也可以在空目录中用下面的命令下载这四个文件。将 `<tag>` 替换为发布页上的完整版本号，保留开头的 `v`。此命令没有 20 分钟的下载限制。
+
+```sh
+curl -fLO --retry 3 'https://github.com/tracyxiong1/luma-desktop/releases/download/<tag>/{install.sh,luma.pyz,luma-linux-x86_64.tar.gz,SHA256SUMS}'
+```
+
+核对发布说明中的 `SHA256SUMS` 摘要，检查脚本，再执行安装。
 
 ```sh
 sha256sum SHA256SUMS
