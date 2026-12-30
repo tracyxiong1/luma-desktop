@@ -1,6 +1,8 @@
 """Ordered key delivery and bounded wheel shutdown for one remote seat."""
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from select import select
+import socket
 import struct
 import sys
 from threading import Event
@@ -61,6 +63,73 @@ class SeatDeliveryTests(unittest.TestCase):
             from transport import Expired
         with self.assertRaisesRegex(Expired, 'frame_queue_limit'):
             self.receive([struct.pack('!BBxxI', 4, 1, 97)] + [bytes([3]) + bytes(9)] * 64)
+
+    def test_activity_excludes_cleanup_across_batches_and_stationary_pointer(self):
+        with patch.object(sys, 'path', [str(ROOT/'remote'), str(RUNTIME), *sys.path]):
+            from transport import InputActivity
+            from rfb_capture import KeyEvent, PointerEvent, ScrollEvent
+
+        observe = InputActivity().observe
+        self.assertTrue(observe([PointerEvent(1, 7, 9), KeyEvent(97, True), KeyEvent(0xffd5, True)]))
+        self.assertFalse(observe([KeyEvent(97, False), PointerEvent(0, 7, 9), KeyEvent(0xffd5, False)]))
+        self.assertFalse(observe([PointerEvent(0, 7, 9)]))
+        self.assertFalse(observe([KeyEvent(k, down) for k in (0, 0xffd3, 0xffd4) for down in (True, False)]))
+        self.assertTrue(observe([PointerEvent(0, 7, 10)]))
+        self.assertTrue(observe([PointerEvent(8, 7, 10)]))
+        self.assertTrue(observe([ScrollEvent(7, 10, 0, -16)]))
+        self.assertTrue(observe([KeyEvent(97, True, 30)]))
+        self.assertTrue(observe([KeyEvent(97, False, 30)]))
+
+    def test_idle_deadline_rejects_late_input_for_both_delivery_modes(self):
+        with patch.object(sys, 'path', [str(ROOT/'remote'), str(RUNTIME), *sys.path]):
+            from transport import BoundedWebSocket, proxy
+            from rfb_capture import KeyEvent, SERVER_PREFIX, VERSION
+
+        for control in (True, False):
+            browser, frontend = socket.socketpair()
+            target, exporter = socket.socketpair()
+            with self.subTest(control=control), browser, frontend, target, exporter, ThreadPoolExecutor(1) as worker:
+                ws = BoundedWebSocket()
+                ws.socket, ws.client = frontend, False
+                browser.settimeout(3)
+                exporter.settimeout(3)
+                activity, captured = [], []
+
+                def refresh():
+                    activity.append(True)
+                    return len(activity) == 1
+
+                task = worker.submit(proxy, ws, target, capture_input=captured.extend if control else None,
+                                     activity=refresh, receipts=True, microphone_active=lambda: True)
+                hello = SERVER_PREFIX + bytes(24)
+                exporter.sendall(hello)
+                with browser.makefile('rb') as output, exporter.makefile('rb') as incoming:
+                    expected = ws._encode_hybi(2, hello)
+                    self.assertEqual(output.read(len(expected)), expected)
+                    init = VERSION + b'\x01\x01'
+                    key = struct.pack('!BBxxI', 4, 1, 97)
+                    request = struct.pack('!BBHHHH', 3, 1, 0, 0, 320, 200)
+                    clipboard = struct.pack('!Bxxxi', 6, len(key)) + key
+                    receipt = f'luma-received:{len(hello):016x}'.encode()
+
+                    def send(data, opcode=2):
+                        browser.sendall(ws._encode_hybi(opcode, data, b'abcd'))
+
+                    send(init + request + clipboard)
+                    send(b'luma-health:' + b'a' * 32, 1)
+                    send(receipt, 1)
+                    send(key[:3])
+                    send(key[3:] + request)
+                    expected = init + request + (b'' if control else clipboard + key) + request
+                    self.assertEqual(incoming.read(len(expected)), expected)
+                    self.assertEqual(len(activity), 1)
+                    send(struct.pack('!BBHH', 5, 1, 20, 30))
+                    stats = task.result(timeout=3)
+                    self.assertEqual(stats['reason'], 'idle_timeout')
+                    self.assertEqual(stats['browser_receipt_count'], 1)
+                    self.assertEqual(len(activity), 2)
+                    self.assertEqual(captured, [KeyEvent(97, True)] if control else [])
+                    self.assertFalse(select([exporter], [], [], 0)[0])
 
     def exercise(self, *, disconnect=False, reject=False):
         with patch.object(sys, 'path', [str(ROOT/'remote'), str(RUNTIME), *sys.path]):
