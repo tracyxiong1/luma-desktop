@@ -1,24 +1,26 @@
 # 在 Devbox 安装 Luma
 
-在运行桌面的 **Devbox** 上安装一次 Luma 桌面、浏览器网关和启动器。个人电脑只需要浏览器和能登录 Devbox 的 SSH 客户端。安装命令不会启动桌面或打开公网端口。
+在运行桌面的 **Devbox** 上安装一次 Luma 桌面、浏览器网关和启动器。个人电脑只需要浏览器和能登录 Devbox 的 SSH 客户端。安装包已包含 noVNC，个人电脑和 Devbox 均无需另装。安装命令不会启动桌面或打开公网端口。
 
 ## 一条命令安装
 
-适用于 x86-64、Debian 12 兼容环境和系统 Python 3.11（`/usr/bin/python3`）。用自己的普通账号执行。下面的命令需要 `curl`、HTTPS 证书和 GitHub Releases 访问权限。请预留约 1 GB 可用空间。
+在兼容 Debian 12 的 x86-64 Devbox 上，用自己的普通账号执行。下面的命令需要 `curl`、HTTPS 证书和 GitHub Releases 访问权限。请预留约 1 GB 可用空间。
 
 ```sh
-curl -fsSL https://github.com/tracyxiong1/luma-desktop/releases/download/v0.1.0-beta.1/install.sh | sh
+curl -fsSL https://github.com/tracyxiong1/luma-desktop/releases/download/v0.1.0-beta.2/install.sh | sh
 ```
 
-安装脚本会先检查平台和运行库，再下载约 170 MiB 的桌面包和启动器，核对两者的 SHA-256，最后安装到 `~/.local/share/luma-desktop/devbox`。无需安装 Git、Rust、C++ 编译器、pip 或 Qt 开发工具。安装器保留已有的同名命令。遇到冲突时请先确认 `~/.local/bin/luma` 的用途。
+安装脚本会先检查平台和运行库，再下载桌面包和启动器（合计约 172 MiB），核对两者的 SHA-256，最后安装到 `~/.local/share/luma-desktop/devbox`。无需安装 Git、Rust、C++ 编译器、pip 或 Qt 开发工具。安装器保留已有的同名命令。遇到冲突时请先确认 `~/.local/bin/luma` 的用途。
 
 ## 缺少系统依赖时
 
-已有[运行依赖](../.github/ci/devbox-runtime.txt)时，安装器不会调用 APT 或 `sudo`。**Beta.1 发布包中的安装器只会提示缺包**，请让管理员补齐依赖后重试。
+已有[运行依赖](../.github/ci/devbox-runtime.txt)时，安装器不会调用 APT 或 `sudo`。
 
-当前源码生成的新版安装器支持按需补装。在有交互终端的 Devbox 上，安装器会列出缺少的包，询问是否更新 APT 索引并安装。按回车或输入 `n` 会取消，输入 `y` 后才会用 `sudo` 调用 `apt-get`。APT 会一并安装这些包所需的依赖。安装器复查通过后，继续用原账号下载和安装 Luma。
+从 Beta.2 起，在有交互终端的 Devbox 上，在线安装器会列出缺少的包，询问是否更新 APT 索引并安装。按回车或输入 `n` 会取消，输入 `y` 后才会用 `sudo` 调用 `apt-get`。APT 会一并安装这些包所需的依赖。安装器复查通过后，继续用原账号下载和安装 Luma。
 
-请勿用 `sudo` 运行整个安装脚本。没有管理员权限、没有交互终端或使用 `--offline` 时，可将缺包清单交给管理员。离线安装不会调用 APT。已有的系统 Python 版本不兼容时，安装器会停止，保留原解释器。
+请勿用 `sudo` 运行整个安装脚本。没有管理员权限、没有交互终端或使用 `--offline` 时，可将缺包清单交给管理员。离线安装不会调用 APT。
+
+Luma 需要系统 Python 3.11（`/usr/bin/python3`）。如果系统缺少 Python，且 APT 软件源提供的 `python3` 是 3.11，安装器也能一并补装。已有的系统 Python 版本不兼容时，安装器会停止，保留原解释器。
 
 ## 启动和连接
 
@@ -37,7 +39,9 @@ curl -fsSL https://github.com/tracyxiong1/luma-desktop/releases/download/v0.1.0-
 ssh -N -L 127.0.0.1:18442:127.0.0.1:18442 my-devbox
 ```
 
-关掉标签页后可重连。在启动桌面的终端按 **Ctrl+C** 结束会话。需要剪贴板或文件传输时，按需使用 `luma start --clipboard --files`。执行 `luma start --help` 查看其他选项。
+关掉标签页后可重连。在启动桌面的终端按 **Ctrl+C** 结束会话。文件和剪贴板传输默认关闭。Beta.2 支持用 `luma start --clipboard --files` 开启双向传输，也可以只选其中一项。
+
+Beta.2 尚不支持[单向传输](guide.md#文件与剪贴板传输权限)。其他版本请先用 `luma start --help` 查看可用选项。支持时，可用 `luma start --file-download --clipboard-receive` 只取回文件和剪贴板内容。
 
 此安装包使用无头 Wayland 桌面和 VTE 终端，包含内置应用、字体和浏览器网关。暂不附带 XWayland、Fcitx、音频转发或内置浏览器。需要其他运行方式时请参阅[源码构建和运行](guide.md#构建和运行)。
 
@@ -59,9 +63,9 @@ ssh -N -L 127.0.0.1:18442:127.0.0.1:18442 my-devbox
 
 ## 离线安装与校验
 
-Beta.1 的安装器限制每个文件单次下载最多 20 分钟。新版安装器将这个时限延长到 2 小时。连接中断或连续 120 秒低于 1 KiB/s 时，安装器会重新下载当前文件，最多重试 3 次。如果仍然超时，可以先下载完整的安装文件，再按下面的步骤离线安装。
+在线安装时，每个文件单次下载限时 2 小时。连接中断或连续 120 秒低于 1 KiB/s 时，安装器会重新下载当前文件，最多重试 3 次。如果仍然超时，可以先下载完整的安装文件，再按下面的步骤离线安装。
 
-从同一个[发布版本](https://github.com/tracyxiong1/luma-desktop/releases/tag/v0.1.0-beta.1)下载 `install.sh`、`luma.pyz`、`luma-linux-x86_64.tar.gz` 和 `SHA256SUMS`，放在同一目录。`luma-sources.tar` 只在查看或重建源码时需要。
+从同一个[发布版本](https://github.com/tracyxiong1/luma-desktop/releases/tag/v0.1.0-beta.2)下载 `install.sh`、`luma.pyz`、`luma-linux-x86_64.tar.gz` 和 `SHA256SUMS`，放在同一目录。`luma-sources.tar` 只在查看或重建源码时需要。
 
 也可以在空目录中用下面的命令下载这四个文件。将 `<tag>` 替换为发布页上的完整版本号，保留开头的 `v`。
 
