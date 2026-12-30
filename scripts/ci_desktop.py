@@ -16,9 +16,10 @@ VERIFY = ROOT / '.local/verification'
 EDITOR_START = re.compile(
     rb'^CI_EDITOR_START (sandbox-helper|sandbox-unavailable|namespace|library|display|path-length|'
     rb'file-monitor|nested-sandbox|other-window|no-window|exited|unconfirmed)$', re.MULTILINE)
+SAVE_RESULT = rb'(?:missing|unchanged|changed|matched|blank|line-ending|residual|partial|extra)'
 EDITOR_SAVE = re.compile(
     rb'^CI_EDITOR_SAVE ((?:text|empty|marked-empty|marked-text) (?:paste|replace) (?:modified|readback|clean) '
-    rb'(?:missing|unchanged|changed|matched|blank|line-ending|residual|partial|extra))$', re.MULTILINE)
+    + SAVE_RESULT + rb')$', re.MULTILINE)
 CHROME_RESULT = re.compile(
     rb'^CI_CHROME (wheel step=[1-7] scroll=(?:match|stale|fractional|other) selection=(?:match|lost|changed))$',
     re.MULTILINE)

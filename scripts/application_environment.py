@@ -44,7 +44,7 @@ def proxy_environment(source):
     return proxies
 
 
-def external_environment(session, *, with_ime):
+def external_environment(session, *, with_ime, qt5_plugins=None):
     """Give Exec and D-Bus clients the same Qt defaults, separate from the shell."""
     environment = dict(session)
     # The shell's raster scene graph cannot host OpenGL textures. Applications
@@ -52,28 +52,32 @@ def external_environment(session, *, with_ime):
     if environment.get('QT_QUICK_BACKEND') == 'software':
         environment.pop('QT_QUICK_BACKEND')
     if with_ime:
-        # Qt 5's Wayland plugin lacks text-input-v3. Qt versions supporting
-        # multiple backends should prefer native Wayland when available.
+        paths = environment.get('QT_PLUGIN_PATH', '').split(os.pathsep)
+        # Use the private Qt 5 client only for the session default. Keep
+        # explicit input methods, user plugins and the XCB backend intact.
         if 'QT_IM_MODULE' not in environment:
+            if (qt5_plugins and environment.get('QT_QPA_PLATFORM') == 'wayland'
+                    and not any(key.startswith('FCITX_QT_') for key in environment)):
+                paths.append(str(qt5_plugins))
             environment['QT_IM_MODULE'] = 'fcitx'
             environment.setdefault('QT_IM_MODULES', 'wayland;fcitx')
         if (QT5_PLUGINS / 'platforminputcontexts/libfcitx5platforminputcontextplugin.so').is_file():
-            paths = environment.get('QT_PLUGIN_PATH', '').split(os.pathsep)
-            environment['QT_PLUGIN_PATH'] = os.pathsep.join(dict.fromkeys(
-                path for path in (*paths, str(QT5_PLUGINS)) if path))
+            paths.append(str(QT5_PLUGINS))
+        if any(paths):
+            environment['QT_PLUGIN_PATH'] = os.pathsep.join(dict.fromkeys(filter(None, paths)))
     return environment
 
 
-def application_environment(session, entry, executable, *, browser_gtk, with_ime=False):
+def application_environment(session, entry, executable, *, browser_gtk, with_ime=False, qt5_plugins=None):
     """Apply per-executable compatibility only to the child being launched."""
     if entry.desktop_id.startswith('org.luma.'):
         return dict(session)
-    environment = external_environment(session, with_ime=with_ime)
     # SMPlayer embeds mpv using an X11 window id (--wid). A wl_surface handle
     # is not an XID. Only select xcb when our private X server is available.
     if (executable in ('smplayer', '/usr/bin/smplayer') and session.get('DISPLAY')
             and session.get('XAUTHORITY') and session.get('QT_QPA_PLATFORM') == 'wayland'):
-        environment['QT_QPA_PLATFORM'] = 'xcb'
+        session = dict(session, QT_QPA_PLATFORM='xcb')
+    environment = external_environment(session, with_ime=with_ime, qt5_plugins=qt5_plugins)
     if (browser_gtk and session.get('XDG_CURRENT_DESKTOP') == 'Luma'
             and entry.public().get('system_browser_launcher')
             and executable == entry.command.split()[0]):

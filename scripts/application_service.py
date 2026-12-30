@@ -256,11 +256,12 @@ class Peer:
 class ApplicationService(NativeWindowOwners):
     def __init__(self, model, runtime, run, environment, *, bootstrap_capability=None,
                  owned_processes=(), recovery=None, document_recovery=None, portal_socket=None,
-                 usage_state=None, files_fonts=None, file_reveals=None, with_ime=False):
+                 usage_state=None, files_fonts=None, file_reveals=None, with_ime=False, qt5_plugins=None):
         self.model = model
         self.runtime, self.run = Path(runtime), Path(run)
         self.environment = dict(environment)
         self.with_ime = with_ime
+        self.qt5_plugins = qt5_plugins
         self.browser_gtk_trial = self.environment.pop('LUMA_EXPERIMENTAL_BROWSER_GTK', '') == '1'
         self.environment.pop('LUMA_CONTROL_TOKEN', None)
         self.environment.pop(WORKER_PID, None)
@@ -1284,7 +1285,8 @@ class ApplicationService(NativeWindowOwners):
             directory = self.run/'applications'/slot.instance
             directory.mkdir(parents=True, mode=0o700)
             environment = application_environment(self.environment, entry, slot.argv[0],
-                                                  browser_gtk=self.browser_gtk_trial, with_ime=self.with_ime)
+                                                  browser_gtk=self.browser_gtk_trial, with_ime=self.with_ime,
+                                                  qt5_plugins=self.qt5_plugins)
             environment.update(LUMA_APPLICATION_INSTANCE=slot.instance,
                 LUMA_APPLICATION_STATE_DIR=str(directory), LUMA_TEST_INPUT_LOG=str(directory/'input.txt'),
                 LUMA_IME_STATE_LOG=str(directory/'ime.json'))

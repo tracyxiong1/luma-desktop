@@ -162,6 +162,15 @@ class ApplicationPlanTests(unittest.TestCase):
         self.assertEqual(apps.diagnosis(apps.WINDOWS, 'No usable sandbox for private-value'),
                          'verify-linux-windows.py sandbox-unavailable')
 
+    def test_qt_save_diagnosis_reports_only_known_stages_and_results(self):
+        for detail in ('latin replace readback partial', 'mixed append readback unchanged'):
+            tail = 'CI_EDITOR_SAVE ' + detail
+            self.assertEqual(apps.diagnosis(apps.WORKFLOW, tail), apps.WORKFLOW + ' ' + detail)
+            self.assertEqual(apps.diagnosis(apps.EDITOR, tail), apps.EDITOR)
+            for invalid in (tail + ' private-value', tail.replace('readback', 'private-value'),
+                            tail.replace('latin', 'mixed').replace('append', 'replace')):
+                self.assertEqual(apps.diagnosis(apps.WORKFLOW, invalid), apps.WORKFLOW)
+
     def test_isolation_requires_unprivileged_offline_read_only_execution(self):
         with patch('os.geteuid', return_value=1001) as uid, patch('socket.if_nameindex',
                 return_value=[(1, 'lo')]) as network, patch('os.statvfs', return_value=Mock(f_flag=os.ST_RDONLY)) as fs:

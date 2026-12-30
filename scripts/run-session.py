@@ -745,6 +745,7 @@ def launch_generation(parser, args, core_recovery=None):
     ime_versions = {}
     stock_gtk4 = None
     ime_backports_root = None
+    qt5_plugins = None
     if args.with_ime:
         expected = dict(line.split('\t') for line in (ROOT / 'dependencies/ime-host-packages.tsv').read_text().splitlines())
         installed = subprocess.check_output(['dpkg-query', '-W', '-f=${Package}\t${Version}\n', *expected], text=True)
@@ -761,6 +762,8 @@ def launch_generation(parser, args, core_recovery=None):
                     if not ime_backports_root.is_dir():
                         raise ValueError('Run scripts/bootstrap-fcitx-backports.sh before --with-ime')
                     verify_backports(ime_backports_root)
+                    from fcitx_qt5 import load as load_qt5_plugins
+                    qt5_plugins = load_qt5_plugins()
                     if args.with_x11_ime:
                         from fcitx_xim import load
                         load()
@@ -1351,7 +1354,7 @@ def launch_generation(parser, args, core_recovery=None):
         # /run/user/<uid> alias. Applications verify the bus against their
         # XDG_RUNTIME_DIR. Outside clients need the original socket path.
         env['DBUS_SESSION_BUS_ADDRESS'] = f'unix:path={xdg_runtime / "bus"}'
-        bus_env = external_environment(env, with_ime=args.with_ime)
+        bus_env = external_environment(env, with_ime=args.with_ime, qt5_plugins=qt5_plugins)
         popup_preedit = args.with_remote and args.stock_ime and args.with_x11_ime
         if popup_preedit:
             # The stock GTK Fcitx frontend can commit inline preedit on X11
@@ -1677,7 +1680,7 @@ def launch_generation(parser, args, core_recovery=None):
         if remote_files:
             reveal_worker, reveal_gateway = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
         application_service = ApplicationService(application_model, runtime, run, app_env,
-            with_ime=args.with_ime,
+            with_ime=args.with_ime, qt5_plugins=qt5_plugins,
             bootstrap_capability=worker_capability, recovery=recovery,
             file_reveals=(reveal_worker, tuple(files_command)) if remote_files else None,
             files_fonts=(tuple(files_command), verified_fonts) if verified_fonts is not None else None,

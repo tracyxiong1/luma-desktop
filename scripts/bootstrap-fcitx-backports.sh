@@ -53,3 +53,5 @@ if [[ ! -e "$bundle" ]]; then
     mv -T -- "$out" "$bundle"
 fi
 /usr/bin/python3 -B "$frontend" --check
+
+bash "$root/scripts/build-fcitx-qt5.sh"

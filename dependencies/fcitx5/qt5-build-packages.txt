@@ -1,0 +1,9 @@
+libqt5core5a=5.15.8+dfsg-11+deb12u3
+libqt5gui5=5.15.8+dfsg-11+deb12u3
+libwayland-bin=1.21.0-1
+libwayland-client0=1.21.0-1
+libwayland-dev=1.21.0-1
+qtbase5-dev-tools=5.15.8+dfsg-11+deb12u3
+qtbase5-dev=5.15.8+dfsg-11+deb12u3
+qtbase5-private-dev=5.15.8+dfsg-11+deb12u3
+wayland-protocols=1.31-1

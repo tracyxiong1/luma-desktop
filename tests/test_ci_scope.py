@@ -1,5 +1,7 @@
+from fnmatch import fnmatchcase
 import os
 from pathlib import Path
+import re
 import runpy
 import subprocess
 import sys
@@ -44,6 +46,21 @@ class ScopeTest(unittest.TestCase):
                      'scripts/verify-desktop-handoff.py', 'scripts/verify-codex-collaboration.py'):
             self.assertEqual(select('push', MAIN, [path]), 'full')
             self.assertEqual(select('pull_request', 'refs/pull/42/merge', [path]), 'full')
+
+    def test_desktop_qt_cache_covers_its_inputs_without_the_separate_qt5_client(self):
+        root = SCRIPT.parents[2]
+        shell = runpy.run_path(str(root / 'scripts/qt_runtime.py'))['BUILD_INPUTS']
+        frontend = runpy.run_path(str(root / 'scripts/fcitx_qt5.py'))['INPUTS']
+        keys = []
+        for workflow, consumers in (('ci.yml', 2), ('linux-applications.yml', 1)):
+            config = (root / '.github/workflows' / workflow).read_text()
+            entries = [line.strip() for line in config.splitlines() if 'key: qt-bookworm-' in line]
+            self.assertEqual(len(entries), consumers)
+            keys.extend(entries)
+        self.assertEqual(len(set(keys)), 1)
+        patterns = re.findall(r"'([^']+)'", keys[0])
+        matched = {path for path in (*shell, *frontend) if any(fnmatchcase(path, p) for p in patterns)}
+        self.assertEqual(matched, set(shell))
 
     def test_application_probes_follow_the_desktop_plan(self):
         paths = ('scripts/verify-chromium-paste-menu.py', 'scripts/verify-chrome-text-roundtrip.py',
