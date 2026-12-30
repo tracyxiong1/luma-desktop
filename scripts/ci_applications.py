@@ -22,6 +22,7 @@ else:
 
 
 SHARDS = 4
+WEBKIT_SYSFS = ('/sys/block', '/sys/bus', '/sys/class', '/sys/dev', '/sys/devices')
 WINDOWS = 'verify-linux-windows.py'
 EDITOR = 'verify-editor-paste.py'
 WORKFLOW = 'verify-linux-workflows.py'
@@ -82,7 +83,12 @@ def cases(plan, shard):
 
 
 def packages(plan, shard):
-    return sorted({case.package for case in cases(plan, shard)})
+    required = {case.package for case in cases(plan, shard)}
+    if 'totem' in required:
+        # Grilo queries this D-Bus service at startup. Without it Totem
+        # opens a modal Browse Error before the first window operation.
+        required.add('tracker-miner-fs')
+    return sorted(required)
 
 
 def window_result(case, row):
@@ -95,7 +101,8 @@ def window_result(case, row):
         stage = row['stage'] if row['stage'] in stages else 'unknown'
         startup = row.get('startup')
         if startup in ('exited', 'no-window', 'unconfirmed', 'other-window', 'sandbox-helper',
-                       'sandbox-unavailable', 'namespace', 'library', 'display', 'path-length', 'file-monitor'):
+                       'sandbox-unavailable', 'namespace', 'library', 'display', 'path-length', 'file-monitor',
+                       'nested-sandbox'):
             stage += ' ' + startup
         return dict(status='failed', location=WINDOWS + ' ' + stage)
     limited = key == 'chromium' and row['status'] == 'limited' and row.get('external_prompt') is True
@@ -164,8 +171,12 @@ def diagnosis(script, tail):
 
 
 def isolated():
-    return (os.geteuid() != 0 and {name for _, name in socket.if_nameindex()} == {'lo'}
-            and all(os.statvfs(path).f_flag & os.ST_RDONLY for path in ('/', reports.ROOT)))
+    if os.geteuid() == 0 or {name for _, name in socket.if_nameindex()} != {'lo'}:
+        return False
+    try:
+        return all(os.statvfs(path).f_flag & os.ST_RDONLY for path in ('/', reports.ROOT, *WEBKIT_SYSFS))
+    except FileNotFoundError:
+        return False
 
 
 def probe():

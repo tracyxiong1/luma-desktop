@@ -192,6 +192,8 @@ class LinuxApplications(unittest.TestCase):
             self.assertEqual(status(root), 'sandbox-helper')
             log.write_bytes(b'Gio.IOErrorEnum: Unable to find default local file monitor type at private-path')
             self.assertEqual(status(root), 'file-monitor')
+            log.write_bytes(b"bwrap: Can't find source path /sys/block\nFailed to fully launch dbus-proxy: private")
+            self.assertEqual(status(root), 'nested-sandbox')
             self.assertEqual(startup_result(root, 'unrelated.desktop'), 'unconfirmed')
             state.write_text(json.dumps(dict(launches=[launch, launch])))
             self.assertEqual(status(root), 'unconfirmed')

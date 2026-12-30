@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import runpy
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
@@ -47,15 +48,22 @@ class ApplicationPlanTests(unittest.TestCase):
         self.assertIn('libreoffice-writer', apps.packages('quick', 0))
         self.assertNotIn('libreoffice-impress', apps.packages('quick', 0))
 
+    def test_only_totem_needs_the_local_tracker_service(self):
+        for plan, shard in [('quick', 0), *(('full', i) for i in range(apps.SHARDS))]:
+            packages = apps.packages(plan, shard)
+            self.assertEqual('totem' in packages, 'tracker-miner-fs' in packages)
+
     def test_vendor_archives_are_locked_and_belong_to_the_plan(self):
         packages = {item['package'] for item in apps.entries().values()}
         rows = (ROOT / '.github/ci/apps-vendors.txt').read_text().splitlines()
         self.assertEqual(len({line.split()[0] for line in rows}), 8)
         for line in rows:
-            name, digest, url = line.split()
+            name, digest, *urls = line.split()
             self.assertIn(name, packages)
             self.assertRegex(digest, '^[a-f0-9]{64}$')
-            self.assertTrue(url.startswith('https://') and url.endswith('.deb'))
+            self.assertGreaterEqual(len(set(urls)), 2 if name == 'linuxqq' else 1)
+            for url in urls:
+                self.assertTrue(url.startswith('https://') and url.endswith('.deb'))
 
     def test_vendor_download_checks_hash_and_package_name_before_publication(self):
         download = runpy.run_path(str(ROOT / '.github/ci/apps-download.py'))['download']
@@ -64,19 +72,51 @@ class ApplicationPlanTests(unittest.TestCase):
             content = b'fake package'
             expected = hashlib.sha256(content).hexdigest()
 
-            def fetch(command, *, check):
+            urls = ['https://example.test/one', 'https://example.test/two']
+
+            def fetch(command, *, check, timeout):
                 self.assertTrue(check)
                 self.assertIn('=https', command)
+                self.assertEqual(command[-1], urls[0])
                 Path(command[-2]).write_bytes(content)
 
             with patch('subprocess.run', fetch), patch('subprocess.check_output', return_value='linuxqq'):
                 with self.assertRaises(ValueError):
-                    download('linuxqq', '0' * 64, 'https://example.test/one', folder)
+                    download('linuxqq', '0' * 64, urls, folder)
                 with self.assertRaises(ValueError):
-                    download('code', expected, 'https://example.test/one', folder)
+                    download('code', expected, urls, folder)
                 self.assertFalse(list(folder.iterdir()))
-                download('linuxqq', expected, 'https://example.test/one', folder)
+                download('linuxqq', expected, urls, folder)
                 self.assertEqual((folder/'linuxqq.deb').read_bytes(), content)
+
+    def test_vendor_network_retry_discards_partial_files_and_checks_the_mirror(self):
+        download = runpy.run_path(str(ROOT / '.github/ci/apps-download.py'))['download']
+        urls = ['https://example.test/one', 'https://example.test/two']
+        content = b'verified mirror'
+        expected = hashlib.sha256(content).hexdigest()
+
+        def fetch(command, *, check, timeout):
+            archive = Path(command[-2])
+            self.assertFalse(archive.exists())
+            if command[-1] == urls[0]:
+                archive.write_bytes(b'partial')
+                raise subprocess.TimeoutExpired('curl', timeout)
+            self.assertEqual(command[-1], urls[1])
+            archive.write_bytes(content)
+
+        with tempfile.TemporaryDirectory() as tmp, patch('builtins.print'), patch(
+                'subprocess.check_output', return_value='linuxqq'):
+            folder = Path(tmp)
+            with patch('subprocess.run', side_effect=subprocess.CalledProcessError(28, 'curl')) as failed:
+                with self.assertRaises(subprocess.CalledProcessError):
+                    download('linuxqq', expected, urls, folder)
+                self.assertEqual(failed.call_count, 2)
+            with patch('subprocess.run', fetch):
+                with self.assertRaises(ValueError):
+                    download('linuxqq', '0' * 64, urls, folder)
+                self.assertFalse(list(folder.iterdir()))
+                download('linuxqq', expected, urls, folder)
+                self.assertEqual((folder / 'linuxqq.deb').read_bytes(), content)
 
     def test_windows_require_every_check_and_keep_the_known_prompt_visible(self):
         case = apps.Case('window-chromium', 'chromium', apps.WINDOWS, ('chromium',))
@@ -133,6 +173,8 @@ class ApplicationPlanTests(unittest.TestCase):
             self.assertFalse(apps.isolated())
             network.return_value.pop()
             fs.side_effect = [Mock(f_flag=os.ST_RDONLY), Mock(f_flag=0)]
+            self.assertFalse(apps.isolated())
+            fs.side_effect = [Mock(f_flag=os.ST_RDONLY)] * 2 + [FileNotFoundError('/sys/block')]
             self.assertFalse(apps.isolated())
 
     @patch.object(apps, 'isolated', return_value=True)
@@ -227,6 +269,8 @@ class ApplicationPlanTests(unittest.TestCase):
         for flag in ('--unshare-net', '--unshare-user', '--unshare-pid', '--clearenv', '--cap-drop ALL',
                      '--ro-bind "$PWD" /luma', '--ro-bind "$RUNNER_TEMP/apps-root" /'):
             self.assertIn(flag, runner)
+        for path in apps.WEBKIT_SYSFS:
+            self.assertIn(f'--ro-bind {path} {path}', runner)
         for flag in ('--privileged', '--no-sandbox', 'WEBKIT_DISABLE_SANDBOX', 'GITHUB_TOKEN', 'GITHUB_ENV', 'GITHUB_OUTPUT'):
             self.assertNotIn(flag, runner)
         rootfs = (ROOT / '.github/ci/apps-rootfs.sh').read_text()
