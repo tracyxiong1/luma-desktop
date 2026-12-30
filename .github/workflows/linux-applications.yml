@@ -63,7 +63,7 @@ jobs:
         id: qt
         with:
           path: .local/qt-wayland
-          key: qt-bookworm-${{ hashFiles('dependencies/qt*', 'dependencies/qt-wayland/**', 'dependencies/native-packages.*', 'dependencies/build-tools.txt', 'protocols/luma-shell-input-v1.xml', 'shell/requirements.txt', 'shell/*.cpp', 'shell/gui_notify.map', 'scripts/*qt*.sh', 'scripts/build-gui-notify.sh', 'scripts/qt_runtime.py', '.github/ci/build-qt.sh') }}
+          key: qt-bookworm-${{ hashFiles('dependencies/qt*', 'dependencies/qt-wayland/**', 'dependencies/native-packages.*', 'dependencies/build-tools.txt', 'protocols/luma-shell-input-v1.xml', 'shell/requirements.txt', 'shell/*.cpp', 'shell/gui_notify.map', 'scripts/bootstrap-qt-wayland.sh', 'scripts/build-gui-notify.sh', 'scripts/qt_runtime.py', '.github/ci/build-qt.sh') }}
       - name: Build pinned Qt Gui and Wayland client on Debian 12
         if: steps.qt.outputs.cache-hit != 'true'
         run: |
