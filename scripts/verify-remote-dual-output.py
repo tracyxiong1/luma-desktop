@@ -1386,19 +1386,20 @@ def exercise_secondary_window(desk, report, right, viewport, leases, socket, rec
     popup = open_window()
     # Suppress the next permission reply while the RFB socket is still live.
     # Closing the popup must not depend on a successful response.
-    pending = []
-    path = '**/output/secondary/window'
-    page.route(path, lambda route: pending.append(route))
-    try:
-        with popup.expect_event('close', timeout=5000):
-            popup.keyboard.down('Shift')
-            wait(lambda: metrics()['keyboard_modifiers']['shift'], 'popup Shift reaches the seat')
-        assert pending and page.locator('body[data-state=connected]').count() == 1
-        wait(released, 'permission timeout releases popup input')
-    finally:
-        page.unroute(path)
-        for route in pending:
-            route.abort()
+    page.evaluate('''() => {
+        const fetch = window.fetch;
+        window.fetch = (path, options) => {
+            if (path !== '/output/secondary/window') return fetch(path, options);
+            window.fetch = fetch;
+            window.checkStalled = true;
+            return new Promise((_, reject) => options.signal.addEventListener('abort', () => reject(options.signal.reason)));
+        };
+    }''')
+    with popup.expect_event('close', timeout=5000):
+        popup.keyboard.down('Shift')
+        wait(lambda: metrics()['keyboard_modifiers']['shift'], 'popup Shift reaches the seat')
+    assert page.evaluate('window.checkStalled && document.body.dataset.state === "connected"')
+    wait(released, 'permission timeout releases popup input')
     record('an unanswered output check closes the popup and releases its key without retiring the viewer')
 
     popup = open_window()
