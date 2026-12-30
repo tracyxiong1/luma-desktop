@@ -43,6 +43,30 @@ mod tests {
     use super::*;
 
     #[test]
+    fn secondary_input_is_bound_to_one_unlocked_generation() {
+        use serde_json::json;
+        let primary = json!({"kind":"keysym", "keysym":97, "pressed":true});
+        let mut secondary = primary.clone();
+        secondary["secondary_lock_generation"] = json!(0);
+        let pointer =
+            json!({"kind":"pointer", "x":100, "y":60, "mask":1, "secondary_lock_generation":0});
+        let events = RemoteEvent::parse_batch(&json!([primary, secondary, pointer])).unwrap();
+        assert!(events[0].allowed_on(true, 1));
+        for event in &events[1..] {
+            assert!(event.allowed_on(false, 0));
+            assert!(!event.allowed_on(true, 0));
+            assert!(!event.allowed_on(false, 1));
+        }
+        for invalid in [json!(null), json!(-1), json!("0"), json!(true)] {
+            secondary["secondary_lock_generation"] = invalid;
+            assert_eq!(
+                RemoteEvent::parse_batch(&json!([primary, secondary])).err(),
+                Some("invalid_remote_seat_event")
+            );
+        }
+    }
+
+    #[test]
     fn rfb_symbols_resolve_in_the_guest_layout() {
         let context = xkb::Context::new(xkb::CONTEXT_NO_FLAGS);
         let map = xkb::Keymap::new_from_names(
@@ -183,13 +207,51 @@ fn rfb_key_press(
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum RemoteEvent {
-    Key { keycode: u8, pressed: bool },
-    Keysym { keysym: u32, pressed: bool },
-    Pointer { x: u16, y: u16, mask: u8 },
-    Scroll { x: u16, y: u16, dx: i16, dy: i16 },
+    Key {
+        keycode: u8,
+        pressed: bool,
+    },
+    Keysym {
+        keysym: u32,
+        pressed: bool,
+        #[serde(default, deserialize_with = "secondary_generation")]
+        secondary_lock_generation: Option<u64>,
+    },
+    Pointer {
+        x: u16,
+        y: u16,
+        mask: u8,
+        #[serde(default, deserialize_with = "secondary_generation")]
+        secondary_lock_generation: Option<u64>,
+    },
+    Scroll {
+        x: u16,
+        y: u16,
+        dx: i16,
+        dy: i16,
+    },
+}
+
+// Only an omitted field denotes the primary viewer. Explicit null is invalid.
+fn secondary_generation<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<u64>, D::Error> {
+    u64::deserialize(d).map(Some)
 }
 
 impl RemoteEvent {
+    fn allowed_on(&self, locked: bool, generation: u64) -> bool {
+        match self {
+            Self::Keysym {
+                secondary_lock_generation: Some(expected),
+                ..
+            }
+            | Self::Pointer {
+                secondary_lock_generation: Some(expected),
+                ..
+            } => !locked && generation == *expected,
+            _ => true,
+        }
+    }
+
     pub(crate) fn parse_batch(value: &Value) -> Result<Vec<Self>, &'static str> {
         let values = value
             .as_array()
@@ -368,6 +430,11 @@ impl Luma {
         }
         let events = RemoteEvent::parse_batch(value)?;
         for event in events {
+            // A preceding event in this same batch can lock the session. The
+            // primary viewer remains available to operate the locker.
+            if !event.allowed_on(self.session_locked(), self.session_lock.generation) {
+                continue;
+            }
             if !matches!(&event, RemoteEvent::Pointer { .. }) {
                 self.retain_held_click(None);
             }
@@ -376,8 +443,17 @@ impl Luma {
                 RemoteEvent::Key { keycode, pressed } => {
                     self.deliver_remote_key(keycode, pressed, at);
                 }
-                RemoteEvent::Keysym { keysym, pressed } => {
-                    self.deliver_remote_keysym(keysym, pressed, at);
+                RemoteEvent::Keysym {
+                    keysym,
+                    pressed,
+                    secondary_lock_generation,
+                } => {
+                    self.deliver_remote_keysym(
+                        keysym,
+                        pressed,
+                        at,
+                        secondary_lock_generation.is_some(),
+                    );
                 }
                 RemoteEvent::Scroll { x, y, dx, dy } => {
                     let Some(position) = self.host_to_logical((f64::from(x), f64::from(y)).into())
@@ -416,7 +492,14 @@ impl Luma {
                     );
                     self.schedule_remote_scroll_stop();
                 }
-                RemoteEvent::Pointer { x, y, mask } => self.deliver_remote_pointer(x, y, mask, at),
+                RemoteEvent::Pointer {
+                    x,
+                    y,
+                    mask,
+                    secondary_lock_generation,
+                } => {
+                    self.deliver_remote_pointer(x, y, mask, at, secondary_lock_generation.is_some())
+                }
             }
         }
         Ok(())
@@ -442,7 +525,7 @@ impl Luma {
         );
     }
 
-    fn deliver_remote_keysym(&mut self, symbol: u32, pressed: bool, at: u64) {
+    fn deliver_remote_keysym(&mut self, symbol: u32, pressed: bool, at: u64, secondary: bool) {
         // These private browser cleanup markers are layout independent.
         let cleanup_code = match symbol {
             keysyms::KEY_F22 => Some(POINTER_CANCEL_KEY),
@@ -457,7 +540,7 @@ impl Luma {
         let tracked = self.remote_input.control_keycodes();
         if !pressed {
             // The modifier state may have changed between the two edges.
-            if let Some(code) = tracked.remove(&symbol) {
+            if let Some((code, _)) = tracked.remove(&symbol) {
                 self.deliver_remote_key(code, false, at);
             }
             return;
@@ -466,7 +549,7 @@ impl Luma {
             return;
         }
 
-        let held: Vec<_> = tracked.values().copied().collect();
+        let held: Vec<_> = tracked.values().map(|&(code, _)| code).collect();
         let keyboard = self.seat.get_keyboard().unwrap();
         let press = keyboard.with_xkb_state(self, |context| {
             let xkb = context.xkb().lock().unwrap();
@@ -481,7 +564,7 @@ impl Luma {
         };
         self.remote_input
             .control_keycodes()
-            .insert(symbol, press.code);
+            .insert(symbol, (press.code, secondary));
 
         // Restore the client's modifier state before its next key. Route all
         // edges in order through the same shortcut and IME gates as other keys.
@@ -505,9 +588,9 @@ impl Luma {
             })
     }
 
-    fn deliver_remote_pointer(&mut self, x: u16, y: u16, mask: u8, at: u64) {
+    fn deliver_remote_pointer(&mut self, x: u16, y: u16, mask: u8, at: u64, secondary: bool) {
         self.finish_remote_scroll();
-        let previous = self.remote_input.set_control_pointer_mask(mask);
+        let previous = self.remote_input.set_control_pointer_mask(mask, secondary);
         let position = self.host_to_logical((f64::from(x), f64::from(y)).into());
         let inside = position.is_some();
         // RFB repeats the pointer coordinates with every button transition.

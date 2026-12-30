@@ -11,6 +11,7 @@ import os
 from pathlib import Path
 import re
 import runpy
+import shlex
 import signal
 import subprocess
 import time
@@ -1241,7 +1242,239 @@ def exercise_foreground_rotation(desk, canvas, right, viewport, leases, record, 
     record('background return preserves the original secondary rotation and later viewport updates')
 
 
-def exercise(desk, report, secondary_scale, record, *, hotplug, result, viewport=None, proxy=None):
+def exercise_secondary_window(desk, report, right, viewport, leases, socket, record, focus, errors):
+    page = desk.page
+    preview = page.locator('#preview-output')
+    button = page.locator('#secondary-window')
+    commands = desk.run.parent/'locker-events'
+    scale = right['scale']
+
+    def activate(target):
+        # Xvfb has no window manager to transfer keyboard focus on a CDP click.
+        title = 'Luma test primary' if target == page else 'Luma test secondary'
+        target.bring_to_front()
+        target.evaluate('title => {document.title = title}', title)
+        focus('.*' + title)
+        target.wait_for_function('document.hasFocus()', timeout=5000)
+
+    def display(control):
+        activate(page)
+        if not control.is_visible() and page.locator('#display-options').is_visible():
+            page.locator('#display-options').click()
+        return control
+
+    def open_window():
+        display(button)
+        with page.context.expect_page(timeout=5000) as new:
+            button.click()
+        popup = new.value
+        popup.on('pageerror', lambda error: errors.append(str(error)))
+        popup.on('websocket', lambda _: errors.append('unexpected socket in the secondary window'))
+        popup.locator('canvas').wait_for(state='visible', timeout=5000)
+        assert popup.url == 'about:blank' and popup.evaluate('window.opener === null && !document.cookie')
+        assert popup.evaluate("!document.referrer.includes('#') && !sessionStorage.length")
+        assert preview.input_value() == 'primary'
+        activate(popup)
+        return popup
+
+    def metrics():
+        return desk.control.request('metrics')
+
+    def released():
+        state = metrics()
+        return not any(state[key] for key in ('keyboard_pressed_count', 'pointer_buttons_pressed',
+                                               'pointer_internal_pressed_count', 'pointer_grabbed'))
+
+    def owner():
+        return desk.control.request('remote_input_status')['remote_input']
+
+    def settled(degrees=0):
+        return wait_mode(desk, 1280, 800, 1.25, scale, degrees)
+
+    viewport(390, 844, 1.25)
+    settled()
+    display(preview).select_option('secondary')
+    page.evaluate('() => {window.savedOpen = window.open; window.open = () => null}')
+    try:
+        display(button).click()
+        assert preview.input_value() == 'secondary'
+        notice = page.locator('#secondary-window-status')
+        assert notice.is_visible() and notice.inner_text().strip()
+    finally:
+        page.evaluate('() => {window.open = window.savedOpen; delete window.savedOpen}')
+    popup = open_window()
+    with popup.expect_event('close', timeout=5000):
+        display(button).click()
+    assert preview.input_value() == 'secondary'
+    record('popup blocking preserves the previous view and the 390px toolbar can restore it after a retry')
+    if page.locator('#display-tools:popover-open').count():
+        page.locator('#display-options').click()
+    viewport(1520, 1020, 1.25)
+    settled()
+
+    display(preview).select_option('all')
+    popup = open_window()
+    canvas = popup.locator('canvas')
+    cdp = page.context.new_cdp_session(popup)
+    for degrees, dpr in ((0, 1), (90, 2), (180, 1), (270, 2), (0, 2)):
+        if degrees != right['rotation']:
+            display(page.locator('#secondary-rotation')).select_option(str(degrees))
+        _, left, right = settled(degrees)
+        activate(popup)
+        cdp.send('Emulation.setDeviceMetricsOverride', dict(width=390, height=590, deviceScaleFactor=dpr, mobile=False))
+        w, h = right['physical_width'], right['physical_height']
+        if degrees in (90, 270):
+            w, h = h, w
+        popup.wait_for_function("""([w, h, dpr, red]) => {
+            const canvas = document.querySelector('canvas');
+            return devicePixelRatio === dpr && canvas.width === w && canvas.height === h &&
+              canvas.getContext('2d').getImageData(60, 60, 1, 1).data[0] === red;
+        }""", arg=[w, h, dpr, dual.COLOR[0]])
+        box = canvas.bounding_box()
+        assert box and box['width'] <= 391 and box['height'] <= 591
+        factor = box['width'] / w
+        assert abs(box['height'] - h * factor) <= 1
+        x, y = 121, 166
+        # Chromium truncates fractional wheel coordinates before delivering
+        # the event. Aim both devices at the same whole CSS pixel.
+        point = round(box['x'] + x * scale * factor), round(box['y'] + y * scale * factor)
+        wait(lambda: helpers.read(report).get('surface_size') == dual.rect(right)[2:],
+             'Qt commits the fullscreen secondary size')
+        before = helpers.read(report)['click_count']
+        popup.mouse.click(*point)
+        hit = wait(lambda: probe if (probe := helpers.read(report))['click_count'] > before else None,
+                   'the fullscreen Qt client reports a new popup click')
+        tolerance = math.ceil(1 / (factor * scale))
+        assert hit['click_count'] == before + 1
+        assert all(abs(a - b) <= tolerance for a, b in zip(hit['click'], (x, y))), hit['click']
+        if degrees == 90:
+            with socket.expect_event('framesent', lambda frame: isinstance(frame, bytes)
+                    and len(frame) == 15 and frame[0] == 253 and frame[9:11] == b'\x05\x10',
+                    timeout=3000) as wheel:
+                popup.mouse.wheel(0, 120)
+            expected = left['physical_width'] + h - y * scale, x * scale
+            actual = [int.from_bytes(wheel.value[i:i+2], 'big') for i in (11, 13)]
+            assert all(abs(a - b) <= math.ceil(1 / factor) for a, b in zip(actual, expected)), (
+                actual, expected, point, box, scale)
+        record('Qt receives one click from a narrow secondary window', rotation=degrees, dpr=dpr, click=hit['click'])
+
+    popup.keyboard.press('F8')
+    popup.wait_for_function("""() => {
+        const pixel = document.querySelector('canvas').getContext('2d').getImageData(90, 90, 1, 1).data;
+        return pixel[0] === 36 && pixel[1] === 179 && pixel[2] === 92;
+    }""")
+    popup.keyboard.down('Shift')
+    popup.mouse.down()
+    wait(lambda: (s := metrics())['keyboard_modifiers']['shift'] and s['pointer_buttons_pressed'] == 1,
+         'the popup holds a remote button and Shift')
+    activate(page)
+    wait(released, 'moving focus to the primary releases the popup drag and modifier')
+    popup.keyboard.up('Shift')
+    popup.mouse.up()
+    activate(page)
+    if page.locator('#display-tools:popover-open').count():
+        page.locator('#display-options').click()
+    desk.mouse_click(*desk.window_point(desk.window('org.luma.Probe'), left, 100, 180))
+    page.keyboard.type('primary')
+    wait(lambda: helpers.read(desk.run/'qt-ime.json').get('text') == 'primary',
+         'the primary Notes window receives lowercase input once')
+    popup.close()
+    page.wait_for_function("document.querySelector('#preview-output').value === 'all'")
+    assert len(leases) == 1
+    record('popup keyboard repaints the live Qt client, focus releases input and native close restores both outputs')
+
+    popup = open_window()
+    # Suppress the next permission reply while the RFB socket is still live.
+    # Closing the popup must not depend on a successful response.
+    pending = []
+    path = '**/output/secondary/window'
+    page.route(path, lambda route: pending.append(route))
+    try:
+        with popup.expect_event('close', timeout=5000):
+            popup.keyboard.down('Shift')
+            wait(lambda: metrics()['keyboard_modifiers']['shift'], 'popup Shift reaches the seat')
+        assert pending and page.locator('body[data-state=connected]').count() == 1
+        wait(released, 'permission timeout releases popup input')
+    finally:
+        page.unroute(path)
+        for route in pending:
+            route.abort()
+    record('an unanswered output check closes the popup and releases its key without retiring the viewer')
+
+    popup = open_window()
+    page.evaluate('window.holdTestKey = true')
+    popup.keyboard.press('x')
+    page.evaluate('window.holdTestKey = false')
+    activate(page)
+    desk.canvas.focus()
+    with popup.expect_event('close', timeout=6000):
+        page.keyboard.press('Meta+l')
+    wait(lambda: (commands/'locked').exists() and metrics()['session_lock'] == 'locked', 'the test locker owns the seat')
+    (commands/'draw').touch()
+    wait(lambda: (commands/'keyboard').exists(), 'locker keyboard focus')
+    # The fixture accepts exactly one 'a' before Enter. If the delayed 'x'
+    # reaches the locker first it will reject this unlock on the same socket.
+    assert page.evaluate('window.deliverTestKey()') == 2
+    desk.canvas.focus()
+    page.keyboard.press('a')
+    page.keyboard.press('Enter')
+    wait(lambda: metrics()['session_lock'] == 'unlocked', 'primary window unlocks the fixture')
+    assert len(leases) == 1 and popup.is_closed()
+    assert not (commands/'rejected').exists()
+    record('lock closes the popup and the locker ignores in-flight secondary input before primary unlock')
+
+    popup = open_window()
+    with popup.expect_event('close', timeout=6000):
+        display(page.locator('#secondary-display')).click()
+    wait(lambda: len(desk.state()['outputs']) == 1 and page.locator('#secondary-display').is_enabled(),
+         'unplug leaves the primary interactive')
+    assert button.is_hidden() and preview.input_value() == 'all'
+    display(page.locator('#secondary-display')).click()
+    settled()
+    assert len(leases) == 1 and popup.is_closed()
+    record('unplug closes the popup and replug keeps a single connection')
+
+    # Use a separate native window for the handoff request. A hidden tab
+    # cannot reliably interact with the pending request on a headful browser.
+    popup = open_window()
+    with page.context.expect_page(timeout=5000) as waiting:
+        page.evaluate("() => {window.open('/', '_blank', 'popup,width=800,height=640')}")
+    peer = waiting.value
+    peer.wait_for_selector('body[data-state=busy]', timeout=8000)
+    peer.bring_to_front()
+    peer.evaluate("document.title = 'Luma test peer'")
+    focus('.*Luma test peer')
+    peer.locator('#request-control').click(timeout=8000)
+    activate(page)
+    with popup.expect_event('close', timeout=10000):
+        page.locator('#allow-request').click()
+    peer.wait_for_selector('body[data-state=available]')
+    assert button.is_disabled() and owner()['phase'] == 'fenced'
+    page.locator('#reclaim-control').click()
+    page.wait_for_selector('body[data-state=available]')
+    peer.close()
+    page.locator('#reconnect').click()
+    settled()
+    assert len(leases) == 2 and leases[0] != leases[1]
+    record('consenting to handoff fences the former viewer and closes the popup before reclaim')
+
+    popup = open_window()
+    with popup.expect_event('close', timeout=5000):
+        activate(page)
+        page.locator('#disconnect').click()
+    page.wait_for_selector('body[data-state=disconnected]')
+    wait(lambda: owner()['phase'] == 'fenced', 'disconnect retires the lease')
+    page.locator('#reconnect').click()
+    settled()
+    assert len(set(leases)) == len(leases) == 3 and popup.is_closed()
+    popup = open_window()
+    with popup.expect_event('close', timeout=5000):
+        page.close()
+    wait(lambda: owner()['phase'] == 'fenced' and released(), 'closing the primary retires all input')
+    record('disconnect and primary window exit both close the popup and release ownership')
+
+
+def exercise(desk, report, secondary_scale, record, *, hotplug, result, viewport=None, proxy=None, focus=None):
     page = desk.page
     leases = []
     sockets = []
@@ -1269,6 +1502,29 @@ def exercise(desk, report, secondary_scale, record, *, hotplug, result, viewport
     viewport(1520, 1020, 1.25)
     url = (desk.run/'remote-url').read_text().strip()
     assert link_mode(url) == result['mode']
+    if result['secondary_window']:
+        # Install before ConnectionHealth binds send. Only delay the synthetic
+        # secondary X key pair, leaving all other messages in normal order.
+        page.add_init_script('''(() => {
+            const send = WebSocket.prototype.send;
+            const held = [];
+            WebSocket.prototype.send = function (message) {
+                if (window.holdTestKey && ArrayBuffer.isView(message)) {
+                    const data = new Uint8Array(message.buffer, message.byteOffset, message.byteLength);
+                    const key = (data.length === 17 && data[9] === 4) || (data.length === 21 && data[9] === 255);
+                    if (data[0] === 253 && key && new DataView(data.buffer, data.byteOffset).getUint32(13) === 120) {
+                        held.push([this, data.slice()]);
+                        return;
+                    }
+                }
+                send.call(this, message);
+            };
+            window.deliverTestKey = () => {
+                const frames = held.splice(0);
+                for (const [socket, data] of frames) send.call(socket, data);
+                return frames.length;
+            };
+        })()''')
     measurement = ViewerMeasurement(page)
     with page.expect_response(lambda response: urlsplit(response.url).path == '/viewer.js') as viewer, \
             page.expect_response(lambda response: urlsplit(response.url).path == '/connection-health.js') as health:
@@ -1318,6 +1574,10 @@ def exercise(desk, report, secondary_scale, record, *, hotplug, result, viewport
     page.keyboard.press('F11')
     wait(lambda: (w := desk.window(dual.APP)) and w['fullscreen'] and not w['layout_pending']
          and dual.rect(w) == dual.rect(right), 'original probe is fullscreen on the right only')
+    if result['secondary_window']:
+        exercise_secondary_window(desk, report, right, viewport, leases, sockets[0], record, focus, errors)
+        assert not errors, errors
+        return
     desk.browser_checked(page.locator('#fit'), True)
     desk.browser_checked(page.locator('#resize'), True)
     # Firefox rounds innerWidth, while the viewer floors the fractional
@@ -1702,6 +1962,8 @@ def main():
     parser.add_argument('--secondary-scale', type=float, choices=(1.0, 1.25, 1.5, 2.0))
     exercises = parser.add_mutually_exclusive_group()
     exercises.add_argument('--hotplug', action='store_true', help='also toggle the secondary from the browser')
+    exercises.add_argument('--secondary-window', action='store_true',
+                           help='run the Chromium two-window interaction and owner lifecycle checks')
     exercises.add_argument('--seam-drag-loss', action='store_true',
                            help='lose the browser connection while a title drag crosses the output seam')
     parser.add_argument('--fullscreen-desktop-close', action='store_true',
@@ -1734,6 +1996,9 @@ def main():
     browsers.add_argument('--firefox-executable', type=Path, help='use the selected Firefox with native X11 resize and zoom')
     browsers.add_argument('--chromium-executable', type=Path, help='use the selected Chromium for the CDP viewer')
     args = parser.parse_args()
+    if args.secondary_window and (args.firefox_executable or args.churn_cycles or args.fullscreen_desktop_close
+                                  or args.foreground_rotation):
+        parser.error('--secondary-window is a standalone Chromium scenario')
     if args.hotplug_cycles < 1 or (args.hotplug_cycles > 1 and not args.hotplug):
         parser.error('--hotplug-cycles requires a positive count and --hotplug to repeat')
     if args.keep_hotplug_lease and not args.hotplug:
@@ -1762,7 +2027,7 @@ def main():
     mixed.wallpaper.write_image(config/f'wallpaper-output-{digest}.png', mixed.RIGHT)
     lease.close()
 
-    result = dict(passed=False, checks=[], mode='hd' if args.direct_desktop else 'rfb',
+    result = dict(passed=False, checks=[], secondary_window=args.secondary_window, mode='hd' if args.direct_desktop else 'rfb',
                   fixed_secondary_scale=args.secondary_scale,
                   foreground_rotation_requested=args.foreground_rotation,
                   fullscreen_desktop_close=args.fullscreen_desktop_close,
@@ -1811,6 +2076,20 @@ def main():
             flags.append('--headless')
         if args.secondary_scale is not None:
             flags += ['--virtual-secondary-scale', str(args.secondary_scale)]
+        if args.secondary_window:
+            lock = runpy.run_path(str(ROOT/'scripts/verify-session-lock.py'))
+            commands = base/'locker-events'
+            commands.mkdir(mode=0o700)
+            binary, _ = lock['build_fixture'](base)
+            locker = base/'locker'
+            locker.write_text('#!/bin/sh\nexec '+shlex.join([str(binary), str(commands)])+'\n')
+            locker.chmod(0o700)
+            flags.extend(['--session-locker', str(locker)])
+            for path in ('remote/secondary-window.js', 'remote/secondary-view.js', 'remote/canvas-damage.js',
+                         'remote/rfb_capture.py', 'remote/transport.py'):
+                sources[path] = hashlib.sha256((product/path).read_bytes()).hexdigest()
+            for path in ('scripts/verify-session-lock.py', 'tests/clients/session-lock.c'):
+                sources[path] = hashlib.sha256((ROOT/path).read_bytes()).hexdigest()
         with helpers.launch(run, home, profile, remote=not args.direct_desktop, extra_args=flags,
                             session_root=product, launcher=launcher) as (_, session):
             result['host_backend'] = session['host_backend']
@@ -1821,7 +2100,8 @@ def main():
             trace = base/'output-probe-wayland.log' if args.trace_probe_wayland else None
             if trace is not None:
                 result['probe_wayland_trace'] = trace.name
-            report = dual.install_probe(base, profile, run, session_root=product, wayland_trace=trace,
+            report = dual.install_probe(base, profile, run, paint_switch=args.secondary_window,
+                                        session_root=product, wayland_trace=trace,
                                         text_reference=args.check_churn_text)
             result['running_core_sha256'] = session['compositor_build']['sha256']
             if bundle:
@@ -1850,7 +2130,7 @@ def main():
                     if args.seam_drag_loss:
                         proxy = FaultProxy(session['remote']['port'], path='/websocket')
                     exercise(desk, report, args.secondary_scale, record,
-                             hotplug=args.hotplug, result=result, proxy=proxy,
+                             hotplug=args.hotplug, result=result, proxy=proxy, focus=browser.focus,
                              viewport=FirefoxViewport(browser) if firefox else None)
                 finally:
                     browser.close()

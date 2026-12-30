@@ -10,7 +10,7 @@ export function arrangeToolbar(toolbar, fit) {
 
   // Keep the monitor choices together in their original tab order. The
   // display popover is also opened by the canvas keyboard shortcut.
-  display.append(...toolbar.querySelectorAll('#preview-output-control, #secondary-display, #secondary-orientation'));
+  display.append(...toolbar.querySelectorAll('#preview-output-control, #secondary-window, #secondary-display, #secondary-orientation'));
   const compact = matchMedia('(max-width: 760px)');
   const items = [
     '#quality-open', '#continuous-updates-control', 'label:has(#audio-voice)', '#microphone-status',

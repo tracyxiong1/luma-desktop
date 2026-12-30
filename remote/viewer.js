@@ -7,6 +7,8 @@ import { encodings } from '/novnc/core/encodings.js';
 import GestureHandler from '/novnc/core/input/gesturehandler.js';
 import { releaseCapture, setCapture, stopEvent } from '/novnc/core/util/events.js';
 import { installCanvasDamage, copyVisibleStrip, largeScrollBand, scrollCopySamples } from '/canvas-damage.js';
+import { previewTransforms, rotatedBoundsOrigin } from '/secondary-window.js';
+import { SecondaryView } from '/secondary-view.js';
 import { ConnectionHealth } from '/connection-health.js';
 import { connectionPanel } from '/quality.js';
 import { wholePixels, wheelBurst, wheelUnit } from '/wheel-input.js';
@@ -30,21 +32,6 @@ const modifierFlags = new Map([
 const mouseButtonBits = [1, 4, 2, 8];
 const backMask = 1 << 7;
 const heldMouseMask = 7 | backMask;
-// Inverse of the rotation already applied to each output in the RFB canvas.
-const previewTransforms = {
-  0: [1, 0, 0, 1],
-  90: [0, -1, 1, 0],
-  180: [-1, 0, 0, -1],
-  270: [0, 1, -1, 0],
-};
-
-function rotatedBoundsOrigin([a, b, c, d], x, width, height) {
-  return [
-    a * x + Math.min(0, a * width) + Math.min(0, c * height),
-    b * x + Math.min(0, b * width) + Math.min(0, d * height),
-  ];
-}
-
 const SLOW_RFB_ROUND_TRIP_MS = 120;
 const RECOVERED_RFB_ROUND_TRIP_MS = 80;
 const SLOW_RFB_PROBES = 2;
@@ -254,7 +241,9 @@ class ClearRFB extends RFB {
 
   constructor(...args) {
     super(...args);
-    installCanvasDamage(this._display);
+    installCanvasDamage(this._display, right => {
+      if (this.secondaryView && right > this.previewRegions.secondary?.x) this.secondaryView.draw();
+    });
     this.quickCopies = 0;
     this.initialUpdateReceived = false;
     this.initialPullDeferred = true;
@@ -395,7 +384,7 @@ class ClearRFB extends RFB {
   get wantsContinuousUpdates() {
     return Boolean(this.continuousUpdatesPreference && !this.initialPullDeferred && !document.hidden);
   }
-  get suspendDesktopPulls() { return document.hidden && !this.viewOnly; }
+  get suspendDesktopPulls() { return document.hidden && !this.secondaryView && !this.viewOnly; }
 
   setContinuousUpdates(enabled) {
     if (!this.transportConnected || !this.continuousUpdatesSupported ||
@@ -1219,7 +1208,7 @@ class ClearRFB extends RFB {
     pull();
   }
   _handleMouse(event) {
-    if (this.touchInputInProgress) return stopEvent(event);
+    if (this.secondaryInput || this.touchInputInProgress) return stopEvent(event);
     if (event.type === 'mousedown' || event.type === 'mouseup') {
       this.pixelCarry = null;
       this.wheelAxes = null;
@@ -1588,6 +1577,7 @@ class ClearRFB extends RFB {
     this.requestInputFrame();
   }
   _handleWheel(event) {
+    if (this.secondaryInput) return stopEvent(event);
     this.sceneChanges = 0;
     if (this.touchInputInProgress) return stopEvent(event);
     if (!this.inputConnected()) return super._handleWheel(event);
@@ -2091,11 +2081,17 @@ class ClearRFB extends RFB {
     if (cancelTouch && this._gestures.contactsRemain) this.resetTouchGestures();
     const canSend = this.inputConnected() && this.health?.check();
     const release = () => {
+      // noVNC's deferred Windows Ctrl cannot follow focus to the other window.
+      clearTimeout(this._keyboard._altGrTimeout);
+      this._keyboard._altGrArmed = false;
       this._keyboard._allKeysUp();
       this.clearPendingMouseMove();
       this.touchButtonMask = 0;
       this._mouseButtonMask = 0;
-      if (canSend && this.inputConnected() && Number.isFinite(this._mousePos.x)) {
+      if (this.secondaryInput) {
+        if (canSend && this.inputConnected() && this.lastPointer)
+          RFB.messages.pointerEvent(this._sock, ...this.lastPointer, 0);
+      } else if (canSend && this.inputConnected() && Number.isFinite(this._mousePos.x)) {
         this._sendMouse(this._mousePos.x, this._mousePos.y, 0, true);
       }
     };
@@ -2108,6 +2104,7 @@ class ClearRFB extends RFB {
       try { release(); }
       finally { this._keyboard.onkeyevent = onkeyevent; }
     }
+    this.secondaryInput = false;
     this.releaseMouseCapture();
     releaseCapture();
     this.resumeViewportResize();
@@ -2262,6 +2259,8 @@ const secondaryDisplay = document.querySelector('#secondary-display');
 const secondaryOrientation = document.querySelector('#secondary-orientation');
 const secondaryRotation = document.querySelector('#secondary-rotation');
 const previewOutput = document.querySelector('#preview-output');
+const secondaryWindow = document.querySelector('#secondary-window');
+const secondaryStatus = document.querySelector('#secondary-window-status');
 const previewOutputControl = document.querySelector('#preview-output-control');
 const desktop = document.querySelector('#desktop');
 const desktopSize = document.querySelector('#desktop-size');
@@ -2476,7 +2475,12 @@ function state(name, text, canCancelConnect = false) {
   disconnect.hidden = disconnect.disabled;
   secondaryDisplay.disabled = !connected || secondaryDisplay.hidden;
   secondaryRotation.disabled = !connected || secondaryOrientation.hidden;
-  previewOutput.disabled = !connected || previewOutputControl.hidden;
+  if (!connected) {
+    if (name === 'resizing') rfb?.secondaryView?.pause();
+    else rfb?.secondaryView?.window.close();
+    secondaryStatus.textContent = '';
+  }
+  updateSecondaryControls();
   clipboardOpen.disabled = !connected || !clipboardMax;
   textInput.update(activeLease, textInputCapability, connected);
   if (clipboardEdit && clipboardEdit.lease !== activeLease) clearClipboardPanel();
@@ -2494,6 +2498,7 @@ function stopClient(client) {
   clearTimeout(client.scrollEnd);
   client.health?.stop();
   client.transportConnected = false;
+  client.secondaryView?.window.close();
   // Stop sends before ungrabbing: noVNC clears its pressed-key state while
   // ungrabbing, but those synthetic releases must not queue on a lost socket.
   client.viewOnly = true;
@@ -2842,6 +2847,7 @@ async function connect(recovering = false) {
       closeDetails = { closeCode: event.code, cleanClose: event.wasClean };
     }, { once: true });
     let client;
+    const prepare = initialFramebufferProbe();
     const health = new ConnectionHealth(socket, session.transport.browser,
       (reason, details) => connectionLost(client, connectionLease, reason, details),
       roundTripMs => {
@@ -2856,10 +2862,11 @@ async function connect(recovering = false) {
           client._sendEncodings();
           showBandwidthSelection(client);
         }
-      }, initialFramebufferProbe());
+      }, data => client?.secondaryInput ? client.secondaryView.guard(data) : prepare(data));
     client = new ClearRFB(desktop, socket, { shared: false });
     client.bandwidthPreference = bandwidthPreference;
     client.continuousUpdatesPreference = continuousUpdatesPreference;
+    client.supportsSecondaryWindow = session.remote_input?.delivery === 'control';
     client.pixelScroll = session.remote_input?.pixel_scroll === true;
     client.startupBitsPerSecond = startupBitsPerSecond;
     client.automaticBandwidthSaving = isNarrowDownload(startupBitsPerSecond);
@@ -3047,7 +3054,7 @@ async function updateOutput(client, connectionLease, secondaryChange = null, ref
     // request. Returning to the tab must refresh within that transaction.
     if (refreshOnForeground || secondaryChange) {
       client.outputFocus = document.activeElement;
-      if (secondaryChange) {
+      if (secondaryChange || client.secondaryInput) {
         client.releaseInput();
         if (!current()) return;
       }
@@ -3210,7 +3217,8 @@ async function updateOutput(client, connectionLease, secondaryChange = null, ref
         client.framebufferScale = scale;
         client.updatePreviewRegions(primary, right);
         previewOutputControl.hidden = !right;
-        previewOutput.value = right ? selectedPreview : 'all';
+        if (!right) client.secondaryView?.window.close();
+        previewOutput.value = client.secondaryView ? 'primary' : right ? selectedPreview : 'all';
         client.selectPreview(previewOutput.value);
         if (!client.health.check()) return;
         client.losslessRefreshPending = false;
@@ -3231,6 +3239,7 @@ async function updateOutput(client, connectionLease, secondaryChange = null, ref
         desktopSize.textContent = `桌面 ${output.width}×${output.height}`;
         renderScale.textContent = `${output.scale}×`;
         state('connected', '已连接');
+        client.secondaryView?.resume();
         recoverable = true;
         if (recoveryAttempts && client.recoveryReadyAt === undefined) {
           client.recoveryReadyAt = performance.now();
@@ -3695,15 +3704,63 @@ fit.addEventListener('change', () => {
     if (!hint.hidden) panHintTimer = setTimeout(() => { hint.hidden = true; }, 4500);
   }
 });
-previewOutput.addEventListener('change', () => {
-  const client = rfb;
-  if (!client?.inputConnected() || previewOutput.disabled) return;
+let secondaryNoticeTimer;
+function secondaryNotice(message) {
+  clearTimeout(secondaryNoticeTimer);
+  if (displayTools.popover) displayTools.hidePopover();
+  secondaryStatus.textContent = message;
+  secondaryNoticeTimer = setTimeout(() => { secondaryStatus.textContent = ''; }, 6500);
+}
+
+function updateSecondaryControls() {
+  const split = Boolean(rfb?.secondaryView);
+  secondaryWindow.hidden = previewOutputControl.hidden || !rfb?.supportsSecondaryWindow;
+  secondaryWindow.disabled = !connected || secondaryWindow.hidden;
+  secondaryWindow.textContent = split ? '还原到一个窗口' : '副屏独立窗口';
+  previewOutput.disabled = !connected || previewOutputControl.hidden || split;
+}
+
+function switchPreview(client, view) {
   rememberNativeScroll(client);
   if (client.inputInProgress) client.releaseInput();
   if (rfb !== client) return;
+  previewOutput.value = view;
+  client.selectPreview(view);
+  if (!client.scaleViewport) client.restorePreviewScroll(nativePreviewScroll[view]);
+}
+
+secondaryWindow.addEventListener('click', () => {
+  const client = rfb;
+  if (secondaryWindow.disabled || !client?.inputConnected() || !client.previewRegions.secondary || !client.health.check()) return;
+  secondaryStatus.textContent = '';
+  if (client.secondaryView) {
+    client.secondaryView.window.close();
+    return;
+  }
+  const view = new SecondaryView(client, lease, viewerKeys, () => {
+    if (rfb !== client) return;
+    updateSecondaryControls();
+    if (connected && client.inputConnected()) {
+      switchPreview(client, selectedPreview);
+      if (view.unavailable) secondaryNotice('副屏窗口已关闭。请确认桌面已解锁且连接正常，再重新打开。');
+    }
+  });
+  if (!view.window.open('Luma · 副屏')) {
+    secondaryNotice('无法打开副屏窗口。请允许弹出窗口后重试。');
+    return;
+  }
+  if (displayTools.popover) displayTools.hidePopover();
+  client.secondaryView = view;
+  switchPreview(client, 'primary');
+  updateSecondaryControls();
+  view.resume();
+});
+
+previewOutput.addEventListener('change', () => {
+  const client = rfb;
+  if (!client?.inputConnected() || previewOutput.disabled) return;
   selectedPreview = previewOutput.value;
-  client.selectPreview(selectedPreview);
-  if (!client.scaleViewport) client.restorePreviewScroll(nativePreviewScroll[selectedPreview]);
+  switchPreview(client, selectedPreview);
   saveDisplayOptions();
 });
 previewPan.addEventListener('click', () => {
@@ -3859,7 +3916,7 @@ document.addEventListener('visibilitychange', () => {
   const hidden = document.hidden;
   if (hidden) {
     responseNotice.textContent = '';
-    release();
+    if (!rfb?.secondaryInput) release();
   } else focusReconnectOnReturn();
   const client = rfb;
   if (!client) {
@@ -3884,6 +3941,10 @@ for (const type of ['keydown', 'keyup', 'pointermove', 'pointerdown', 'pointerup
       event.preventDefault();
       event.stopImmediatePropagation();
       return;
+    }
+    if (rfb?.secondaryInput) {
+      if (!document.hasFocus()) return;
+      rfb.secondaryView.window.release();
     }
     if (connected) rfb?.reconcileInput(event);
   }, true);

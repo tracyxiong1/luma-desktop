@@ -71,7 +71,9 @@ struct Lease {
     previous_terminal: u64,
     expected_terminal: u64,
     pointer_mask: u8,
-    control_keycodes: HashMap<u32, u8>,
+    secondary_pointer: bool,
+    // RFB symbol -> (guest keycode, pressed in the secondary window).
+    control_keycodes: HashMap<u32, (u8, bool)>,
 }
 
 /// Bounded state for one source, at most one owner, and its last lease.
@@ -172,15 +174,30 @@ impl RemoteInput {
         self.control_delivery
     }
 
-    pub(crate) fn set_control_pointer_mask(&mut self, mask: u8) -> u8 {
+    pub(crate) fn set_control_pointer_mask(&mut self, mask: u8, secondary: bool) -> u8 {
         let lease = self
             .lease
             .as_mut()
             .expect("authorized remote pointer event");
+        lease.secondary_pointer = secondary && mask != 0;
         std::mem::replace(&mut lease.pointer_mask, mask)
     }
 
-    pub(crate) fn control_keycodes(&mut self) -> &mut HashMap<u32, u8> {
+    // The seat synthesizes releases at lock. Subsequent secondary-window
+    // releases are now stale, while the primary can still release held keys.
+    pub(crate) fn forget_secondary_input(&mut self) {
+        if let Some(lease) = self.lease.as_mut() {
+            lease
+                .control_keycodes
+                .retain(|_, (_, secondary)| !*secondary);
+            if lease.secondary_pointer {
+                lease.pointer_mask = 0;
+                lease.secondary_pointer = false;
+            }
+        }
+    }
+
+    pub(crate) fn control_keycodes(&mut self) -> &mut HashMap<u32, (u8, bool)> {
         &mut self
             .lease
             .as_mut()
@@ -552,6 +569,7 @@ impl RemoteInput {
             previous_terminal,
             expected_terminal,
             pointer_mask: 0,
+            secondary_pointer: false,
             control_keycodes: HashMap::new(),
         });
         self.marker_down = false;
@@ -1522,6 +1540,25 @@ mod tests {
     }
 
     #[test]
+    fn quarantine_forgets_only_secondary_edges_before_reusing_the_seat() {
+        let mut input = supervised_registered();
+        input.control_delivery = true;
+        assert_eq!(
+            send(&mut input, "remote_input_acquire", &identity()),
+            (Ok(()), InputEffect::Resume)
+        );
+        input.control_keycodes().insert(97, (38, true));
+        input.control_keycodes().insert(98, (56, false));
+        input.set_control_pointer_mask(1, true);
+        input.forget_secondary_input();
+        assert_eq!(input.set_control_pointer_mask(1, false), 0);
+        assert!(!input.control_keycodes().contains_key(&97));
+        assert_eq!(input.control_keycodes().get(&98), Some(&(56, false)));
+        input.forget_secondary_input();
+        assert_eq!(input.set_control_pointer_mask(0, false), 1);
+    }
+
+    #[test]
     fn control_events_retire_once_without_a_host_marker() {
         let mut input = supervised_registered();
         input.control_delivery = true;
@@ -1529,7 +1566,7 @@ mod tests {
             send(&mut input, "remote_input_acquire", &identity()),
             (Ok(()), InputEffect::Resume)
         );
-        assert_eq!(input.set_control_pointer_mask(1), 0);
+        assert_eq!(input.set_control_pointer_mask(1, false), 0);
         assert_eq!(input.marker(TERMINAL_KEY, true), (false, InputEffect::None));
         assert_eq!(
             send(&mut input, "remote_input_begin_retire", &identity()),
@@ -1553,7 +1590,7 @@ mod tests {
             send(&mut input, "remote_input_acquire", &identity()),
             (Ok(()), InputEffect::Resume)
         );
-        input.set_control_pointer_mask(4);
+        input.set_control_pointer_mask(4, false);
         assert_eq!(input.owner_closed(PEER), InputEffect::Quarantine);
         assert_eq!(input.phase, Phase::Fenced);
         assert_eq!(input.terminal_count, 1);
@@ -1570,7 +1607,7 @@ mod tests {
             input.command(PEER + 1, PID, "remote_input_acquire", &replacement),
             (Ok(()), InputEffect::Resume)
         );
-        assert_eq!(input.set_control_pointer_mask(0), 0);
+        assert_eq!(input.set_control_pointer_mask(0, false), 0);
         assert_eq!(input.lease_generation, 2);
         assert_eq!(input.terminal_count, 1);
     }

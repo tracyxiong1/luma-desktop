@@ -1,0 +1,145 @@
+import RFB from '/novnc/core/rfb.js';
+import { SecondaryWindow } from '/secondary-window.js';
+import { wheelUnit } from '/wheel-input.js';
+
+const CHECK_INTERVAL_MS = 400;
+const VALID_FOR_MS = 2000;
+
+// The owner can still use the original viewer to unlock the desktop. Only
+// mirror an unlocked, settled output from the lease that opened this window.
+export class SecondaryView {
+  constructor(client, lease, keys, closed) {
+    this.client = client;
+    this.lease = lease;
+    this.keys = keys;
+    this.window = new SecondaryWindow({
+      closed: () => {
+        this.pause();
+        client.secondaryView = null;
+        closed();
+      },
+      ready: () => this.ready() && client.health.check() && !document.querySelector('dialog[open]'),
+      bind: canvas => this.bindKeyboard(canvas),
+      pointer: (x, y, mask) => this.pointer(x, y, mask),
+      wheel: (x, y, event) => this.wheel(x, y, event),
+      release: () => {
+        this.dx = this.dy = 0;
+        if (client.secondaryInput) client.releaseInput();
+      },
+    });
+    this.dx = this.dy = 0;
+  }
+
+  ready() {
+    const client = this.client;
+    return client.secondaryView === this && client.inputConnected() &&
+      this.configuration === client.outputConfigurationId && performance.now() < this.expires;
+  }
+
+  pause() {
+    this.configuration = null;
+    this.controller?.abort();
+    clearTimeout(this.timer);
+    clearTimeout(this.expiry);
+    this.window.clear();
+  }
+
+  resume() {
+    this.pause();
+    const controller = this.controller = new AbortController();
+    const unavailable = () => {
+      if (controller.signal.aborted) return;
+      this.unavailable = true;
+      this.window.close();
+    };
+    const check = async () => {
+      const started = performance.now();
+      try {
+        const response = await fetch('/output/secondary/window', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ lease: this.lease }),
+          signal: AbortSignal.any([controller.signal, AbortSignal.timeout(VALID_FOR_MS)]),
+        });
+        if (!response.ok) throw new Error();
+        const {lock_generation, configuration_id} = await response.json();
+        if (controller.signal.aborted) return;
+        if (!Number.isSafeInteger(lock_generation) || configuration_id !== this.client.outputConfigurationId ||
+            (this.lock !== undefined && lock_generation !== this.lock)) throw new Error();
+        this.lock = lock_generation;
+        const initial = this.configuration === null;
+        this.configuration = configuration_id;
+        this.expires = started + VALID_FOR_MS;
+        if (!this.ready()) throw new Error();
+        clearTimeout(this.expiry);
+        this.expiry = setTimeout(unavailable, this.expires - performance.now());
+        if (initial) this.draw();
+        this.timer = setTimeout(check, CHECK_INTERVAL_MS);
+      } catch {
+        unavailable();
+      }
+    };
+    void check();
+  }
+
+  draw() {
+    if (this.ready()) this.window.draw(this.client._canvas, this.client.previewRegions.secondary);
+  }
+
+  // noVNC flushes each key and pointer message separately. The private
+  // capture adapter strips this envelope before dispatch to the shared seat.
+  // Even input already in flight must never type into the lock screen.
+  guard(data) {
+    if (!(data instanceof Uint8Array) || ![4, 5, 255].includes(data[0])) return data;
+    const guarded = new Uint8Array(9 + data.length);
+    guarded[0] = 253;
+    new DataView(guarded.buffer).setBigUint64(1, BigInt(this.lock));
+    guarded.set(data, 9);
+    return guarded;
+  }
+
+  bindKeyboard(canvas) {
+    const client = this.client;
+    const key = event => {
+      event.preventDefault();
+      if (!event.isTrusted || !this.window.canInput() || this.keys.consumes(event, canvas) ||
+          (event.repeat && !Object.hasOwn(client._keyboard._keyDownList, event.code))) return;
+      client.secondaryInput = true;
+      client.reconcileInput(event);
+      if (this.ready()) client._keyboard._eventHandlers[event.type](event);
+    };
+    canvas.addEventListener('keydown', key);
+    canvas.addEventListener('keyup', key);
+    return () => {
+      canvas.removeEventListener('keydown', key);
+      canvas.removeEventListener('keyup', key);
+    };
+  }
+
+  pointer(x, y, mask) {
+    const client = this.client;
+    const changed = mask !== client._mouseButtonMask;
+    client.clearPendingMouseMove();
+    client.secondaryInput = true;
+    client.lastPointer = [x, y];
+    client._mouseButtonMask = mask;
+    RFB.messages.pointerEvent(client._sock, x, y, mask);
+    if (changed) {
+      client.requestInputFrame();
+      client.resumeViewportResize();
+    }
+  }
+
+  wheel(x, y, event) {
+    const unit = wheelUnit(event.deltaMode);
+    this.dx += event.deltaX * unit;
+    this.dy += event.deltaY * unit;
+    const mask = this.client._mouseButtonMask;
+    for (const [axis, negative, positive] of [['dx', 32, 64], ['dy', 8, 16]]) {
+      if (Math.abs(this[axis]) < 50 || !this.ready()) continue;
+      const bit = this[axis] < 0 ? negative : positive;
+      this[axis] = 0;
+      this.pointer(x, y, mask | bit);
+      if (this.ready()) this.pointer(x, y, mask);
+    }
+  }
+}

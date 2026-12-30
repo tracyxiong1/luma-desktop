@@ -54,8 +54,8 @@ FILE_ROUTES = (*FILE_UPLOADS, *FILE_ARCHIVES, '/files/upload/progress', '/files/
 MICROPHONE_LOCK_CLOSE_GRACE = .35
 MICROPHONE_TRACE_LIMIT = 512
 VIEWER_ASSETS = ('/viewer.js', '/toolbar.js', '/collaboration.js', '/canvas-damage.js', '/connection-health.js',
-                 '/wheel-input.js', '/audio.js', '/files.js', '/quality.js', '/annotations.js',
-                 '/text-input.js', '/video.js', '/microphone.js', '/microphone-processor.js', '/style.css')
+                 '/secondary-window.js', '/secondary-view.js', '/wheel-input.js', '/audio.js', '/files.js', '/quality.js',
+                 '/annotations.js', '/text-input.js', '/video.js', '/microphone.js', '/microphone-processor.js', '/style.css')
 LOGIN_WALLPAPER = '/blue-hour.jpg'
 
 
@@ -507,6 +507,14 @@ class Handler(ProxyRequestHandler):
             return self.json_response(200, result)
         if files:
             return self.file_operation(data.get('lease'), data)
+        if self.path == '/output/secondary/window' and self.authenticated():
+            try:
+                connection = self.lease_connection(data.get('lease'))
+                generation, configuration = self.server.input_owner.video_state(connection.lease)
+                self.lease_connection(data.get('lease'))
+            except OwnerError as error:
+                return self.json_response(error.status, {'error': error.reason})
+            return self.json_response(200, dict(lock_generation=generation, configuration_id=configuration))
         if self.path in ('/output', '/output/secondary', '/output/secondary/rotation') and self.authenticated():
             try:
                 connection = self.lease_connection(data.get('lease'))
