@@ -1360,13 +1360,17 @@ def exercise_secondary_window(desk, report, right, viewport, leases, socket, rec
 
     # Background the main tab in its own window. Chromium suspends its
     # animation frames, but the visible secondary still needs fresh pixels.
-    with page.context.expect_page(timeout=5000) as new:
-        page.evaluate("() => {window.open('about:blank', '_blank')}")
-    foreground = new.value
-    foreground.bring_to_front()
-    page.wait_for_function('document.hidden', polling=100, timeout=5000)
-    activate(popup)
-    assert page.evaluate('document.hidden') and not popup.evaluate('document.hidden')
+    def background_primary():
+        with page.context.expect_page(timeout=5000) as new:
+            page.evaluate("() => {window.open('about:blank', '_blank')}")
+        foreground = new.value
+        foreground.bring_to_front()
+        page.wait_for_function('document.hidden', polling=100, timeout=5000)
+        activate(popup)
+        assert page.evaluate('document.hidden') and not popup.evaluate('document.hidden')
+        return foreground
+
+    foreground = background_primary()
     warning = popup.locator('aside [role=timer]')
     warning.wait_for(state='visible', timeout=10000)
     assert warning.inner_text().strip() and popup.locator('aside [role=alert]').inner_text().strip()
@@ -1582,6 +1586,23 @@ def exercise_secondary_window(desk, report, right, viewport, leases, socket, rec
     page.goto((desk.run/'remote-url').read_text().strip())
     settled()
     assert len(set(leases)) == len(leases) == 4 and popup.is_closed()
+    popup = open_window()
+    # Keep the primary hidden past Chromium's first minute of background
+    # throttling. A premature transport timeout also closes the popup.
+    foreground = background_primary()
+    popup.keyboard.down('Shift')
+    wait(lambda: metrics()['keyboard_modifiers']['shift'], 'the secondary holds Shift through idle')
+    popup.wait_for_event('close', timeout=85000)
+    foreground.close()
+    activate(page)
+    page.wait_for_selector('body[data-health-reason=idle_timeout]', timeout=6000)
+    wait(lambda: owner()['phase'] == 'fenced' and released(), 'idle expiry releases all input')
+    assert json.loads((desk.run/'remote-transport.json').read_text())['reason'] == 'idle_timeout'
+    assert len(leases) == 4
+    record('idle expiry closes the secondary without a premature transport timeout or automatic reconnect')
+    page.locator('#reconnect').click()
+    settled()
+    assert len(set(leases)) == len(leases) == 5
     popup = open_window()
     with popup.expect_event('close', timeout=5000):
         page.close()
@@ -2200,8 +2221,9 @@ def main():
             locker.write_text('#!/bin/sh\nexec '+shlex.join([str(binary), str(commands)])+'\n')
             locker.chmod(0o700)
             flags.extend(['--session-locker', str(locker), '--with-remote-clipboard',
-                          '--remote-idle-timeout', '60', '--remote-idle-warning', '56'])
+                          '--remote-idle-timeout', '72', '--remote-idle-warning', '68'])
             for path in ('remote/secondary-window.js', 'remote/secondary-view.js', 'remote/canvas-damage.js',
+                         'remote/idle.js', 'remote/quick-clipboard.js', 'remote/text-input.js', 'remote/wheel-input.js',
                          'remote/rfb_capture.py', 'remote/transport.py'):
                 sources[path] = hashlib.sha256((product/path).read_bytes()).hexdigest()
             for path in ('scripts/verify-session-lock.py', 'tests/clients/session-lock.c',

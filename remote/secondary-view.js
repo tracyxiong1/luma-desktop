@@ -44,9 +44,29 @@ export class SecondaryView {
   pause() {
     this.configuration = null;
     this.controller?.abort();
-    clearTimeout(this.timer);
-    clearTimeout(this.expiry);
+    this.cancelCheck?.();
+    this.cancelExpiry?.();
     this.window.clear();
+  }
+
+  // Either tab can be throttled in the background. Run a single check
+  // from whichever window wakes first, including after visibility changes.
+  schedule(callback, delay) {
+    const popup = this.window.popup;
+    let pending = true;
+    const run = () => {
+      if (!pending) return;
+      cancel();
+      callback();
+    };
+    const primaryTimer = setTimeout(run, delay);
+    const secondaryTimer = popup.setTimeout(run, delay);
+    const cancel = () => {
+      pending = false;
+      clearTimeout(primaryTimer);
+      if (this.window.active) popup.clearTimeout(secondaryTimer);
+    };
+    return cancel;
   }
 
   resume() {
@@ -75,10 +95,11 @@ export class SecondaryView {
         this.configuration = configuration_id;
         this.expires = started + VALID_FOR_MS;
         if (!this.ready()) throw new Error();
-        clearTimeout(this.expiry);
-        this.expiry = setTimeout(unavailable, this.expires - performance.now());
+        this.cancelExpiry?.();
+        this.cancelExpiry = this.schedule(unavailable, this.expires - performance.now());
         if (initial) this.draw();
-        this.timer = setTimeout(check, CHECK_INTERVAL_MS);
+        this.cancelCheck = this.schedule(check, CHECK_INTERVAL_MS);
+        if (document.hidden) this.client.health.tick();
       } catch {
         unavailable();
       }
