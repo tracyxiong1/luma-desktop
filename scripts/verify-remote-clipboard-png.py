@@ -318,7 +318,7 @@ def main():
     print(root, flush=True)
     paths = ['crates/luma-compositor/src/'+name for name in ('clipboard_history.rs', 'control.rs', 'main.rs',
              'remote_clipboard.rs', 'remote_clipboard_png.rs')]
-    paths += ['remote/'+name for name in ('clipboard_png.py', 'gateway.py', 'input_owner.py',
+    paths += ['remote/'+name for name in ('clipboard_png.py', 'clipboard_buffer.py', 'gateway.py', 'input_owner.py',
               'index.html', 'style.css', 'viewer.js')]
     result = dict(passed=False, checks=[], source_sha256={
         name: hashlib.sha256((source/name).read_bytes()).hexdigest() for name in paths})
