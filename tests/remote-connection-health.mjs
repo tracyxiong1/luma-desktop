@@ -156,6 +156,217 @@ test('a matching echo retires only writes through its probe', () => {
   });
 });
 
+test('a buffered write gets one early echo without moving the regular probe', () => {
+  for (const firstTick of [500, 999]) {
+    withSocket(({socket, health, lost, roundTrips, at}) => {
+      health.start(() => {});
+      socket.bufferedAmount = 0;
+      socket.receive(health.pending.nonce);
+      socket.send(new Uint8Array(10));
+      at(499);
+      health.tick();
+      assert.equal(health.pending, null);
+      at(firstTick);
+      health.tick();
+      const probe = health.pending;
+      assert.equal(probe.extra, true);
+      assert.equal(probe.started, firstTick);
+      health.tick();
+      assert.equal(health.pending, probe);
+      assert.equal(socket.bufferedAmount, 10 + probe.nonce.length);
+      socket.receive(probe.nonce);
+      assert.equal(health.sendQueue.length, 0);
+      assert.deepEqual(roundTrips, [0]);
+      at(1000);
+      health.tick();
+      assert.equal(health.pending.extra, false);
+      assert.equal(health.pending.started, 1000);
+      assert.deepEqual(lost, []);
+    });
+  }
+});
+
+test('a late echo for an earlier probe leaves the next write eligible for confirmation', () => {
+  withSocket(({socket, health, lost, at}) => {
+    health.start(() => {});
+    const first = health.pending;
+    at(100);
+    socket.send('luma-received:0000000000008000');
+    at(700);
+    health.tick();
+    assert.equal(health.pending, first);
+    socket.receive(first.nonce);
+    assert.equal(health.sendQueue[0].kind, 'receipt');
+    at(900);
+    health.tick();
+    const second = health.pending;
+    assert.equal(second.extra, true);
+    socket.receive(first.nonce);
+    assert.equal(health.pending, second);
+    socket.receive(second.nonce);
+    assert.equal(health.sendQueue.length, 0);
+    assert.deepEqual(lost, []);
+  });
+});
+
+test('early echoes respect the byte cap and cannot renew expired writes or allow input', () => {
+  for (const space of [43, 44, 128]) {
+    withSocket(({socket, health, lost, details, at, rechecks}) => {
+      health.start(() => {});
+      socket.bufferedAmount = 0;
+      socket.receive(health.pending.nonce);
+      socket.send(new Uint8Array(limits.send_bytes - space));
+      at(900);
+      health.tick();
+      const probe = health.pending;
+      assert.equal(Boolean(probe), space >= 44);
+      assert.deepEqual(lost, []);
+      const before = socket.bufferedAmount;
+      at(1000);
+      if (space === 128) socket.send(new Uint8Array(8));
+      else health.tick();
+      if (probe) socket.receive(probe.nonce);
+      assert.equal(socket.bufferedAmount, before);
+      assert.equal(details[0].oldestWrite.ageMs, 1000);
+      assert.equal(rechecks.size, 0);
+      assert.deepEqual(lost, ['send_timeout']);
+    });
+  }
+});
+
+test('a delayed timer confirms a write that aged across multiple layout tasks', () => {
+  withSocket(({ socket, health, lost, rechecks, at, nextTask }) => {
+    socket.send(new Uint8Array(10));
+    at(340);
+    socket.bufferedAmount = 2;
+    socket.send(new Uint8Array(30));
+    at(1043);
+    health.requestFrame = () => assert.fail('no fresh pull while confirming the write');
+    health.tick();
+    health.tick();
+    const {nonce} = health.pending;
+    assert.equal(socket.bufferedAmount, 32 + nonce.length);
+    assert.equal(rechecks.size, 1);
+    assert.deepEqual(lost, []);
+    socket.receive('unrelated');
+    assert.equal(health.sendQueue[0].started, 0);
+    socket.receive(nonce);
+    assert.equal(health.sendQueue.length, 0);
+    assert.equal(health.roundTripMs, null);
+    assert.equal(rechecks.size, 0);
+    at(1090);
+    socket.send(new Uint8Array(8));
+    at(2210);
+    health.tick();
+    assert.equal(rechecks.size, 1);
+    assert.equal(health.sendQueue[0].started, 1090);
+    socket.bufferedAmount = 0;
+    nextTask();
+    assert.deepEqual(lost, []);
+  });
+});
+
+test('a missing confirmation echo leaves the original blocked prefix expired', () => {
+  for (const bytes of [8, limits.send_bytes]) {
+    withSocket(({ socket, health, lost, rechecks, at, nextTask }) => {
+      health.requestFrame = () => assert.fail('no new frame request');
+      socket.send(new Uint8Array(bytes));
+      at(340);
+      assert.equal(health.check(), true);
+      at(1043);
+      health.tick();
+      assert.equal(rechecks.size, 1);
+      assert.equal(health.pending !== null, bytes < limits.send_bytes);
+      assert.ok(socket.bufferedAmount <= limits.send_bytes);
+      nextTask();
+      assert.deepEqual(lost, ['send_timeout']);
+      assert.equal(rechecks.size, 0);
+    });
+  }
+});
+
+test('input arriving before the confirmation echo immediately retires the socket', () => {
+  withSocket(({ socket, health, lost, rechecks, at }) => {
+    health.requestFrame = () => {};
+    socket.send(new Uint8Array(8));
+    at(1050);
+    health.tick();
+    const {nonce} = health.pending;
+    socket.send(new Uint8Array(8));
+    socket.receive(nonce);
+    assert.equal(socket.bufferedAmount, 8 + nonce.length);
+    assert.deepEqual(lost, ['send_timeout']);
+    assert.equal(rechecks.size, 0);
+  });
+});
+
+test('a pending probe keeps its deadline and cannot confirm later writes', () => {
+  withSocket(({ socket, health, lost, rechecks, at, nextTask }) => {
+    health.start(() => {});
+    const original = health.pending;
+    at(20);
+    socket.send(new Uint8Array(8));
+    at(340);
+    assert.equal(health.check(), true);
+    at(1043);
+    health.tick();
+    assert.equal(health.pending, original);
+    assert.equal(rechecks.size, 1);
+    socket.receive(original.nonce);
+    nextTask();
+    assert.deepEqual(lost, ['send_timeout']);
+  });
+});
+
+test('a delayed frame and its successor cannot give a stalled write a second sample', () => {
+  withSocket(({ socket, health, lost, details, rechecks, at, nextTask }) => {
+    socket.send(new Uint8Array(8));
+    at(108);
+    socket.bufferedAmount = 4;
+    socket.send(new Uint8Array(8));
+    at(1012);
+    health.frameDecoded();
+    socket.send(Uint8Array.of(3, 1, 0, 0, 0, 0, 5, 0, 3, 32));
+    assert.equal(socket.bufferedAmount, 22);
+    assert.equal(rechecks.size, 1);
+    at(1400);
+    nextTask();
+    assert.deepEqual(lost, ['send_timeout']);
+    assert.equal(details[0].oldestWrite.ageMs, 1400);
+    assert.equal(details[0].sinceLastCheckMs, 904);
+    assert.equal(rechecks.size, 0);
+  });
+});
+
+test('a split stall never excuses input, with or without a pending timer check', () => {
+  for (const timer of [false, true]) {
+    withSocket(({ socket, health, lost, rechecks, at }) => {
+      socket.send(new Uint8Array(8));
+      at(340);
+      assert.equal(health.check(), true);
+      at(1043);
+      if (timer) health.tick();
+      assert.equal(rechecks.size, Number(timer));
+      socket.send(Uint8Array.of(3, 1, 0, 0, 0, 0, 5, 0, 3, 32, 4, 1, 0, 0, 0, 0, 0, 65));
+      assert.deepEqual(lost, ['send_timeout']);
+      assert.equal(socket.bufferedAmount, 8);
+      assert.equal(rechecks.size, 0);
+    });
+  }
+});
+
+test('a normally scheduled check still expires a blocked write at its deadline', () => {
+  withSocket(({ socket, health, lost, rechecks, at }) => {
+    socket.send(new Uint8Array(8));
+    at(900);
+    health.tick();
+    at(1000);
+    health.tick();
+    assert.deepEqual(lost, ['send_timeout']);
+    assert.equal(rechecks.size, 0);
+  });
+});
+
 test('a late check confirms stale buffered bytes in the next task', () => {
   withSocket(({ socket, health, lost, rechecks, at, nextTask }) => {
     socket.send(new Uint8Array(8));

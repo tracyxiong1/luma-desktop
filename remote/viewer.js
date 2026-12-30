@@ -22,6 +22,7 @@ import { RemoteFiles } from '/files.js';
 import { bindShortcuts, sendChord } from '/shortcuts.js';
 import { normalizeTransferCapabilities } from '/transfer-capabilities.js';
 import { browserLogout, loginRequest } from '/logout.js';
+import { ClipboardPages } from '/clipboard-pages.js';
 import { QuickClipboard, clipboardShortcut } from '/quick-clipboard.js';
 import { arrangeToolbar } from '/toolbar.js';
 import { Collaboration } from '/collaboration.js';
@@ -2364,6 +2365,10 @@ let clipboardHtmlReceive = false;
 let clipboardPngMax = 0;
 let clipboardSequence = 0;
 let clipboardEdit = null;
+const clipboardPages = new ClipboardPages(clipboardText, () => clipboardEdit.text, text => {
+  setClipboardDraft(clipboardEdit, text);
+  updateClipboardButtons('');
+});
 let clipboardAbort = null;
 let textInputCapability = null;
 const viewerKeys = new ViewerKeyGuard();
@@ -3450,6 +3455,7 @@ function updateClipboardButtons(draftMessage) {
   clipboardText.setAttribute('aria-invalid', String(bytes > limit));
   if (draftMessage !== undefined) clipboardStatus.textContent = bytes > limit ? clipboardSizeError() : draftMessage;
   const transferring = clipboardAbort !== null;
+  clipboardPages.update(transferring);
   clipboardText.readOnly = transferring || !clipboardCanSend;
   clipboardSend.hidden = !clipboardCanSend;
   clipboardReceive.hidden = clipboardCopy.hidden = !clipboardCanReceive;
@@ -3472,16 +3478,16 @@ function clearClipboardPanel() {
   clipboardEdit = null;
   clipboardAbort?.abort();
   clipboardAbort = null;
-  clipboardText.value = '';
+  clipboardPages.load('');
   clipboardStatus.textContent = '';
   if (clipboardPanel.open) clipboardPanel.close();
 }
 
-function setClipboardDraft(edit, text, html = '', png = null) {
+function setClipboardDraft(edit, text, html = '', png = null, paste = false, caret = null) {
   // The textarea normalizes CR and CRLF to LF. Keep the original until the user edits it.
+  clipboardPages.load(text, paste ? edit.text : null, caret);
   edit.text = text;
   edit.html = html;
-  clipboardText.value = text;
   setClipboardImage(edit, png);
 }
 
@@ -3540,12 +3546,15 @@ async function transferClipboard(operation, receiveImage = false) {
     if (receiveImage && response.ok) {
       const image = await response.blob();
       if (!current()) return;
+      clipboardPanel.removeEventListener('focusin', keepNewFocus);
       setClipboardDraft(edit, '', '', image);
       clipboardStatus.textContent = t('已读取图片，可选择复制到本机。');
       return;
     }
     const result = await response.json();
     if (!current()) return;
+    // Resetting the editor's native undo history can refocus it internally.
+    clipboardPanel.removeEventListener('focusin', keepNewFocus);
     if (!response.ok) {
       const errors = {
         clipboard_locked: t('桌面已锁定，解锁后可重试。'),
@@ -3591,15 +3600,25 @@ clipboardOpen.addEventListener('click', () => {
 clipboardPanel.addEventListener('close', () => { if (!clipboardPanel.open) clearClipboardPanel(); });
 clipboardText.addEventListener('input', () => {
   if (!clipboardEdit) return;
-  clipboardEdit.text = clipboardText.value;
+  clipboardEdit.text = clipboardPages.input();
   clipboardEdit.html = '';
   setClipboardImage(clipboardEdit, null);
   updateClipboardButtons('');
 });
+
 clipboardText.addEventListener('paste', event => {
   const edit = clipboardEdit;
-  if (!clipboardCanSend || !edit || clipboardAbort || clipboardText.selectionStart !== 0 ||
-      clipboardText.selectionEnd !== clipboardText.value.length) return;
+  if (!clipboardCanSend || !edit || clipboardAbort) return;
+  const text = event.clipboardData?.getData('text/plain');
+  if (!clipboardPages.wholeSelection()) {
+    if (text && clipboardPages.needsPages(text)) {
+      event.preventDefault();
+      const draft = clipboardPages.insert(text);
+      setClipboardDraft(edit, draft.text, '', null, true, draft.caret);
+      updateClipboardButtons('');
+    }
+    return;
+  }
   const png = clipboardPngMax && Array.from(event.clipboardData?.items ?? [])
     .find(item => item.kind === 'file' && item.type === 'image/png')?.getAsFile();
   if (png) {
@@ -3612,12 +3631,13 @@ clipboardText.addEventListener('paste', event => {
     updateClipboardButtons('');
     return;
   }
-  const text = event.clipboardData?.getData('text/plain');
   const html = clipboardHtmlSend ? event.clipboardData?.getData('text/html') : '';
-  if (!text || (!html && !text.includes('\r'))) return;
+  if (!text || (!html && !text.includes('\r') && !clipboardPages.parts && !clipboardPages.needsPages(text))) return;
   event.preventDefault();
   const dropHtml = html && clipboardSize(text, html) > clipboardHtmlMax;
-  setClipboardDraft(edit, text, dropHtml ? '' : html);
+  setClipboardDraft(edit, text, dropHtml ? '' : html, null, true);
+  const end = clipboardText.value.length;
+  clipboardText.setSelectionRange(end, end);
   updateClipboardButtons(dropHtml ? t('格式超出限额，保留纯文本。') : '');
 });
 clipboardSend.addEventListener('click', () => transferClipboard('send'));
@@ -3649,7 +3669,7 @@ clipboardCopy.addEventListener('click', async () => {
       clipboardStatus.textContent = t('浏览器未能写入图片，请重试。');
       return;
     }
-    clipboardText.select();
+    clipboardPages.selectAll();
     clipboardStatus.textContent = t('已选中文本，可用系统快捷键复制。');
   }
 });

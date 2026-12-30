@@ -60,7 +60,7 @@ MICROPHONE_LOCK_CLOSE_GRACE = .35
 MICROPHONE_TRACE_LIMIT = 512
 VIEWER_ASSETS = ('/viewer.js', '/i18n.js', '/logout.js', '/toolbar.js', '/collaboration.js', '/canvas-damage.js', '/connection-health.js',
                  '/secondary-window.js', '/secondary-view.js',
-                 '/quick-clipboard.js',
+                 '/quick-clipboard.js', '/clipboard-pages.js',
                  '/wheel-input.js', '/audio.js', '/files.js', '/transfer-capabilities.js', '/quality.js', '/annotations.js',
                  '/touchpad.js', '/touchpad-pointer.js',
                  '/idle.js', '/text-input.js', '/shortcuts.js', '/video.js', '/microphone.js', '/microphone-processor.js', '/style.css')
