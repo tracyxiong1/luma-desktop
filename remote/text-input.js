@@ -117,7 +117,7 @@ export class ViewerKeyGuard {
       if (code in down) {
         missing.push(code);
         // Discard late repeats and the matching physical release as well.
-        this.held.set(code, Symbol());
+        this.takeLocal(code);
       }
     }
     this.commandKeys.clear();
@@ -143,6 +143,11 @@ export class ViewerKeyGuard {
     if (!switcher && (event.shiftKey || !['Space', 'KeyO', 'ArrowDown', 'F9', 'F10'].includes(code))) return false;
     return Object.keys(down).every(key => key === code || key === command ||
       (switcher && event.shiftKey && (key === 'ShiftLeft' || key === 'ShiftRight')));
+  }
+
+  // Keep repeats and keyup local even if modifiers are released first.
+  takeLocal(code) {
+    this.held.set(code, Symbol());
   }
 
   consumes(event, canvas) {
@@ -334,17 +339,22 @@ export class TextInputPanel {
     this.result.textContent = t('已插入远端输入框。');
   }
 
-  close({ refocus = false, keepDraft = false } = {}) {
-    const edit = this.edit;
-    this.edit = null;
-    edit?.controller.abort();
+  cancelTicket(edit) {
     if (edit?.ticket) {
       void fetch('/text-input', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ lease: edit.lease, operation: 'cancel', ticket: edit.ticket }),
         signal: AbortSignal.timeout(1500), keepalive: true,
       }).catch(() => {});
+      edit.ticket = null;
     }
+  }
+
+  close({ refocus = false, keepDraft = false } = {}) {
+    const edit = this.edit;
+    this.edit = null;
+    edit?.controller.abort();
+    this.cancelTicket(edit);
     this.composing = false;
     if (this.confirm.open) this.confirm.close();
     if (!keepDraft) this.field.value = '';
