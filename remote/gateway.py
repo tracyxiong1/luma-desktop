@@ -37,6 +37,7 @@ from clipboard_png import MAX_BYTES as PNG_MAX_BYTES, check_png, clipboard_buffe
 from collaboration import Collaboration
 from assistance import ACTIONS as ASSISTANCE_ACTIONS, Attention
 from browser_bridge import BrowserBridge
+from browser_logins import BrowserLogins
 from input_owner import CLIPBOARD_MAX_BYTES, TEXT_INPUT_MAX_BYTES, InputOwner, OwnerError
 from remote_audio import (AUDIO_FORMAT, AUDIO_PROFILES, VOICE_AUDIO_FORMAT, MICROPHONE_FORMAT, MICROPHONE_FRAME_BYTES,
                           AudioRuntime, AudioUnavailable, read_frame)
@@ -53,7 +54,7 @@ FILE_ARCHIVES = ('/files/archive', '/files/archive-directory')
 FILE_ROUTES = (*FILE_UPLOADS, *FILE_ARCHIVES, '/files/upload/progress', '/files/list', '/files/download', '/files/reveal')
 MICROPHONE_LOCK_CLOSE_GRACE = .35
 MICROPHONE_TRACE_LIMIT = 512
-VIEWER_ASSETS = ('/viewer.js', '/toolbar.js', '/collaboration.js', '/canvas-damage.js', '/connection-health.js',
+VIEWER_ASSETS = ('/viewer.js', '/logout.js', '/toolbar.js', '/collaboration.js', '/canvas-damage.js', '/connection-health.js',
                  '/secondary-window.js', '/secondary-view.js', '/wheel-input.js', '/audio.js', '/files.js', '/quality.js',
                  '/annotations.js', '/text-input.js', '/video.js', '/microphone.js', '/microphone-processor.js', '/style.css')
 LOGIN_WALLPAPER = '/blue-hour.jpg'
@@ -161,6 +162,7 @@ class GatewayServer(LibProxyServer):
 class Connection:
     browser_lease: str
     viewer: str = ''
+    login: str | None = None
     receipts: bool = False
     image_cache: int = 0
     interactive: bool = False
@@ -206,6 +208,12 @@ def stop_video(server, connection):
             server.record_event('video_cleanup_pending', reason=error.reason)
 
 
+def browser_viewer(login, viewer):
+    # Keep the viewer identifier private to its login across requests, previews
+    # and handoffs. Clients without a viewer cannot participate in collaboration.
+    return login + '/' + viewer if viewer else ''
+
+
 class Handler(ProxyRequestHandler):
     SocketClass = BoundedWebSocket
     timeout = 5
@@ -235,15 +243,50 @@ class Handler(ProxyRequestHandler):
             return False
         return local and self.headers.get('Origin') == 'http://' + host
 
-    def authenticated(self):
+    def session_cookie(self):
         try:
             cookies = SimpleCookie(self.headers.get('Cookie', ''))
-            value = cookies[self.session_cookie_name].value
-            login = self.server.password_login
-            return value.isascii() and (hmac.compare_digest(value, self.server.secret)
-                                        or (login is not None and hmac.compare_digest(value, login.cookie)))
+            return cookies[self.session_cookie_name].value
         except (KeyError, ValueError, CookieError):
-            return False
+            return None
+
+    def current_login(self):
+        cookie = self.session_cookie()
+        return self.server.logins.lookup(cookie) if cookie else None
+
+    def set_cookie(self, value):
+        cookie = self.session_cookie_name + '=' + value + '; HttpOnly; SameSite=Strict; Path=/'
+        if self.proxy_origin:
+            cookie += '; Secure'
+        if not value:
+            cookie += '; Max-Age=0'
+        return cookie
+
+    def logout(self, data):
+        login = self.current_login()
+        if login:
+            if data.get('login_id', login) != login:
+                return self.json_response(409, {'error': 'login_changed'})
+            try:
+                self.server.logins.revoke(login)
+            except OSError:
+                return self.json_response(503, {'error': 'logout_failed'})
+            with self.server.state_lock:
+                retire = self.server.room.leave_login(login)
+                connection = self.server.connection
+                if connection and (connection.login == login or retire):
+                    connection.stop.set()
+                else:
+                    connection = None
+                self.server.attention(self.server.room.assistance)
+            if connection:
+                try:
+                    stop_connection(self.server, connection)
+                except OwnerError as error:
+                    # The pump may have finished retiring this very lease.
+                    if error.reason != 'stale_connection':
+                        return self.json_response(error.status, {'error': error.reason})
+        return self.json_response(200, {'authenticated': False}, self.set_cookie(''))
 
     def json_response(self, code, value, cookie=None, *, close=False):
         if isinstance(value, dict) and isinstance(value.get('remote_input'), dict):
@@ -290,7 +333,7 @@ class Handler(ProxyRequestHandler):
         path = url.path
         if path == '/output':
             lease = parse_qs(url.query).get('lease', [''])[0]
-            if not self.authenticated():
+            if not self.current_login():
                 return self.json_response(409, {'error': 'stale_connection'})
             try:
                 connection = self.lease_connection(lease)
@@ -299,20 +342,24 @@ class Handler(ProxyRequestHandler):
                 return self.json_response(error.status, {'error': error.reason})
             return self.json_response(200, {**topology, 'scales': [1, 1.25, 1.5, 2]})
         if path == '/session':
-            authenticated = self.authenticated()
+            login = self.current_login()
+            authenticated = login is not None
             input_state = self.server.input_owner.refresh() if authenticated else {}
             query = parse_qs(url.query) if authenticated else {}
             previous_lease = query.get('previous_lease', [''])[0]
             previous_digest = query.get('previous_connection_digest', [''])[0]
             with self.server.state_lock:
                 connection = self.server.connection
-                reserved = authenticated and self.server.room.reserved(self.headers.get('X-Luma-Viewer'))
+                if authenticated and not self.server.logins.active(login):
+                    authenticated = False
+                viewer = self.headers.get('X-Luma-Viewer')
+                reserved = authenticated and self.server.room.reserved(browser_viewer(login, viewer))
                 state = {'authenticated': authenticated, 'busy': connection is not None or reserved,
                          'ime': self.server.ime}
                 if not authenticated and self.server.password_login:
                     state = {'authenticated': False, 'password_login': True}
                 if authenticated:
-                    state.update(input_state)
+                    state.update(input_state, login_id=login, password_login=bool(self.server.password_login))
                     state['collaboration'] = True
                     if previous_lease:
                         state['previous_connection'] = connection is not None and connection.browser_lease == previous_lease
@@ -404,7 +451,7 @@ class Handler(ProxyRequestHandler):
         text_input = self.path == '/text-input'
         collaboration = self.path == '/collaboration'
         agent = self.path == '/agent'
-        if (files or clipboard or audio or text_input or video or collaboration or agent) and not self.authenticated():
+        if (files or clipboard or audio or text_input or video or collaboration or agent) and not self.current_login():
             return self.json_response(403, {'error': 'authentication'}, close=True)
         if files and self.server.files is None:
             return self.json_response(403, {'error': 'files_disabled'}, close=True)
@@ -422,6 +469,7 @@ class Handler(ProxyRequestHandler):
             return self.json_response(403, {'error': 'text_input_disabled'}, close=True)
         if self.path in FILE_UPLOADS:
             return self.file_operation(self.headers.get('X-Luma-Lease'), {})
+        previous = self.current_login() if self.path == '/session' else None
         try:
             size = int(self.headers.get('Content-Length', '0'))
         except ValueError:
@@ -441,23 +489,27 @@ class Handler(ProxyRequestHandler):
             return self.collaborate(data)
         if agent:
             return self.agent_operation(data)
+        if self.path == '/logout':
+            return self.logout(data)
         if self.path == '/session':
             login = self.server.password_login
-            if login and 'password' in data:
+            password = login is not None and 'password' in data
+            if password:
                 code = login.verify(data['password'])
                 if code != 200:
                     return self.json_response(code, {'error': 'authentication'})
-                credential = login.cookie
             else:
                 token = data.get('token', '')
                 if not isinstance(token, str) or not token.isascii() or not hmac.compare_digest(token, self.server.secret):
                     return self.json_response(403, {'error': 'authentication'})
-                credential = self.server.secret
-            cookie = self.session_cookie_name + '=' + credential + '; HttpOnly; SameSite=Strict; Path=/'
-            if self.proxy_origin:
-                cookie += '; Secure'
-            return self.json_response(200, {'authenticated': True}, cookie)
-        if self.path in ('/release', '/disconnect') and self.authenticated():
+            try:
+                cookie = self.server.logins.issue(self.session_cookie(), private_link=not password, previous=previous)
+            except OSError:
+                return self.json_response(503, {'error': 'login_failed'})
+            if cookie is None:
+                return self.json_response(409, {'error': 'login_changed'})
+            return self.json_response(200, {'authenticated': True}, self.set_cookie(cookie))
+        if self.path in ('/release', '/disconnect') and self.current_login():
             with self.server.state_lock:
                 connection = self.server.connection
                 matches = connection is not None and connection.browser_lease == data.get('lease')
@@ -507,7 +559,7 @@ class Handler(ProxyRequestHandler):
             return self.json_response(200, result)
         if files:
             return self.file_operation(data.get('lease'), data)
-        if self.path == '/output/secondary/window' and self.authenticated():
+        if self.path == '/output/secondary/window' and self.current_login():
             try:
                 connection = self.lease_connection(data.get('lease'))
                 generation, configuration = self.server.input_owner.video_state(connection.lease)
@@ -515,7 +567,7 @@ class Handler(ProxyRequestHandler):
             except OwnerError as error:
                 return self.json_response(error.status, {'error': error.reason})
             return self.json_response(200, dict(lock_generation=generation, configuration_id=configuration))
-        if self.path in ('/output', '/output/secondary', '/output/secondary/rotation') and self.authenticated():
+        if self.path in ('/output', '/output/secondary', '/output/secondary/rotation') and self.current_login():
             try:
                 connection = self.lease_connection(data.get('lease'))
                 owner = self.server.input_owner
@@ -568,6 +620,10 @@ class Handler(ProxyRequestHandler):
                     return self.json_response(400, {'error': 'frame'})
             elif not isinstance(image, str) or not re.fullmatch(r'/9j/[A-Za-z0-9+/]{2,350000}={0,2}', image):
                 return self.json_response(400, {'error': 'image'})
+        login = self.current_login()
+        if not login:
+            return self.json_response(403, {'error': 'authentication'})
+        viewer = browser_viewer(login, viewer)
         room, owner = self.server.room, self.server.input_owner
         with self.server.state_lock:
             connection = self.server.connection
@@ -576,8 +632,12 @@ class Handler(ProxyRequestHandler):
             status = owner.refresh()
             with self.server.state_lock:
                 ready = (self.server.connection is None and status['input_ready'] and status['input_state'] == 'fenced')
-                result = (room.idle(viewer, ready, action, data.get('event')) if self.server.connection is None
-                          else room.transitioning(viewer))
+                if not self.server.logins.active(login):
+                    result = dict(role='waiting')
+                elif self.server.connection is None:
+                    result = room.idle(viewer, ready, action, data.get('event'))
+                else:
+                    result = room.transitioning(viewer)
                 if status['input_state'] in ('blocked', 'unavailable'):
                     result = dict(role='blocked')
             return self.json_response(200, result)
@@ -602,7 +662,9 @@ class Handler(ProxyRequestHandler):
             except OwnerError as error:
                 unavailable = error.reason
         with self.server.state_lock:
-            if connection is not self.server.connection or connection.stop.is_set():
+            if not self.server.logins.active(login):
+                result = dict(role='waiting')
+            elif connection is not self.server.connection or connection.stop.is_set():
                 result = room.transitioning(viewer)
             elif unavailable or (not output and room.needs_output(action)):
                 # Never publish a previous layout or carry consent through
@@ -1295,7 +1357,8 @@ class Handler(ProxyRequestHandler):
     def handle_upgrade(self):
         url = urlsplit(self.path)
         self.microphone_connection = url.path == '/microphone'
-        if url.path not in ('/websocket', '/microphone') or not self.allowed_origin() or not self.authenticated():
+        login = self.current_login()
+        if url.path not in ('/websocket', '/microphone') or not self.allowed_origin() or not login:
             return self.send_error(403)
         params = parse_qs(url.query)
         lease = params.get('lease', [''])[0]
@@ -1329,7 +1392,8 @@ class Handler(ProxyRequestHandler):
             viewer = params.get('viewer', [''])[0]
             if viewer and not re.fullmatch(r'[0-9a-f]{32}', viewer):
                 return self.send_error(400)
-            connection = Connection(lease, viewer=viewer, receipts=params.get('receipt') == ['1'],
+            viewer = browser_viewer(login, viewer)
+            connection = Connection(lease, viewer=viewer, login=login, receipts=params.get('receipt') == ['1'],
                                     image_cache=int(images[0]) if images in (['1'], ['2'], ['3']) else 0,
                                     capture_frame_required=readiness['remote_input'].get('capture_frame_required') is True,
                                     interactive=params.get('interactive') == ['1'])
@@ -1344,7 +1408,9 @@ class Handler(ProxyRequestHandler):
                 except OwnerError:
                     return self.send_error(409)
             with self.server.state_lock:
-                reserved = not self.server.room.may_join(viewer, resume, lock)
+                # Logout can race a slow readiness or lock check. Admission and
+                # the logout scan share state_lock, so neither can miss the other.
+                reserved = not self.server.logins.active(login) or not self.server.room.may_join(viewer, resume, lock)
                 if not reserved:
                     self.server.room.joined(viewer)
                     self.server.connection = connection
@@ -1419,6 +1485,7 @@ def main():
     if secret is not None and not re.fullmatch(r'[A-Za-z0-9_-]{43}', secret):
         parser.exit(1, 'Invalid reconnect token\n')
     server.secret = secret or secrets.token_urlsafe(32)
+    server.logins = BrowserLogins(args.run, server.secret)
     server.cookie_name = 'luma_session_' + str(server.server_address[1])
     server.https_origin = args.https_origin
     server.https_host = args.https_origin.removeprefix('https://') if args.https_origin else None
