@@ -34,7 +34,7 @@ function viewer(t) {
     if (!reply) throw new Error('offline');
     return {ok: !reply.error, status: reply.error ? 409 : 200, json: () => reply};
   };
-  const warning = new IdleWarning('owner', () => { expired++; }, () => { focused++; });
+  const warning = new IdleWarning('owner', 'host', () => { expired++; }, () => { focused++; });
   t.after(() => warning.stop());
   return {warning, requests, timers, panel, countdown, button, get expired() { return expired; },
     get focused() { return focused; },
@@ -69,7 +69,7 @@ test('only Continue can renew the lease, normal input can move the warning windo
   v.answer(30000);
   document.activeElement = v.button;
   await v.warning.check(true);
-  assert.deepEqual(v.requests.at(-1), {lease: 'owner', continue: true});
+  assert.deepEqual(v.requests.at(-1), {lease: 'owner', viewer: 'host', continue: true});
   assert.equal(v.panel.hidden, true);
   assert.equal(v.focused, 1);
 });

@@ -2972,7 +2972,7 @@ async function connect(recovering = false) {
       if (rfb !== client) return;
       client.transportConnected = true;
       if (client.idleEnabled && session.idle.warning > 0) {
-        client.idleWarning = new IdleWarning(connectionLease,
+        client.idleWarning = new IdleWarning(connectionLease, collaboration.viewer,
           () => connectionLost(client, connectionLease, 'idle_timeout'), focusDesktop);
         void client.idleWarning.check();
       }

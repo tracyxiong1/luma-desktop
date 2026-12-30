@@ -313,8 +313,9 @@ class Handler(ProxyRequestHandler):
 
     def idle_status(self, data):
         lease = data.get('lease')
+        resume = data.get('continue', False)
         if (not self.server.idle or not isinstance(lease, str) or not re.fullmatch(r'[0-9a-f-]{36}', lease)
-                or set(data) - {'lease', 'continue'} or type(data.get('continue', False)) is not bool):
+                or set(data) - {'lease', 'continue', 'viewer'} or type(resume) is not bool):
             return self.json_response(400, {'error': 'request'})
         with self.server.state_lock:
             idle, connection = self.server.idle, self.server.connection
@@ -323,10 +324,11 @@ class Handler(ProxyRequestHandler):
                 result = dict(error='idle_timeout')
             elif (not connection or connection.browser_lease != lease or connection.stop.is_set()
                   or room.controller != connection.viewer or room.handoff or not connection.lease
+                  or resume and (not connection.viewer or data.get('viewer') != connection.viewer)
                   or not self.server.input_owner.pump_allowed(connection.lease)):
                 result = dict(error='stale_connection')
             else:
-                remaining = idle.remaining(active=data.get('continue', False))
+                remaining = idle.remaining(active=resume)
                 result = (dict(remaining_ms=remaining, warning=idle.warning) if remaining
                           else dict(error='idle_timeout'))
         return self.json_response(409 if 'error' in result else 200, result)

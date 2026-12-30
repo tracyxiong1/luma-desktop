@@ -93,9 +93,11 @@ class GatewayIdleTests(unittest.TestCase):
         check = self.handler.idle_status
         self.assertEqual(check(dict(lease=LEASE)), (200, dict(remaining_ms=3000, warning=3)))
         self.assertEqual(check({'lease': LEASE, 'continue': 1})[0], 400)
-        self.assertEqual(check({'lease': '2'*36, 'continue': True})[0], 409)
+        self.assertEqual(check({'lease': '2'*36, 'viewer': HOST, 'continue': True})[0], 409)
+        self.assertEqual(check({'lease': LEASE, 'viewer': GUEST, 'continue': True})[0], 409)
+        self.assertEqual(check({'lease': LEASE, 'continue': True})[0], 409)
         self.assertEqual(self.server.idle.remaining(), 3000)
-        resume = {'lease': LEASE, 'continue': True}
+        resume = {'lease': LEASE, 'viewer': HOST, 'continue': True}
         self.assertEqual(check(resume)[1]['remaining_ms'], 10000)
         self.now = 17
         self.assertEqual(check(resume), (409, dict(error='idle_timeout')))
@@ -142,7 +144,7 @@ class GatewayIdleTests(unittest.TestCase):
         old = self.server.connection
         room.reserve(GUEST, True)
         self.assertFalse(self.server.activity(old))
-        self.assertEqual(self.handler.idle_status({'lease': LEASE, 'continue': True})[0], 409)
+        self.assertEqual(self.handler.idle_status({'lease': LEASE, 'viewer': HOST, 'continue': True})[0], 409)
         self.server.connection = None
         self.assertFalse(self.server.activity(old))
         self.assertEqual(self.server.idle.remaining(), 2000)

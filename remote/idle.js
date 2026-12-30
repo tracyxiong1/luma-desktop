@@ -1,8 +1,8 @@
 // The gateway owns the deadline. Reading it never counts as user activity.
-export async function readIdle(lease, signal, resume = false) {
+export async function readIdle(lease, signal, continueViewer = null) {
   const response = await fetch('/idle', {
     method: 'POST', headers: {'Content-Type': 'application/json'},
-    body: JSON.stringify(resume ? {lease, continue: true} : {lease}),
+    body: JSON.stringify(continueViewer ? {lease, viewer: continueViewer, continue: true} : {lease}),
     signal: AbortSignal.any([signal, AbortSignal.timeout(3000)]),
   });
   const result = await response.json();
@@ -19,8 +19,9 @@ export class IdleWarning {
   countdown = document.querySelector('#idle-countdown');
   button = document.querySelector('#idle-continue');
 
-  constructor(lease, expired, refocus) {
+  constructor(lease, viewer, expired, refocus) {
     this.lease = lease;
+    this.viewer = viewer;
     this.expired = expired;
     this.refocus = refocus;
     const {signal} = this.lifetime;
@@ -59,7 +60,7 @@ export class IdleWarning {
     const start = performance.now();
     let result;
     try {
-      result = await readIdle(this.lease, request.signal, resume);
+      result = await readIdle(this.lease, request.signal, resume ? this.viewer : null);
     } catch {
       if (request.signal.aborted) return;
       // Never replay a Continue whose outcome is unknown.
