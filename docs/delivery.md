@@ -114,8 +114,8 @@ scripts/check-desktop-release.sh "$PREVIOUS"
 要在本地重新构建和验证安装包，请用干净的单独 Git 克隆检出对应提交，准备 x86-64 Linux、Docker、Git 和 rustup，确保输出目录尚不存在。构建时会下载锁定的依赖。以下命令只在本地产出文件。
 
 ```sh
-GITHUB_SHA=$(git rev-parse HEAD) GITHUB_REF=refs/tags/v0.1.0-beta.1 \
-  bash .github/ci/package-devbox.sh v0.1.0-beta.1 "$PWD/.local/rebuild"
+GITHUB_SHA=$(git rev-parse HEAD) GITHUB_REF=refs/tags/v0.1.0-beta.2 \
+  bash .github/ci/package-devbox.sh v0.1.0-beta.2 "$PWD/.local/rebuild"
 ```
 
 `.local/rebuild/assets` 包含安装器、启动器、桌面包、对应源文件和 `SHA256SUMS`。依赖清单和许可说明见[第三方组件](../THIRD_PARTY.md#devbox-preview-assets)。
