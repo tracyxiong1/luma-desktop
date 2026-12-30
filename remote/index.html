@@ -321,37 +321,41 @@
     </div>
   </div>
   <div class="dialog-body">
-    <h3>本机 → 远端收件箱</h3>
-    <div class="files-upload-row">
-      <label class="file-picker">选择文件<input id="files-input" type="file" multiple></label>
-      <span id="files-chosen"></span>
-      <button id="files-upload" type="button">上传</button>
-    </div>
-    <div class="files-upload-row">
-      <label class="file-picker">选择文件夹<input id="files-folder-input" type="file" webkitdirectory></label>
-      <button id="files-folder-upload" type="button">上传文件夹</button>
-    </div>
-    <div id="files-folder-result"></div>
-    <p id="files-folder-drop" class="files-folder-drop">拖入一个文件夹，可保留空目录。</p>
+    <section id="files-upload-section" hidden>
+      <h3>本机 → 远端收件箱</h3>
+      <div class="files-upload-row">
+        <label class="file-picker">选择文件<input id="files-input" type="file" multiple></label>
+        <span id="files-chosen"></span>
+        <button id="files-upload" type="button">上传</button>
+      </div>
+      <div class="files-upload-row">
+        <label class="file-picker">选择文件夹<input id="files-folder-input" type="file" webkitdirectory></label>
+        <button id="files-folder-upload" type="button">上传文件夹</button>
+      </div>
+      <div id="files-folder-result"></div>
+      <p id="files-folder-drop" class="files-folder-drop">拖入一个文件夹，可保留空目录。</p>
+    </section>
     <p id="files-limit"></p>
     <ul id="files-results" aria-label="上传结果"></ul>
-    <div class="files-section">
-      <h3>远端发件箱 → 本机</h3>
-      <div class="files-download-actions">
-        <button id="files-archive" type="button">下载 ZIP</button>
-        <button id="files-refresh" type="button">刷新</button>
+    <section id="files-download-section" hidden>
+      <div class="files-section">
+        <h3>远端发件箱 → 本机</h3>
+        <div class="files-download-actions">
+          <button id="files-archive" type="button">下载 ZIP</button>
+          <button id="files-refresh" type="button">刷新</button>
+        </div>
       </div>
-    </div>
-    <form id="files-search" class="files-search" role="search" aria-label="搜索发件箱">
-      <input id="files-search-input" type="search" aria-label="文件或文件夹名称" placeholder="文件或文件夹名称" maxlength="128">
-      <button id="files-search-submit" type="submit">搜索</button>
-      <button id="files-search-clear" type="button">清除</button>
-    </form>
-    <details id="files-selection" hidden>
-      <summary>已选 0 项</summary>
-      <ul aria-label="已选下载文件"></ul>
-    </details>
-    <ul id="files-outbox"></ul>
+      <form id="files-search" class="files-search" role="search" aria-label="搜索发件箱">
+        <input id="files-search-input" type="search" aria-label="文件或文件夹名称" placeholder="文件或文件夹名称" maxlength="128">
+        <button id="files-search-submit" type="submit">搜索</button>
+        <button id="files-search-clear" type="button">清除</button>
+      </form>
+      <details id="files-selection" hidden>
+        <summary>已选 0 项</summary>
+        <ul aria-label="已选下载文件"></ul>
+      </details>
+      <ul id="files-outbox"></ul>
+    </section>
   </div>
   <div class="files-feedback">
     <div class="files-transfer-controls">

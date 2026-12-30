@@ -17,6 +17,7 @@ import time
 
 from collaborate import Unavailable, private_file, read_session, status
 from session_owner import matches_owner
+from transfer_options import add_transfer_options, transfer_flags
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -199,10 +200,10 @@ def start(root, args):
         command.extend(['--output-dir', str(run/'session')])
         if browser:
             command.extend(['--agent-browser', str(browser)])
-        for feature in ('clipboard', 'files', 'low_bandwidth', 'agent_documents'):
+        command.extend(transfer_flags(args, session=args.minimal))
+        for feature in ('low_bandwidth', 'agent_documents'):
             if getattr(args, feature):
-                prefix = '--with-remote-' if args.minimal and feature in ('clipboard', 'files') else '--'
-                command.append(prefix + feature.replace('_', '-'))
+                command.append('--' + feature.replace('_', '-'))
         with (run/'supervisor.log').open('xb') as log:
             child = subprocess.Popen(command, env=env, cwd=ROOT, stdin=subprocess.DEVNULL, stdout=log,
                                      stderr=subprocess.STDOUT, start_new_session=True)
@@ -255,8 +256,8 @@ def main():
             child.add_argument('--browser', type=Path, help='enable a dedicated managed Chromium, e.g. /usr/bin/chromium')
             child.add_argument('--documents', dest='agent_documents', action='store_true',
                                help='allow bounded foreground Notes and Files reads by the controller')
-            for feature in ('clipboard', 'files', 'low-bandwidth'):
-                child.add_argument('--' + feature, action='store_true')
+            add_transfer_options(child)
+            child.add_argument('--low-bandwidth', action='store_true')
         else:
             child.add_argument('--generation', help='require this exact run, as returned by list')
         if action == 'use':

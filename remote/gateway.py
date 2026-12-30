@@ -39,7 +39,7 @@ from collaboration import Collaboration
 from assistance import ACTIONS as ASSISTANCE_ACTIONS, Attention
 from browser_bridge import BrowserBridge
 from browser_logins import BrowserLogins
-from input_owner import CLIPBOARD_INLINE_BYTES, CLIPBOARD_MAX_BYTES, TEXT_INPUT_MAX_BYTES, InputOwner, OwnerError
+from input_owner import CLIPBOARD_MAX_BYTES, TEXT_INPUT_MAX_BYTES, InputOwner, OwnerError
 from remote_audio import (AUDIO_FORMAT, AUDIO_PROFILES, VOICE_AUDIO_FORMAT, MICROPHONE_FORMAT, MICROPHONE_FRAME_BYTES,
                           AudioRuntime, AudioUnavailable, read_frame)
 from remote_files import (CAPABILITY, MAX_BATCH_BYTES, MAX_DIRECTORY_MANIFEST_BYTES, MAX_FILE_BYTES,
@@ -47,18 +47,17 @@ from remote_files import (CAPABILITY, MAX_BATCH_BYTES, MAX_DIRECTORY_MANIFEST_BY
                           blocks, check_name, check_offer, check_upload_offer, read_directory_manifest, revision)
 from remote_origin import https_origin
 from remote_password import PasswordLogin
+from transfer_options import add_transfer_options
+from transfer_permissions import FILE_ARCHIVES, FILE_ROUTES, FILE_UPLOADS, TransferPermissions
 from transport import BoundedWebSocket, BROWSER_LIMITS, DeliveryTrace, Expired, LIMITS, proxy
 from remote_video import MAX_OFFER, RemoteVideo, TurnRelay
 
 # JSON can represent a single ASCII byte as six bytes (a Unicode escape).
 CLIPBOARD_REQUEST_BYTES = 6 * CLIPBOARD_MAX_BYTES + 2048
-FILE_UPLOADS = ('/files/upload', '/files/upload/resume', '/files/upload-directory')
-FILE_ARCHIVES = ('/files/archive', '/files/archive-directory')
-FILE_ROUTES = (*FILE_UPLOADS, *FILE_ARCHIVES, '/files/upload/progress', '/files/list', '/files/download', '/files/reveal')
 MICROPHONE_LOCK_CLOSE_GRACE = .35
 MICROPHONE_TRACE_LIMIT = 512
 VIEWER_ASSETS = ('/viewer.js', '/logout.js', '/toolbar.js', '/collaboration.js', '/canvas-damage.js', '/connection-health.js',
-                 '/wheel-input.js', '/audio.js', '/files.js', '/quality.js', '/annotations.js',
+                 '/wheel-input.js', '/audio.js', '/files.js', '/transfer-capabilities.js', '/quality.js', '/annotations.js',
                  '/text-input.js', '/video.js', '/microphone.js', '/microphone-processor.js', '/style.css')
 LOGIN_WALLPAPER = '/blue-hour.jpg'
 
@@ -370,21 +369,17 @@ class Handler(ProxyRequestHandler):
                         state['previous_connection'] = (connection is not None and previous_digest ==
                             hashlib.sha256(connection.browser_lease.encode('ascii')).hexdigest())
                     state['follow_window'] = self.server.follow_window
-                    state['clipboard'] = None
-                    if self.server.clipboard:
-                        state['clipboard'] = dict(max_bytes=CLIPBOARD_MAX_BYTES if self.server.clipboard_image
-                                                  else CLIPBOARD_INLINE_BYTES, html_max_bytes=CLIPBOARD_INLINE_BYTES,
-                                                  html_send=True, html_receive=True)
-                    if self.server.clipboard_image:
-                        state['clipboard']['png_max_bytes'] = PNG_MAX_BYTES
+                    grants = self.server.transfers
+                    state['clipboard'] = grants.clipboard_capability(self.server.clipboard_image)
                     state['audio'] = AUDIO_FORMAT if self.server.audio else None
                     state['audio_voice'] = VOICE_AUDIO_FORMAT if self.server.audio else None
                     state['audio_handoff'] = self.server.audio is not None
                     if self.server.video:
                         state['video'] = self.server.video.capability
                     state['microphone'] = MICROPHONE_FORMAT if self.server.microphone else None
-                    state['files'] = CAPABILITY if self.server.files else None
-                    state['file_reveal'] = self.server.reveal is not None
+                    state['files'] = grants.file_capability() if self.server.files else None
+                    state['file_reveal'] = (state['files'] is not None and grants.upload
+                                            and self.server.reveal is not None)
                     state['text_input'] = {'max_bytes': TEXT_INPUT_MAX_BYTES} if self.server.ime else None
                     browser = BROWSER_LIMITS
                     # Stock X11 capture also uses control input but lacks
@@ -459,9 +454,9 @@ class Handler(ProxyRequestHandler):
         agent = self.path == '/agent'
         if (files or clipboard or audio or text_input or video or collaboration or agent) and not self.current_login():
             return self.json_response(403, {'error': 'authentication'}, close=True)
-        if files and self.server.files is None:
+        if files and (self.server.files is None or not self.server.transfers.allows_file(self.path)):
             return self.json_response(403, {'error': 'files_disabled'}, close=True)
-        if clipboard and not self.server.clipboard:
+        if clipboard and not self.server.transfers.clipboard:
             return self.json_response(403, {'error': 'clipboard_disabled'}, close=True)
         if image and not self.server.clipboard_image:
             return self.json_response(403, {'error': 'clipboard_image_unavailable'}, close=True)
@@ -685,6 +680,8 @@ class Handler(ProxyRequestHandler):
             if (operation not in ('send', 'receive') or not re.fullmatch(r'[0-9]{1,16}', sequence)
                     or not 0 < int(sequence) < 2**53):
                 return self.json_response(400, {'error': 'request'}, close=True)
+            if not self.server.transfers.allows_clipboard(operation):
+                return self.json_response(403, {'error': 'clipboard_disabled'}, close=True)
             if operation == 'send':
                 if not 45 <= size <= PNG_MAX_BYTES:
                     return self.json_response(413, {'error': 'clipboard_image_size'}, close=True)
@@ -702,17 +699,18 @@ class Handler(ProxyRequestHandler):
         started = False
         self.close_connection = True
         try:
-            # Text still carries the lease in the JSON envelope. Pin the connection
-            # and lock generation before reading and check the supplied lease below.
-            with self.server.state_lock:
-                connection = self.server.connection
-                if connection is None or connection.stop.is_set() or connection.lease is None:
-                    raise OwnerError('stale_connection', 409)
-                lease = connection.lease
-            if image and self.lease_connection(self.headers.get('X-Luma-Lease')) is not connection:
-                raise OwnerError('stale_connection', 409)
             owner = self.server.input_owner
-            generation = owner.clipboard_generation(lease)
+            if image:
+                connection = self.lease_connection(self.headers.get('X-Luma-Lease'))
+                lease = connection.lease
+                generation = owner.clipboard_generation(lease)
+            else:
+                # JSON carries both operation and lease. Pin the connection and
+                # lock generation without touching the clipboard until authorized.
+                with self.server.state_lock:
+                    connection = self.server.connection
+                    lease = connection.lease if connection else None
+                generation = owner.unlocked_generation() if lease else None
             deadline = time.monotonic() + 10
             next_check = time.monotonic() + .05
             self.connection.settimeout(1.5)
@@ -725,19 +723,22 @@ class Handler(ProxyRequestHandler):
                 if connection.stop.is_set() or self.server.stopping.is_set() or not owner.pump_allowed(lease):
                     raise OwnerError('stale_connection', 409)
                 if force or now >= next_check:
-                    if owner.clipboard_generation(lease) != generation:
+                    if (owner.clipboard_generation(lease) if image else owner.unlocked_generation()) != generation:
                         raise OwnerError('clipboard_locked', 409)
                     next_check = now + .05
 
             data = bytearray()
             while len(data) < size:
-                authorize()
+                if generation is not None:
+                    authorize()
+                elif time.monotonic() >= deadline:
+                    raise OwnerError('clipboard_read_expired', 408)
                 block = self.rfile.read1(min(65536, size-len(data)))
                 if not block:
                     raise OwnerError('request', 400)
                 data.extend(block)
-            authorize()
             if image:
+                authorize()
                 with clipboard_buffer() as fd:
                     if operation == 'send':
                         if not check_png(data):
@@ -756,9 +757,17 @@ class Handler(ProxyRequestHandler):
                     raise OwnerError('request', 400) from None
                 if not isinstance(request, dict):
                     raise OwnerError('request', 400)
-                if self.lease_connection(request.get('lease')) is not connection:
+                operation = request.get('operation')
+                if operation not in ('send', 'receive'):
+                    raise OwnerError('clipboard_operation', 400)
+                if not self.server.transfers.allows_clipboard(operation):
+                    raise OwnerError('clipboard_disabled', 403)
+                if self.lease_connection(request.get('lease')) is not connection or lease is not connection.lease:
                     raise OwnerError('stale_connection', 409)
-                result = owner.clipboard(lease, request.get('sequence'), request.get('operation'),
+                if generation is None:
+                    raise OwnerError('clipboard_locked', 409)
+                authorize()
+                result = owner.clipboard(lease, request.get('sequence'), operation,
                                          request.get('text'), request.get('html'), request.get('include_html', False),
                                          generation=generation, buffered=self.server.clipboard_image)
                 data = json.dumps(result, ensure_ascii=False).encode()
@@ -1462,10 +1471,9 @@ def main():
     parser.add_argument('--https-origin', type=https_origin)
     parser.add_argument('--follow-window', action='store_true')
     parser.add_argument('--ime', action='store_true')
-    parser.add_argument('--clipboard', action='store_true')
+    add_transfer_options(parser)
     parser.add_argument('--audio', action='store_true')
     parser.add_argument('--microphone', action='store_true')
-    parser.add_argument('--files', action='store_true')
     parser.add_argument('--reveal-fd', type=int)
     parser.add_argument('--agent-browser-fd', type=int)
     parser.add_argument('--video-address')
@@ -1522,8 +1530,8 @@ def main():
     server.follow_window = args.follow_window
     server.interactive_preview = args.interactive_preview and args.view_only_capture
     server.ime = args.ime
-    server.clipboard = args.clipboard
-    server.clipboard_image = args.clipboard and (Path(server.runtime) / 'clipboard-png.sock').is_socket()
+    server.transfers = grants = TransferPermissions.from_args(args)
+    server.clipboard_image = grants.clipboard and (Path(server.runtime) / 'clipboard-png.sock').is_socket()
     server.clipboard_image_lock = threading.Lock()
     server.clipboard_text_slots = threading.BoundedSemaphore(2)
     server.audio = AudioRuntime(server.runtime) if args.audio else None
@@ -1532,7 +1540,7 @@ def main():
     server.audio_replacing = False
     server.microphone = AudioRuntime(server.runtime) if args.microphone else None
     server.microphone_lock = threading.Lock()
-    server.files = FileTransfer(args.run / 'remote-files') if args.files else None
+    server.files = FileTransfer(args.run / 'remote-files') if grants.files else None
     server.reveal = socket.socket(fileno=args.reveal_fd) if args.reveal_fd is not None else None
     if server.reveal:
         server.reveal.setblocking(False)

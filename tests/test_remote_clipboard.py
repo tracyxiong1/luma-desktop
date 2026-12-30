@@ -37,14 +37,16 @@ class ClipboardHTTPTests(unittest.TestCase):
     def setUp(self):
         with patch.object(sys, 'path', [str(ROOT/'remote'), *sys.path]):
             from gateway import Connection, Handler
+            from transfer_permissions import TransferPermissions
 
         self.owner = Mock()
-        self.owner.clipboard_generation.return_value = 3
+        self.owner.unlocked_generation.return_value = 3
         self.owner.pump_allowed.return_value = True
         self.owner.clipboard.return_value = {}
         self.connection = Connection('first', lease=object())
         server = SimpleNamespace(input_owner=self.owner, connection=self.connection, state_lock=Lock(),
                                  stopping=Event(), clipboard_image=True, clipboard_text_slots=BoundedSemaphore(2))
+        server.transfers = TransferPermissions(False, False, True, True)
         self.handler = Mock(server=server)
         self.handler.lease_connection = partial(Handler.lease_connection, self.handler)
         self.transfer = partial(Handler.transfer_clipboard, self.handler, image=False)
@@ -65,9 +67,17 @@ class ClipboardHTTPTests(unittest.TestCase):
         with patch('gateway.time', monotonic=lambda: self.clock):
             self.transfer()
 
+    def test_disabled_direction_cannot_use_an_active_lease(self):
+        server = self.handler.server
+        server.transfers = type(server.transfers)(False, False, False, True)
+        self.request(b'{"lease":"first","sequence":1,"operation":"send","text":"' + b'a'*LIMIT + b'"}')
+        self.handler.json_response.assert_called_once_with(403, {'error':'clipboard_disabled'}, close=True)
+        self.owner.clipboard.assert_not_called()
+        self.owner.clipboard_generation.assert_not_called()
+
     def test_lock_and_unlock_during_partial_upload(self):
         def lock_cycle():
-            self.owner.clipboard_generation.return_value = 4
+            self.owner.unlocked_generation.return_value = 4
 
         self.request(b'{"lease":"first","sequence":1,"operation":"send","text":"' + b'a'*LIMIT + b'"}', lock_cycle)
         self.handler.json_response.assert_called_once_with(409, {'error':'clipboard_locked'}, close=True)
