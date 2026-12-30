@@ -6,7 +6,7 @@ Luma 是一套可以通过浏览器访问的 Linux 桌面环境。它在独立�
 
 ![Luma 桌面的菜单栏与 Dock](docs/images/desktop.png)
 
-**开发者预览版** · 已在兼容 Debian 12 的 x86-64 Linux 环境中测试。建议先用临时会话和测试文件体验。使用 Firefox 远程访问时，点击可能有延迟。实体触控板、GPU 性能和长时间运行的稳定性仍需验证。
+**Beta 测试版** · 已在兼容 Debian 12 的 x86-64 Linux 环境中测试。建议先用临时会话和测试文件体验。使用 Firefox 远程访问时，点击可能有延迟。实体触控板、GPU 性能和长时间运行的稳定性仍需验证。
 
 ## 桌面功能
 
@@ -19,7 +19,7 @@ Luma 是一套可以通过浏览器访问的 Linux 桌面环境。它在独立�
 在 x86-64、Debian 12 兼容的 Devbox 上，用自己的普通账号执行一次。需要系统 Python 3.11 和[桌面运行库](.github/ci/devbox-runtime.txt)，无需 sudo 或编译工具。
 
 ```sh
-curl -fsSL https://github.com/tracyxiong1/luma-desktop/releases/download/v0.1.0-preview.1/install.sh | sh
+curl -fsSL https://github.com/tracyxiong1/luma-desktop/releases/download/v0.1.0-beta.1/install.sh | sh
 ```
 
 运行 `~/.local/bin/luma start` 启动。保持终端打开，按[连接说明](docs/devbox.md#启动和连接)在个人电脑用 SSH 转发端口，在浏览器打开会话目录中 `remote-url` 的私密链接。个人电脑无需安装 Luma。
