@@ -17,6 +17,7 @@ import { RemoteFiles } from '/files.js';
 import { bindShortcuts, sendChord } from '/shortcuts.js';
 import { normalizeTransferCapabilities } from '/transfer-capabilities.js';
 import { browserLogout, loginRequest } from '/logout.js';
+import { QuickClipboard, clipboardShortcut } from '/quick-clipboard.js';
 import { arrangeToolbar } from '/toolbar.js';
 import { Collaboration } from '/collaboration.js';
 import {
@@ -2282,6 +2283,7 @@ let outputTimer = null;
 let outputAbort = null;
 let connectAbort = null;
 let linkAbort = null;
+let quickClipboardCapability = null;
 let clipboardMax = 0;
 let clipboardCanSend = false;
 let clipboardCanReceive = false;
@@ -2296,6 +2298,7 @@ const viewerKeys = new ViewerKeyGuard();
 const dismissShortcuts = bindShortcuts(shortcutOpen, shortcutPanel,
   () => connected && rfb && lease ? { client: rfb, lease } : null, release, focusDesktop);
 const textInput = new TextInputPanel(release, () => rfb?.focus(), () => rfb?.health.check());
+const quickClipboard = new QuickClipboard(textInput, () => ++clipboardSequence, focusDesktop);
 const collaboration = new Collaboration(() => rfb, state, () => disconnectViewer(true));
 // The local JSON-lines client may draw on this viewer's live board only.
 export function annotate(command) {
@@ -2464,6 +2467,7 @@ function state(name, text, canCancelConnect = false) {
   previewOutput.disabled = !connected || previewOutputControl.hidden;
   clipboardOpen.disabled = !connected || !clipboardMax;
   textInput.update(activeLease, textInputCapability, connected);
+  quickClipboard.update(connected ? rfb : null, activeLease, quickClipboardCapability);
   if (clipboardEdit && clipboardEdit.lease !== activeLease) clearClipboardPanel();
   else if (clipboardPanel.open) updateClipboardButtons();
   desktop.inert = !connected;
@@ -2781,6 +2785,7 @@ async function connect(recovering = false) {
     textInputCapability = session.text_input;
     clipboardCanSend = session.clipboard?.send === true;
     clipboardCanReceive = session.clipboard?.receive === true;
+    quickClipboardCapability = session.clipboard;
     clipboardMax = session.clipboard?.max_bytes || 0;
     clipboardHtmlSend = session.clipboard?.html_send === true;
     clipboardHtmlReceive = session.clipboard?.html_receive === true &&
@@ -2868,6 +2873,17 @@ async function connect(recovering = false) {
     client.resizeSession = false;
     client._canvas.setAttribute('aria-label', '远端桌面，按 Ctrl+Alt+Shift+P 进入本机工具栏');
     client._canvas.setAttribute('aria-keyshortcuts', 'Control+Alt+Shift+P');
+    client._canvas.addEventListener('keydown', event => {
+      if (!clipboardMax || rfb !== client || !connected || !client.inputConnected()) return;
+      const operation = clipboardShortcut(event);
+      if (!operation || !quickClipboard.allowed(operation)) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      viewerKeys.takeLocal(event.code);
+      if (client.touchInputInProgress || (client._mouseButtonMask & heldMouseMask) ||
+          Object.keys(client._keyboard._keyDownList).some(code => !modifierFlags.has(code))) return;
+      quickClipboard.start(operation);
+    }, true);
     const optionCommand = event => {
       if (rfb !== client || !client.inputConnected() || !isMac()) return;
       if (macOptionCommand(event, client._keyboard, viewerKeys.commandKeys)) {

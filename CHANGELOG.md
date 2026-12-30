@@ -15,6 +15,7 @@
 - 按 **Super+F2** 进入菜单栏，或按 **Super+F6** 进入 Dock 后，输入名称开头的字符即可定位菜单或应用。连续按相同的首字母可在匹配项之间切换。选中 Dock 应用或最小化窗口后，按 **Enter** 或 **空格** 即可打开或还原。
 - 启动远程桌面时，可以[分别允许上传、下载、发送或读取剪贴板](https://github.com/tracyxiong1/luma-desktop/blob/main/docs/guide.md#文件与剪贴板传输权限)。默认仍关闭传输，`--files` 和 `--clipboard` 继续开启双向传输。
 - 远程桌面的「发送快捷键」可切换应用、打开窗口总览和启动器。手机上也能点按 Esc、Tab、方向键和 F1 至 F12，或先选修饰键再发送一次组合键。
+- 开启[远程剪贴板](https://github.com/tracyxiong1/luma-desktop/blob/main/docs/guide.md#远程剪贴板)后，可以用工具栏按钮或快捷键把本机纯文本粘贴到远端，也可以一键取回远端已复制的文本。支持直接插入的文本框会保留远端原有的剪贴板内容。
 
 ### 修复
 
