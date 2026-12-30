@@ -36,7 +36,8 @@ class BrowserBridge:
         def current():
             with server.state_lock:
                 if (generation != self.generation or connection is not server.connection or connection.stop.is_set()
-                        or server.room.controller != connection.viewer or server.room.handoff or server.room.assistance):
+                        or connection.expired() or server.room.controller != connection.viewer
+                        or server.room.handoff or server.room.assistance):
                     raise OwnerError('stale_connection', 409)
 
         def check():
@@ -75,6 +76,13 @@ class BrowserBridge:
                         continue
                     result = json.loads(packet)
                     if isinstance(result, dict):
+                        # Neither read-only inspection nor a delegated worker
+                        # demonstrates activity by the desktop controller.
+                        if not worker and 'error' not in result and request['action'] in (
+                                'browser.open', 'browser.navigate', 'browser.activate', 'browser.close',
+                                'browser.reload', 'browser.back', 'browser.forward',
+                                'worker.allow', 'worker.revoke', 'worker.continue'):
+                            server.activity(connection)
                         return result
                     break
             raise OwnerError('check_result')
