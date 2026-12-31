@@ -1,7 +1,5 @@
 # 在 Devbox 安装 Luma
 
-> **Beta.3 已知问题**　桌面内的 Luma 终端启动时会退出。需要该终端时，请暂留在 Beta.2。若已升级且 `luma status` 显示上一版为 Beta.2，可[回滚](#更新与回滚)后新开会话。回滚保留已有配置。
-
 在运行桌面的 **Devbox** 上安装一次 Luma 桌面、浏览器网关和启动器。个人电脑只需要浏览器和能登录 Devbox 的 SSH 客户端。安装包已包含 noVNC，个人电脑和 Devbox 均无需另装。安装命令不会启动桌面或打开公网端口。
 
 ## 一条命令安装
@@ -9,7 +7,7 @@
 在兼容 Debian 12 的 x86-64 Devbox 上，用自己的普通账号执行。下面的命令需要 `curl`、HTTPS 证书和 GitHub Releases 访问权限。请预留约 1 GB 可用空间。
 
 ```sh
-curl -fsSL https://github.com/tracyxiong1/luma-desktop/releases/download/v0.1.0-beta.3/install.sh | sh
+curl -fsSL https://github.com/tracyxiong1/luma-desktop/releases/download/v0.1.0-beta.4/install.sh | sh
 ```
 
 安装脚本会先检查平台和运行库，再下载桌面包和启动器（合计约 172 MiB），核对两者的 SHA-256，最后安装到 `~/.local/share/luma-desktop/devbox`。无需安装 Git、Rust、C++ 编译器、pip 或 Qt 开发工具。安装器保留已有的同名命令。遇到冲突时请先确认 `~/.local/bin/luma` 的用途。
@@ -45,7 +43,7 @@ ssh -N -L 127.0.0.1:18442:127.0.0.1:18442 my-devbox
 
 ### 选择文件和剪贴板权限
 
-文件和剪贴板传输默认关闭。Beta.3 支持[按方向授权](guide.md#文件与剪贴板传输权限)。下面的命令任选一条，也可以只保留需要的参数。
+文件和剪贴板传输默认关闭。从 Beta.3 起支持[按方向授权](guide.md#文件与剪贴板传输权限)。下面的命令任选一条，也可以只保留需要的参数。
 
 | 允许的方向 | 启动命令 |
 |---|---|
@@ -61,17 +59,35 @@ ssh -N -L 127.0.0.1:18442:127.0.0.1:18442 my-devbox
 
 此安装包使用无头 Wayland 桌面和 VTE 终端，包含内置应用、字体和浏览器网关。暂不附带 XWayland、Fcitx、音频转发或内置浏览器。
 
-预编译版 `luma start` 不提供以下三个选项。需要时，请先按[源码构建和运行](guide.md#构建和运行)准备环境，再从源码目录启动。
+预编译版 `luma start` 的默认会话为单屏，空闲断开和离席锁屏默认关闭。`luma start` 没有这三项的开关。要调整这些设置，可以调用 Beta.4 安装包内的完整启动器，无需另行编译。下面的命令会新开一个双屏桌面，空闲 30 分钟后断开连接，提前 2 分钟提醒。
 
-- 虚拟双屏可运行 `scripts/run-session.sh --desktop-preview --with-remote --with-virtual-dual-output`，详见[选择显示方式](guide.md#选择显示方式)。
-- 要在空闲 30 分钟后断开并提前 2 分钟预警，运行 `./luma desktop --remote-idle-timeout 1800 --remote-idle-warning 120`。两个参数均以秒为单位，详见[空闲自动断开](guide.md#空闲自动断开)。
-- [离席自动锁屏](guide.md#控制者离开后自动锁屏)需先配置锁屏器，并在临时会话确认能锁定和解锁。普通重连须在桌面收回控制权后 5 秒内重新取得控制权，超过这个时间需要解锁。
+```sh
+sh -eu <<'SH'
+store="$HOME/.local/share/luma-desktop/devbox"
+version=$("$HOME/.local/bin/luma" --version)
+exec /usr/bin/python3 -B "$store/versions/$version/scripts/releasectl.py" \
+  --store "$store" launch -- --direct-desktop --session-profile "$store/profile" \
+  --with-virtual-dual-output --remote-idle-timeout 1800 --remote-idle-warning 120
+SH
+```
+
+保持终端打开，按[启动和连接](#启动和连接)中的步骤打开本次会话的链接。只需要其中一项时，修改以 `--with-virtual-dual-output` 开头的参数行。
+
+- 只保留 `--with-virtual-dual-output` 可开启[虚拟双屏](guide.md#选择显示方式)。连接后在显示选项中选择「副屏独立窗口」。
+- 只保留 `--remote-idle-timeout 1800 --remote-idle-warning 120` 可启用[空闲自动断开](guide.md#空闲自动断开)。时间单位为秒。断开后应用继续运行，点「重新连接」即可继续使用。
+
+[离席自动锁屏](guide.md#控制者离开后自动锁屏)需要锁屏器。先在临时会话中只加锁屏器参数，按 **Super+L** 确认能锁定和解锁。
+
+- 内置锁屏器用 `--with-lock-screen`，需要管理员已配置 `/etc/pam.d/luma-lock`。
+- 外部锁屏器用 `--session-locker /path/to/locker`，请替换为可信锁屏器的实际路径。
+
+确认能解锁后，保留锁屏器参数，再加上 `--remote-lock-on-leave` 启动新会话。普通断开后，从桌面收回控制权起等待 5 秒。获批的控制权交接或归还可等待 20 秒。超时未恢复控制时，桌面会锁定。
 
 ## 更新与回滚
 
 [更新日志](../CHANGELOG.md)按版本记录变化。`Unreleased` 是尚未发布的改动。`-beta.N` 是测试版，`-rc.N` 是候选版，两者都标记为 GitHub **Pre-release**。没有后缀的版本号代表正式版。
 
-已经安装早期预览包的用户可以直接执行上面的一键安装命令升级，无需卸载桌面。
+已有安装可以直接用[一键安装命令](#一条命令安装)升级，无需先卸载。Beta.4 修复了 Beta.3 中 Luma 终端启动后立即退出的问题。从 Beta.3 升级后，请新开桌面使用修复后的终端。回滚到 Beta.3 会再次遇到这个问题。
 
 在 [GitHub Releases](https://github.com/tracyxiong1/luma-desktop/releases) 选择目标版本，执行该版本说明中的安装命令。重复安装同一版本不会覆盖回滚记录。新选择在下次启动时生效。已运行的会话继续使用启动时的版本，个人配置保存在安装目录的 `profile` 中。
 
@@ -87,7 +103,7 @@ ssh -N -L 127.0.0.1:18442:127.0.0.1:18442 my-devbox
 
 在线安装时，每个文件单次下载限时 2 小时。连接中断或连续 120 秒低于 1 KiB/s 时，安装器会重新下载当前文件，最多重试 3 次。如果仍然超时，可以先下载完整的安装文件，再按下面的步骤离线安装。
 
-从同一个[发布版本](https://github.com/tracyxiong1/luma-desktop/releases/tag/v0.1.0-beta.3)下载 `install.sh`、`luma.pyz`、`luma-linux-x86_64.tar.gz` 和 `SHA256SUMS`，放在同一目录。`luma-sources.tar` 只在查看或重建源码时需要。
+从同一个[发布版本](https://github.com/tracyxiong1/luma-desktop/releases/tag/v0.1.0-beta.4)下载 `install.sh`、`luma.pyz`、`luma-linux-x86_64.tar.gz` 和 `SHA256SUMS`，放在同一目录。`luma-sources.tar` 只在查看或重建源码时需要。
 
 也可以在空目录中用下面的命令下载这四个文件。将 `<tag>` 替换为发布页上的完整版本号，保留开头的 `v`。
 

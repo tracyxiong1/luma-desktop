@@ -7,7 +7,9 @@
 验证公开安装包后，用 ./luma release sync 归档版本并更新安装链接。
 -->
 
-## [Unreleased](https://github.com/tracyxiong1/luma-desktop/compare/v0.1.0-beta.3...main)
+## [Unreleased](https://github.com/tracyxiong1/luma-desktop/compare/v0.1.0-beta.4...main)
+
+## [v0.1.0-beta.4](https://github.com/tracyxiong1/luma-desktop/releases/tag/v0.1.0-beta.4) - 2026-12-31
 
 ### 修复
 
