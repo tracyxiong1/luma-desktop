@@ -135,9 +135,8 @@ fn tracked(parent: &WlSurface) -> Option<(WlSurface, [u32; 4])> {
     ))
 }
 
-fn offer_text(editor: &mut Peer, mimes: &[&str]) {
-    editor.request(8, 1, &[9, 4]); // get_data_device
-    editor.request(8, 0, &[10]); // create_data_source
+fn text_source(editor: &mut Peer, id: u32, mimes: &[&str]) {
+    editor.request(8, 0, &[id]); // create_data_source
     for mime in mimes {
         let mut bytes = mime.as_bytes().to_vec();
         bytes.resize((bytes.len() + 1).next_multiple_of(4), 0);
@@ -150,9 +149,105 @@ fn offer_text(editor: &mut Peer, mimes: &[&str]) {
                 .copied()
                 .map(u32::from_ne_bytes),
         );
-        editor.request(10, 0, &args);
+        editor.request(id, 0, &args);
     }
+}
+
+fn offer_text(editor: &mut Peer, mimes: &[&str]) {
+    editor.request(8, 1, &[9, 4]); // get_data_device
+    text_source(editor, 10, mimes);
     editor.request(9, 1, &[10, SERIAL_COUNTER.next_serial().into()]); // set_selection
+}
+
+#[test]
+fn refocusing_a_copy_source_cannot_displace_a_newer_selection() {
+    use crate::ime_gate::KeyEvent;
+    use smithay::backend::input::KeyState::{Pressed, Released};
+
+    fn copy(state: &mut Luma, peer: &mut Peer) -> [u32; 2] {
+        // Ctrl+C through the normal input path. Use the serials the client saw.
+        for (code, key) in [
+            (37u32, Pressed),
+            (54, Pressed),
+            (54, Released),
+            (37, Released),
+        ] {
+            state.receive_key(KeyEvent {
+                code: code.into(),
+                state: key,
+                time: 1,
+                source: state.remote_input.input_source(),
+                origin: None,
+                gesture: None,
+            });
+        }
+        peer.events(state)
+            .into_iter()
+            .filter(|(id, op, args)| (*id, *op) == (10, 3) && args[2] == 46) // wl_keyboard.key(C)
+            .map(|(_, _, args)| args[0])
+            .collect::<Vec<_>>()
+            .try_into()
+            .unwrap()
+    }
+
+    let mut event_loop = EventLoop::try_new().unwrap();
+    let mut state =
+        Luma::new(&mut event_loop, Display::new().unwrap(), Default::default()).unwrap();
+    let manager = &[(8, "wl_data_device_manager")];
+    let (mut editor, origin) = Peer::connect_with(&mut state, false, manager);
+    let (mut other, target) = Peer::connect_with(&mut state, false, manager);
+    editor.request(8, 1, &[9, 4]); // get_data_device
+    editor.request(4, 1, &[10]); // get_keyboard
+    editor.events(&mut state);
+    let keyboard = state.seat.get_keyboard().unwrap();
+    let focus = |state: &mut Luma, surface| {
+        keyboard.set_focus(
+            state,
+            Some(KeyboardFocus::Wayland(surface)),
+            SERIAL_COUNTER.next_serial(),
+        );
+    };
+    focus(&mut state, origin.clone());
+    let [press, release] = copy(&mut state, &mut editor);
+    focus(&mut state, target);
+    let leave = editor
+        .events(&mut state)
+        .into_iter()
+        .find(|(id, op, _)| (*id, *op) == (10, 2)) // wl_keyboard.leave
+        .unwrap()
+        .2[0];
+    offer_text(&mut other, &["text/plain"]);
+    other.events(&mut state);
+    let replacement = state.clipboard_generation;
+    assert!(replacement > 0);
+    focus(&mut state, origin);
+
+    // A toolkit may submit several sources for the same delayed copy.
+    for (id, serial) in [(11, press), (12, press), (13, release), (14, leave)] {
+        text_source(&mut editor, id, &["text/plain"]);
+        editor.request(9, 1, &[id, serial]);
+        editor.request(9, 1, &[id, serial]);
+        let replies: Vec<_> = editor
+            .events(&mut state)
+            .into_iter()
+            .filter(|event| event.0 == id)
+            .collect();
+        assert_eq!(replies, [(id, 2, vec![])]); // wl_data_source.cancelled once
+        assert_eq!(state.clipboard_generation, replacement);
+    }
+    assert_eq!(state.departed_copies.cancelled.len(), 4);
+    let [fresh, _] = copy(&mut state, &mut editor);
+    text_source(&mut editor, 15, &["text/plain"]);
+    editor.request(9, 1, &[15, fresh]);
+    editor.events(&mut state);
+    assert_eq!(state.clipboard_generation, replacement + 1);
+    assert!(other.events(&mut state).contains(&(10, 2, vec![])));
+    for id in 11..=14 {
+        editor.request(id, 1, &[]); // wl_data_source.destroy
+    }
+    assert_eq!(deleted_ids(editor.events(&mut state)), [11, 12, 13, 14]);
+    assert!(state.departed_copies.cancelled.is_empty());
+    assert_eq!(state.clipboard_generation, replacement + 1);
 }
 
 #[test]

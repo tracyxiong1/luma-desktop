@@ -137,20 +137,36 @@ def exercise(desk, page, result):
     wait(lambda: active(chrome), 'Chrome regains focus after delayed publication')
     record('the delayed copy reaches Notes exactly once after Chrome resumes')
 
+    end = len(expected.encode('utf-16-le')) // 2
+
+    def notes_selection(start):
+        state = NOTES['diagnostic'](desk.run, notes)[1]
+        return state.get('focused') and state.get('selection') == [start, end]
+
+    def chrome_focused():
+        return active(chrome) and page.evaluate('document.activeElement === field && document.hasFocus()')
+
     # Hold the source after selection so its set_selection cannot overtake
-    # the paste. A focus change or remote seat loss must cancel that gesture.
+    # the paste. Each interruption must cancel an actual pending gesture.
     def interrupted_copy(reason):
         desk.send('key', 'ctrl+End', *SWITCH)
         wait(lambda: active(notes), 'Notes ready to copy')
+        # Notes retains its selection across switches. Observe a new selection
+        # transition before stopping the client for another copy.
+        desk.send('key', 'ctrl+End')
+        wait(lambda: notes_selection(end), 'Notes collapses the previous selection')
         desk.send('key', 'ctrl+a')
-        wait(lambda: NOTES['diagnostic'](desk.run, notes)[1].get('selection') == [0, len(expected.encode('utf-16-le'))//2],
-             'the private Notes client selects the complete text')
+        wait(lambda: notes_selection(0), 'the private Notes client selects the complete text')
         old = generation()
         events = page.evaluate('events')
         with paused(notes['pid'], 'Notes client'):
+            before = gate()['counters']['deferred_pastes']
             desk.send('key', 'ctrl+c', *SWITCH, 'key', 'ctrl+v')
-            wait(lambda: active(chrome), 'Chrome has focus while Notes is paused')
-            if reason == 'replacement':
+            wait(chrome_focused, 'Chrome has focus while Notes is paused')
+            wait(lambda: gate()['counters']['deferred_pastes'] > before,
+                 'Chrome paste is waiting for Notes publication')
+            assert generation() == old
+            if reason in ('replacement', 'refocus'):
                 # A second client publishes while the first one is still
                 # paused. Do not issue another key that cancels the paste.
                 assert page.evaluate("""() => {
@@ -160,21 +176,56 @@ def exercise(desk, page, result):
                 wait(lambda: generation() > old, 'Chrome replaces the pending Notes selection')
                 wait(lambda: desk.control.request('metrics')['clipboard_snapshot_formats'] > 0,
                      'the replacement snapshot is ready while Notes is still stopped')
+                replacement = generation()
                 events.append('copy')
+                if reason == 'refocus':
+                    desk.send(*SWITCH)
+                    wait(lambda: active(notes), 'Notes regains focus before processing its old copy')
+                    resume_offset = log.stat().st_size
             elif reason == 'RFB retirement':
                 desk.remote.close(desk.control)
                 desk.remote = None
             else:
                 desk.send(*SWITCH)
                 wait(lambda: active(notes), 'switching back cancels pending paste')
-            if reason != 'replacement':
+            if reason not in ('replacement', 'refocus'):
                 assert generation() == old
+        if reason == 'refocus':
+            # Don't let a second focus change turn this into the unfocused case.
+            def late_publication():
+                with log.open('rb') as stream:
+                    stream.seek(resume_offset)
+                    return re.search(rb'wl_data_device@\d+\.set_selection, \((\d+), \d+\)', stream.read())
+
+            late = wait(late_publication, 'the pending copy reaches the compositor while Notes is focused')
+            assert active(notes)
+            # The old Ctrl+C precedes this key in Notes' own event queue.
+            desk.send('key', 'ctrl+End')
+            wait(lambda: notes_selection(end), 'resumed Notes processes Ctrl+End after the delayed copy')
+            NOTES['note_state'](desk.run, notes, expected, dirty=True)
+            desk.send(*SWITCH)
+            wait(chrome_focused, 'Chrome receives focus after Notes resumes')
+            assert page.evaluate('field.value') == expected and page.evaluate('events') == events
+            desk.send('key', 'ctrl+End', 'key', 'ctrl+v')
+            wait(lambda: page.evaluate('field.value') != expected, 'a fresh Chrome paste after refocus')
+            assert page.evaluate('field.value') == expected + 'Luma', 'the delayed Notes copy displaced Chrome text'
+            assert page.evaluate('events') == events + ['paste', 'input']
+            assert generation() == replacement
+            with log.open('rb') as stream:
+                stream.seek(resume_offset + late.end())
+                assert stream.read().count(b'wl_data_source@' + late[1] + b'.cancelled()') == 1
+            record('refocusing Notes before its delayed copy preserves the newer Chrome clipboard')
+            return
         if reason == 'RFB retirement':
             desk.remote = RemoteInput(desk.session, desk.run, desk.control)
         elif reason == 'changing focus':
             wait(lambda: generation() > old, 'Notes offers the delayed selection after the focus change')
             desk.send(*SWITCH)
             wait(lambda: active(chrome), 'Chrome accepts a fresh gesture after focus changes')
+        else:
+            wait(lambda: NOTES['diagnostic'](desk.run, notes)[1].get('focused') is False,
+                 'Notes processes the focus loss after its delayed copy')
+            assert generation() == replacement
         desk.send('key', 'ctrl+End', 'type', '--clearmodifiers', '--', 'x')
         wait(lambda: page.evaluate('field.value') == expected + 'x', 'a fresh key reaches Chrome without a stray paste')
         desk.send('key', 'BackSpace')
@@ -186,11 +237,12 @@ def exercise(desk, page, result):
     interrupted_copy('replacement')
     if desk.remote:
         interrupted_copy('RFB retirement')
+    interrupted_copy('refocus')
 
     with log.open('rb') as stream:
         stream.seek(offset)
         edges = re.findall(rb'wl_keyboard@\d+\.key\(\d+, \d+, 47, ([01])\)', stream.read())
-    assert edges == [b'1', b'0'] * 3, edges
+    assert edges == [b'1', b'0'] * 4, edges
     record('each accepted V key pair reached the Wayland client exactly once')
 
 

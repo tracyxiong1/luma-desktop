@@ -74,7 +74,7 @@ impl KeyboardFocus {
         match self {
             Self::Wayland(surface) => {
                 if let Some(copy) = data.clipboard_copy.as_mut() {
-                    copy.left(surface, serial);
+                    copy.left(surface, serial, &mut data.departed_copies);
                 }
                 KeyboardTarget::leave(surface, seat, data, serial)
             }
