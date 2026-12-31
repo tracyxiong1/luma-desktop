@@ -1602,7 +1602,7 @@ def main():
                ROOT/'shell/search-requirements.txt', ROOT/'shell/TopPanel.qml', ROOT/'shell/WorkspaceMenu.qml', ROOT/'shell/PanelSymbol.qml', ROOT/'shell/MenuShortcutLabel.qml', ROOT/'files/Files.qml', ROOT/'files/main.py', ROOT/'files/scan.py', ROOT/'scripts/standard_folders.py',
                ROOT/'ui/Luma/ShortcutLabel.qml', ROOT/'ui/Luma/SubmenuChevron.qml',
                ROOT/'shell/SystemMenuSymbol.qml', ROOT/'shell/WorkspaceSymbol.qml', ROOT/'shell/SymbolShape.qml',
-               ROOT/'shell/dock_trash.py', ROOT/'files/trash_monitor.py', ROOT/'ui/tokens.json']
+               ROOT/'shell/dock_trash.py', ROOT/'files/trash_monitor.py', ROOT/'src/luma/files/mounts.py', ROOT/'ui/tokens.json']
     hashes = {str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest() for p in sources if p.exists()}
     live_resize = args.live_resize or args.short_output
     result = dict(passed=False, checks=[], source_sha256=hashes, high_contrast=args.contrast, dark=args.dark,

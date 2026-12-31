@@ -63,6 +63,29 @@ class HeadlessBuffers(unittest.TestCase):
             self.assertEqual(path, Path(folder) / 'remote-exporter-1.log')
             self.assertFalse(path.exists())
 
+    def test_allocator_setting_stays_local_to_frame_processes(self):
+        frame_env = runpy.run_path(str(SCRIPTS / 'run-session.py'))['headless_frame_environment']
+        name = 'MALLOC_MMAP_THRESHOLD_'
+        parent = dict(PATH='/usr/bin', GLIBC_TUNABLES='glibc.malloc.arena_max=2')
+        self.assertEqual(frame_env(parent), {**parent, name: '1048576'})
+        self.assertNotIn(name, parent)
+        for explicit in ({name: '524288'},
+                         dict(GLIBC_TUNABLES='glibc.malloc.arena_max=2:glibc.malloc.mmap_threshold=131072')):
+            self.assertEqual(frame_env(explicit), explicit)
+
+    def test_render_thread_limit_only_applies_to_large_software_compositors(self):
+        frame_env = runpy.run_path(str(SCRIPTS / 'run-session.py'))['headless_frame_environment']
+        parent = dict(LIBGL_ALWAYS_SOFTWARE='1')
+        with patch('os.sched_getaffinity', return_value=set(range(32))):
+            self.assertEqual(frame_env(parent, compositor=True)['LP_NUM_THREADS'], '12')
+            self.assertNotIn('LP_NUM_THREADS', parent)
+            self.assertNotIn('LP_NUM_THREADS', frame_env(parent))
+            self.assertNotIn('LP_NUM_THREADS', frame_env({}, compositor=True))
+            self.assertNotIn('LP_NUM_THREADS', frame_env(dict(parent, GALLIUM_DRIVER='softpipe'), compositor=True))
+            self.assertEqual(frame_env(dict(parent, LP_NUM_THREADS='0'), compositor=True)['LP_NUM_THREADS'], '0')
+        with patch('os.sched_getaffinity', return_value=set(range(4))):
+            self.assertNotIn('LP_NUM_THREADS', frame_env(parent, compositor=True))
+
 
 class IdleCpuTests(unittest.TestCase):
     def test_installed_measurement_separates_harness_from_runtime(self):
@@ -78,7 +101,8 @@ class IdleCpuTests(unittest.TestCase):
     def test_native_measurement_omits_remote_tools(self):
         root = SCRIPTS.parent
         paths = IDLE['measured_sources'](root, root, False)
-        for service in ('session_owner.py', 'session_profile.py', 'session_bus_services.py'):
+        for service in ('session_owner.py', 'session_profile.py', 'session_bus_services.py',
+                        'session_entry.py', 'session_memory.py'):
             self.assertEqual(paths['scripts/' + service], SCRIPTS / service)
         self.assertIn('crates/luma-compositor/src/backend/target.rs', paths)
         self.assertNotIn('scripts/browser_fixture.py', paths)

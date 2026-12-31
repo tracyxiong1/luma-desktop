@@ -125,11 +125,17 @@ def exercise(desk, client, preference, restart, record):
     settings = desk.open_app('System Settings', 'org.luma.Settings')
 
     def ui():
-        return SESSION['read'](desk.run / 'display-settings.json')['ui']
+        return SESSION['read'](desk.run / 'display-settings.json').get('ui', {})
 
     def choose(action):
         if not window(settings['id'])['active']:
             activate(settings['id'])
+        # A mapped window can precede presentation and the Qt focus event.
+        wait(lambda: (owner := window(settings['id'])) and owner['active']
+             and not owner['layout_pending'] and owner['id'] in metrics()['presented_windows']
+             and (view := ui()).get('native_focused')
+             and view.get('finder', {}).get('field', {}).get('enabled'),
+             'Settings is presented and has native keyboard focus before search')
         desk.send('key', 'ctrl+f')
         wait(lambda: ui()['finder']['field']['focused'], 'Settings search receives focus')
         desk.send('key', 'ctrl+a')

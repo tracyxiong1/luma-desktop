@@ -129,7 +129,15 @@ If the suites, probe counts or metric coverage differ, `compare` still shows the
 
 Keep the same number of Luma-first and peer-first trials in both runs. `compare` can quantify a change from a slow baseline if all samples and correctness checks are valid. A missing event, an incorrect final image or a failed probe makes the affected comparison inconclusive. A baseline with a scroll timing issue reported by the probe still blocks `gate`.
 
-Keep CPU affinity, libc and operator settings identical.
+A workspace Release build compiles the Shell and Settings with Qt's [QML disk cache](https://doc.qt.io/qt-6/qmldiskcache.html) using an offscreen engine. Each fresh desktop validates the inputs and copies the bytecode to its own private cache. The timer includes seeding, Shell startup, viewer connection and the first confirmed input. A stale or missing archive falls back to loading the sources. The Shell and Settings use this session-specific directory. Other applications retain their own cache paths. The session records `shell_qml_seeded`. Installed releases continue to use their bundled bytecode. To test the source path, set `QML_DISABLE_DISK_CACHE=1` for both runs.
+
+The archive depends on the absolute checkout path and source timestamps. In a copied or moved checkout, run `source scripts/env.sh && python -IB scripts/workspace_qml.py` from the new root to regenerate it. Each probe records `shell_qml_seeded` in `report.json` and the HTML details when available. An absent flag means the state was unrecorded. A mix of seeded and unseeded sessions within a run prevents a strict gate or peer ranking from passing. Separate builds can each use their normal startup path.
+
+Keep CPU affinity, libc and operator settings identical. The headless compositor and capture process default to a 1 MiB [glibc mmap threshold](https://sourceware.org/glibc/manual/latest/html_node/Memory-Allocation-Tunables.html) to release large buffers after scrolling or resizing. Explicit `MALLOC_MMAP_THRESHOLD_` and `glibc.malloc.mmap_threshold` overrides take precedence. Reports store a combined fingerprint of selected allocator, renderer and input redraw settings.
+
+The headless software compositor defaults to 12 [llvmpipe rendering threads](https://docs.mesa3d.org/envvars.html#envvar-LP_NUM_THREADS) when the process has at least 16 logical CPUs available. Explicit `LP_NUM_THREADS` settings take precedence. Smaller machines and other drivers keep their original settings.
+
+Interactive headless sessions set the [Qt Wayland frame callback timeout](https://codebrowser.dev/qt6/qtbase/src/plugins/platforms/wayland/qwaylandwindow.cpp.html#60) to 500 ms for the Shell alone. On machines with few cores, switching to HD can exceed [Qt’s default 100 ms](https://codebrowser.dev/qt6/qtbase/src/plugins/platforms/wayland/qwaylandwindow_p.h.html#327) and repeatedly trigger full-window repaints. An explicit `QT_WAYLAND_FRAME_CALLBACK_TIMEOUT` takes precedence. The gate still enforces 100 ms P95 and a maximum of 150 ms between canvas changes.
 
 For software rendering, the headless compositor reads back regions of at least 1 MiB in strips of 32 rows. It writes the strips into one frame file in display order and seals the file after the last row. Smaller regions and GPU transfers keep a single readback per region.
 

@@ -1,5 +1,6 @@
 """Catalog metadata can be reused only under the original file and locale."""
 import os
+import shutil
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
@@ -7,7 +8,7 @@ import unittest
 from unittest.mock import patch
 
 with patch.object(sys, 'path', [str(Path(__file__).resolve().parents[1]/'scripts'), *sys.path]):
-    from desktop_catalog import EntryError, desktop_paths, expand_exec, read_entry
+    from desktop_catalog import EntryError, desktop_paths, expand_exec, find_executable, read_entry
 
 
 class DesktopMetadata(unittest.TestCase):
@@ -41,6 +42,43 @@ class DesktopMetadata(unittest.TestCase):
         with patch('desktop_catalog.MAX_FILES', 2):
             with self.assertRaises(EntryError):
                 list(desktop_paths(env))
+
+    def test_explicit_path_rechecks_permissions_and_link_targets(self):
+        link = self.root/'alias'
+        link.symlink_to(self.tool)
+        command = str(self.root) + '/./alias'
+        self.assertEqual(find_executable(command, self.env), str(link))
+        self.tool.chmod(0o600)
+        self.assertIsNone(find_executable(command, self.env))
+        self.tool.chmod(0o700)
+        self.assertEqual(find_executable(command, self.env), str(link))
+        link.unlink()
+        link.symlink_to(self.root, target_is_directory=True)
+        self.assertIsNone(find_executable(command, self.env))
+        link.unlink()
+        self.assertIsNone(find_executable(command, self.env))
+
+    def test_search_prefixes_do_not_cache_results_or_normalize_the_path(self):
+        before = self.root/'first'
+        before.mkdir()
+        early = before/'app'
+        searches = [f'{before}/:{self.root}', f'{before}//:{before}:{self.root}', f'{self.root}:{before}',
+                    f'{before}:{self.root}::', '', str(before), '/long/' + 'x'*4096 + ':' + str(self.root)]
+
+        def check():
+            for path in searches:
+                self.assertEqual(find_executable('app', dict(PATH=path)), shutil.which('app', path=path))
+
+        check()
+        early.mkdir()
+        check()
+        early.rmdir()
+        early.touch(mode=0o700)
+        check()
+        early.chmod(0o600)
+        check()
+        self.tool.unlink()
+        check()
 
     def test_reuse_preserves_locale_and_fresh_public_rows(self):
         first = self.read()

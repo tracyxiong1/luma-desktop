@@ -4,12 +4,9 @@ import argparse
 import ctypes as C
 import json
 import os
-from pathlib import Path
 import socket
 
 from gi.repository import Gio, GLib
-
-from x11_client_identity import X11IdentityError, query_x11_client_identity
 
 
 NAME = 'com.canonical.AppMenu.Registrar'
@@ -117,7 +114,15 @@ class WindowRegistry:
         self.watch = None
         self.watch_source = None
         self.generation = None
-        self.state_path = Path(os.environ['XDG_RUNTIME_DIR'])/'xwayland-state.json' if display else None
+        # Only the private XWayland registry needs the state file and XRes.
+        # Load them at startup so the first registration keeps its time budget.
+        self.state_path = self.xres = None
+        if display:
+            from pathlib import Path
+            self.state_path = Path(os.environ['XDG_RUNTIME_DIR'])/'xwayland-state.json'
+            if authority:
+                import x11_client_identity
+                self.xres = x11_client_identity
 
     def current_generation(self):
         if self.state_path is None:
@@ -167,17 +172,18 @@ class WindowRegistry:
                 self.watch_events)
 
     def authorize(self, sender, window):
-        if not self.display or not self.authority or not window:
+        if not self.display or not self.authority or not window or self.xres is None:
             return False
         try:
             reply = self.bus.call_sync('org.freedesktop.DBus', '/org/freedesktop/DBus', 'org.freedesktop.DBus',
                                        'GetConnectionUnixProcessID', GLib.Variant('(s)', (sender,)),
                                        GLib.VariantType.new('(u)'), Gio.DBusCallFlags.NO_AUTO_START, 1000, None)
             # The menu worker separately checks Core's live, per-window XRes binding.
-            owner = query_x11_client_identity(self.display, self.authority, window_id=window,
-                                              window_generation='1', xwayland_generation=str(self.generation), challenge='1')
+            owner = self.xres.query_x11_client_identity(
+                self.display, self.authority, window_id=window, window_generation='1',
+                xwayland_generation=str(self.generation), challenge='1')
             return owner['pid'] == reply.unpack()[0]
-        except (GLib.Error, X11IdentityError):
+        except (GLib.Error, self.xres.X11IdentityError):
             return False
 
     def unregister(self, window, *, destroyed=False):
@@ -369,17 +375,41 @@ def run_frontend(bus, loop, fd):
     channel.close()
 
 
+def run_wayland_frontend(bus, loop, fd):
+    # Without an X display no window can register or survive a bus owner
+    # restart. Keep the existing asynchronous D-Bus replies and channel limits.
+    empty = WindowRegistry(None, None, None, None)
+
+    def request(sequence, sender, method, arguments):
+        link.send(sequence, empty.dispatch(sender, method, arguments))
+
+    # The parent socket still closes on supervisor loss, including during exec.
+    parent = Channel(fd, lambda *_: loop.quit(), loop.quit)
+    server, client = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+    link = Channel(server.detach(), request, loop.quit)
+    try:
+        run_frontend(bus, loop, client.detach())
+    finally:
+        link.close()
+        parent.close()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     modes = parser.add_mutually_exclusive_group(required=True)
     modes.add_argument('--registry-fd', type=int)
     modes.add_argument('--frontend-fd', type=int)
+    modes.add_argument('--wayland-fd', type=int)
     args = parser.parse_args()
+    if args.wayland_fd is not None and ('DISPLAY' in os.environ or 'XAUTHORITY' in os.environ):
+        parser.error('--wayland-fd requires a session without X11')
     bus = Gio.bus_get_sync(Gio.BusType.SESSION)
     loop = GLib.MainLoop()
     bus.connect('closed', lambda *_: loop.quit())
     if args.registry_fd is not None:
         run_registry(bus, loop, args.registry_fd)
+    elif args.wayland_fd is not None:
+        run_wayland_frontend(bus, loop, args.wayland_fd)
     else:
         run_frontend(bus, loop, args.frontend_fd)
 

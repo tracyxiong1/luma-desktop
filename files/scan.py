@@ -21,13 +21,13 @@ from desktop_package import activate
 
 activate()
 from luma.files.directory import display, watch
+from luma.files.mounts import read_mounts
 
 POLL_INTERVAL = 2.0
 LINKED_ENTRIES_PER_POLL = 128
 BREADCRUMB_TARGETS_PER_POLL = 32
 VOLUME_TARGETS_PER_POLL = 16
 METADATA_POLL_BUDGET = 0.025
-MOUNT_ESCAPE = re.compile(rb'\\([0-7]{3})')
 NAME_NUMBERS = re.compile(r'(\d+)')
 SPECIAL_TYPES = {
     stat.S_IFIFO: 'FIFO',
@@ -68,22 +68,6 @@ def size_label(size):
         if size < 1024 or unit == 'TiB':
             return f'{size:d} B' if unit == 'B' else f'{size:.1f} {unit}'
         size /= 1024
-
-
-def read_mounts(table):
-    if table is None:
-        return {}
-    table.seek(0)
-    mounts = {}
-    for line in table:
-        left, _, right = line.partition(b' - ')
-        fields, fs = left.split(), right.split()
-        if len(fields) < 6 or len(fs) < 3:
-            continue
-        path = os.fsdecode(MOUNT_ESCAPE.sub(lambda match: bytes((int(match[1], 8),)), fields[4]))
-        read_only = b'ro' in fields[5].split(b',') or b'ro' in fs[2].split(b',')
-        mounts[fields[0]] = (path, os.fsdecode(fs[0]), read_only)
-    return mounts
 
 
 def inspect_place(item):

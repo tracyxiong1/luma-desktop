@@ -205,7 +205,7 @@ _cached_exec_tokens = lru_cache(maxsize=128)(_tokenize_exec)
 
 
 def tokenize_exec(value):
-    return _cached_exec_tokens(value) if len(value) <= 1024 else _tokenize_exec(value)
+    return _cached_exec_tokens(value) if len(value) <= 4096 else _tokenize_exec(value)
 
 
 def normalize_uri(uri, *, reveal_local_file=False):
@@ -301,11 +301,31 @@ def expand_exec(value, name, icon, path, uris=()):
     return arguments
 
 
+@lru_cache(maxsize=4)
+def _search_prefixes(path):
+    # Only cache PATH syntax, never file existence, type or permission.
+    return tuple(os.path.join(directory, '') for directory in dict.fromkeys(path.split(os.pathsep)))
+
+
+@lru_cache(maxsize=32)
+def _executable_path(value):
+    # Reuse only the parsed path on repeated catalog checks. Never cache
+    # filesystem metadata, a resolved symlink or an access decision.
+    return Path(value)
+
+
 def find_executable(value, environment):
     if '/' in value:
-        path = Path(value)
+        path = _executable_path(value) if type(value) is str and len(value) <= 512 else Path(value)
         return str(path) if path.is_absolute() and path.is_file() and os.access(path, os.X_OK) else None
-    return shutil.which(value, path=environment.get('PATH', os.defpath))
+    path = environment.get('PATH', os.defpath)
+    if not path or len(path) > 4096:
+        return shutil.which(value, path=path)
+    for prefix in _search_prefixes(path):
+        candidate = prefix + value
+        if os.access(candidate, os.X_OK) and os.path.exists(candidate) and not os.path.isdir(candidate):
+            return candidate
+    return None
 
 
 def check_script_interpreter(executable, environment):

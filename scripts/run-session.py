@@ -72,6 +72,23 @@ IME_RESTART_GRACE_NS = 2_000_000_000
 SHELL_RESTART_LIMIT = 5
 
 
+def headless_frame_environment(environment, *, compositor=False):
+    # HD readback and WebP refinement use large temporary pixel buffers.
+    # Keep glibc's adaptive mmap threshold from growing past those buffers
+    # and retaining them on the heap after a resize or scroll.
+    child = environment.copy()
+    if not any(option.startswith('glibc.malloc.mmap_threshold=')
+               for option in child.get('GLIBC_TUNABLES', '').split(':')):
+        child.setdefault('MALLOC_MMAP_THRESHOLD_', str(1024 * 1024))
+    # A large llvmpipe pool adds wakeups to small input and scroll updates.
+    # Keep operator choices and the default on smaller machines.
+    if (compositor and child.get('LIBGL_ALWAYS_SOFTWARE') == '1'
+            and child.get('GALLIUM_DRIVER', 'llvmpipe') == 'llvmpipe'
+            and 'LP_NUM_THREADS' not in child and len(os.sched_getaffinity(0)) >= 16):
+        child['LP_NUM_THREADS'] = '12'
+    return child
+
+
 def stalled_process_sample(pid):
     proc = Path('/proc') / str(pid)
     sample = {'monotonic_ns': time.monotonic_ns(), 'host_machine': os.uname().machine}
@@ -937,6 +954,7 @@ def launch_generation(parser, args, core_recovery=None):
     display_leases = []
     session_profile = core_recovery.profile if core_recovery else None
     application_model_stop = threading.Event()
+    application_model_wake = None
     application_model_worker = None
     application_service = None
     compositor = None
@@ -995,6 +1013,9 @@ def launch_generation(parser, args, core_recovery=None):
 
     def wait_until(check, processes, timeout=20):
         end = time.monotonic() + timeout
+        # Fast local sockets often appear within a few milliseconds.
+        # Back off to the normal poll interval for slower services.
+        delay = .005
         while time.monotonic() < end:
             check_stop()
             for child in processes:
@@ -1002,7 +1023,8 @@ def launch_generation(parser, args, core_recovery=None):
                     raise RuntimeError(f"Process {child.args[0]} exited: {child.returncode}")
             if check():
                 return
-            time.sleep(.05)
+            time.sleep(delay)
+            delay = min(.05, delay * 2)
         raise TimeoutError("Session readiness timed out; see the session logs")
 
     def launch(argv, name, process_env=None, pass_fds=(), hold_application=False, *, umask=-1):
@@ -1269,7 +1291,7 @@ def launch_generation(parser, args, core_recovery=None):
             Path(env["LUMA_XWAYLAND_AUTH"]).chmod(0o600)
             xwayland_supervisor = XwaylandSupervisor(
                 runtime, xdisplay, ROOT/'.local/xwayland/bin/Xwayland', env['LUMA_XWAYLAND_AUTH'])
-        compositor_env = env.copy()
+        compositor_env = headless_frame_environment(env, compositor=True) if args.headless else env.copy()
         if args.remote_stock_capture or (args.headless and source_epoch is not None):
             compositor_env['LUMA_REMOTE_INPUT_DELIVERY'] = 'control'
         elif args.remote_input_source is None:
@@ -1456,6 +1478,11 @@ def launch_generation(parser, args, core_recovery=None):
                                  GI_TYPELIB_PATH=str(lib/'x86_64-linux-gnu/girepository-1.0'),
                                  LD_LIBRARY_PATH=str(lib/'x86_64-linux-gnu'))
             appmenu = AppMenuSupervisor(runtime, run, launch, children, registrar_env)
+        # The registrar announces readiness independently. Validate fonts
+        # while its processes start, before launching any Shell clients.
+        with suppress(OSError, ValueError, KeyError, TypeError):
+            verified_fonts = prepare_verified_profile(env['LUMA_FONT_PROFILE'], session_stamp=run.stat())
+        if export_menus:
             wait_until(appmenu.ready, children)
         notification_broker = NotificationBroker(bus_address, Path(env['XDG_CONFIG_HOME'])/'luma/notification-quiet')
         ime = None
@@ -1511,6 +1538,10 @@ def launch_generation(parser, args, core_recovery=None):
             # Keep frame pacing and the Shell health check, and leave other
             # clients' Wayland settings alone.
             shell_env['QT_WAYLAND_FRAME_CALLBACK_TIMEOUT'] = '0'
+        shell_qml_seeded = False
+        if args.profile == 'release' and not (ROOT/'shell/Shell.qmlc').is_file():
+            from workspace_qml import seed
+            shell_qml_seeded = seed(ROOT, run, shell_env)
         shell_env.pop('LUMA_WIDGET_SNAPSHOT', None)
         if widget_host:
             shell_env['LUMA_WIDGET_SNAPSHOT'] = str(widget_host.path)
@@ -1529,10 +1560,6 @@ def launch_generation(parser, args, core_recovery=None):
         for key in ('LUMA_QT_GUI_LIBRARY', 'LUMA_QT_GUI_LIBRARY_SHA256',
                     'LUMA_QT_XDG_SHELL_PLUGIN', 'LUMA_QT_XDG_SHELL_PLUGIN_SHA256', 'LUMA_GUI_NOTIFY_SHA256'):
             shell_env[key] = shell_qt_environment[key]
-        # The first validation hashes every locked asset. Replacement Shells
-        # can reuse it only while the exact on-disk profile still matches.
-        with suppress(OSError, ValueError, KeyError, TypeError):
-            verified_fonts = prepare_verified_profile(env['LUMA_FONT_PROFILE'], session_stamp=run.stat())
 
         def launch_shell(name):
             nonlocal shell_health, shell_started_ns, shell_stop_reason
@@ -1606,6 +1633,9 @@ def launch_generation(parser, args, core_recovery=None):
             'LUMA_KEYBOARD_PROFILE=' + (str(keyboard_path) if keyboard_path else ''),
             'LUMA_KEYBOARD_STARTUP=' + json.dumps(dict(origin=keyboard_origin, selection=keyboard_layout)),
             str(ROOT / '.local/venv/bin/python'), str(ROOT / 'settings/main.py')]
+        if shell_qml_seeded:
+            # Keep the private bytecode directory out of unrelated applications.
+            settings_command.insert(1, 'QML_DISK_CACHE_PATH=' + shell_env['QML_DISK_CACHE_PATH'])
         if audio_server:
             settings_command.insert(1, 'LUMA_AUDIO_SERVER=' + audio_server)
         install_fixture_entry(env["XDG_DATA_HOME"], "org.luma.Settings.desktop", "System Settings",
@@ -1866,8 +1896,13 @@ def launch_generation(parser, args, core_recovery=None):
             except OSError as error:
                 print(f'Could not prepare Files QML cache: {error}', file=sys.stderr)
 
+        # Closing the supervisor end interrupts the worker's idle selector.
+        try:
+            stop_reader, application_model_wake = socket.socketpair()
+        except OSError:
+            stop_reader = None  # Fall back to polling the stop event.
         application_model_worker = threading.Thread(target=application_service.serve,
-            args=(application_model_stop,), daemon=True, name='luma-applications')
+            args=(application_model_stop, stop_reader), daemon=True, name='luma-applications')
         application_model_worker.start()
 
         def portal_state():
@@ -1945,7 +1980,8 @@ def launch_generation(parser, args, core_recovery=None):
                 with frame_peer, receiver:
                     fds = (frame_peer.fileno(), receiver.fileno())
                     exporter = launch([str(exporter_build.binary), *map(str, fds), str(rfb_socket)],
-                                      f'remote-exporter-{exporter_generation}', remote_environment, fds)
+                                      f'remote-exporter-{exporter_generation}',
+                                      headless_frame_environment(remote_environment), fds)
             else:
                 if args.remote_stock_capture:
                     # The compositor receives input separately, so the capture
@@ -1980,7 +2016,9 @@ def launch_generation(parser, args, core_recovery=None):
             if current != exporter_identity:
                 raise SourceFailure('source_identity_mismatch', 'Exporter identity changed; refusing gateway restart')
             remote_generation += 1
-            gateway = launch(['/usr/bin/python3', '-B', 'remote/gateway.py', '--run', str(run),
+            # The gateway loads the bundled websockify directly. Avoid importing
+            # the host's optional NumPy stack for WebSocket framing.
+            gateway = launch(['/usr/bin/python3', '-B', '-S', 'remote/gateway_entry.py', 'remote/gateway.py', '--run', str(run),
                               '--socket', str(rfb_socket), '--source-epoch', source_epoch,
                               '--exporter-pid', str(exporter.pid),
                               '--exporter-start-ticks', exporter_identity['start_ticks'],
@@ -2327,6 +2365,7 @@ def launch_generation(parser, args, core_recovery=None):
                     "backend": backend_label, "gpu_validation": False}
         manifest["shell_restarts"] = 0
         manifest["shell_status"] = "starting"
+        manifest["shell_qml_seeded"] = shell_qml_seeded
         manifest["shell_last_exit"] = None
         manifest["shell_watchdog_observation_gap"] = None
         manifest["shell_started_ns"] = shell_started_ns
@@ -2335,6 +2374,8 @@ def launch_generation(parser, args, core_recovery=None):
         manifest["ime_status"] = "running" if ime else "disabled"
         manifest["ime_last_exit"] = None
         manifest["widgets"] = widget_host.state() if widget_host else {"status": "disabled"}
+        from session_memory import release_startup_heap
+        release_startup_heap()
         save_manifest()
         if not core_recovery:
             print(str(run), flush=True)
@@ -2781,6 +2822,8 @@ def launch_generation(parser, args, core_recovery=None):
             except OSError as error:
                 print(f'Cannot complete ordered screen reader shutdown: {error}', file=sys.stderr)
         application_model_stop.set()
+        if application_model_wake is not None:
+            application_model_wake.close()
         forced_core_stop = False
         if (operator_stop and core_health is not None and compositor is not None
                 and compositor.poll() is None and not core_answers_stop_probe(core_health)):

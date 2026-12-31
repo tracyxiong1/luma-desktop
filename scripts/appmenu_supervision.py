@@ -10,6 +10,9 @@ class AppMenuSupervisor:
         self.path = self.directory/'registrar'
         self.log = run/'appmenu-registrar.log'
         self.launch, self.children, self.environment = launch, children, environment
+        # run-session supplies these only for a configured private XWayland.
+        # Keep its registry even while the display is starting or recovering.
+        self.has_x11 = 'DISPLAY' in environment or 'XAUTHORITY' in environment
         self.registry = self.frontend = self.channel = None
         self.owner = None
         self.restarts = []
@@ -25,11 +28,15 @@ class AppMenuSupervisor:
             self.close()
             self.channel, worker = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
             with worker:
-                self.registry = self.spawn('--registry-fd', 'appmenu-window-registry', worker.fileno())
-        launcher, worker = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
-        with launcher, worker:
-            socket.send_fds(self.channel, [b'R'], [launcher.fileno()], socket.MSG_DONTWAIT)
-            self.frontend = self.spawn('--frontend-fd', 'appmenu-registrar', worker.fileno())
+                if self.has_x11:
+                    self.registry = self.spawn('--registry-fd', 'appmenu-window-registry', worker.fileno())
+                else:
+                    self.frontend = self.spawn('--wayland-fd', 'appmenu-registrar', worker.fileno())
+        if self.registry:
+            launcher, worker = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+            with launcher, worker:
+                socket.send_fds(self.channel, [b'R'], [launcher.fileno()], socket.MSG_DONTWAIT)
+                self.frontend = self.spawn('--frontend-fd', 'appmenu-registrar', worker.fileno())
         self.deadline = time.monotonic() + 5
 
     def publish(self, owner):
@@ -55,7 +62,8 @@ class AppMenuSupervisor:
                 self.frontend.kill()
         if self.frontend:
             if self.frontend.poll() is None:
-                if self.registry and (self.owner or self.ready() or time.monotonic() < self.deadline):
+                if (self.registry or not self.has_x11) and (
+                        self.owner or self.ready() or time.monotonic() < self.deadline):
                     return
                 self.frontend.kill()
                 self.publish(None)

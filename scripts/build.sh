@@ -22,3 +22,7 @@ else
 fi
 /usr/bin/python3 scripts/qt_runtime.py
 python -m compileall -q shell settings files
+case " $* " in
+    *' --release '*|*' -r '*|*' --profile release '*|*' --profile=release '*)
+        python -IB scripts/workspace_qml.py ;;
+esac

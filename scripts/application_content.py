@@ -194,7 +194,8 @@ def _plan_home(display_homes):
     return display_homes[home]
 
 
-def entry_plan(entry, environment, content=None, *, desktop_action='', check_interpreter=False, display_homes=None):
+def entry_plan(entry, environment, content=None, *, desktop_action='', check_interpreter=False, display_homes=None,
+               display_plans=None):
     """The same command binding for execution and explicit preference changes."""
     if (content is not None and content.dock_drop_capability is not None
             and content.dock_drop_capability != entry.file_drop_capability):
@@ -217,6 +218,15 @@ def entry_plan(entry, environment, content=None, *, desktop_action='', check_int
         selection = dict(name=name, identity=dict(zip(FIELDS, reveal.own)))
         argv += ('--reveal-selection='+json.dumps(selection, ensure_ascii=True, separators=(',', ':')),)
     cwd=entry.directory or _plan_home(display_homes)
+    # Only the worker's presentation rows opt in. Re-resolve all arguments,
+    # executable permissions, the working directory and HOME before reuse.
+    display = display_plans is not None and content is None
+    if display:
+        key = entry.desktop_id, desktop_action
+        if prior := display_plans.get(key):
+            source, fingerprint, arguments, directory = prior
+            if source is entry and arguments == argv and directory == cwd:
+                return fingerprint, argv, cwd
     value=dict(desktop_id=entry.desktop_id,path=str(entry.path),name=entry.name,
         command=entry.command,icon=entry.icon,app_ids=entry.app_ids,argv=argv,cwd=cwd)
     if entry.dbus_name:value['dbus_name']=entry.dbus_name
@@ -224,7 +234,10 @@ def entry_plan(entry, environment, content=None, *, desktop_action='', check_int
     if content is not None:value.update(schema='luma.application-content-plan.v1',content=content.public())
     if action is not None:value['desktop_action'] = dict(id=action.id, name=action.name, command=action.command)
     encoded=json.dumps(value,sort_keys=True,ensure_ascii=content is not None).encode()
-    return hashlib.sha256(encoded).hexdigest(),argv,cwd
+    fingerprint = hashlib.sha256(encoded).hexdigest()
+    if display and len(display_plans) < 128 and len(argv) <= 64 and sum(map(len, argv)) <= 4096:
+        display_plans[key] = entry, fingerprint, argv, cwd
+    return fingerprint, argv, cwd
 
 
 def create_sealed_content(intent,command):

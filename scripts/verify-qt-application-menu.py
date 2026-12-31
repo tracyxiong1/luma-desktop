@@ -375,7 +375,8 @@ def main():
     home.mkdir(mode=0o700)
     reference = (Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock'))
     prior = [path_identity(p) for p in reference]
-    sources = ('scripts/run-session.py', 'scripts/appmenu_registrar.py', 'scripts/dbus_menu_worker.py',
+    sources = ('scripts/run-session.py', 'scripts/appmenu_registrar.py', 'scripts/appmenu_supervision.py',
+               'scripts/dbus_menu_worker.py',
                'scripts/gtk_menu_worker.py', 'scripts/verify-qt-application-menu.py', 'scripts/x11_client_identity.py',
                'shell/main.py', 'shell/gtk_menu.py', 'shell/GtkApplicationMenu.qml', 'shell/TopPanel.qml',
                'protocols/kde-appmenu.xml', 'crates/luma-compositor/src/qt_appmenu.rs', 'crates/luma-compositor/src/control.rs',
