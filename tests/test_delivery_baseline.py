@@ -33,15 +33,22 @@ class BaselineTest(unittest.TestCase):
         script = textwrap.dedent(gate.split('run: |\n')[1])
         keys = ('SUITE', 'SOURCE', 'PORTABLE', 'CHECKED', 'DESKTOP', 'VERIFIED')
 
-        def passes(*values, requested='', devbox='skipped'):
+        def passes(*values, requested='', devbox='skipped', event='pull_request'):
             result = subprocess.run(['bash', '-c', script], capture_output=True, timeout=5,
-                                    env=dict(zip(keys, values), GITHUB_STEP_SUMMARY=os.devnull,
+                                    env=dict(zip(keys, values), GITHUB_STEP_SUMMARY=os.devnull, GITHUB_EVENT_NAME=event,
                                              DEVBOX_REQUESTED=requested, DEVBOX=devbox))
             return result.returncode == 0
 
-        for plan in ('smoke', 'full'):
+        for invalid in ('pr+', 'pr+unknown', 'pr+apps+apps', 'pr+viewer+apps'):
+            self.assertFalse(passes(invalid, 'success', 'success', 'success', 'success', invalid))
+        all_groups = '+'.join(('pr', *sorted(ci.PR_GROUPS)))
+        for plan in ('smoke', 'full', 'pr', 'pr+input+viewer', all_groups):
             correct = [plan, 'success', 'success', 'success', 'success', plan]
             self.assertTrue(passes(*correct))
+            if plan.startswith('pr'):
+                self.assertFalse(passes(*correct, event='push'))
+                self.assertFalse(passes(*correct[:-1], 'pr+viewer'))
+                self.assertFalse(passes(*correct[:-1], 'pr+input'))
             self.assertEqual(passes(*correct, requested='true', devbox='success'), plan == 'full')
             for result in ('', 'cancelled', 'failure', 'skipped'):
                 self.assertFalse(passes(*correct, requested='true', devbox=result))

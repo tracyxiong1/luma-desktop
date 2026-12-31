@@ -1,4 +1,5 @@
 """Choose a hosted suite after checking the full change, including both sides of renames."""
+import json
 import os
 from pathlib import Path, PurePosixPath
 import runpy
@@ -28,6 +29,23 @@ def devbox_check(event, ref, paths):
         or (path.startswith('.github/ci/') and 'devbox' in path) for path in paths)
 
 
+# These drivers only serve cases in one PR group (or the mandatory smoke
+# checks). Changes to shared fixtures and multi-group drivers still run full.
+PR_PROBES = {
+    'scripts/verify-agent-desktop.py': 'collaboration',
+    'scripts/verify-chrome-text-roundtrip.py': 'input',
+    'scripts/verify-chromium-paste-menu.py': 'input',
+    'scripts/verify-codex-collaboration.py': 'collaboration',
+    'scripts/verify-desktop-handoff.py': 'viewer',
+    'scripts/verify-editor-paste.py': 'input',
+    'scripts/verify-gtk3-runtime.py': 'apps',
+    'scripts/verify-headless-remote.py': 'recovery',
+    'scripts/verify-launch-token.py': 'apps',
+    'scripts/verify-shell-frame.py': 'apps',
+    'scripts/verify-viewer-tools.py': 'viewer',
+}
+
+
 DESKTOP_CHECKS = {
     'scripts/check-ci.sh',
     'scripts/check-desktop-release.sh',
@@ -35,30 +53,19 @@ DESKTOP_CHECKS = {
     'scripts/check_source.py',
     'scripts/ci_desktop.py',
     'scripts/releasectl.py',
-    'scripts/verify-agent-desktop.py',
-    'scripts/verify-codex-collaboration.py',
-    'scripts/verify-desktop-handoff.py',
     'scripts/verify-desktop-startup.py',
-    'scripts/verify-headless-remote.py',
     'scripts/verify-launch-proxy.py',
     'scripts/verify-release-bundle.py',
     'scripts/verify-remote-input-integration.py',
     'scripts/verify-remote-release-bundle.py',
     'scripts/verify-transport.py',
     'scripts/verify-viewer-selection.py',
-    'scripts/verify-viewer-tools.py',
     'scripts/selection_fixture.py',
     'scripts/validation_apps.py',
     'scripts/validation_dock.py',
     'scripts/validation_protocols.py',
     'scripts/validation_remote.py',
     'scripts/verify-session-profile.py',
-    'scripts/verify-chrome-text-roundtrip.py',
-    'scripts/verify-chromium-paste-menu.py',
-    'scripts/verify-editor-paste.py',
-    'scripts/verify-gtk3-runtime.py',
-    'scripts/verify-launch-token.py',
-    'scripts/verify-shell-frame.py',
     'tests/clients/dbus_launcher_probe.py',
     'tests/clients/launch_token_probe.c',
     'tests/clients/selection_protocol.c',
@@ -101,6 +108,49 @@ def documentation(path):
             or (path.startswith('docs/') and PurePosixPath(path).suffix == '.md'))
 
 
+def pr_groups(path):
+    """Map product changes to the interactions they exercise in the hosted desktop."""
+    if path in PR_PROBES:
+        return {PR_PROBES[path]}
+    core = 'crates/luma-compositor/src/'
+    if path.startswith(('scripts/agent', 'scripts/collaborat', 'skills/luma-desktop/',
+                        'remote/collaboration', 'remote/assistance', 'remote/dashboard/',
+                        'remote/browser_bridge', 'remote/annotations', 'tests/test_agent',
+                        'tests/test_collaborat', 'tests/test_remote_collaboration')):
+        return {'collaboration'}
+    if path in ('remote/input_owner.py', 'remote/input_state.py'):
+        return {'collaboration', 'input', 'viewer'}
+    if path in ('remote/gateway.py', 'remote/transport.py', 'remote/rfb_capture.py',
+                'remote/headless_capture.c', 'scripts/remote_exporter.py'):
+        return {'viewer', 'recovery'}
+    if path in ('remote/wheel-input.js', 'remote/video.js', 'remote/canvas-damage.js',
+                'remote/touchpad.js', 'remote/touchpad-pointer.js'):
+        return {'display'}
+    if path.startswith(('remote/clipboard', 'remote/quick-clipboard', 'remote/text-input')):
+        return {'viewer', 'input'}
+    if path.startswith(('remote/', 'scripts/remote_', 'tests/remote-', 'tests/test_remote_')):
+        return {'viewer'}
+    if path.startswith(core + 'backend') or path in (core + 'state.rs', core + 'main.rs'):
+        return {'apps', 'display', 'input', 'recovery'}
+    if path.startswith((core + 'render', core + 'scrolling', core + 'pointer_focus',
+                        'scripts/wallpaper', 'shell/Wallpaper', 'ui/Luma/Wallpaper')):
+        return {'display'}
+    if path.startswith((core + 'clipboard', core + 'remote_clipboard', core + 'protected_paste',
+                        core + 'remote_text_input', core + 'ime_gate', core + 'state/input_popup_wire',
+                        'ime/', 'scripts/fcitx_', 'scripts/launch-ime', 'scripts/stock_ime',
+                        'scripts/keyboard_profile')):
+        return {'input'}
+    if path.startswith((core + 'remote_', core + 'session_lock', 'session-lock/', 'scripts/session_')):
+        return {'collaboration', 'viewer', 'input', 'recovery'}
+    if path.startswith(('shell/note', 'shell/Note', 'ui/Luma/TextCommands', 'shell/Clipboard')):
+        return {'input'}
+    if path.startswith(('shell/', 'scripts/application_', 'scripts/launcher_', 'scripts/gtk3_')):
+        return {'apps'}
+    if application_change(path):
+        return {'apps', 'input', 'display'}
+    return set()
+
+
 def select(event, ref, paths, forced=False):
     # A new/rewritten branch, manual run, schedule or tag needs the full baseline.
     if forced or not paths or event not in ('pull_request', 'push') or ref.startswith('refs/tags/'):
@@ -109,7 +159,17 @@ def select(event, ref, paths, forced=False):
         return 'docs'
     if devbox_check(event, ref, paths):
         return 'full'
-    if any(p.startswith('.github/') or p in DESKTOP_CHECKS or application_change(p) for p in paths):
+    if any(p.startswith('.github/') or p in DESKTOP_CHECKS for p in paths):
+        return 'full'
+    if event == 'pull_request':
+        if any(p.startswith(('dependencies/smithay/', 'dependencies/qt-wayland/', 'protocols/'))
+               or p in {'luma', 'scripts/run-session.py', 'scripts/run-session.sh'} for p in paths):
+            return 'full'
+        groups = set()
+        for path in paths:
+            groups.update(pr_groups(path))
+        return '+'.join(['pr', *sorted(groups)])
+    if any(p in PR_PROBES or application_change(p) for p in paths):
         return 'full'
     return 'smoke'
 
@@ -121,6 +181,9 @@ if __name__ == '__main__':
                    os.environ.get('FORCED') == 'true')
     with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
         print(f'suite={suite}', file=output)
+        if suite != 'docs':
+            desktop = runpy.run_path(str(Path(__file__).resolve().parents[2] / 'scripts/ci_desktop.py'))
+            print('stages=' + json.dumps(desktop['stages'](suite)), file=output)
         if devbox_check(os.environ['GITHUB_EVENT_NAME'], os.environ['GITHUB_REF'], paths):
             print('devbox=true', file=output)
     print(f'Checked {len(paths)} paths. Selected {suite}.')

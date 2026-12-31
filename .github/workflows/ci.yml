@@ -27,6 +27,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       suite: ${{ steps.plan.outputs.suite }}
+      stages: ${{ steps.plan.outputs.stages }}
       devbox: ${{ steps.plan.outputs.devbox }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -57,6 +58,7 @@ jobs:
         run: |
           case "$SUITE" in
             docs) coverage="Source checks only (documentation)" ;;
+            pr|pr+*) coverage="Source, portable and desktop ($SUITE)" ;;
             smoke) coverage="Source, portable and desktop smoke checks" ;;
             full) coverage="Source, portable, desktop smoke and extended checks" ;;
             *) exit 1 ;;
@@ -139,6 +141,7 @@ jobs:
     env:
       LIBGL_ALWAYS_SOFTWARE: '1'
       PYTHONDONTWRITEBYTECODE: '1'
+      LUMA_CI_PLAN: ${{ needs.source.outputs.suite }}
       LUMA_CI_RECHECK: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && github.run_attempt == 1 }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -196,12 +199,14 @@ jobs:
         run: bash .github/ci/build-release.sh
       - name: Verify headless startup, reconnect, selection, application proxy, focus and Chrome paste
         run: .local/venv/bin/python scripts/ci_desktop.py --suite smoke --report-dir "$RUNNER_TEMP/luma-ci/smoke"
-      - name: Verify desktop handoff and supervised Codex collaboration
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+      - name: Verify selected desktop handoff and collaboration scenarios
+        if: >-
+          ${{ !cancelled() && steps.build.outcome == 'success' &&
+              contains(fromJSON(needs.source.outputs.stages), 'collaboration') }}
         run: .local/venv/bin/python scripts/ci_desktop.py --suite collaboration --report-dir "$RUNNER_TEMP/luma-ci/collaboration"
-      - name: Prepare GTK, Qt and Electron editors for full regression
+      - name: Prepare GTK, Qt and Electron editors for paste tests
         id: editors
-        if: ${{ !cancelled() && steps.build.outcome == 'success' && needs.source.outputs.suite == 'full' }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && contains(fromJSON(needs.source.outputs.stages), 'editors') }}
         run: |
           set -euo pipefail
           version=1.151.1-1797643246
@@ -221,15 +226,21 @@ jobs:
           test "$(stat -c '%u:%a' /usr/share/code/chrome-sandbox)" = 0:4755
       - name: Prepare Firefox for the extended and cross-browser suites
         id: firefox
-        if: ${{ !cancelled() && steps.build.outcome == 'success' && needs.source.outputs.suite == 'full' }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && contains(fromJSON(needs.source.outputs.stages), 'firefox') }}
         run: PLAYWRIGHT_BROWSERS_PATH="$RUNNER_TEMP/luma-browsers" .local/venv/bin/python -m playwright install firefox
       - name: Verify browser and editor input, scaling and core recovery
-        if: ${{ !cancelled() && steps.editors.outcome == 'success' && steps.firefox.outcome == 'success' }}
+        if: >-
+          ${{ !cancelled() && steps.build.outcome == 'success' &&
+              contains(fromJSON(needs.source.outputs.stages), 'extended') &&
+              (!contains(fromJSON(needs.source.outputs.stages), 'editors') || steps.editors.outcome == 'success') &&
+              (!contains(fromJSON(needs.source.outputs.stages), 'firefox') || steps.firefox.outcome == 'success') }}
         env:
           PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/luma-browsers
         run: .local/venv/bin/python scripts/ci_desktop.py --suite extended --report-dir "$RUNNER_TEMP/luma-ci/extended"
       - name: Verify cross-browser handoff independently of extended failures
-        if: ${{ !cancelled() && steps.firefox.outcome == 'success' }}
+        if: >-
+          ${{ !cancelled() && steps.firefox.outcome == 'success' &&
+              contains(fromJSON(needs.source.outputs.stages), 'cross-browser') }}
         env:
           PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/luma-browsers
         run: .local/venv/bin/python scripts/ci_desktop.py --suite cross-browser --report-dir "$RUNNER_TEMP/luma-ci/cross-browser"
@@ -349,8 +360,17 @@ jobs:
           DEVBOX: ${{ needs.devbox.result }}
         run: |
           set -euo pipefail
-          case "$SUITE:$SOURCE:$PORTABLE:$CHECKED:$DESKTOP:$VERIFIED" in
+          # Only PRs may present a scoped receipt. Require the exact combination
+          # chosen by source before checking the common job outcomes.
+          plan="$SUITE"
+          scoped='^pr([+]apps)?([+]collaboration)?([+]display)?([+]input)?([+]recovery)?([+]viewer)?$'
+          if [[ "$SUITE" =~ $scoped ]]; then
+            [[ "$GITHUB_EVENT_NAME" == pull_request ]] || exit 1
+            plan=pr
+          fi
+          case "$plan:$SOURCE:$PORTABLE:$CHECKED:$DESKTOP:$VERIFIED" in
             docs:success:skipped::skipped:) ;;
+            pr:success:success:success:success:"$SUITE") ;;
             smoke:success:success:success:success:smoke) ;;
             full:success:success:success:success:full) ;;
             *)
@@ -358,8 +378,8 @@ jobs:
               exit 1
               ;;
           esac
-          case "$SUITE:$DEVBOX_REQUESTED:$DEVBOX" in
-            full:true:success|full::skipped|smoke::skipped|docs::skipped) ;;
+          case "$plan:$DEVBOX_REQUESTED:$DEVBOX" in
+            full:true:success|full::skipped|pr::skipped|smoke::skipped|docs::skipped) ;;
             *) echo "::error::Unexpected or missing Devbox installer checks." ; exit 1 ;;
           esac
           echo "### Baseline passed · $SUITE" >> "$GITHUB_STEP_SUMMARY"
