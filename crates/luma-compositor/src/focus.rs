@@ -201,6 +201,9 @@ impl KeyboardTarget<Luma> for KeyboardFocus {
     }
 
     fn virtual_key_sent(&self, data: &mut Luma, key: Keycode, state: KeyState, serial: Serial) {
+        if let Self::Wayland(surface) = self {
+            data.delivered_window_key(surface, key, state, serial);
+        }
         if let (Self::Wayland(surface), Some(copy)) = (self, data.clipboard_copy.as_mut()) {
             copy.delivered(surface, key, state, serial);
             if let Some(wait) = data.switcher.pending_copy.as_mut() {

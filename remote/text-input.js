@@ -124,7 +124,7 @@ export class ViewerKeyGuard {
     return missing;
   }
 
-  // Search, Open, the switcher and overview need a normal release.
+  // Search, New Window, Open, the switcher and overview need a normal release.
   // Recover it at a real Command-up, or between two physical Tab or
   // backquote presses while cycling. Ambiguous or stale input cancels.
   completesMacShortcut(event, canvas, down, missing, wasCompanion) {
@@ -140,7 +140,9 @@ export class ViewerKeyGuard {
     const released = event.type === 'keyup' && event.key === 'Meta' && event.code === command && !event.metaKey;
     const cycle = switcher && wasCompanion && event.type === 'keydown' && event.metaKey && event.code === code;
     if (!released && !cycle) return false;
-    if (!switcher && (event.shiftKey || !['Space', 'KeyO', 'ArrowDown', 'F9', 'F10'].includes(code))) return false;
+    // Terminal matches the layout's N, which need not be the physical KeyN.
+    const newWindow = /^Key[A-Z]$/.test(code) && (down[code] === 0x6e || down[code] === 0x4e);
+    if (!switcher && (event.shiftKey || !(newWindow || ['Space', 'KeyO', 'ArrowDown', 'F9', 'F10'].includes(code)))) return false;
     return Object.keys(down).every(key => key === code || key === command ||
       (switcher && event.shiftKey && (key === 'ShiftLeft' || key === 'ShiftRight')));
   }

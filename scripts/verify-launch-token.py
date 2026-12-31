@@ -246,29 +246,28 @@ def exercise_client_input(desk, binary, owners, record, *, cross_workspace=False
         def panel():
             return helpers.read(run/'shell-state.json').get('top_panel', {})
 
-        bar = next(w for w in desk.state()['windows'] if w.get('shell_panel') == 'menu_bar')
-        # Mapping and workspace changes update the active title and can
-        # move the Desktops button after the compositor reports focus.
+        # Wait for the title from the current client before locating Desktops.
         def current_button():
             current = active()
             state = panel()
             if current and state.get('window') != str(current):
                 return None
             return state.get('desktop_button')
-        button = wait(current_button, 'Desktops button for the current window')
-        desk.click(bar, button)
-        wait(lambda: panel().get('menu', {}).get('native_focused'), 'real workspace menu focus')
+
+        wait(lambda: not desk.control.request('metrics')['shell_popup_geometry'], 'previous popup retired')
+        desk.click_panel_control('menu_bar', current_button, 'Desktops button for the current window')
+
         def menu_target():
             menu = panel()['menu']
-            actions = menu['actions']
-            if not menu['native_focused'] or not menu['opening'] or not actions:
-                return None
-            # Popup focus can precede the first committed menu layout.
-            if not 28 <= bar['y'] + actions[0]['geometry']['y'] < 150:
-                return None
-            return next((row['geometry'] for row in actions
-                         if row['name'] == label and row['visible'] and row['enabled']), None)
-        desk.click(bar, wait(menu_target, label))
+            if menu['page'] == 'desktops' and menu['native_focused'] and menu['opening']:
+                return next((row for row in menu['actions']
+                             if row['name'] == label and row['visible'] and row['enabled']), None)
+
+        # Native focus and the first row can precede layout of later rows.
+        # Move first and click once only after the intended item owns hover.
+        desk.click_panel_control('menu_bar', lambda: (row := menu_target()) and row['geometry'],
+                                 label + ' in the focused workspace menu', popup=True,
+                                 hovered=lambda: (row := menu_target()) and row['hovered'])
         wait(lambda: not panel()['menu']['visible'] and workspace() == expected, label+' takes effect')
 
     def serial(directory, file):
@@ -566,7 +565,8 @@ def main():
                  'validation_protocols.py', 'validation_remote.py', 'application_service.py', 'application_dbus.py', 'run-session.py')],
                *[ROOT/'crates/luma-compositor/src'/name for name in
                  ('xdg_activation.rs', 'launch_intents.rs', 'state.rs', 'focus.rs', 'main.rs',
-                  'shell_input.rs', 'shell_gestures.rs', 'pointer_focus.rs', 'ime_gate.rs', 'remote_seat.rs',
+                  'shell_input.rs', 'shell_gestures.rs', 'pointer_focus.rs', 'ime_gate.rs', 'ime_gate/window.rs',
+                  'handlers/text_input.rs', 'remote_seat.rs',
                   'control.rs', 'workspaces.rs')]]
     if args.client_workspaces:
         sources.extend(ROOT/'shell'/name for name in ('main.py', 'TopPanel.qml', 'WorkspaceMenu.qml'))

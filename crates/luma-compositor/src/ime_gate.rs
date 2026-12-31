@@ -36,6 +36,7 @@ use crate::{
 mod echo;
 mod field;
 mod modifiers;
+mod window;
 
 const CLICK_LIMIT: Duration = Duration::from_millis(40);
 pub(crate) const MAX_KEYS: usize = 128;
@@ -88,6 +89,8 @@ struct Counters {
 #[derive(Default)]
 pub struct ImeGate {
     echoes: echo::Echoes,
+    window_key: Option<window::WindowKey>,
+    pub(crate) reply_time: Option<u32>,
     pending: Option<Pending>,
     click: Option<(ObjectId, Instant)>,
     // Keys whose presses were canceled must not send orphan releases/repeats.
@@ -151,6 +154,13 @@ impl ImeGate {
 
     pub(crate) fn field_changed(&mut self, id: &ObjectId) {
         if self
+            .window_key
+            .as_ref()
+            .is_some_and(|w| w.field.as_ref() == Some(id))
+        {
+            self.window_key = None;
+        }
+        if self
             .popup_caret
             .as_ref()
             .is_some_and(|(field, _)| field == id)
@@ -163,6 +173,7 @@ impl ImeGate {
     }
 
     pub(crate) fn clear_text_fields(&mut self) {
+        self.window_key = None;
         self.echoes.clear();
         self.pending_text_input.clear();
         self.popup_caret = None;
@@ -173,6 +184,7 @@ impl ImeGate {
     }
 
     pub(crate) fn new_keyboard_grab(&mut self) {
+        self.window_key = None;
         self.echoes.clear();
         self.grab_generation += 1;
     }
@@ -205,6 +217,7 @@ impl ImeGate {
 
     // Called by KeyboardTarget, without re-entering Smithay's keyboard lock.
     pub fn focus_changed(&mut self) {
+        self.window_key = None;
         self.echoes.clear();
         self.popup_commands = None;
         self.reset_click();
@@ -390,6 +403,7 @@ impl Luma {
     }
 
     pub fn cancel_ime_gate_for_pointer(&mut self) {
+        self.ime_gate.window_key = None;
         self.ime_gate.echoes.clear();
         self.ime_gate.reset_click();
         // A lone held Ctrl belongs to the pointer gesture. Recheck its
@@ -574,6 +588,19 @@ impl Luma {
                                 }
                                 return FilterResult::Intercept(());
                             }
+                        }
+                        if !stale_ime
+                            && (state.ime_gate.window_key.is_some()
+                                || (event.state == KeyState::Pressed
+                                    && (modifiers.logo || modifiers.ctrl || modifiers.shift)))
+                        {
+                            state.observe_window_key(
+                                keyboard.current_focus(),
+                                ime_grab,
+                                event,
+                                modifiers,
+                                &keysym,
+                            );
                         }
                         if ime_grab
                             && !stale_ime

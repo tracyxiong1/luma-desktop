@@ -242,6 +242,7 @@ impl Dispatch<ZwpVirtualKeyboardV1, VirtualKeyboardUserData<Luma>> for Luma {
                 .and_then(|data| data.pid)
                 == Some(state.input_method_pid.load(Ordering::Relaxed));
             let allowed = state.allow_ime_virtual_input(current_ime, key);
+            state.begin_window_key_reply(allowed, key.map(|(time, _, _)| time));
             // Still process modifier masks internally, including releases.
             // Dropping the entire request would preserve stale virtual mods
             // that could be sent with a later keymap after the new grab.
@@ -252,6 +253,7 @@ impl Dispatch<ZwpVirtualKeyboardV1, VirtualKeyboardUserData<Luma>> for Luma {
             VirtualKeyboardUserData<Self>,
             Self,
         >>::request(state, client, resource, request, data, display, init);
+        state.ime_gate.reply_time = None;
     }
 
     fn destroyed(

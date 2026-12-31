@@ -232,40 +232,75 @@ def exercise(desk, page, home, out, result):
     mark('after-add', original)
     record('The titlebar plus button creates a tab and Command+W closes just that tab')
 
-    key('Control+l')
-    enter('echo Original')
-    started = time.monotonic()
-    samples = result['new_window_samples'] = []
+    result['new_window_samples'] = {}
 
-    def new_window():
-        managed = launch()['window_ids']
-        windows = [w for w in desk.state()['windows'] if w['app_id'] == APP_ID]
-        sample = [dict(id=w['id'], active=w['active'], visible=w['visible'], mapped=w['mapped'],
-                       buffer=bool(w['buffer']), managed=w['id'] in managed,
-                       same_client=w['pid'] == first['pid'], same_owner=w['application'] == first['application'])
-                  for w in windows]
-        if not samples or samples[-1]['windows'] != sample:
-            samples.append(dict(ms=round((time.monotonic() - started) * 1000), windows=sample))
-        return next((w for w in windows if w['id'] != first['id'] and w['active'] and w['visible']
-                     and w['mapped'] and w['buffer'] and w['id'] in managed), None)
+    def check_new_window(shortcut, label, screenshot):
+        key('Control+l')
+        enter('echo Original')
+        started = time.monotonic()
+        samples = result['new_window_samples'][shortcut] = []
 
-    assert not new_window() and focused(first)
-    key('Meta+n')
-    other = wait(new_window, 'the managed new Terminal window takes keyboard focus')
-    assert other['pid'] == first['pid']
-    wait(lambda: set(launch()['window_ids']) == {first['id'], other['id']}, 'both windows remain managed')
-    # The first mapped frame can precede Application Service grouping.
-    assert focused(other)['application'] == first['application']
-    child = spawned()
-    mark('window', child)
-    key('Control+l')
-    enter('echo New window')
-    shot('05-windows.png')
-    enter('exit')
-    reaped(child)
-    wait(lambda: focused(first) and launch()['window_ids'] == [first['id']], 'original window regains focus')
-    mark('after-window', original)
-    record('New Window takes focus with its own PTY and leaves the first window and shell intact')
+        def new_window():
+            managed = launch()['window_ids']
+            windows = [w for w in desk.state()['windows'] if w['app_id'] == APP_ID]
+            sample = [dict(id=w['id'], active=w['active'], visible=w['visible'], mapped=w['mapped'],
+                           buffer=bool(w['buffer']), managed=w['id'] in managed,
+                           same_client=w['client_generation'] == first['client_generation'],
+                           same_owner=w['application'] == first['application'])
+                      for w in windows]
+            if not samples or samples[-1]['windows'] != sample:
+                samples.append(dict(ms=round((time.monotonic() - started) * 1000), windows=sample))
+            return next((w for w in windows if w['id'] != first['id'] and w['active'] and w['visible']
+                         and w['mapped'] and w['buffer'] and w['id'] in managed), None)
+
+        if result['ime']:
+            def ime_ready():
+                gate = desk.control.request('metrics')['ime_gate']
+                return (focused(first) and desk.state()['input_method_keyboard_grabbed']
+                        and gate['pending_keys'] == 0
+                        and gate['grab_generation'] >= gate['required_grab_generation'] > 0)
+            wait(ime_ready, 'the focused terminal has a live input method')
+        assert not new_window() and focused(first)
+        if result['mac_keys'] and shortcut == 'Meta+n':
+            # A Mac viewer can see Command-up before the companion release.
+            assert page.evaluate("navigator.platform === 'MacIntel' && document.hasFocus()"
+                                 " && document.activeElement instanceof HTMLCanvasElement")
+            page.keyboard.down('MetaRight')
+            page.keyboard.down('KeyN')
+            page.keyboard.up('MetaRight')
+            try:
+                other = wait(new_window, 'Command-up focuses the new Terminal before a late N release')
+
+                def drained():
+                    metrics = desk.control.request('metrics')
+                    gate = metrics['ime_gate']
+                    return (metrics['keyboard_pressed_count'] == metrics['system_keys']['physical_keys']
+                            == gate['pending_keys'] == gate['suppressed_keys'] == 0)
+
+                wait(drained, 'Command-up drains the shortcut even without an N release')
+            finally:
+                page.keyboard.up('KeyN')
+        else:
+            key(shortcut)
+            other = wait(new_window, 'the managed new Terminal window takes keyboard focus')
+        assert other['pid'] == first['pid']
+        assert other['client_generation'] == first['client_generation']
+        wait(lambda: set(launch()['window_ids']) == {first['id'], other['id']}, 'both windows remain managed')
+        # The first mapped frame can precede Application Service grouping.
+        assert focused(other)['application'] == first['application']
+        child = spawned()
+        mark('window-' + label, child)
+        key('Control+l')
+        enter('echo New window')
+        shot(screenshot)
+        enter('exit')
+        reaped(child)
+        wait(lambda: focused(first) and launch()['window_ids'] == [first['id']], 'original window regains focus')
+        mark('after-window-' + label, original)
+        record(shortcut + ' focuses a new window with its own PTY and leaves the original shell intact')
+
+    check_new_window('Meta+n', 'command', '05-windows.png')
+    check_new_window('Control+Shift+n', 'control', '06-windows.png')
 
     key('Meta+w')
     reaped(original)
@@ -280,25 +315,31 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output', type=Path, help='new evidence directory')
     parser.add_argument('--chinese', action='store_true')
+    parser.add_argument('--with-ime', action='store_true', help='Exercise shortcuts with the session input method')
+    parser.add_argument('--mac-keys', action='store_true', help='Simulate a Mac viewer releasing Command before N')
     args = parser.parse_args()
     out = (args.output or verification_root(ROOT)/f'terminal-shortcuts-{time.time_ns()}').resolve()
     out.mkdir(mode=0o700, parents=True)
-    files = (Path(__file__).resolve(), ROOT/'scripts/luma-terminal.py', ROOT/VTE_LIBRARY)
+    files = (Path(__file__).resolve(), ROOT/'scripts/luma-terminal.py', ROOT/VTE_LIBRARY,
+             ROOT/'scripts/validation_apps.py', ROOT/'remote/text-input.js', ROOT/'remote/viewer.js')
 
     def digests():
         return {str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest() for p in files}
 
-    result = dict(passed=False, checks=[], screenshots={}, sources=digests(), chinese=args.chinese)
+    result = dict(passed=False, checks=[], screenshots={}, sources=digests(), chinese=args.chinese,
+                  ime=args.with_ime, mac_keys=args.mac_keys)
     try:
         with tempfile.TemporaryDirectory(dir=out) as base:
             env = dict(SHELL='/bin/bash', XDG_DATA_DIRS=str(Path(base)/'empty'))
             if args.chinese:
                 env['LC_ALL'] = 'zh_CN.UTF-8'
-            with desktop(Path(base), extra_env=env) as (desk, page):
+            with desktop(Path(base), extra_env=env, ime=args.with_ime, mac_keys=args.mac_keys) as (desk, page):
+                assert bool(desk.session.get('ime_pid')) == args.with_ime
                 assert desk.session['terminal_backend'] == 'vte'
                 result['core'] = desk.session['compositor_build']['sha256']
                 result['chromium'] = page.context.browser.version
                 exercise(desk, page, Path(base)/'home', out, result)
+        assert len(result['checks']) == 11 and set(result['new_window_samples']) == {'Meta+n', 'Control+Shift+n'}
         assert result['sources'] == digests()
         result['passed'] = True
     finally:
