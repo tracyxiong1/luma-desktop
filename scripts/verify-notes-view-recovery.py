@@ -19,10 +19,23 @@ spec = importlib.util.spec_from_file_location('notes_windows', ROOT/'scripts/ver
 windows = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(windows)
 notes, application, helpers = windows.notes, windows.application, windows.helpers
+SELECTION_STEPS = 5
 
 
 def read_view(run, window, slot):
-    return notes.diagnostic(run, window, slot)[1].get('chrome', {}).get('editorView', {})
+    # A frame swap can lag the live range. Check both in the same snapshot.
+    snapshot = notes.diagnostic(run, window, slot)[1]
+    view = snapshot.get('chrome', {}).get('editorView', {})
+    if view and snapshot.get('selection') == sorted((view['anchor'], view['cursor'])):
+        return view
+    return {}
+
+
+def backward_selection(run, window):
+    # An intermediate Shift+Left frame is already a backward selection.
+    view = read_view(run, window, 1)
+    if view and view['anchor'] - view['cursor'] == SELECTION_STEPS and view['scroll_y'] > 100:
+        return view
 
 
 def committed(run, window, slot, record, text):
@@ -51,6 +64,9 @@ def open_first(desk, window, path, text, slot):
     notes.click_fraction(desk, dialog, .38, .135)
     desk.send('key', 'Return')
     notes.note_state(desk.run, window, text, name=path.name, slot=slot)
+    # The document can change before the transient releases keyboard focus.
+    wait(lambda: notes.diagnostic(desk.run, window, slot)[1].get('focused'),
+         'opened Notes editor has focus')
 
 
 def replace_selected(text, view, replacement):
@@ -90,9 +106,8 @@ def main():
                 desk.send('key', 'ctrl+Home')
                 desk.send('key', '--repeat', '42', '--delay', '10', 'Down')
                 desk.send('key', 'End')
-                desk.send('key', '--repeat', '5', 'shift+Left')
-                selected = wait(lambda: v if (v := read_view(run, first, 1)).get('anchor', 0) > v.get('cursor', 0)
-                                and v.get('scroll_y', 0) > 100 else None, 'real backward selection below the fold')
+                desk.send('key', '--repeat', str(SELECTION_STEPS), 'shift+Left')
+                selected = wait(lambda: backward_selection(run, first), 'complete backward selection below the fold')
                 scroll = notes.diagnostic(run, first)[1]['chrome']['noteEditor']
                 first = windows.by_title(control, alpha)
                 desk.send('mousemove', first['x'] + round(scroll['x'] + scroll['width']/2),
