@@ -366,14 +366,81 @@ static void check_split_scroll(rfbScreenInfoPtr screen, rfbClientPtr client,
     sraRgnMakeEmpty(client->copyRegion);
 }
 
-static void send_partial(int peer, const void *pixels, uint16_t width, uint16_t height) {
+// One capture combines a 2x56 caret, a 94-row stationary header,
+// and a moving 888x632 grid with one interrupted tile. Confirm the
+// exact copy region and every pixel, including the excluded header.
+static void check_grid_header(rfbScreenInfoPtr screen, rfbClientPtr client) {
+    enum { WIDTH = 888, TOP = 94, HEIGHT = TOP + 632, A = TOP + 222, B = TOP + 410,
+           LEFT = 224, RIGHT = 432 };
+    uint32_t (*frame)[WIDTH] = malloc(HEIGHT * sizeof(*frame));
+    assert(frame);
+    const int shifts[] = {-24, 24, -48, 48, -49, 49};
+    for (size_t i = 0; i < sizeof(shifts)/sizeof(*shifts); ++i) {
+        int dy = shifts[i], above = dy < 0 ? -dy : 0, below = dy > 0 ? dy : 0;
+        sraRgnMakeEmpty(client->copyRegion);
+        sraRgnMakeEmpty(client->modifiedRegion);
+        for (int row = 0; row < HEIGHT; ++row)
+            for (int col = 0; col < WIDTH; ++col)
+                backing[Y + row][X + col] = row * WIDTH + col;
+        for (int row = 0; row < HEIGHT; ++row) {
+            for (int col = 0; col < WIDTH; ++col) {
+                int src = row < TOP ? row : row - dy;
+                int caret = row < 56 && col >= 78 && col < 80;
+                int tile = row >= A && row < B && col >= LEFT && col < RIGHT;
+                int edge = row >= TOP && (src < TOP || src >= HEIGHT);
+                frame[row][col] = caret || tile || edge ? UINT32_MAX : backing[Y + src][X + col];
+            }
+        }
+        refresh(screen, (const char *)frame, WIDTH, HEIGHT, X, Y, PARTIAL_FRAME);
+        for (int row = 0; row < HEIGHT; ++row)
+            assert(!memcmp(frame[row], &backing[Y + row][X], sizeof(frame[row])));
+        sraRegion *copy = sraRgnCreate();
+        if (abs(dy) <= 48) {
+            assert(client->copyDY == dy);
+            sraRegion *upper = sraRgnCreateRect(X, Y + TOP + below, X + WIDTH, Y + A - above);
+            sraRegion *lower = sraRgnCreateRect(X, Y + B + below, X + WIDTH, Y + HEIGHT - above);
+            sraRegion *middle = sraRgnCreateRect(X, Y + A + below, X + WIDTH, Y + B - above);
+            sraRegion *hole = sraRgnCreateRect(X + LEFT, Y + A + below, X + RIGHT, Y + B - above);
+            sraRgnSubtract(middle, hole);
+            sraRgnOr(copy, upper);
+            sraRgnOr(copy, middle);
+            sraRgnOr(copy, lower);
+            sraRgnDestroy(upper);
+            sraRgnDestroy(lower);
+            sraRgnDestroy(middle);
+            sraRgnDestroy(hole);
+        }
+        check_region(client->copyRegion, copy);
+        sraRegion *dirty = sraRgnCreateRect(X, Y + TOP, X + WIDTH, Y + HEIGHT);
+        sraRegion *caret = sraRgnCreateRect(X + 78, Y, X + 80, Y + 56);
+        sraRgnOr(dirty, caret);
+        sraRgnSubtract(dirty, copy);
+        check_damage_and_clear(client, dirty);
+        sraRgnDestroy(dirty);
+        sraRgnDestroy(caret);
+        sraRgnDestroy(copy);
+    }
+    free(frame);
+    sraRgnMakeEmpty(client->copyRegion);
+}
+
+static void send_test_frame(int peer, const void *pixels, uint16_t width, uint16_t height,
+                            unsigned char kind) {
     int fd = memfd_create("scroll-test", MFD_ALLOW_SEALING);
     size_t size = (size_t)width * height * 4;
     assert(fd >= 0 && write(fd, pixels, size) == (ssize_t)size);
     assert(!fcntl(fd, F_ADD_SEALS, F_SEAL_WRITE | F_SEAL_GROW | F_SEAL_SHRINK | F_SEAL_SEAL));
-    unsigned char header[9] = {'P'};
-    uint16_t rect[] = {htole16(X), htole16(Y), htole16(width), htole16(height)};
-    memcpy(header + 1, rect, sizeof(rect));
+    unsigned char header[9] = {kind};
+    if (kind == 'P') {
+        uint16_t rect[] = {htole16(X), htole16(Y), htole16(width), htole16(height)};
+        memcpy(header + 1, rect, sizeof(rect));
+    } else if (kind == 'B') {
+        uint16_t rows[] = {0, htole16(1), htole16(2), htole16(height - 1)};
+        memcpy(header + 1, rows, sizeof(rows));
+    } else {
+        uint32_t size32[] = {htole32(width), htole32(height)};
+        memcpy(header + 1, size32, sizeof(size32));
+    }
     union { struct cmsghdr alignment; char bytes[CMSG_SPACE(sizeof(int))]; } control = {0};
     struct iovec body = {header, sizeof(header)};
     struct msghdr msg = {.msg_iov = &body, .msg_iovlen = 1,
@@ -387,9 +454,58 @@ static void send_partial(int peer, const void *pixels, uint16_t width, uint16_t 
     close(fd);
 }
 
+static void send_partial(int peer, const void *pixels, uint16_t width, uint16_t height) {
+    send_test_frame(peer, pixels, width, height, 'P');
+}
+
+// A same-size reconnect must receive every pixel of its fresh F, even
+// after the previous backing was discarded. Reject stale N and B replies.
+static void check_initial_frame(void) {
+    enum { CW = 64, CH = 32 };
+    int count = 1, channel[2];
+    char *args[] = {"attach-test", NULL};
+    rfbScreenInfoPtr screen = rfbGetScreen(&count, args, CW, CH, 8, 3, 4);
+    assert(screen);
+    uint32_t live[CW * CH], image[CW * CH];
+    screen->frameBuffer = (char *)live;
+    assert(!socketpair(AF_UNIX, SOCK_SEQPACKET, 0, channel));
+    for (int pass = 0; pass < 2; ++pass) {
+        int sockets[2];
+        assert(!socketpair(AF_UNIX, SOCK_STREAM, 0, sockets));
+        int waiting = sockets[0];
+        memset(live, pass ? 0 : 42, sizeof(live));
+        for (int i = 0; i < CW * CH; ++i) image[i] = i % 3 ? (uint32_t)(i + pass) : 0;
+        send_test_frame(channel[1], image, CW, CH, 'N');
+        send_test_frame(channel[1], image, CW, 2, 'B');
+        for (int i = 0; i < 2; ++i) {
+            assert(!frame(channel[0], screen, &waiting));
+            assert(!screen->clientHead && waiting == sockets[0] && viewer < 0);
+            assert(live[1] != image[1]);
+        }
+        send_test_frame(channel[1], image, CW, CH, 'F');
+        assert(!frame(channel[0], screen, &waiting));
+        rfbClientPtr client = screen->clientHead;
+        assert(client && waiting == -1 && viewer == sockets[0]);
+        assert(region_pixels(client->modifiedRegion) == CW * CH);
+        assert(!memcmp(live, image, sizeof(live)));
+        char byte;
+        assert(recv(channel[1], &byte, 1, MSG_DONTWAIT) == 1 && byte == 'N');
+        rfbCloseClient(client);
+        rfbClientConnectionGone(client);
+        assert(!screen->clientHead && viewer < 0);
+        assert(!resume_capture(channel[0], NULL));
+        assert(recv(channel[1], &byte, 1, MSG_DONTWAIT) == 1 && byte == 'D');
+        close(sockets[1]);
+    }
+    close(channel[0]);
+    close(channel[1]);
+    rfbScreenCleanup(screen);
+}
+
 // An N response can cross the disconnect in either direction. It must not
 // start a new viewer, change its framebuffer or request another update.
 static void check_retired_pull(rfbScreenInfoPtr screen) {
+    check_initial_frame();
     int channel[2], waiting = -1;
     assert(!socketpair(AF_UNIX, SOCK_SEQPACKET, 0, channel));
     viewer = channel[1];
@@ -559,6 +675,51 @@ static void check_repaint_delivery(rfbClientPtr client, int peer, const unsigned
         assert((refine ? region_pixels(refine) : 0) == before - band);
     }
     assert(count > 2);
+
+    // A large scrolled pane lies inside a full desktop repaint. Send its
+    // outstanding rows first and verify the rest through real RFB pulls.
+    refine = sraRgnCreateRect(0, 0, 1280, ROWS);
+    scroll_focus = sraRgnCreateRect(368, 218, 1249, 899);
+    size_t foreground = region_pixels(scroll_focus);
+    count = 0;
+    while (refine) {
+        size_t before = region_pixels(refine);
+        assert(++count <= 12);
+        refine_after_scroll(client);
+        size_t band = region_pixels(client->modifiedRegion);
+        assert(band && band <= 192 * 1024);
+        if (foreground) {
+            assert(band <= 112 * 1024);
+            sraRegion *inside = sraRgnCreateRgn(client->modifiedRegion);
+            assert(sraRgnAnd(inside, scroll_focus));
+            size_t delivered = region_pixels(inside);
+            assert(delivered && delivered < band && delivered <= foreground);
+            sraRgnDestroy(inside);
+            foreground -= delivered;
+            if (count == 1) {
+                sraRegion *wanted = sraRgnCreateRect(0, 178, 1280, 267);
+                check_region(client->modifiedRegion, wanted);
+                sraRgnDestroy(wanted);
+                // Pull one pixel at the top left of the focused pane. The
+                // remainder stays dirty until requested by the next pull.
+                const unsigned char one[10] = {3, 1, 1, 112, 0, 218, 0, 1, 0, 1};
+                assert(send(peer, one, sizeof(one), 0) == sizeof(one));
+                rfbProcessClientMessage(client);
+                assert(rfbSendFramebufferUpdate(client, client->modifiedRegion));
+                assert(recv(peer, wire, sizeof(wire), MSG_DONTWAIT) > 0);
+                assert(region_pixels(refine) == before - 1);
+                assert(region_pixels(client->modifiedRegion) == band - 1);
+            }
+        }
+        assert(send(peer, full, 10, 0) == 10);
+        rfbProcessClientMessage(client);
+        assert(rfbSendFramebufferUpdate(client, client->modifiedRegion));
+        assert(recv(peer, wire, sizeof(wire), MSG_DONTWAIT) > 0);
+        assert(sraRgnEmpty(client->modifiedRegion));
+        assert((refine ? region_pixels(refine) : 0) == before - band);
+    }
+    assert(!foreground && !scroll_focus);
+
     // A lock or layout change replaces the scene while a band is queued.
     // A second incremental request cannot narrow the mandatory full refresh.
     refine = sraRgnCreateRect(0, 40, PITCH, ROWS);
@@ -882,6 +1043,57 @@ static void check_grid_hover(rfbScreenInfoPtr screen, rfbClientPtr client, int h
     sraRgnMakeEmpty(client->copyRegion);
     client->preferredEncoding = encoding;
     client->tightQualityLevel = quality;
+}
+
+// A tile at the top or bottom has only one full-width neighbour.
+// Verify both scroll directions, the source gap and the fallback for
+// wide or disjoint changes. Every changed pixel must still be sent.
+static void check_grid_edge(rfbScreenInfoPtr screen, rfbClientPtr client) {
+    enum { WIDTH = 888, HEIGHT = 604, EDGE = 190, LEFT = 448, RIGHT = 664 };
+    static uint32_t frame[HEIGHT][WIDTH];
+    const int steps[] = {-49, -48, -12, -2, 2, 12, 48, 49};
+    for (size_t i = 0; i < sizeof(steps)/sizeof(*steps); ++i)
+    for (int first = 0; first <= 1; ++first)
+    for (int edge = 0; edge < 3; ++edge) {
+        int l = LEFT + (edge == 1), r = RIGHT - (edge == 1);
+        int wide = edge == 2;
+        int dy = steps[i];
+        int start = dy > 0 ? dy : 0, stop = dy < 0 ? HEIGHT + dy : HEIGHT;
+        int a = first ? start : stop - EDGE, b = first ? start + EDGE : stop;
+        sraRgnMakeEmpty(client->copyRegion);
+        sraRgnMakeEmpty(client->modifiedRegion);
+        for (int y = 0; y < HEIGHT; ++y)
+            for (int x = 0; x < WIDTH; ++x)
+                backing[Y + y][X + x] = y * WIDTH + x;
+        for (int y = 0; y < HEIGHT; ++y) {
+            for (int x = 0; x < WIDTH; ++x) {
+                int tile = y >= a && y < b && ((x >= l && x < r) || (wide && x == 4));
+                frame[y][x] = y < start || y >= stop || tile ? UINT32_MAX : backing[Y + y - dy][X + x];
+            }
+        }
+        refresh(screen, (const char *)frame, WIDTH, HEIGHT, X, Y, PARTIAL_FRAME);
+        for (int y = 0; y < HEIGHT; ++y)
+            assert(!memcmp(frame[y], &backing[Y + y][X], sizeof(frame[y])));
+        assert(client->copyDY == dy);
+        sraRegion *copy = sraRgnCreateRect(X, Y + (first ? b : start), X + WIDTH, Y + (first ? stop : a));
+        if (!wide && abs(dy) <= 48) {
+            int lo = Y + a + (first ? 0 : abs(dy)), hi = Y + b - (first ? abs(dy) : 0);
+            sraRegion *sides = sraRgnCreateRect(X, lo, X + WIDTH, hi);
+            sraRegion *hole = sraRgnCreateRect(X + l, lo, X + r, hi);
+            sraRgnSubtract(sides, hole);
+            sraRgnOr(copy, sides);
+            sraRgnDestroy(hole);
+            sraRgnDestroy(sides);
+        }
+        check_region(client->copyRegion, copy);
+        sraRegion *damage = sraRgnCreateRect(X, Y, X + WIDTH, Y + HEIGHT);
+        sraRgnSubtract(damage, copy);
+        check_damage_and_clear(client, damage);
+        sraRgnDestroy(damage);
+        sraRgnDestroy(copy);
+    }
+    sraRgnMakeEmpty(client->copyRegion);
+    sraRgnMakeEmpty(client->modifiedRegion);
 }
 
 // A delayed frame can combine six or more 48-row steps. Exercise both
@@ -1263,15 +1475,22 @@ static void check_panel_and_scroll(rfbClientPtr client) {
     sraRgnOr(client->copyRegion, tail);
     sraRgnOr(tail, client->modifiedRegion);
     assert(sraRgnCountRects(tail) == 14);
-    for (int cap = 14; cap <= 16; ++cap) {
-        client->screen->maxRectsPerUpdate = cap;
-        sraRgnOr(client->requestedRegion, cap == 16 ? panel : whole);
-        track_scroll_damage(client);
-        sraRegion *wanted = cap == 15 ? sraRgnCreateRgn(tail) : sraRgnBBox(tail);
-        check_region(refine, wanted);
-        clear_refinement();
-        sraRgnDestroy(wanted);
-        sraRgnMakeEmpty(client->requestedRegion);
+    // Repeat the panel tick on both constrained links. A full pull
+    // can preserve the pieces up to the encoder limit. Partial pulls
+    // and lower limits must keep the whole bounding rectangle.
+    const int qualities[] = {0, 1, 3};
+    for (size_t i = 0; i < sizeof(qualities)/sizeof(*qualities); ++i) {
+        client->tightQualityLevel = qualities[i];
+        for (int cap = 14; cap <= 16; ++cap) {
+            client->screen->maxRectsPerUpdate = cap;
+            sraRgnOr(client->requestedRegion, cap == 16 ? panel : whole);
+            track_scroll_damage(client);
+            sraRegion *wanted = cap == 15 ? sraRgnCreateRgn(tail) : sraRgnBBox(tail);
+            check_region(refine, wanted);
+            clear_refinement();
+            sraRgnDestroy(wanted);
+            sraRgnMakeEmpty(client->requestedRegion);
+        }
     }
     // Two disjoint slices can split the copy even when the original
     // regions fit the limit. Keep the conservative repaint in that case.
@@ -1333,6 +1552,62 @@ static void check_panel_and_scroll(rfbClientPtr client) {
         sraRgnDestroy(fresh);
         sraRgnDestroy(pane);
     }
+    // A compact pane and a panel update can arrive at quality 6
+    // before continuous scrolling changes the preview setting. A 48 px
+    // step leaves a copy just below the HD refinement threshold.
+    sraRegion *small = sraRgnCreateRect(162, 410, 1032, 1010);
+    sraRegion *top_edge = sraRgnCreateRect(162, 362, 1032, 410);
+    sraRgnOr(client->copyRegion, small);
+    sraRgnOr(client->modifiedRegion, top_edge);
+    sraRgnOr(client->modifiedRegion, tick);
+    sraRgnOr(small, client->modifiedRegion);
+    sraRgnOr(client->requestedRegion, whole);
+    client->tightQualityLevel = 6;
+    client->copyDY = 48;
+    client->screen->maxRectsPerUpdate = 3;
+    track_scroll_damage(client);
+    assert(!hd_grid_copy);
+    check_region(refine, small);
+    clear_refinement();
+    sraRgnMakeEmpty(client->modifiedRegion);
+    sraRgnMakeEmpty(client->copyRegion);
+    sraRgnMakeEmpty(client->requestedRegion);
+    sraRgnDestroy(top_edge);
+    sraRgnDestroy(small);
+
+    // A single wheel update can include a disjoint Dock repaint. The
+    // gap is less than half of the damage but costs over 256K pixels.
+    sraRegion *band = sraRgnCreateRect(400, 0, 2090, 620);
+    sraRegion *exposed = sraRgnCreateRect(400, 620, 2090, 720);
+    sraRegion *dock = sraRgnCreateRect(720, 914, 1230, 1000);
+    const struct { int cap; sraRegion *pull; int sparse; } gaps[] = {
+        {3, whole, 1}, {2, whole, 0}, {3, slices, 0}
+    };
+    for (size_t i = 0; i < sizeof(gaps)/sizeof(*gaps); ++i) {
+        client->screen->maxRectsPerUpdate = gaps[i].cap;
+        client->tightQualityLevel = 3;
+        client->copyDY = -100;
+        sraRgnOr(client->copyRegion, band);
+        sraRgnOr(client->modifiedRegion, exposed);
+        sraRgnOr(client->modifiedRegion, dock);
+        sraRgnOr(client->requestedRegion, gaps[i].pull);
+        sraRegion *dirty = sraRgnCreateRgn(band);
+        sraRgnOr(dirty, client->modifiedRegion);
+        sraRegion *box = sraRgnBBox(dirty);
+        assert(region_pixels(box) - region_pixels(dirty) >= 256 * 1024);
+        assert(region_pixels(box) < region_pixels(dirty) * 3 / 2);
+        track_scroll_damage(client);
+        check_region(refine, gaps[i].sparse ? dirty : box);
+        clear_refinement();
+        sraRgnDestroy(dirty);
+        sraRgnDestroy(box);
+        sraRgnMakeEmpty(client->modifiedRegion);
+        sraRgnMakeEmpty(client->copyRegion);
+        sraRgnMakeEmpty(client->requestedRegion);
+    }
+    sraRgnDestroy(dock);
+    sraRgnDestroy(exposed);
+    sraRgnDestroy(band);
     client->copyDY = dy;
     sraRgnDestroy(tick);
     sraRgnDestroy(single);
@@ -1800,6 +2075,43 @@ static void check_strip(rfbClientPtr client, int level) {
     track_scroll_damage(client);
     assert(!strip.lossy);
     sraRgnMakeEmpty(client->modifiedRegion);
+    // Full-width lossless bands can recover the cache after a compressed
+    // startup. A gap, failed write, copy or another JPEG invalidates credit.
+    sraRegion *first_half = sraRgnCreateRect(0, ROWS-STRIP_ROWS, PITCH, ROWS-120);
+    sraRegion *last_half = sraRgnCreateRect(0, ROWS-120, PITCH, ROWS);
+    sraRegion *gap = sraRgnCreateRect(0, ROWS-119, PITCH, ROWS);
+    invalidate_unsaved_strip();
+    sraRgnOr(client->modifiedRegion, first_half);
+    track_strip_repaint(client);
+    assert(strip.lossy && strip.recovered == STRIP_ROWS-120);
+    sraRgnMakeEmpty(client->modifiedRegion);
+    sraRgnOr(client->modifiedRegion, gap);
+    track_strip_repaint(client);
+    assert(strip.lossy && strip.recovered == STRIP_ROWS-120);
+    finish_delivery(client, 0);
+    assert(strip.lossy && !strip.recovered);
+    sraRgnOr(client->modifiedRegion, first_half);
+    track_strip_repaint(client);
+    assert(strip.recovered == STRIP_ROWS-120);
+    sraRgnOr(client->copyRegion, icon);
+    track_strip_repaint(client);
+    assert(strip.lossy && !strip.recovered);
+    sraRgnMakeEmpty(client->copyRegion);
+    track_strip_repaint(client);
+    client->tightQualityLevel = level;
+    track_strip_repaint(client);
+    assert(strip.lossy && !strip.recovered);
+    client->tightQualityLevel = -1;
+    track_strip_repaint(client);
+    assert(strip.lossy && strip.recovered == STRIP_ROWS-120);
+    sraRgnMakeEmpty(client->modifiedRegion);
+    sraRgnOr(client->modifiedRegion, last_half);
+    track_strip_repaint(client);
+    assert(!strip.lossy && !strip.recovered);
+    sraRgnMakeEmpty(client->modifiedRegion);
+    sraRgnDestroy(first_half);
+    sraRgnDestroy(last_half);
+    sraRgnDestroy(gap);
     client->preferredEncoding = encoding;
     client->tightQualityLevel = level;
     sraRgnOr(client->modifiedRegion, icon);
@@ -2515,6 +2827,7 @@ static void check_damage(rfbScreenInfoPtr screen) {
     check_split_scroll(screen, client, 1714, 806, 339, 467);
     check_split_scroll(screen, client, 1714, 806, 395, 411);
     check_split_scroll(screen, client, 888, 632, 222, 410);
+    check_grid_header(screen, client);
     check_split_scroll(screen, client, 888, 632, 216, 430);
     check_split_scroll(screen, client, 892, 632, 313, 319);
     check_panel_scroll(screen, client, 0);
@@ -2527,6 +2840,7 @@ static void check_damage(rfbScreenInfoPtr screen) {
     check_hd_bands(screen, client, 230, 0);
     check_hd_bands(screen, client, 690, 0);
     check_tall_damage(screen, client);
+    check_grid_edge(screen, client);
     check_grid_hover(screen, client, 0, 202);
     check_grid_hover(screen, client, 1, 202);
     check_grid_hover(screen, client, 1, 150);
@@ -2624,10 +2938,69 @@ static void check_damage(rfbScreenInfoPtr screen) {
     close(sockets[1]);
 }
 
+// Exercise a real resize with an outstanding copy on the old bottom
+// edge, then a live partial page, a pending peer and a complete discard.
+static void check_framebuffer_trim(void) {
+    int page = sysconf(_SC_PAGESIZE);
+    assert(page > 0 && page % 1024 == 0 && 3 * page <= MAX_FRAME_BYTES);
+    const int rows = page / 1024;
+    int count = 1;
+    char *args[] = {"trim-test", NULL};
+    rfbScreenInfoPtr screen = rfbGetScreen(&count, args, 256, 3 * rows, 8, 3, 4);
+    assert(screen);
+    char *pixels = mmap(NULL, MAX_FRAME_BYTES, PROT_READ | PROT_WRITE,
+                        MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    assert(pixels != MAP_FAILED);
+    screen->frameBuffer = pixels;
+    rfbSetCursor(screen, NULL);
+    int sockets[2];
+    assert(!socketpair(AF_UNIX, SOCK_STREAM, 0, sockets));
+    viewer = sockets[0];
+    rfbClientPtr client = rfbNewClient(screen, viewer);
+    assert(client);
+    client->enableCursorShapeUpdates = TRUE;
+    client->useCopyRect = client->useNewFBSize = TRUE;
+    client->state = RFB_NORMAL;
+    sraRgnMakeEmpty(client->modifiedRegion);
+    rfbScheduleCopyRect(screen, 0, 2 * rows, 8, 3 * rows, 0, rows);
+    assert(!sraRgnEmpty(client->copyRegion));
+
+    size_t retained = 0;
+    memset(pixels, 42, 3 * page);
+    trim_framebuffer(screen, -1, &retained);
+    assert(retained == (size_t)3 * page);
+    char *source = malloc(2 * page);
+    assert(source);
+    memset(source, 43, 2 * page);
+    refresh(screen, source, 256, 2 * rows, 0, 0, FULL_FRAME);
+    assert(screen->frameBuffer == pixels && sraRgnEmpty(client->copyRegion));
+    assert(region_pixels(client->modifiedRegion) == (size_t)256 * 2 * rows);
+    trim_framebuffer(screen, -1, &retained);
+    for (int i = 0; i < 3 * page; ++i) assert(pixels[i] == (i < 2 * page ? 43 : 0));
+    refresh(screen, source, 260, rows, 0, 0, FULL_FRAME);
+    trim_framebuffer(screen, -1, &retained);
+    assert(pixels[page + 3] == 43);
+    viewer = -1;
+    trim_framebuffer(screen, -1, &retained);
+    assert(pixels[page + 3] == 43);
+    rfbCloseClient(client);
+    rfbClientConnectionGone(client);
+    close(sockets[1]);
+    trim_framebuffer(screen, 7, &retained);
+    assert(pixels[page + 3] == 43);
+    trim_framebuffer(screen, -1, &retained);
+    assert(!retained);
+    for (int i = 0; i < 2 * page; ++i) assert(!pixels[i]);
+    free(source);
+    rfbScreenCleanup(screen);
+    assert(!munmap(pixels, MAX_FRAME_BYTES));
+}
+
 int main(int argc, char **argv) {
     rfbScreenInfoPtr screen = rfbGetScreen(&argc, argv, PITCH, ROWS, 8, 3, 4);
     assert(screen);
     screen->frameBuffer = (char *)backing;
+    check_framebuffer_trim();
     check_retired_pull(screen);
     if (argc == 2 && !strcmp(argv[1], "--bench-pane")) {
         int sockets[2];
