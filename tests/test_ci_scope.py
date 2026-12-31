@@ -31,6 +31,8 @@ class ScopeTest(unittest.TestCase):
         for event, ref in (('push', MAIN), ('pull_request', 'refs/pull/5/merge')):
             self.assertFalse(devbox_check(event, ref, ['README.md', 'docs/devbox.md']))
             for path in ('scripts/devbox_launcher.py', 'scripts/install-devbox.sh', 'scripts/package_devbox.py',
+                         'scripts/luma-terminal.py', 'scripts/terminal_session.py',
+                         'scripts/bootstrap-vte-terminal.sh', 'dependencies/terminal-vte-packages.sha256',
                          'scripts/release.py', 'scripts/release_channels.py', 'harness/cli.py',
                          'dependencies/devbox-sources.sha256', '.github/ci/build-devbox.sh',
                          '.github/ci/verify-devbox.py', '.github/workflows/publish-devbox.yml'):

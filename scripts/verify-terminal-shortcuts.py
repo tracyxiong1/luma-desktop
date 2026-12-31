@@ -19,6 +19,12 @@ BASH_RC = r"""PS1='lab $ '
 mv -- "$HOME/$$.tmp" "$HOME/shell-$$"
 mark() { echo "$$" > "$HOME/$1"; }
 report() { printf '\033]0;Weekly report\007Report saved\n'; }
+ready() {
+    # Wait for VTE to process Readline's bracketed-paste reset before cat starts.
+    local reply
+    printf '\033[5n' > /dev/tty
+    IFS= read -rs -n 4 -t 5 reply && [[ $reply == $'\033[0n' ]]
+}
 expire() {
     sh -c 'while [ ! -f finish ]; do sleep .05; done'
     mark returned
@@ -93,7 +99,7 @@ def exercise(desk, page, home, out, result):
 
     def read_to(name, shell=None):
         shell = shell or original
-        enter('cat > ' + name)
+        enter('ready && cat > ' + name)
         path = home/name
 
         def reading():

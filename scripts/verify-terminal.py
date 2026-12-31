@@ -30,6 +30,7 @@ mv -- "$HOME/terminal-init.tmp" "$HOME/terminal-init"
 
 
 def exercise(desk, home, product, backend, artifact, record, *, files_folder=False, selected_folder=False,
+             open_terminal_label='Open in Terminal',
              ime_cursor_rounds=None, check_titlebar=False, dock_rounds=1):
     run, send = desk.run, desk.send
     init = home/'terminal-init'
@@ -497,7 +498,7 @@ def exercise(desk, home, product, backend, artifact, record, *, files_folder=Fal
 
         def terminal_item():
             return wait(lambda: next((item['geometry'] for item in files_ui().get('contextEntries', [])
-                                     if item['text'] == 'Open in Terminal' and item['geometry']['enabled']), None),
+                                     if item['text'] == open_terminal_label and item['geometry']['enabled']), None),
                         'the Files menu offers Open in Terminal')
 
         def show_context(box):
@@ -508,7 +509,7 @@ def exercise(desk, home, product, backend, artifact, record, *, files_folder=Fal
             return terminal_item()
 
         desk.click(files, folder_row(menu_parent))
-        send('key', 'Return')
+        send('key', 'ctrl+Down')  # Return renames the selected row.
         wait(lambda: files_state().get('path') == str(menu_parent) and not files_state().get('busy'),
              'Files uses a folder separate from the terminal startup record')
 
@@ -547,7 +548,7 @@ def exercise(desk, home, product, backend, artifact, record, *, files_folder=Fal
             try:
                 wait(lambda: actor.request('retarget', pid=files['pid']), 'Files becomes available in AT-SPI')
                 show_context(folder_row(link))
-                actor.press('Open in Terminal', 'menu item')
+                actor.press(open_terminal_label, 'menu item')
                 def confirmation():
                     chooser = shell_state().get('content_open', {})
                     dialog = next((w for w in desk.state()['windows'] if w.get('shell_panel') == 'content_dialog'
@@ -572,7 +573,7 @@ def exercise(desk, home, product, backend, artifact, record, *, files_folder=Fal
             activate_window_menu(desk.control, run, files['id'], send)
 
         desk.click(files, folder_row(destination))
-        send('key', 'Return')
+        send('key', 'ctrl+Down')
         wait(lambda: files_state().get('path') == str(destination) and not files_state().get('busy'),
              'Files displays the folder with literal punctuation and Unicode')
 
@@ -729,6 +730,7 @@ def main():
                     running = exercise(helpers['Desktop'](run, session, control, remote), home, product,
                                        backend, artifact, record,
                                        files_folder=files_folder, selected_folder=args.selected_folder,
+                                       open_terminal_label='在终端中打开' if args.chinese else 'Open in Terminal',
                                        ime_cursor_rounds=args.ime_cursor_stress, dock_rounds=args.dock_rounds,
                                        check_titlebar=backend == 'vte' and not bundle)
                 finally:
