@@ -7,7 +7,7 @@ import subprocess
 REPO = 'tracyxiong1/luma-desktop'
 URL = f'https://github.com/{REPO}'
 TITLES = {'desktop': '[CI] Desktop checks · 待跟进的失败',
-          'applications': '[CI] Linux 应用兼容性 · 待跟进的失败'}
+          'applications': 'Linux 应用兼容性测试失败跟踪'}
 WORKFLOWS = {'desktop': 'ci.yml', 'applications': 'linux-applications.yml'}
 LABELS = {'failed': '检查失败', 'timeout': '超时', 'intermittent': '首次失败，复测通过',
           'reproduced': '连续两次失败', 'incomplete': '准备或报告异常',
@@ -27,12 +27,16 @@ def api(path, method='GET', data=None):
     return json.loads(result.stdout)
 
 
-def tracked_issue(title):
+def tracked_issue(domain):
+    titles = {TITLES[domain]}
+    if domain == 'applications':
+        # Keep updating and reopening the original tracker without renaming it.
+        titles.add('[CI] Linux 应用兼容性 · 待跟进的失败')
     page = 1
     while True:
         items = api('issues?state=all&creator=github-actions%5Bbot%5D&per_page=100&page=' + str(page))
         for issue in items:
-            if ('pull_request' not in issue and issue['title'] == title
+            if ('pull_request' not in issue and issue['title'] in titles
                     and issue['user']['login'] == 'github-actions[bot]' and (issue.get('body') or '').startswith(MARK)):
                 return issue
         if len(items) < 100:
@@ -69,8 +73,7 @@ def update(domain, outcomes, number, run, sha):
     if (not outcomes or len(outcomes) > 240 or not re.fullmatch('[0-9a-f]{40}', sha)
             or any(not NAME.fullmatch(key) or value not in (*LABELS, 'passed') for key, value in outcomes.items())):
         raise ValueError('Invalid CI observations')
-    title = TITLES[domain]
-    issue = tracked_issue(title)
+    issue = tracked_issue(domain)
     observed, pending = read_state(issue)
     # A newer smoke run cannot supersede an extended check it did not run.
     outcomes = {key: result for key, result in outcomes.items() if number > observed.get(key, 0)}
@@ -116,7 +119,7 @@ def update(domain, outcomes, number, run, sha):
     if issue:
         api(f"issues/{int(issue['number'])}", 'PATCH', dict(body=body, state='open' if pending else 'closed'))
     else:
-        api('issues', 'POST', dict(title=title, body=body))
+        api('issues', 'POST', dict(title=TITLES[domain], body=body))
 
 
 def desktop(env):

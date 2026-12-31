@@ -196,6 +196,21 @@ class TrackerTests(unittest.TestCase):
         self.exercise(**ok, GITHUB_RUN_NUMBER='13', BASELINE='success', DEVBOX_REQUESTED='true', DEVBOX='success')
         self.assertEqual(self.issue['state'], 'closed')
 
+    def test_existing_application_tracker_keeps_its_title_and_history(self):
+        old_title = '[CI] Linux 应用兼容性 · 待跟进的失败'
+        update = follow['update']
+        with patch.dict(update.__globals__, api=self.api):
+            update('applications', {'window-vim': 'failed'}, 10, 100, SHA)
+            self.assertEqual(self.issue['title'], 'Linux 应用兼容性测试失败跟踪')
+            self.issue['title'] = old_title
+            update('applications', {'window-vim': 'reproduced'}, 11, 110, SHA)
+            self.assertEqual(follow['read_state'](self.issue)[1]['window-vim'], [100, 110, 'reproduced'])
+            update('applications', {'window-vim': 'passed'}, 12, 120, SHA)
+            self.assertEqual(self.issue['state'], 'closed')
+            update('applications', {'window-vim': 'failed'}, 13, 130, SHA)
+            self.assertEqual(self.issue['state'], 'open')
+            self.assertEqual(self.issue['title'], old_title)
+
     def test_all_application_failures_fit_one_issue_and_require_matching_recovery(self):
         def matrix(plan, status):
             return json.dumps({f'shard{index}': json.dumps({case.name: status for case in
