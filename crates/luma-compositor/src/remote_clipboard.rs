@@ -560,6 +560,7 @@ mod tests {
                 text.push('x');
             }
             let file = buffer();
+            let _no_spawn = crate::TEST_PROCESS_SPAWN.read().unwrap();
             let (capture, write) = ClipboardCapture::open(TEXT_BYTES).unwrap();
             let now = Instant::now();
             let mut export = Export {
