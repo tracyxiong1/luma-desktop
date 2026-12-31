@@ -1,5 +1,9 @@
 import { t } from './i18n.js';
 
+// Chromium can issue two input events per line for one insertText operation.
+// Keep ordinary typing native, but handle large batches in a single edit.
+const BULK_LINE_BREAKS = 128;
+
 // Chromium lays out every line of a textarea synchronously. Split from the
 // end so a final newline or a single extra byte never gets a page of its own.
 export function textPages(text) {
@@ -20,7 +24,7 @@ export function textPages(text) {
 }
 
 export class ClipboardPages {
-  constructor(field, getText, restore) {
+  constructor(field, getText, replaceDraft) {
     this.field = field;
     this.undoText = null;
     this.getText = getText;
@@ -34,11 +38,22 @@ export class ClipboardPages {
     const undo = event => {
       if (field.readOnly || this.undoText === null) return;
       event.preventDefault();
-      restore(this.undoText);
+      replaceDraft(this.undoText);
     };
     field.addEventListener('beforeinput', event => {
       if (!this.wholeSelection() || event.inputType.startsWith('history')) this.clearSelection();
       if (event.inputType === 'historyUndo') undo(event);
+      if (!this.enabled || field.readOnly || !event.cancelable || event.defaultPrevented || event.isComposing ||
+          event.inputType !== 'insertText' || !event.data || event.data.length < BULK_LINE_BREAKS) return;
+      const text = event.data.replace(/\r\n?/g, '\n');
+      if (text.split('\n', BULK_LINE_BREAKS + 1).length <= BULK_LINE_BREAKS) return;
+      const previous = getText();
+      if (previous == null) return;
+      event.preventDefault();
+      const draft = this.wholeSelection() ? {text, caret: text.length} : this.insert(text);
+      replaceDraft(draft.text, draft.caret);
+      // Replacing the textarea value also clears Chromium's native undo history.
+      this.undoText = previous;
     });
     field.addEventListener('keydown', event => {
       const shortcut = (event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey;

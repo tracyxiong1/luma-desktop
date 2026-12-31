@@ -25,7 +25,7 @@
 
 ### 修复
 
-- 修复 Firefox 中粘贴或编辑大量短行时远程桌面偶尔误断、剪贴板草稿丢失的问题。Chrome 等 Chromium 浏览器会对换行密集的长文本[分页显示](https://github.com/tracyxiong1/luma-desktop/blob/main/docs/guide.md#远程剪贴板)，发送和复制仍使用全文。
+- 修复 Firefox 和 Chromium 浏览器中一次输入、粘贴或编辑大量多行文本时远程桌面偶尔断开、剪贴板草稿丢失的问题。Chrome 等 Chromium 浏览器会对换行密集的长文本[分页显示](https://github.com/tracyxiong1/luma-desktop/blob/main/docs/guide.md#远程剪贴板)，发送和复制仍使用全文。
 - 新启动的 [Agent 桌面](https://github.com/tracyxiong1/luma-desktop/blob/main/docs/agent-desktop.md)中，托管的 Chrome 和 Chromium 窗口左上角恢复了红、黄、绿三个按钮，可关闭、最小化和最大化窗口。
 - 缩小窗口后，绿色按钮和标题栏菜单仍能显示平铺、填满和全屏等可用操作。长按 F11 只切换一次全屏。按住布局选项时若菜单因窗口大小变化而关闭，松手不会再执行旧操作。
 - 用键盘从菜单栏展开应用的「文件」等菜单时，第一条可用命令会保持选中，直到按键切换或鼠标移入菜单。
