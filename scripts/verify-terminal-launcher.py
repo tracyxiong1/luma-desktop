@@ -112,8 +112,6 @@ def observe_terminal_echo(desk, original, terminal_size):
 
 
 def open_with_ready(view, window):
-    # Open can already be enabled in the shorter, pre-list layout. Both
-    # layouts have a valid buffer and the same right and bottom form margins.
     ui = view.get('ui', {})
     button = ui.get('open', {})
     if (not window or not window['mapped'] or not window['active'] or window['layout_pending']
@@ -121,7 +119,10 @@ def open_with_ready(view, window):
             or not ui.get('visible') or not ui.get('list_focused') or not button.get('enabled')):
         return False
     rows = sorted((row for row in ui['handlers'] if row['in_view']), key=lambda row: row['index'])
-    if not any(row['index'] == view['selected'] and row['focused'] for row in rows):
+    # This isolated fixture fits every handler. Qt can focus the first row
+    # while the next row is still moving the enabled Open button down.
+    if ([row['index'] for row in rows] != list(range(len(view['handlers'])))
+            or not any(row['index'] == view['selected'] and row['focused'] for row in rows)):
         return False
     bottom = 0
     for box in [*rows, button]:
@@ -252,6 +253,8 @@ def exercise(desk, cwd, artifact, backend, record, *, direct_viewer=None):
                           y=window['y'], button_y=button['y'], button_height=button['height'],
                           list_focused=ui.get('list_focused'), row=bool(chosen), row_visible=chosen.get('in_view'),
                           row_y=chosen.get('y'), row_height=chosen.get('height'), focused=chosen.get('focused'),
+                          handler_count=len(view['handlers']),
+                          visible_rows=sorted(row['index'] for row in ui['handlers'] if row['in_view']),
                           ready=ready)
             direct_viewer.setdefault('open_first_candidate', sample)
             direct_viewer['open_last_candidate'] = sample

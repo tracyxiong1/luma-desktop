@@ -492,9 +492,25 @@ def exercise(desk, home, product, backend, artifact, record, *, files_folder=Fal
             return files_state().get('ui', {})
 
         def folder_row(path):
-            return wait(lambda: next((item['geometry'] for item in files_ui().get('visibleRows', [])
+            return wait(lambda: next((item for item in files_ui().get('visibleRows', [])
                                      if item['name'] == path.name), None),
                         'Files presents the original folder row')
+
+        def open_folder(path):
+            row = folder_row(path)
+            desk.click(desk.window(files_id), row['geometry'])
+
+            def selected():
+                state = files_state()
+                ui = state.get('ui', {})
+                return (not state.get('busy') and ui.get('generation') == state.get('generation')
+                        and ui.get('selectedRows') == [row['index']]
+                        and ui.get('nativeFocused') and ui.get('listingFocused'))
+
+            wait(selected, 'Files focuses the selected folder before the shortcut')
+            send('key', 'ctrl+Down')  # Return renames the selected row.
+            wait(lambda: (state := files_state()).get('path') == str(path) and not state.get('busy'),
+                 'Files displays the selected folder '+path.name)
 
         def terminal_item():
             return wait(lambda: next((item['geometry'] for item in files_ui().get('contextEntries', [])
@@ -508,10 +524,7 @@ def exercise(desk, home, product, backend, artifact, record, *, files_folder=Fal
                  round((files['y'] - offset['y'] + box['y'] + box['height']/2)*scale), 'click', 3)
             return terminal_item()
 
-        desk.click(files, folder_row(menu_parent))
-        send('key', 'ctrl+Down')  # Return renames the selected row.
-        wait(lambda: files_state().get('path') == str(menu_parent) and not files_state().get('busy'),
-             'Files uses a folder separate from the terminal startup record')
+        open_folder(menu_parent)
 
         def opened_terminal(expected):
             terminal = wait(lambda: next((w for w in desk.state()['windows'] if w['app_id'] == APP_ID
@@ -535,7 +548,7 @@ def exercise(desk, home, product, backend, artifact, record, *, files_folder=Fal
                  'closing the new Terminal leaves the previous window running')
 
         if selected_folder:
-            desk.click(files, show_context(folder_row(destination)))
+            desk.click(files, show_context(folder_row(destination)['geometry']))
             terminal, directory, tty = opened_terminal(destination)
             assert files_state()['path'] == str(menu_parent)
             exit_new_terminal(terminal)
@@ -547,7 +560,7 @@ def exercise(desk, home, product, backend, artifact, record, *, files_folder=Fal
             actor = accessibility(desk.session, run)
             try:
                 wait(lambda: actor.request('retarget', pid=files['pid']), 'Files becomes available in AT-SPI')
-                show_context(folder_row(link))
+                show_context(folder_row(link)['geometry'])
                 actor.press(open_terminal_label, 'menu item')
                 def confirmation():
                     chooser = shell_state().get('content_open', {})
@@ -567,15 +580,15 @@ def exercise(desk, home, product, backend, artifact, record, *, files_folder=Fal
                 exit_new_terminal(terminal)
                 record('the AT-SPI action confirms and opens the read-only target of the selected folder link',
                        directory=directory, terminal=terminal['id'], pty=tty)
+                activate_window_menu(desk.control, run, files['id'], send)
+                # Restoring the link target's permissions refreshes the parent listing.
+                # Leave it first so the shortcut cannot straddle that refresh.
+                open_folder(destination)
             finally:
                 actor.close()
                 readonly.chmod(0o700)
-            activate_window_menu(desk.control, run, files['id'], send)
-
-        desk.click(files, folder_row(destination))
-        send('key', 'ctrl+Down')
-        wait(lambda: files_state().get('path') == str(destination) and not files_state().get('busy'),
-             'Files displays the folder with literal punctuation and Unicode')
+        else:
+            open_folder(destination)
 
         def from_background():
             desk.click(files, show_context(files_ui()['listing']))
