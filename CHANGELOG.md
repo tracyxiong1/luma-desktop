@@ -9,6 +9,10 @@
 
 ## [Unreleased](https://github.com/tracyxiong1/luma-desktop/compare/v0.1.0-beta.4...main)
 
+### 新增
+
+- 可在本地运行 `./luma bench ci` 检查桌面性能预算，用 `./luma compare` 对比两次测量，或[运行同类产品对照](https://github.com/tracyxiong1/luma-desktop/blob/main/harness/README.zh-CN.md)。
+
 ## [v0.1.0-beta.4](https://github.com/tracyxiong1/luma-desktop/releases/tag/v0.1.0-beta.4) - 2026-12-31
 
 ### 修复

@@ -2,11 +2,12 @@ import json
 from pathlib import Path
 import runpy
 import sys
+import tempfile
 import unittest
 
 SCRIPTS = Path(__file__).resolve().parents[1]/'scripts'
 sys.path.insert(0, str(SCRIPTS))
-from remote_measurement import check_viewer, launch_flags, link_mode, negotiation
+from remote_measurement import IdleRecoveryPhase, check_viewer, grid_motion, launch_flags, link_mode, negotiation
 
 M4 = runpy.run_path(str(SCRIPTS/'verify-m4-software.py'))
 
@@ -21,7 +22,60 @@ def handshake(mode):
     return dict(interactive=mode != 'rfb', receipt=True, images=3 if mode != 'rfb' else 0)
 
 
+class GridMotionTests(unittest.TestCase):
+    def test_launcher_fixture_needs_no_host_applications(self):
+        from desktop_catalog import scan_catalog
+        from preview_grid import grid_catalog
+
+        with tempfile.TemporaryDirectory() as temp:
+            data = grid_catalog(Path(temp), SCRIPTS.parent)
+            entries, errors = scan_catalog(dict(XDG_DATA_HOME=str(Path(temp)/'empty'),
+                                                XDG_DATA_DIRS=str(data), XDG_CURRENT_DESKTOP='Luma'))
+            self.assertEqual(errors, [])
+            self.assertEqual(len(entries), 48)
+            self.assertTrue(all(Path(e.icon).is_file() for e in entries.values()))
+            self.assertGreater(len({e.icon for e in entries.values()}), 1)
+
+    def test_clock_diagnostics_stay_inside_the_first_longest_active_gap(self):
+        result = grid_motion([100, 200, 500, 800, 1400], [0, 195, 225, 480, 810],
+                             callbacks=iter([100, 200, 225, 490, 500, 800, 1400]))
+        self.assertEqual(result['active_gaps_ms'], [100, 300, 300])
+        self.assertEqual(result['longest_gap'], dict(start_ms=200, callback_pause_ms=265, input_pause_ms=255))
+        self.assertEqual(result['max_gap_ms'], 300)
+
+    def test_raw_percentile_uses_the_same_interval_as_the_gate(self):
+        # A short repaint after release changes the rank for 19 active gaps.
+        ticks = [120 + 40*i for i in range(19)] + [1007, 1022]
+        self.assertEqual(grid_motion(ticks, [0, 1007]),
+                         dict(changes=20, first_ms=120, active_ms=1007, active_gaps_ms=[40]*18+[167],
+                              median_ms=40, p95_ms=167, max_gap_ms=167))
+
+    def test_too_few_changes_cannot_gain_a_sample_after_release(self):
+        row = grid_motion([95, 210, 270], [100, 220])
+        self.assertEqual((row['changes'], row['first_ms'], row['active_gaps_ms']), (1, 110, []))
+        self.assertIsNone(row['p95_ms'])
+        self.assertIsNone(grid_motion([400], [100, 220])['first_ms'])
+
+
 class ViewerTests(unittest.TestCase):
+    def test_recovery_fault_follows_both_idle_replies(self):
+        phase = IdleRecoveryPhase()
+        self.assertFalse(phase.ready(0))
+        phase.record('luma-health:first', True, 1)
+        phase.record('luma-health:first', False, 1.09)
+        phase.record(bytes((3, 1, 0, 0, 0, 0, 0, 1, 0, 1)), True, 1.10)
+        phase.record(b'update', False, 1.105)
+        self.assertFalse(phase.ready(1.11))
+        phase.record(phase.pixel_request, True, 1.11)
+        self.assertFalse(phase.ready(1.12))
+        phase.record(b'update', False, 1.215)
+        self.assertTrue(phase.ready(1.23))
+        self.assertEqual(phase.snapshot(1.23), dict(probe_age_ms=230, echo_age_ms=140,
+                                                     pixel_age_ms=120, frame_age_ms=15))
+        self.assertFalse(phase.ready(1.251))
+        phase.record('luma-health:next', True, 1.26)
+        self.assertFalse(phase.ready(1.27))
+
     def test_launch_modes(self):
         self.assertEqual(launch_flags('headless', 'hd'), ['--direct-desktop'])
         self.assertEqual(launch_flags('headless', 'low-bandwidth'), ['--direct-desktop', '--low-bandwidth'])

@@ -55,9 +55,13 @@ DESKTOP_CHECKS = {
     'scripts/check_changes.py',
     'scripts/check_source.py',
     'scripts/ci_desktop.py',
+    'scripts/measure-latency.py',
+    'scripts/measure-workflows.py',
+    'scripts/preview_grid.py',
     'scripts/releasectl.py',
     'scripts/verify-desktop-startup.py',
     'scripts/verify-launch-proxy.py',
+    'scripts/verify-preview-recovery.py',
     'scripts/verify-release-bundle.py',
     'scripts/verify-remote-input-integration.py',
     'scripts/verify-remote-release-bundle.py',
@@ -162,7 +166,7 @@ def select(event, ref, paths, forced=False):
         return 'docs'
     if devbox_check(event, ref, paths):
         return 'full'
-    if any(p.startswith('.github/') or p in DESKTOP_CHECKS for p in paths):
+    if any(p.startswith(('.github/', 'harness/')) or p in DESKTOP_CHECKS for p in paths):
         return 'full'
     if event == 'pull_request':
         if any(p.startswith(('dependencies/smithay/', 'dependencies/qt-wayland/', 'protocols/'))

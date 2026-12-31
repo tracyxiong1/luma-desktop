@@ -7,6 +7,7 @@ from contextlib import closing
 from io import BytesIO
 import json
 import math
+import os
 from pathlib import Path
 import runpy
 from statistics import median
@@ -731,7 +732,8 @@ def main():
         with closing(FaultProxy(urlsplit(url).port, delay=args.rtt_ms / 2000,
                                 bits_per_second=args.mbps * 1000000 or None,
                                 path='/websocket')) as proxy, sync_playwright() as driver:
-            browser = driver.chromium.launch(executable_path='/usr/bin/chromium', chromium_sandbox=True)
+            browser = driver.chromium.launch(executable_path=os.getenv('LUMA_TEST_CHROMIUM', '/usr/bin/chromium'),
+                                             chromium_sandbox=True)
             page = browser.new_page(viewport={'width': 640, 'height': 854}, device_scale_factor=2)
             if args.trace_browser:
                 # Time only Luma's publication path. Queuing a future flip
@@ -1038,7 +1040,8 @@ window.markSettings = name => {
                     else:
                         raise AssertionError('lossless Dock refresh timed out')
                     compare_dock_strip(base, phase, settled, canvas.evaluate(snapshot))
-            results = {'network': vars(args), 'dock': measure(page, proxy, control, base, 'dock', args)}
+            results = {'network': vars(args), 'dock': measure(page, proxy, control, base, 'dock', args),
+                       'browser_version': browser.version, 'core': session['compositor_build']['sha256']}
             if bundle:
                 results['installed_bundle'] = {k: bundle[k] for k in ('name', 'commit', 'profile')}
             # A fast sweep may skip names, but resting must still show the
@@ -1386,18 +1389,28 @@ window.markSettings = name => {
                     page.evaluate("window.markSettings('hover')")
                 page.mouse.move(bounds['x'] + x, bounds['y'] + y)
                 page.wait_for_timeout(450)
-                hover = canvas.evaluate("""async (c, [x, y, delta, pause]) => {
+                hover = canvas.evaluate("""async (c, [x, y, delta, pause, waitForGrid]) => {
                     const box = c.getBoundingClientRect(), ctx = c.getContext('2d');
                     const green = () => ctx.getImageData(Math.round(x*c.width/box.width),
                         Math.round(y*c.height/box.height), 1, 1).data[1];
-                    // A menu repaint can still be crossing the delayed link.
-                    // Require a stable baseline before sending the first wheel.
-                    const baseline = [green()];
+                    // A stable pixel can hide HD refinement strips still arriving
+                    // below it after the switch from list to grid. Require the
+                    // same six quiet samples before timing the wheel gesture.
+                    const bytes = () => {
+                        if (!waitForGrid) return 0;
+                        return window.motionQuality() || !window.motionReady() ? null : window.motionBytes();
+                    };
+                    const baseline = [green()], received = [bytes()];
+                    const drained = () => received.at(-1) !== null &&
+                        received.slice(-6).every(b => b === received.at(-1));
                     for (let i = 0; i < 30; ++i) {
                         await new Promise(resolve => setTimeout(resolve, 40));
                         baseline.push(green());
-                        if (baseline.length >= 6 && baseline.slice(-6).every(g => g === baseline.at(-1))) break;
+                        received.push(bytes());
+                        if (baseline.length >= 6 && drained() &&
+                            baseline.slice(-6).every(g => g === baseline.at(-1))) break;
                     }
+                    if (!drained()) return {baseline, received, pending: true};
                     const before = green(), samples = [];
                     window.markSettings?.('wheel-start');
                     const step = i => c.dispatchEvent(new WheelEvent('wheel', {
@@ -1431,10 +1444,12 @@ window.markSettings = name => {
                         late.push(green());
                     }
                     return {baseline, before, samples, resumed, after, late};
-                }""", [x, y, delta, name == "grid" and args.mbps == 4 and args.frame_input])
+                }""", [x, y, delta, name == "grid" and args.mbps == 4 and args.frame_input,
+                       name == "grid" and args.check_grid_refinement])
                 if args.trace_settings:
                     trace = page.evaluate('window.settingsTrace.splice(0)')
                     (base/(name+'-hover.json')).write_text(json.dumps(dict(hover=hover, trace=trace))+'\n')
+                assert not hover.get('pending'), (name, 'grid transition did not settle', hover)
                 assert len(set(hover['baseline'][-6:])) == 1, (name, hover)
                 assert sum(g >= hover['before'] + 8 for g in hover['samples']) >= 5, (name, hover)
                 assert all(g >= hover['before'] + 8 for g in hover['resumed']), (name, hover)
@@ -1612,13 +1627,24 @@ window.markSettings = name => {
                     page.wait_for_timeout(100)
                 raise AssertionError(f'Settings did not open {section}')
 
-            settings_ready('displays')
+            def click_section(nav):
+                # The window can be fitted to the narrow logical desktop. Map
+                # the live navigation item instead of assuming a fixed top inset.
+                window = next(w for w in control.state()['state']['windows']
+                              if w['app_id'] == 'org.luma.Settings' and w['mapped'] and w['visible'])
+                shown = window.get('presentation', window)
+                point = [box[k] + shown[k] + shown.get('scale', 1) *
+                         (nav[k] + nav[size]/2 - window['geometry_offset'][k])
+                         for k, size in (('x', 'width'), ('y', 'height'))]
+                page.mouse.click(*point)
+
+            ui = settings_ready('displays')
             mark_settings('displays')
             if args.section_delay_ms:
                 page.wait_for_timeout(args.section_delay_ms)
             if args.trace_settings:
                 results['before_section_click'] = page.evaluate('() => window.settingsClick()')
-            page.mouse.click(78, box['y'] + 167)
+            click_section(ui['appearance'])
             if args.trace_settings:
                 results['after_section_click'] = page.evaluate('() => window.settingsClick()')
             settings_ready('appearance')
@@ -1880,7 +1906,7 @@ window.markSettings = name => {
                 sections.append('widgets')
             for section in sections:
                 nav = ui[section + '_navigation']
-                page.mouse.click(box['x'] + 78, box['y'] + 167 + nav['y'] - ui['appearance']['y'])
+                click_section(nav)
                 settings_ready(section)
                 page.wait_for_timeout(700)
                 ui = settings_ready(section)
@@ -1894,7 +1920,7 @@ window.markSettings = name => {
             results['page_offsets'] = page_offsets
             if section != 'battery':
                 nav = ui['battery_navigation']
-                page.mouse.click(box['x'] + 78, box['y'] + 167 + nav['y'] - ui['appearance']['y'])
+                click_section(nav)
                 settings_ready('battery')
             if args.trace_settings:
                 page.evaluate("""() => {
@@ -1967,6 +1993,7 @@ window.markSettings = name => {
     results['transport'] = {key: transport[key] for key in ('peak_output_bytes', 'peak_unconfirmed_bytes')}
     assert transport['peak_output_bytes'] <= 256 * 1024, results
     assert 0 < transport['peak_unconfirmed_bytes'] <= 512 * 1024, results
+    results['passed'] = True
     (base/'summary.json').write_text(json.dumps(results, indent=2) + '\n')
     print(results)
     (base/'result.json').write_text(json.dumps(results, indent=2)+'\n')

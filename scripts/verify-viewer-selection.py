@@ -2,6 +2,7 @@
 """Exercise selection, scrolling and typing in Notes or stock Chrome via the HD browser viewer."""
 import argparse
 from contextlib import contextmanager
+import math
 from pathlib import Path
 import runpy
 import tempfile
@@ -420,7 +421,10 @@ def chrome_selection_sample(title):
     # Mouse and scroll positions are CSS pixels. An intermediate subpixel
     # offset must not abort polling or be rounded to a passing endpoint.
     x, y, sx, sy, anchor, focus, length = title.split('|')[1:8]
-    return [float(x), float(y), float(sx), float(sy), int(anchor), int(focus), int(length)]
+    coordinates = list(map(float, (x, y, sx, sy)))
+    if not all(map(math.isfinite, coordinates)):
+        raise ValueError('Non-finite Chrome coordinates')
+    return [*coordinates, int(anchor), int(focus), int(length)]
 
 
 def chrome_wheel_result(step, previous, target, observed):

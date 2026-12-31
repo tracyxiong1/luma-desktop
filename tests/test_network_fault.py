@@ -30,6 +30,34 @@ class ViewerRelayTests(unittest.TestCase):
                 else:
                     self.assertNotIn('viewer', record)
 
+    def test_peer_backpressure_drains_large_frames_with_bounded_memory(self):
+        body = bytes(range(256)) * (5 * 4096)
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                self.send_response(200)
+                self.send_header('Content-Length', str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        with ThreadingHTTPServer(('127.0.0.1', 0), Handler) as server:
+            thread = Thread(target=server.serve_forever)
+            thread.start()
+            try:
+                rate = 64_000_000
+                with closing(FaultProxy(server.server_port, bits_per_second=rate, backpressure=True)) as proxy:
+                    start = time.monotonic()
+                    with urlopen(proxy.url('/stream'), timeout=8) as response:
+                        self.assertEqual(response.read(), body)
+                    self.assertGreaterEqual(time.monotonic() - start, len(body) * 8 / rate - .01)
+                    self.assertLessEqual(proxy.connections[0]['peak_queued_down'], (256 + 64) * 1024)
+            finally:
+                server.shutdown()
+                thread.join(2)
+
     def test_proxy_preserves_mode_path_and_auth_fragment(self):
         with closing(FaultProxy(1)) as proxy:
             origin = f'http://127.0.0.1:{proxy.port}'

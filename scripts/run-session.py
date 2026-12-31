@@ -496,11 +496,26 @@ def check_profile_location(parser, args, run):
             parser.error('--session-profile and --output-dir must be separate directories')
 
 
+def verifier_exporter_log(verifier_pid):
+    """Accept only the paired probe's anonymous log, never a path or a terminal."""
+    value = os.environ.pop('LUMA_VERIFIER_EXPORTER_FD', None)
+    if value is None:
+        return None
+    fd = int(value)
+    if (fd <= 2 or not verifier_pid or verifier_pid != os.getppid()
+            or os.environ.get('LUMA_TRACE_DELIVERY') != '1'
+            or os.readlink(f'/proc/self/fd/{fd}') != '/memfd:luma-exporter-trace (deleted)'):
+        raise ValueError('Expected the verifier to supply an anonymous exporter trace')
+    os.set_inheritable(fd, False)
+    return os.fdopen(fd, 'wb')
+
+
 def main():
     # Direct verification runs use exec through run-session.sh. A verifier
     # killed before its finally block leaves the session reparented.
     parser, args = session_options()
     args.verifier_pid = int(os.environ.pop("LUMA_VERIFIER_PID", "0"))
+    args.exporter_log = verifier_exporter_log(args.verifier_pid)
     if args.low_bandwidth and not args.direct_desktop:
         parser.error("--low-bandwidth requires --direct-desktop")
     if args.direct_desktop:
@@ -992,7 +1007,10 @@ def launch_generation(parser, args, core_recovery=None):
 
     def launch(argv, name, process_env=None, pass_fds=(), hold_application=False, *, umask=-1):
         check_stop()
-        log = (run / f"{name}.log").open("wb")
+        if name == 'remote-exporter-1' and args.headless and args.exporter_log is not None:
+            log, args.exporter_log = args.exporter_log, None
+        else:
+            log = (run / f"{name}.log").open("wb")
         try:
             process = subprocess.Popen(argv, env=process_env or env, cwd=ROOT,
                                        stdout=log, stderr=subprocess.STDOUT, start_new_session=True,

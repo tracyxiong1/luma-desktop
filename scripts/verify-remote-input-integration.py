@@ -111,7 +111,10 @@ def verification_input_method(pid, directories, *, proc=Path('/proc')):
         if launcher.name == 'verify-browser-local-ime.py':
             command = (process/'cmdline').read_bytes().rstrip(b'\0').split(b'\0')
             return tuple(map(os.fsdecode, command)) == PRIVATE_BROWSER_IME_COMMAND
-        if launcher.parts[-2:] != ('scripts', 'run-session.py'):
+        if launcher.parts[-2:] == ('scripts', 'session_entry.py'):
+            if next(arguments) != b'scripts/run-session.py':
+                return False
+        elif launcher.parts[-2:] != ('scripts', 'run-session.py'):
             return False
         output = b''
         for arg in arguments:

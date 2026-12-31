@@ -12,7 +12,7 @@ import urllib.error
 import urllib.request
 import uuid
 
-from validation import display_retired, pin_paths, wait, x11_display_paths
+from validation import display_retired, pin_paths, session_python, wait, x11_display_paths
 
 ROOT = Path(__file__).resolve().parents[1]
 _spec = importlib.util.spec_from_file_location('_rfb_validation_transport', ROOT/'scripts/verify-remote-input-integration.py')
@@ -22,7 +22,7 @@ _spec.loader.exec_module(_transport)
 
 def supports_remote_fixed_size(product_root):
     help_text = subprocess.check_output(
-        ['/usr/bin/python3', '-B', str(product_root/'scripts/run-session.py'), '--help'],
+        [session_python(product_root), '-B', str(product_root/'scripts/run-session.py'), '--help'],
         text=True, timeout=15,
     )
     return '--remote-fixed-size' in help_text

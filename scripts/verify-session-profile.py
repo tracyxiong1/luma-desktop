@@ -53,7 +53,8 @@ def profile_rejected(profile, run, expected):
 
 def sources():
     paths = [Path(__file__).resolve()]
-    paths += [ROOT/'scripts'/f for f in ('run-session.py', 'run-session.sh', 'session_profile.py', 'sessionctl.py',
+    paths += sorted((ROOT/'scripts').glob('session_*.py'))
+    paths += [ROOT/'scripts'/f for f in ('run-session.py', 'run-session.sh', 'sessionctl.py',
                                        'validation.py', 'validation_remote.py', 'validation_dock.py',
                                        'application_model.py', 'appearance.py', 'appearance_preferences.py')]
     paths += [ROOT/'files'/f for f in ('Files.qml', 'main.py', 'tasks.py', 'task_worker.py', 'recovery.py')]
@@ -64,7 +65,7 @@ def sources():
 
 @contextmanager
 def launch(run, home, profile, *, remote=False, restore_apps=False, restore_documents=False,
-           demo=True, extra_env=None, extra_args=(), session_root=ROOT, launcher=None):
+           demo=True, extra_env=None, extra_args=(), session_root=ROOT, launcher=None, exporter_fd=None):
     args = ['--output-dir', str(run)]
     if demo:
         args.append('--with-demo')
@@ -84,8 +85,11 @@ def launch(run, home, profile, *, remote=False, restore_apps=False, restore_docu
             or (len(launcher) > 1 and launcher[1] == str(ROOT/'scripts/releasectl.py'))):
         environment = verifier_session_env(environment)
     launch_command = launcher or [str(session_root/'scripts/run-session.sh')]
+    if exporter_fd is not None:
+        environment['LUMA_VERIFIER_EXPORTER_FD'] = str(exporter_fd)
     process = subprocess.Popen([*launch_command, *args, *extra_args],
                                cwd=session_root, env=environment,
+                               pass_fds=() if exporter_fd is None else (exporter_fd,),
                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
     session = None
     primary_failure = None

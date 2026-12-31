@@ -10,6 +10,7 @@ from unittest.mock import patch
 
 from harness import cli
 from harness.evaluate import evaluate, status
+from harness.report import publish, scroll_rows
 
 
 def grid_result():
@@ -39,9 +40,78 @@ class ScrollHarness(unittest.TestCase):
         self.root = Path(directory.name)
         self.path = self.root / 'result.json'
 
+    def test_grid_fixture_is_scoped_and_changes_comparison_identity(self):
+        self.assertIn('--fixture-grid', cli.probe_command('grid'))
+        self.assertNotIn('--fixture-grid', cli.probe_command('recovery'))
+        icons = self.root/'ui/icons'
+        icons.mkdir(parents=True)
+        with patch.object(cli, 'ROOT', self.root):
+            grid, recovery = (cli.inputs(name)['fixtures_sha256'] for name in ('grid', 'recovery'))
+            (icons/'sample.png').write_bytes(b'icon')
+            self.assertNotEqual(grid, cli.inputs('grid')['fixtures_sha256'])
+            self.assertEqual(recovery, cli.inputs('recovery')['fixtures_sha256'])
+
     def read(self, data, code=None):
         self.path.write_text(json.dumps(data))
         return evaluate(self.path, code)
+
+    def test_paced_pair_requires_six_complete_signed_legs_on_both_sides(self):
+        data = pair_result()
+        for row in data.values():
+            row.update(wheel_delta=3, wheel_segments=[2400, -2400]*3, page_wheel=dict(total=0, distance=14400),
+                       disable_smooth_scrolling=True, scroll_clock='paced', motion_detection='thumbnail-rows',
+                       scroll_pane=[848, 436, 833, 436, 101000], network=dict(rtt_ms=90, mbps=4), bytes=1024,
+                       scroll_start=dict(first_change_ms=180), changes=92,
+                       wheel_timing=dict(target_ms=40, intervals=119, min_ms=40, p95_ms=40, max_ms=40,
+                                         active_ms=4760, sample_after_release_ms=640, reversals=5, reversal_min_ms=40,
+                                         early_inputs=0, lateness_p95_ms=0, lateness_max_ms=0,
+                                         dispatch_ms=[i*40 for i in range(120)]),
+                       while_scrolling=dict(active_gaps_ms=[50]*91, active_ms=4760,
+                                            release_clock=dict(input_tick_ms=4760, visible_tick_ms=4730,
+                                                               last_dispatch_ms=4760, last_visible_ms=4730, tail_ms=30)))
+        self.assertEqual(status(self.read(data, 0)), 0)
+        for side in ('luma', 'tiger'):
+            original = data[side]
+            for segments in ([2400, -2400, 2280, -2280, 2400, -2400], [2280, -2280, 2520, -2520, 2400, -2400]):
+                data[side] = dict(original, wheel_segments=segments, page_wheel=dict(total=0, distance=sum(map(abs, segments))))
+                report = self.read(data, 0)
+                self.assertEqual(status(report), 2)
+                self.assertIn('unmatched wheel travel', report['missing'][0])
+            data[side] = dict(original, scroll_clock='raf')
+            self.assertEqual(status(self.read(data, 0)), 2)
+            data[side] = dict(original, inputs=119)
+            self.assertEqual(status(self.read(data, 0)), 2)
+            data[side] = original
+
+    def test_pair_final_input_checks_actual_timestamps_and_ignores_late_refinement(self):
+        data = pair_result()
+        for row in data.values():
+            row.update(scroll_pane=[848, 436, 833, 436, 101000], network=dict(rtt_ms=90, mbps=4),
+                       bytes=1000, scroll_start=dict(first_change_ms=180),
+                       while_scrolling=dict(active_gaps_ms=[50] * 12, active_ms=930,
+                                            release_clock=dict(input_tick_ms=940, visible_tick_ms=790,
+                                                               last_dispatch_ms=941, last_visible_ms=791, tail_ms=150)))
+        self.assertEqual(status(self.read(data, 0)), 0)
+        for name in ('tiger', 'luma'):
+            data[name]['while_scrolling']['release_clock'].update(last_dispatch_ms=942, tail_ms=151)
+            current = self.read(data, 0)
+            self.assertEqual(status(current), 1 if name == 'luma' else 0)
+        self.assertIn('151 ms before release', current['issues'][0])
+        self.assertEqual(list(scroll_rows(current))[0][2:4], [50, 50])
+        data['luma']['while_scrolling']['release_clock']['tail_ms'] = 50
+        self.assertEqual(status(self.read(data, 0)), 2)
+        del data['luma']['while_scrolling']['release_clock']
+        self.assertEqual(status(self.read(data, 0)), 2)
+
+    def test_one_off_pair_uses_unrounded_intervals_for_its_stall_budget(self):
+        data = pair_result()
+        for name, gap in [('luma', 150.4), ('tiger', 201)]:
+            data[name].update(while_scrolling=dict(active_gaps_ms=[50, gap], active_ms=900),
+                              scroll_start=dict(first_change_ms=data[name]['first_ms']), bytes=1024,
+                              motion_p95_ms=round(gap), longest_during_scroll_ms=round(gap))
+        self.assertEqual(status(self.read(data, 0)), 1)
+        data['luma']['while_scrolling']['active_gaps_ms'][-1] = 150
+        self.assertEqual(status(self.read(data, 0)), 0)
 
     def test_motion_median_excludes_first_response(self):
         data = pair_result()
@@ -53,12 +123,251 @@ class ScrollHarness(unittest.TestCase):
         data['luma']['changes'] = 8
         self.assertEqual(status(self.read(data, 0)), 2)
 
+    def test_pair_median_uses_only_active_changes_and_keeps_dispatch_clock(self):
+        data = pair_result()
+        for row in data.values():
+            row.update(changes=7, gaps=[row['first_ms'], 50, 50, 80, 110, 150, 180],
+                       motion_p95_ms=50, longest_during_scroll_ms=50,
+                       while_scrolling=dict(active_gaps_ms=[50.25, 50.25], active_ms=900, changes=3),
+                       scroll_start=dict(first_change_ms=row['first_ms'] - 2), bytes=1024)
+        report = self.read(data, 0)
+        self.assertEqual(status(report), 0)
+        self.assertEqual(report['samples'][0], ['Luma', 181, 50, 50, 50.25, 3])
+        self.assertEqual(list(scroll_rows(report))[0], ['Luma', 181, 50.25, 50.25, 50.25, 3])
+        for invalid in (dict(active_gaps_ms=[], changes=0), dict(active_gaps_ms=[], changes=1),
+                        dict(active_gaps_ms=[50.25], changes=3),
+                        dict(active_gaps_ms=[50.25] * 7, changes=8)):
+            with self.subTest(invalid=invalid):
+                data['luma']['while_scrolling'] = dict(invalid, active_ms=900)
+                self.assertEqual(status(self.read(data, 0)), 2)
+
+    def test_render_scroll_uses_scored_intervals_and_marks_incomplete_runs(self):
+        data = pair_result()
+        for row in data.values():
+            row.update(while_scrolling=dict(active_gaps_ms=[80, 40, 50, 55], active_ms=500),
+                       scroll_start=dict(first_change_ms=150), bytes=1024)
+        report = self.read(data, 0)
+        rows = list(scroll_rows(report))
+        self.assertEqual(rows, [[side, 150, 80, 80, 52.5, 5] for side in ('Luma', 'TigerVNC')])
+        legacy = self.read(pair_result(), 0)
+        self.assertEqual(list(scroll_rows(legacy)), legacy['samples'])
+        publish(self.root, '2026', [self.read(data, 1)], planned=2)
+        html = (self.root / 'index.html').read_text()
+        self.assertIn('采集尚未完成', html)
+        self.assertIn('探针发现问题 1 次', html)
+
+    def test_score_requires_equal_card_viewports_and_a_real_response(self):
+        data = pair_result()
+        for row in data.values():
+            row.update(scroll_pane=[848, 436, 833, 436, 101000], network=dict(rtt_ms=90, mbps=4),
+                       scroll_start=dict(first_change_ms=row['first_ms'] - 2))
+        self.assertEqual(self.read(data, 0)['samples'][0][1], 181)
+        for change in (dict(scroll_pane=[848, 436, 848, 436, 101000]), dict(scroll_pane=[1]),
+                       dict(scroll_start=dict(first_change_ms=53)), dict(peer_desktop='Xfce'),
+                       dict(guest_background='disabled'),
+                       dict(idle=[dict(first_ms=88)]), dict(web_input=[dict(ms=65)])):
+            with self.subTest(change):
+                trial = dict(data, tiger=dict(data['tiger'], **change))
+                self.assertEqual(status(self.read(trial, 0)), 2)
+
+    def test_first_response_checks_share_the_dispatch_clock(self):
+        data = pair_result()
+        data['luma']['scroll_start'] = dict(first_change_ms=181)
+        self.assertEqual(status(self.read(data, 0)), 2)
+        data['tiger'].update(first_ms=185, scroll_start=dict(first_change_ms=177))
+        self.assertIn('first_ms exceeds TigerVNC by 4 ms', self.read(data, 0)['issues'])
+        data['luma']['scroll_start']['first_change_ms'] = 173
+        self.assertEqual(status(self.read(data, 0)), 0)
+
+    def test_sway_requires_recorded_calibration_and_matching_real_scroll_distances(self):
+        data = pair_result()
+        data['wayvnc'] = data.pop('tiger')
+        for row in data.values():
+            row.update(wheel_unit='pixel', wheel_delta=50, peer_desktop='Sway',
+                       wheel_segments=[2400, -2400] * 3, sway_scroll_factor='2/3')
+        data['wayvnc']['sway_windows'] = [dict(width=1048, height=578)]
+        self.assertEqual(status(self.read(data, 0)), 0)
+        for change in (dict(wheel_segments=[3600, -3600] * 3), dict(sway_windows=[]),
+                       dict(sway_scroll_factor='native'), dict(peer_desktop='Xfce')):
+            changed = dict(data, wayvnc=dict(data['wayvnc'], **change))
+            self.assertEqual(status(self.read(changed, 0)), 2)
+
+    def test_long_sway_trial_requires_all_four_continuous_paths_on_both_ends(self):
+        data = pair_result()
+        data['wayvnc'] = data.pop('tiger')
+        for row in data.values():
+            row.update(inputs=480, scroll_cycles=4, wheel_unit='pixel', wheel_delta=50,
+                       peer_desktop='Sway', wheel_segments=[2400, -2400] * 12, sway_scroll_factor='2/3')
+        data['wayvnc'].update(sway_windows=[dict(width=1048, height=598)], novnc_quality=6)
+        trial = self.read(data, 0)
+        self.assertEqual(status(trial), 0)
+        self.assertEqual(trial['scroll_cycles'], 4)
+        for key in data:
+            for change in (dict(scroll_cycles=1), dict(scroll_cycles=4.0), dict(inputs=120),
+                           dict(changes=5), dict(wheel_segments=[2400, -2400] * 11)):
+                with self.subTest(key=key, change=change):
+                    broken = dict(data)
+                    broken[key] = dict(data[key], **change)
+                    self.assertEqual(status(self.read(broken, 0)), 2)
+        for row in data.values():
+            row.update(scroll_pane=[848, 436, 833, 436, 102680], network=dict(rtt_ms=90),
+                       scroll_start=dict(first_change_ms=row['first_ms']))
+        data['wayvnc']['wheel_segments'][19:21] = [-2280, 2280]
+        rejected = self.read(data, 1)
+        self.assertEqual(status(rejected), 1)
+        self.assertEqual(rejected['metrics'], [])
+        self.assertEqual(rejected['scroll_pane'], data['luma']['scroll_pane'])
+        self.assertEqual(rejected['missing'], [
+            'unmatched wheel travel for WayVNC (segment 20 got -2280, expected -2400, '
+            'segment 21 got 2280, expected 2400)'])
+        self.assertEqual(status(self.read(data, 0)), 2)
+        data['wayvnc']['wheel_segments'] = data['luma']['wheel_segments']
+        data['tiger'] = data.pop('wayvnc')
+        self.assertEqual(status(self.read(data, 0)), 2)
+
+    def test_sway_timer_requires_matched_clocks_and_full_cadence(self):
+        data = pair_result()
+        data['wayvnc'] = data.pop('tiger')
+        timing = dict(target_ms=40, intervals=479, min_ms=40, p95_ms=41, max_ms=59,
+                      active_ms=19495, sample_after_release_ms=651)
+        for row in data.values():
+            row.update(inputs=480, scroll_cycles=4, wheel_unit='pixel', wheel_delta=50,
+                       peer_desktop='Sway', wheel_segments=[2400, -2400] * 12, sway_scroll_factor='2/3',
+                       disable_smooth_scrolling=True, scroll_clock='timer', wheel_timing=timing)
+        data['wayvnc'].update(sway_windows=[dict(width=1048, height=598)], novnc_quality=6)
+        trial = self.read(data, 0)
+        self.assertEqual(status(trial), 0, trial)
+        self.assertEqual(trial['wheel_timing'], {'Luma': timing, 'WayVNC': timing})
+        for key in data:
+            for change in (dict(scroll_clock='raf'), dict(wheel_timing=None), dict(wheel_timing=[]),
+                           *(dict(wheel_timing=dict(timing, **bad)) for bad in (
+                               dict(min_ms=39), dict(active_ms=20119), dict(intervals=478),
+                               dict(p95_ms=61), dict(sample_after_release_ms=639)))):
+                with self.subTest(key=key, change=change):
+                    broken = dict(data)
+                    broken[key] = dict(data[key], **change)
+                    self.assertEqual(status(self.read(broken, 0)), 2)
+
+    def test_paced_wayvnc_requires_a_common_time_grid_and_all_reversals(self):
+        data = pair_result()
+        data['wayvnc'] = data.pop('tiger')
+        timing = dict(target_ms=40, intervals=479, min_ms=32, p95_ms=48, max_ms=60,
+                      active_ms=19165, sample_after_release_ms=641, reversals=23, reversal_min_ms=40,
+                      early_inputs=0, lateness_p95_ms=11, lateness_max_ms=20)
+        for row in data.values():
+            row.update(inputs=480, scroll_cycles=4, wheel_unit='pixel', wheel_delta=50,
+                       peer_desktop='Sway', wheel_segments=[2400, -2400] * 12, sway_scroll_factor='2/3',
+                       disable_smooth_scrolling=True, scroll_clock='paced', wheel_timing=timing)
+        data['wayvnc'].update(sway_windows=[dict(width=1048, height=598)], novnc_quality=6)
+        self.assertEqual(status(self.read(data, 0)), 0)
+        for bad in (dict(reversals=22), dict(min_ms=31.9), dict(early_inputs=1), dict(reversal_min_ms=39.9),
+                    dict(lateness_p95_ms=41, lateness_max_ms=42), dict(lateness_max_ms=19),
+                    dict(lateness_max_ms=151), dict(active_ms=19159), dict(active_ms=19181)):
+            with self.subTest(bad=bad):
+                peer = dict(data['wayvnc'], wheel_timing=dict(timing, **bad))
+                self.assertEqual(status(self.read(dict(data, wayvnc=peer), 0)), 2)
+
+    def test_cold_delivery_and_delayed_pixels_are_independent(self):
+        data = pair_result()
+        data['kasm'] = data.pop('tiger')
+        for row in data.values():
+            row.update(wheel_unit='pixel', wheel_delta=50, motion_detection='thumbnail-rows',
+                       while_scrolling=dict(active_gaps_ms=[50, 55], active_ms=500),
+                       scroll_start=dict(first_change_ms=150), first_wheel_delivered=True,
+                       bytes_at_deadline=1024, bytes=3072, drain_ms=400,
+                       exact=True, after_drain=dict(rgbDiff=0))
+        data['kasm'].update(first_wheel_delivered=False, exact=False)
+        result = self.read(data, 0)
+        self.assertEqual(status(result), 0)
+        metrics = {m['key']: m for m in result['metrics'] if m['scope'] == 'KasmVNC · KasmVNC'}
+        self.assertEqual(metrics['cold_wheel']['count'], 0)
+        self.assertEqual(metrics['exact']['count'], 0)
+        self.assertEqual(metrics['settled_exact']['count'], 1)
+        self.assertEqual(metrics['traffic']['values'], [3])
+        self.assertEqual(metrics['tail_traffic']['values'], [2])
+        for change in (dict(first_wheel_delivered=False), dict(after_drain=dict(rgbDiff=1))):
+            self.assertEqual(status(self.read(dict(data, luma=dict(data['luma'], **change)), 0)), 1)
+        for change in (dict(first_wheel_delivered=1), dict(bytes=512),
+                       dict(wheel_delta=60), dict(motion_detection='hash')):
+            self.assertEqual(status(self.read(dict(data, kasm=dict(data['kasm'], **change)), 0)), 2)
+
+    def test_guest_events_have_an_equal_schedule_and_no_gaps(self):
+        data = pair_result()
+        for row in data.values():
+            row.update(while_scrolling=dict(active_gaps_ms=[50, 55], active_ms=500),
+                       scroll_start=dict(first_change_ms=150), bytes=1024,
+                       web_input=[dict(sequence=i+1, kind='pointer' if i % 2 else 'key', ms=110,
+                                       dispatch_delay_ms=(i // 2 * 7) % 17) for i in range(48)])
+        result = self.read(data, 0)
+        self.assertEqual(status(result), 0)
+        self.assertEqual([len(m['values']) for m in result['metrics'] if m['key'].startswith('web_')], [24] * 4)
+        for change in (dict(sequence=1), dict(kind='key'), dict(dispatch_delay_ms=99)):
+            with self.subTest(change):
+                events = data['luma']['web_input']
+                old = events[1]
+                events[1] = dict(old, **change)
+                self.assertEqual(status(self.read(data, 0)), 2)
+                events[1] = old
+
+    def test_slow_observer_is_reported_without_excusing_a_stall(self):
+        data = grid_result()
+        sample = data['hd_grid'][1]['animation']
+        sample['longest_gap'] = dict(start_ms=1340, callback_pause_ms=255, input_pause_ms=211)
+        result = self.read(data, 0)
+        self.assertEqual(status(result), 1)
+        self.assertIn('canvas gap 278 ms > 150 ms at +1340 ms', result['issues'][0])
+        self.assertIn('callback pause 255 ms, input pause 211 ms', result['issues'][0])
+        sample['longest_gap']['input_pause_ms'] = 279
+        self.assertEqual(status(self.read(data, 0)), 2)
+
     def test_independent_grid_median_when_available(self):
         data = grid_result()
         data['hd_grid'][0]['animation']['median_ms'] = 42.5
         samples = self.read(data)['samples']
         self.assertEqual(samples[0][4:], [42.5, 97])
         self.assertEqual(samples[1][4:], [None, 91])
+
+    def test_settled_grid_uses_independent_frames_and_checks_the_link(self):
+        data = grid_result()
+        data.update(settle_grid=True, rtt_ms=90)
+        for row in data['hd_grid']:
+            row.update(initial_queue_bytes=0)
+            row['animation']['first_ms'] = 113
+        self.assertEqual(self.read(data)['samples'][0][1], 113)
+        first = data['hd_grid'][0]
+        first['initial_queue_bytes'] = 1
+        self.assertEqual(status(self.read(data)), 2)
+        first['initial_queue_bytes'] = 0
+        first['animation']['first_ms'] = 26
+        self.assertEqual(status(self.read(data)), 2)
+
+    def test_post_release_repaint_is_not_an_active_grid_stall(self):
+        data = grid_result()
+        # First response at 120, last active change at 3960. The next
+        # visible change is at 4130, after the last input at 4100.
+        row = data['hd_grid'][1]
+        row['animation'].update(changes=98, active_ms=4100, active_gaps_ms=[40] * 96,
+                                median_ms=40, p95_ms=40, max_gap_ms=170)
+        row['rgb']['first_ms'] = 120
+        report = self.read(data)
+        self.assertEqual(status(report), 0)
+        self.assertEqual(list(scroll_rows(report))[1][3], 40)
+        row['animation'].update(changes=97, active_ms=4120)
+        row['animation']['active_gaps_ms'][-1] = 170
+        self.assertEqual(status(self.read(data)), 1)
+
+    def test_grid_cannot_stop_updating_before_release(self):
+        data = grid_result()
+        data.update(settle_grid=True, rtt_ms=90)
+        for row in data['hd_grid']:
+            row.update(initial_queue_bytes=0)
+            row['animation'].update(changes=97, first_ms=120, active_ms=4110, active_gaps_ms=[40] * 96,
+                                    median_ms=40, p95_ms=40, max_gap_ms=40)
+        self.assertEqual(status(self.read(data)), 0)
+        row['animation']['active_ms'] += 1
+        self.assertEqual(status(self.read(data)), 1)
+        row['animation']['active_ms'] = 3900
+        self.assertEqual(status(self.read(data)), 2)
 
     def test_recovery_can_pass_during_a_stall(self):
         result = self.read(grid_result())
@@ -121,7 +430,55 @@ class ScrollHarness(unittest.TestCase):
             result = cli.launch('pair', output)
         self.assertEqual(result['exit_code'], 7)
         self.assertEqual(result['execution'], 'failed')
+        self.assertEqual(Path(result['probe_log']), output / 'probe.log')
         self.assertEqual(len(result['samples']), 2)
+
+    def test_failed_assertion_keeps_metrics_and_only_publishes_its_location(self):
+        scripts = self.root / 'scripts'
+        scripts.mkdir()
+        (scripts / 'python').symlink_to(sys.executable)
+        (scripts / 'env.sh').write_text('export PATH="$PWD/scripts:$PATH"\n')
+        runs = self.root / '.local/verification'
+        own = runs / 'scroll-pair-own'
+        own.mkdir(parents=True)
+        (own / 'result.json').write_text(json.dumps(pair_result()))
+        verifier = scripts / 'measure-preview-scroll.py'
+        verifier.write_text(f'print({str(own)!r}, flush=True)\nraise AssertionError("private details")\n')
+        output = self.root / 'out'
+        output.mkdir()
+        with patch.object(cli, 'ROOT', self.root), patch.object(cli, 'RUNS', runs), \
+             patch.object(cli, 'checkout', return_value=dict(head='abc', dirty=False)):
+            for recovered in (False, True):
+                result = cli.launch('pair', output)
+                self.assertEqual(bool(result.get('recovered_exit')), recovered)
+                self.assertEqual((result['exit_code'], result['execution'], status(result)), (1, 'failed', 1))
+                self.assertEqual(len(result['samples']), 2)
+                self.assertIn('probe assertion failed at measure-preview-scroll.py:2', result['issues'])
+                self.assertNotIn('private details', json.dumps(result))
+        log = Path(result['probe_log'])
+        self.assertIn('private details', log.read_text())
+        self.assertIsNone(cli.probe_assertion(log, scripts / 'other.py'))
+        log.write_text(log.read_text() + 'unrelated failure\n')
+        self.assertIsNone(cli.probe_assertion(log, verifier))
+
+    def test_failed_probe_before_result_points_to_private_log(self):
+        scripts = self.root / 'scripts'
+        scripts.mkdir()
+        (scripts / 'verify-preview-motion.py').touch()
+        output = self.root / 'result & logs'
+        output.mkdir()
+        with patch.object(cli, 'ROOT', self.root), patch.object(cli, 'RUNS', self.root / 'runs'), \
+             patch.object(cli, 'checkout', return_value=dict(head='abc', dirty=False)), \
+             patch.object(cli.subprocess, 'run') as run:
+            run.return_value.returncode = 1
+            result = cli.launch('sharpness', output)
+        self.assertEqual(status(result), 1)
+        self.assertEqual(result['metrics'], [])
+        Path(result['probe_log']).write_text('private diagnostic text')
+        cli.publish(output, 'test', [result])
+        html = (output / 'index.html').read_text()
+        self.assertIn('result &amp; logs/probe.log', html)
+        self.assertNotIn('private diagnostic text', html)
 
     def test_offline_report_does_not_overwrite(self):
         self.read(grid_result())

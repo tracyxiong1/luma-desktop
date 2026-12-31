@@ -1,49 +1,282 @@
-# Luma scroll diagnostics
+# Luma Desktop benchmarks
 
 **English** · [简体中文](README.zh-CN.md)
 
-Run `./luma` from the repository root. Offline analysis uses only the Python 3 standard library. Each measurement or analysis creates a private directory under `.local/harness/` with an HTML report (`index.html`) and machine-readable results (`report.json`). Reports include the source path, SHA-256 digest, execution status, and performance findings. Keep raw logs local because they may contain session information.
+Run `./luma` from the repository root. Each probe uses a temporary desktop and synthetic data. There is no online service or endurance-test prerequisite.
 
-## Analyze existing results
+## 1. Running a measurement
 
-Set `RUN` to the directory produced by a measurement or to its `result.json` file. Pass several paths to analyze multiple results. On a fresh checkout, start with the [offline tests](#test-the-harness).
-
-```sh
-./luma report "$RUN"
-```
-
-## Collect measurements
-
-Prepare the remote components using the [quick start](../README.md#quick-start) and run `scripts/build.sh --release`. Both scenarios require Playwright and system Chromium. The pair scenario also needs system Google Chrome and TigerVNC. The first two commands print the underlying commands. The last two launch isolated tests.
+Follow the [quick start](../README.md#quick-start) to prepare the remote dependencies. Build the release compositor and the matching headless exporter. The launcher sources `scripts/env.sh` automatically.
 
 ```sh
-./luma bench grid --dry-run
-./luma bench pair --dry-run
-./luma bench grid
-./luma bench pair
+python3 -B scripts/build-headless-capture.py --check-scroll-copy
+scripts/build.sh --release
+./luma bench all --dry-run
+./luma bench ci
 ```
 
-- **grid** runs the [recovery test](../scripts/verify-preview-recovery.py) at 30, 1.5, and 4 Mbps on one connection. RGB sampling detects the first change. Independent animation callbacks measure subsequent gaps. Without independent samples the run cannot be marked clear.
-- **pair** runs the [Chrome comparison](../scripts/measure-preview-scroll.py) in HD at 4 Mbps. It scrolls through cards with text and images and back using line-based wheel input. The report compares the first change, P95 interval, and longest interval. Both endpoints must meet checks for input count, scale, distance, and visible changes. Offline analysis also accepts historical one-way feed runs.
-- The harness records the command, verifier digest, process exit code, and Git state before and after the run. A dirty checkout or a change of commit limits the evidence. Git metadata alone cannot identify the running binary. The benchmark lock coordinates only launches through this CLI. Other workloads can affect measurements.
-- Keep the entire report directory. The pair script writes its raw JSON before its final assertions, so reading that file alone loses the final execution status.
-
-## Interpret a report
-
-| Exit code | Meaning |
+| Use case | Command |
 | --- | --- |
-| 0 | No issues observed in this run |
-| 1 | Execution failed or the harness detected a problem |
-| 2 | Insufficient evidence or invalid arguments |
+| Record a baseline | `./luma bench resources --repeat 3` |
+| Compare a change | `./luma bench resources --repeat 3 --baseline "$BASE"` |
+| Review two archived runs | `./luma compare "$BASE" "$NEW"` |
+| Require clean, comparable runs and reject regressions | `./luma gate "$BASE" "$NEW"` |
+| Run CI budgets and compare with a reference | `./luma bench ci --baseline "$BASE"` |
+| Check 46 budgets with all local desktop dependencies and no VNC peers | `./luma bench ci-full` |
+| Compare with TigerVNC and x11vnc | `./luma bench peers` |
+| Add KasmVNC and its own viewer | `./luma bench peers --kasm` |
+| Compare WayVNC on Sway separately | `./luma bench wayvnc` |
+| Request lower JPEG quality from noVNC peers | `./luma bench peers --kasm --novnc-quality 0` |
+| Include Xfce on both VNC peers | `./luma bench peers --xfce` |
+| Compare connected idle CPU, PSS and downlink | `./luma bench peers --kasm --peer-resources` |
+| Include native Chrome scroll animations | `./luma bench peers --native-scroll` |
+| Check precise scrolling while the page repaints | `./luma bench precision` |
+| Exercise every probe once | `./luma bench all` |
 
-When analyzing multiple results, a detected problem takes precedence. Each result records `execution` separately from `diagnosis`, which can be `clear`, `flagged`, or `inconclusive`.
+Set `BASE` and `NEW` to the directories printed on the first line of each run, or their `report.json` files. The launcher writes a private directory under `.local/harness/`, updates the standalone HTML and JSON after every probe and keeps partial results on interruption. The advisory lock covers only launches from this checkout. Run on a quiet machine. Each of the 1–100 repetitions runs the entire selection in order. A failure remains a failure after subsequent successful runs.
 
-The harness flags gaps above 150 ms between consecutive changes, following the recovery script's stall counter. The first change is measured separately. A single slowdown warrants investigation. Establishing a statistical regression requires repeated measurements. Canvas samples cannot establish physical display latency, long-term stability, or release readiness.
+After the last probe, download `metrics.csv` from the local HTML for aggregates, sample counts, baseline deltas and relative regressions. Runs with budgets or peer targets also include `targets.csv`. The `passed` column describes a single target and `code` records the overall verdict. A run can pass an absolute limit and still fail on a relative regression or missing evidence. Rows marked `resource` show the gap to the lowest peer footprint and have no verdict. Both tables use UTF-8 with a BOM and stay local.
 
-## Test the harness
+- CI requires a prepared Linux release build, Playwright, Chromium, Xvfb, xauth and X11 tools. Set `LUMA_TEST_CHROMIUM` to select the viewer binary. The test display is independent of the host desktop.
+- The full suite also needs Google Chrome, GTK, XWayland and the input method runtime. Paired runs use the Debian packages `tigervnc-standalone-server`, `tigervnc-tools`, `x11vnc`, `x11-utils`, `websockify` and `novnc`. All displays, browser profiles and loopback endpoints belong to the fixture.
+- The `agent`, `ci-full` and `all` suites exercise Chinese input. For Debian Backports Fcitx, use [bootstrap-fcitx-backports.sh](../scripts/bootstrap-fcitx-backports.sh). Restore the entire `.local/fcitx-backports` directory in CI. The package check rejects a symlink in place of this directory.
+- `./luma report "$RUN"` reads one or more raw probe directories or `result.json` files offline with just the Python 3 standard library. The paired probe writes its raw result before final assertions. Only the launcher knows its exit status. Keep the complete harness directory for comparisons and release checks.
+- When a probe exits with an error, the console and the local HTML report show its exit code and the location of its private `probe.log`. Check that log for the original assertion if the probe stopped before writing `result.json`. The public CI summary excludes these logs and their paths. If a verifier assertion fails, the report includes its script name and line number when available. The assertion details stay in the local log.
+
+Each new probe records the host’s one-minute load average at the start and finish. Open the HTML execution details or inspect `host_load_1m` in JSON to spot contention from concurrent work. These machine-wide readings have no effect on scores. They are omitted if unavailable or if a previous exit is recovered without rerunning the probe.
+
+### Getting feedback sooner
+
+1. Run `./luma bench ci` on each change. For local debugging, rerun the affected scenario, such as `./luma bench precision` for precise scrolling. A focused test covers only its own scenario.
+2. With complete reports from the same scenario, use `./luma compare "$BASE" "$NEW"` or `./luma gate "$BASE" "$NEW"`. Both recompute results offline without starting a desktop. The relative gate requires two clean, comparable builds.
+3. Assign the extended suite, X11 comparisons and WayVNC comparisons to separate CI runners. Prepare builds, dependencies and output directories on each runner. Run both versions of each comparison on the same machine with identical CPU affinity and options. Preserve the entire alternating sequence of each paired run.
+
+When you need the extended gate, run `./luma bench ci-full` directly. After the first four probes, the `first-round preview` on stderr shows how many of the 15 fixed budgets were met, which limits were missed and why any measurements are missing. This saves a separate `ci` run. Resuming after those four probes prints the preview again before the next probe starts. It covers only the first round and excludes baseline comparisons. Until all rounds finish, `--summary` keeps code 2 and an empty list of checks. Use the final exit code and report for admission.
+
+During `ci` and `ci-full`, a completed probe can already exceed a maximum, even if later repetitions are faster. The first four probes in `ci-full` use the preview above. For all other probes the terminal reports the first maximum overrun for each budget before the next probe starts. These additional notices require complete samples and exclude percentiles and baseline changes. Resuming an unfinished run can repeat a notice. The final exit code and summary are unchanged.
+
+Each checkout allows one active `bench`. X11 peers reserve a display number before the server starts. Checkouts owned by the same user share these reservations. To test parallel load on a single host, use separate builds and disjoint `taskset -c` ranges. Memory, storage and shared pages still interact, especially for PSS. Report those runs separately and measure reference resource usage one group at a time. Resume interrupted work as described below.
+
+### Resuming an interrupted batch
+
+The first line identifies the local run directory. If the benchmark is interrupted, set `RUN` to that directory and append `--resume "$RUN"` to the original command. The second command below only applies after an interruption.
 
 ```sh
-python3 -B -m unittest discover -s tests -p test_scroll_harness.py
+./luma bench peers --kasm --repeat 8
+./luma bench peers --kasm --repeat 8 --resume "$RUN"
 ```
 
-Offline tests cover sampling differences, threshold boundaries, relative slowdowns, incomparable runs, malformed data, and late assertion failures. The launcher test uses a temporary subprocess without starting a desktop.
+Resume checks the checkout, build, scripts, environment, full probe schedule and baseline contents. Keep the original files under `.local/harness` and `.local/verification`. A live probe holds the benchmark lock. Finished probes retain their recorded exits and results, including failures. An attempt without an exit record keeps its log and restarts from the beginning of that probe, including both endpoints of a pair. Reports show interrupted attempts. Completed batches are closed. Offline reports support re-evaluation. Resuming requires local checkpoints and raw measurements.
+
+With `--summary`, an accepted run first marks the public summary inconclusive (code 2) so an interrupted CI job cannot reuse a previous success. The benchmark marks `report.json` complete only after writing the local CSV files, HTML and any requested CI summary. If an export fails after the final probe, resume with the same arguments to regenerate it without collecting recorded probes again.
+
+## 2. CI and regression policy
+
+The [desktop workflow](../.github/workflows/ci.yml) runs `./luma bench ci --summary "$RUNNER_TEMP/luma-ci/benchmarks/metrics.json"`. This step follows the Release build and smoke tests, ahead of installing Firefox. A budget failure fails the job while still allowing the full suite to collect its functional results. Only the fixed numeric checks and their labels go into the artifact. Keep raw result files, logs, browser profiles and HTML local.
+
+| Check | Per round | Initial release budget |
+| --- | --- | --- |
+| Trusted key or mouse press to canvas | 100 each, 2× HD, 50 Mbps, 20 ms RTT | P95 ≤ 85 ms each |
+| Grid first change | 30, 1.5 and 4 Mbps on one connection, 90 ms RTT | Maximum ≤ 350 ms for each link |
+| Grid motion | At least 20 active gaps per link | P95 ≤ 100 ms, maximum ≤ 150 ms |
+| First confirmed input | One fresh Notes session | ≤ 15 s |
+| Notes workflow, crash-free session, input accuracy | One workflow, one session, seven input checkpoints | All must pass |
+
+For the 20 ms input profile, the reader verifies relay settings and bidirectional traffic. It checks consecutive trusted events against their start and observation timestamps. Overlapping inputs and latencies below 19 ms invalidate the batch. The 1 ms allowance accounts for browser clock rounding.
+
+The extended `./luma bench ci-full` runs nine probes including the 15 checks above. Use `--summary` with a path outside the checkout or in an ignored directory. Use another complete `ci-full` run as the optional baseline. Each additional budget must hold in every round.
+
+| Additional check | Conditions | Initial budget |
+| --- | --- | --- |
+| Pixel settling time | Grid and Settings, 2 Mbps, 90 ms RTT | ≤ 2.5 s and identical to lossless reference |
+| Idle resources | Never connected, connected, disconnected, reconnected, 15 s each | ≤ 12% of one CPU core, 768 MiB PSS, 0.5 frames/s and 256 B/s downlink in each phase |
+| Initial connection and reconnection | Local click confirmation | ≤ 2.5 s each |
+| Interrupted connection | 4 Mbps, 90 ms RTT | All attempts recover, menu responds within 8 s of interruption |
+| Application and delegated workflows | One fresh session each | First input ≤ 15 s, both workflows pass and both sessions exit cleanly |
+| Scripted collaboration | Two Notes tasks | Both pass, approval to CLI control ≤ 5 s, reclaim click to confirmation ≤ 100 ms |
+
+The grid probe uses 48 temporary application entries with bundled icons. It isolates the test session from the host catalog and requires at least 300 pixels of travel before scrolling. Rerun both builds when migrating to this fixture.
+
+For each grid rate, the probe waits for the previous scroll to finish on the same connection. It requires an empty queue and a stable canvas for 250 ms. Animation callbacks track the first visible column change after input. A sub-RTT change fails the round, allowing 1 ms for timestamp resolution. Omit `--settle-grid` when running the underlying recovery script to stress uninterrupted bandwidth changes.
+
+Grid motion intervals cover adjacent visible changes between the first and last input. The gate also fails if the grid stops changing for more than 150 ms before release, even when no subsequent frame arrives. Settling after release is measured separately.
+
+The probe now derives `animation.p95_ms`, `median_ms` and `max_gap_ms` from `active_gaps_ms`. When inspecting older results use `active_gaps_ms` directly. Their raw summaries could include one repaint after release.
+
+When a grid gap exceeds 150 ms, the report includes the start of the longest gap and the longest pauses in browser animation callbacks and input dispatch within that gap. Inspect `animation.longest_gap` in the raw data to diagnose sampling delays. All stalls still count against the budget.
+
+Rebuild before each run. Match hardware and execution settings, scenario, repetitions, viewer version, probes and fixtures. The report includes Git state, commands, runtime and probe fingerprints, the observed compositor digest and source result hashes. Git metadata alone cannot prove that the build is fresh.
+
+The recovery probe uses `--idle-recovery`. It waits for a health echo and a binary reply after a 1 × 1 framebuffer request. Both requests must be at most 250 ms old when the relay blocks the existing connection’s downlink. New connections can pass. This aligns the interruption with the same idle probe cycle across builds. The probe records all four ages in `fault_phase` and fails if the cycle does not align within 45 seconds. That wait counts toward total probe runtime. The 8 s recovery budget still runs from the interruption to a visible menu response.
+
+The startup, connection and recovery probes check viewer readiness on animation frames and verify canvas visibility before sending input. The startup timer starts just before a new desktop session launches, with the viewer browser and a blank page ready. It stops when Core confirms that `Meta+F6` moved keyboard focus to the Dock. This excludes local browser startup and the return trip of the updated image. The keyboard and pointer probes separately measure input to canvas. After any probe change, rerun both builds with the updated scripts to separate changes in measurement overhead from product improvements.
+
+To investigate a slow first grid update, inspect `grid-onset.json` in the verification directory. Its `frames.samples` cover only the beginning of the gesture. The `backdrop_filters` counters track refreshes, reuse and direct drawing. The grid shader samples vertically inside the panel. Changes confined to the outer top or bottom padding preserve the cached grid backdrop. Side padding, shape changes and ordinary popups still invalidate the cache.
+
+The version comparison shows absolute and relative changes. Rates use percentage points and a zero baseline has no relative change. Peer timings are shown for context. A slowdown in another product cannot fail the Luma regression check. The leaderboard still compares Luma with the best peer measured in the current run.
+
+If the suites, probe counts or metric coverage differ, `compare` still shows the deltas for matching rows and lists the gaps. Omitting a slow scenario from the candidate cannot result in success. Incomplete evidence returns 2 unless a known failure takes precedence with 1.
+
+Keep the same number of Luma-first and peer-first trials in both runs. `compare` can quantify a change from a slow baseline if all samples and correctness checks are valid. A missing event, an incorrect final image or a failed probe makes the affected comparison inconclusive. A baseline with a scroll timing issue reported by the probe still blocks `gate`.
+
+Keep CPU affinity, libc and operator settings identical.
+
+The [relative checks](criteria.py) reject a latency or resource increase above `max(10% of baseline, absolute noise floor)`. Floors include 5 ms for keyboard and pointer, 0.5 percentage points of one core for aggregate CPU and 16 MiB for PSS. Success rates may not decrease and stall rates may not increase. On identical runners, use both a reference and the absolute budgets. Shared hosted runners use the initial absolute budgets.
+
+Exit code 0 means the checks passed, 1 means a probe failed or a problem was detected, and 2 means insufficient evidence or bad arguments. Failure takes precedence. A dirty build is inconclusive for release. Exploratory comparisons still show matched deltas. `compare` reports differences while `gate` enforces them.
+
+Use the command exit code or the top-level `code` in the CI summary. Its `checks` list contains absolute budgets only. Relative regressions can fail a run even when all absolute checks pass. Save the full `report.json` to use as a baseline. Standalone comparisons enforce the same minimum sample counts and window lengths as CI.
+
+## 3. Paired targets
+
+The default `peers` run performs four paired trials against each product. Each side goes first twice. Use at least four balanced rounds per product to score a run. Both VNC products use system noVNC and websockify. x11vnc uses a private Xvfb with separate input and output threads. Each peer and Luma run the same Chrome build, card page and 2× viewport at 4 Mbps and 90 ms RTT.
+
+Each guest Chrome has its own home, XDG state, temporary directory and profile. Both get the same locale and system resource directories. The Wayland guest uses the Luma session bus. The X11 guest uses the private Xfce bus when present and has no session bus otherwise. Neither inherits desktop services or proxy settings from the developer's login. Rerun both sides after changes to this isolation policy.
+
+The default isolates the two VNC servers without starting a full X11 desktop. Add `--xfce` to run the peers with xfwm4 (compositing off), xfdesktop, xfsettingsd and xfce4-panel on a private session bus. This needs Debian packages `xfwm4`, `xfdesktop4`, `xfce4-settings`, `xfce4-panel`, `dbus-daemon` and `x11-utils`. The isolated session skips login autostarts. Each combination is scored independently.
+
+Paired runs use `--trace-frames --memory-trace` for Luma. The exporter writes frame diagnostics to an anonymous Linux memory file so synchronous disk writes do not stall delivery. After the session stops, the probe archives the trace under `live/remote-exporter-1.log` in the raw trial directory. This also runs on assertion failures. Killing the whole probe can prevent archival. The temporary log storage is outside the service processes' PSS. Remeasure both builds if the logging mode changes.
+
+### Optional KasmVNC comparison
+
+On Debian 12 compatible x86_64 Linux, run the following once to prepare [KasmVNC 1.5.2](https://github.com/kasmtech/KasmVNC/releases/tag/v1.5.2), then run the three-way suite. The helper uses `curl`, checks the pinned SHA-256 and unpacks the official package under `.local/kasmvnc` using `dpkg-deb`. It leaves existing installations in place and starts no system services.
+
+```sh
+scripts/bootstrap-kasmvnc.sh
+./luma bench peers --kasm
+```
+
+Each KasmVNC trial uses a private display, a disposable local account, the bundled viewer, 2× resolution, [quality preset](https://docs.kasmvnc.com/docs/clientside) 1 and bandwidth preference. Combine with `--xfce` or `--native-scroll` as needed. Run `./luma bench kasm` for a single diagnostic pair, or `./luma bench all --kasm` for full coverage. The standard CI suite needs no KasmVNC installation.
+
+### Optional 25 Hz input for X11 comparisons
+
+```sh
+./luma bench peers --scroll-clock paced
+./luma bench peers --kasm --scroll-clock paced
+```
+
+The default still dispatches on animation frames. The fixed-travel option schedules 120 wheel events with `scheduler.postTask` on both viewers. Rendering stays on animation frames. Missing scheduler support invalidates the trial. The two-product suite uses three lines per event. Adding KasmVNC switches every viewer to 50 pixels per event.
+
+Each viewer records 119 intervals over a nominal 4,760 ms (up to 5% drift). An input cannot precede its 40 ms time slot. Same-direction intervals must be at least 32 ms, and all five direction changes require at least 40 ms. Dispatch lateness must stay within 40 ms at P95 and 150 ms at maximum. Reports retain all 120 dispatch timestamps for replay. Both pages must receive six alternating legs of 2,400 CSS pixels and return to the starting offset. The existing 4 s image deadline and performance targets still apply. Compare baselines using the same clock, products and settings. This option excludes `--native-scroll`. The relative `timer` remains exclusive to the 480-event WayVNC suite.
+
+### Independent WayVNC comparison
+
+Both desktops use native Wayland. The preparation step requires Debian 12 amd64 package indexes, `apt-get`, `dpkg-deb`, Chrome, noVNC, websockify and D-Bus. It verifies the pinned packages and extracted binaries in `.local/wayvnc`. Set `LUMA_WAYVNC_ROOT` for a prepared cache elsewhere. Benchmark runs check the local files offline. Run `python3 -B scripts/peer_wayvnc.py --check` offline to verify the local files and identify missing host libraries. Use an unprivileged user and a short runtime path such as `TMPDIR=/tmp`.
+
+```sh
+python3 -B scripts/peer_wayvnc.py
+./luma bench wayvnc
+./luma bench wayvnc --novnc-quality 0
+./luma bench wayvnc --scroll-clock timer --repeat 8
+./luma bench wayvnc --scroll-clock timer --novnc-quality 0 --repeat 8
+./luma bench wayvnc --scroll-clock paced --repeat 8
+./luma bench wayvnc --scroll-clock paced --novnc-quality 0 --repeat 8
+```
+
+Sway 1.7 runs on a 2240 × 1408 headless Pixman output at 2× scale and 60 Hz with a private session bus. WayVNC 0.5 uses its [default 30 FPS limit](https://manpages.debian.org/bookworm/wayvnc/wayvnc.1.en.html). It serves a private Unix socket through an authenticated loopback bridge. This scenario is optional and separate from `peers`, `all` and the CI suites.
+
+On the test host, a 50 px wheel event produced 180 CSS pixels of travel on Sway. Set [`scroll_factor`](https://manpages.debian.org/bookworm/sway/sway-input.5.en.html) to 2/3 for 120 CSS pixels per step. A 120-input default-quality pilot yielded only five visible changes, below the six-change floor. For the dedicated comparison each side repeats the same continuous path four times at 40 ms intervals. All 480 inputs must produce 24 alternating legs of ±2,400 CSS pixels. The visible-change threshold, four-second pixel deadline and drain limit still apply. Score the seven targets independently. Keep traffic and timing distributions separate from the 120-input X11 trials.
+
+By default `requestAnimationFrame` (`--scroll-clock raf`) both dispatches wheel events and samples the canvas. After a delayed frame, each viewer still dispatches the full sequence and samples for at least 640 ms after the last actual input. Both viewers time out 10 seconds past the nominal duration. Late frames can bunch the next inputs. Chrome can coalesce opposing deltas around a reversal. A wrong guest DOM wheel sum on any leg invalidates the comparison even when the page returns to its initial position. Check the endpoint, leg number and observed sum in the report.
+
+Only `wayvnc` also supports `--scroll-clock timer`. Each endpoint schedules the next input 40 ms after the last actual dispatch, skips catch-up bursts and still samples on animation frames. Timers share the page's JS thread. The report shows minimum, P95 and maximum gaps across 479 intervals, first-to-last input time and the observation window after release. Each gap must be at least 40 ms, total input time at most 105% of 19,160 ms and sampling must continue for at least 640 ms after release. Each late timer pushes back all subsequent inputs, making this a useful check for accumulated drift.
+
+Use `--scroll-clock paced` for a fixed schedule. Both viewers must support [Scheduler.postTask](https://developer.mozilla.org/en-US/docs/Web/API/Scheduler/postTask). Input tasks run at `user-blocking` priority while animation frames still sample the canvas. The first event defines time zero. Subsequent event i is due at i × 40 ms and cannot be sent early. Consecutive steps in one direction can recover up to 8 ms per step with at least 32 ms between them. All 23 reversals require at least 40 ms.
+
+Keep scores and baselines separate for all three clocks. Both timer modes require 19,160 to 20,118 ms from first to last dispatch and at least 640 ms of observation after release. The paced profile also caps dispatch lateness at 40 ms P95 and 150 ms maximum relative to each due time. Check guest DOM travel and visible response separately from viewer dispatch.
+
+`--novnc-quality` requests a JPEG quality from 0 to 9. The [noVNC 1.3.0 default](https://raw.githubusercontent.com/novnc/noVNC/v1.3.0/core/rfb.js) is 6. To request lower quality use 0. The server determines the encoding and quality mapping, as illustrated by [NeatVNC 0.5.4](https://raw.githubusercontent.com/any1/neatvnc/v0.5.4/src/tight.c). The report keeps the requested level and checks the final pixels. KasmVNC retains its bundled viewer and settings. Score each requested quality separately.
+
+### Idle resources after the same workload
+
+To limit unrelated work during a short measurement, the harness passes `--disable-background-networking` and `--disable-component-update` to both guest Chrome instances. The page uses only loopback resources. Run `./luma bench peers --kasm --peer-resources --guest-background` separately to check sensitivity to Chrome's default background behavior. This setting can affect both CPU and memory. Keep it consistent across builds and score each configuration separately.
+
+`--peer-resources` implies `--xfce`. After the same scroll, key and pointer sequence, each endpoint stays connected and settles for four seconds. Samples at 0, 5, 10 and 15 seconds measure CPU as a percentage of one core over the interval, final PSS and downstream bytes per second. Linux must allow reading `/proc/<pid>/smaps_rollup` for the launched processes. Missing samples, service exits or a reconnect invalidate the comparison.
+
+For resource trials, start each guest Chrome immediately before its own turn. Close it and verify worker exit before measuring the other endpoint. Both desktops stay up. The report records Chrome age at the first idle sample on each side so that launch-order effects are visible.
+
+The report counts desktop services and guest Chrome together and shows each separately. It follows the Luma session manager and its children, or the private Xfce desktop, display server, VNC server and websockify where needed. Both sides exclude the viewer, page fixture and network relay. A positive gap means the largest Luma group mean exceeds the lowest peer mean. The terminal and HTML report count idle resource goals met. The goal for each metric is an unrounded gap of zero or less. To check it offline, read `gap` where `kind=resource` in `targets.csv`. Desktops run different background services, so the peer command reports these goals separately. Its exit code covers interaction targets and measurement integrity. Keep the options identical when comparing two builds.
+
+### Inputs and recovery
+
+Window reservations vary by desktop. Use the same 848 × 436 CSS pixel scroll area, check the visible width after the scrollbar, height and total document height, and verify the header is unobstructed. A pre-existing paint that looks like a response before the 90 ms round trip invalidates the trial (1 ms timestamp tolerance).
+
+By default each endpoint receives 120 three-line wheel events with six alternating 2,400 CSS pixel legs, 16 isolated 60 px wheel steps, 24 trusted key presses and 24 trusted pointer presses. The inner page paints a six-bit sequence. The outer viewer samples the matching number on the canvas. Before each event both endpoints wait the same sequence of 0–16 ms offsets to cover a 60 Hz refresh cycle. This avoids synchronizing all inputs with the frame callback. The measured interval starts at the trusted viewer event. The controlled comparison disables guest smooth scrolling on both sides to make travel reproducible. Use `--native-scroll` separately to measure Chrome's interpolation. Standalone `pair` and `x11vnc` keep native scrolling.
+
+The matched three-line wheel test records `line_setup` at the end of the existing 250 ms stability check and validates each mode against the exporter’s `line_modes`. A setup change to level 3 requires a matching slow transfer and recovery before Dock entry. The original viewer lacks this pressure response. The probe still checks every mode and rejects unexplained downgrades. If the preview ended, the gesture must negotiate level 6 again. Travel, stalls and final pixels are checked separately. Earlier reports retain their verdicts.
+
+The report separates the first key press and first pointer press in each round from the next 23 events per device. The first key press adds the marker to the page, which can require a larger repaint. The scored P95 includes all 24 inputs per device per round.
+
+In the controlled profile, Luma also repeats the round trip at 40, 32, 24, 20 and 16 ms input spacing. These extra traces in `reversals.json` help distinguish a correct return position from two opposite steps that cancel each other. Check each leg as well as the final offset. They are separate from the paired score.
+
+When the user reverses a run of discrete wheel notches on the same axis and at the same position, Luma leaves up to 40 ms after the previous seat reply to keep opposite steps from merging. Single steps, same-direction events and continuous touchpad input do not incur this delay. The original input deadline still applies.
+
+With KasmVNC enabled, every viewer receives the same 50 px wheel steps, each expected to produce 120 CSS pixels in Chrome. Measure the first event on the fixed header and report its delivery separately. Luma must deliver it. Then send all 120 events over the cards. Verify all six signed distances even if Chrome coalesces events. Score each input configuration independently.
+
+Count a visible change when the mean red channel across an 80 CSS pixel strip inside a thumbnail changes by over 32 levels in any physical row. This fixture-specific check reduces false positives from compression noise. Check pixel equality four seconds after release. The relay pauses reads at 256 KiB for every endpoint. Count subsequent traffic for up to 30 seconds until the queue is empty and at most 256 bytes arrive in a 250 ms window. The reported drain time includes that observation window and the probe’s local trace processing after the pixel deadline. Use it to diagnose the probe. It does not isolate network delay or time to sharpness. The 50 px profile checks pixels again after the drain and retains both results.
+
+Matched card trials also check the time from the last visible change to dispatch of the final wheel event. Any Luma trial above 150 ms fails. Peer values are descriptive. This partial interval has no second paint and stays separate from inter-paint P95, maximum and stall rate. A visible change on the final input tick leaves a zero interval. Recovery after release is measured separately.
+
+See `while_scrolling.release_clock` for dispatch and sampling timestamps. For earlier reports, subtract the first response and all inter-paint intervals from active input duration. The original first response was rounded to 0.1 ms. If that uncertainty straddles the 150 ms limit, the result is inconclusive.
+
+### Leadership targets
+
+The score compares Luma's worst group against the best measured peer for each metric. Both endpoints must receive the full travel and return to the start. Luma must restore identical pixels. A failed assertion, missing samples or mismatched travel prevents a passing decision.
+
+| Metric | Relative target | Absolute ceiling |
+| --- | --- | --- |
+| Guest key and pointer P95 | Match or beat the fastest peer | 165 ms each |
+| Median first scroll response | At least 10% faster | 200 ms |
+| Active gap P95 | At least 10% lower | 80 ms |
+| Largest active gap | Match or beat the best peer | 150 ms |
+| Isolated wheel P95 | At least 10% faster | 270 ms |
+| Mean downstream traffic during motion and recovery | Match or beat the lowest volume | Peer result |
+
+A win applies only to the tested software, machine, page and link. The benchmark cannot establish market-wide leadership, physical display latency or production reliability.
+
+Use `./luma bench peers --kasm --repeat 8` to assess how sensitive the result is to the measured trials. With at least eight complete, balanced trials per peer, the report resamples whole pairs with replacement 2,000 times within each peer and measurement order. Each draw recomputes the seven goals. The margin is the upper limit minus the measured value. A central 95% interval that crosses zero flags a ranking sensitive to the sample. These estimates describe this dataset only. All gate decisions use the original observations.
+
+### Checking precise scroll under load
+
+After building Release, run `./luma bench precision`. It uses Luma, Chrome, Playwright and the local proxy. The `all` suite includes this probe. The fixed CI budgets and peer rankings remain independent.
+
+Four rounds cover eight input phases spaced 150 ms apart per load. The report shows a pass rate and five timings per load, with eight one-way measurements and four round-trip restorations. It supports `--baseline`, `compare`, `gate` and `--resume`. A failed gesture suppresses timing aggregates for that run to avoid survivor bias. The restoration measurement is an upper bound. It includes the fixed 1,840 ms delay after release and a check that the page has settled.
+
+All gestures share one session. The probe leaves the page at its actual position between gestures. A single offset error can invalidate the start position of later segments. Use the pass rate to assess a continuous sequence. To distinguish independent failures from a carried offset, inspect the first failure’s Wayland travel, DOM deltas, page displacement and starting position.
+
+Run the script below for a shorter diagnostic. With `--rounds 8`, each start phase runs in both directions. The second gesture in a pair can overlap recovery from the previous gesture. Inspect the odd-numbered gestures separately to distinguish this effect.
+
+```sh
+source scripts/env.sh
+python -B scripts/verify-precision-scroll.py --rounds 2
+```
+
+Each round includes six alternating gestures on a 2× card list at 4 Mbps and 90 ms RTT. Each gesture contains 64 pixel events of ±24 CSS px at a target interval of 40 ms. The page paints 0, 2 or 6 gradients per frame. Each load runs in both directions. The first line of output gives the local directory containing `result.json`, `warmup.json` and the raw `gesture-NN.json` files.
+
+- All three response times start at the first viewer input. `first_wheel_ms` measures guest event delivery and `first_guest_ms` measures the first scroll reported by the page. `first_mark_ms` measures the first of two consecutive viewer samples showing that the starting mark has moved away. Two static black marks sit in the list gutter at different scroll positions. The check fails if motion appears only after the last input or the final mark is missing.
+- `viewer32` records changes to the thumbnail. A repaint already in flight can change its contrast before a scroll arrives. `viewer72` is a secondary observation. Both maximum gaps include the wait before the first change and the tail through the last input. No primary change yields a null first change, a gap covering the gesture and a failed check.
+- The script verifies the Wayland axis source and distance, DOM deltas, final position, and a 650 × 304 CSS px region after each pair. Recovery requires two pixel matches at least 120 ms apart with no queued or newly sent downstream bytes within six seconds of release. A failed check causes a nonzero exit. The diagnostic has no weight in the seven peer targets.
+
+## 4. Measurement definitions
+
+| Probe | Measurement |
+| --- | --- |
+| `latency` | Runs `keyboard` and `pointer` separately. Measures a trusted browser input to its numbered paint on the viewer canvas. |
+| `scroll` | Runs `grid` and the TigerVNC `pair`. Measures first response separately from consecutive visible changes between first and last wheel. Gaps above 150 ms count as stalls per minute of active input. |
+| `sharpness` | Last input to stable pixels in the grid and Settings at 2 Mbps and 90 ms RTT. Requires agreement with a forced lossless reference. The lossless mode switch is a separate event. |
+| `resources` | One headless desktop before first connection, connected, disconnected and reconnected, 15 seconds per phase. Measures CPU as a percentage of one core, final PSS, idle redraws and downlink. Viewer processes are excluded from desktop totals. |
+| `recovery` | Simulated link failure to detection, reconnection and visible menu response. Only confirmed interactive recovery counts as success. |
+| `reliability` | Session start to confirmed Dock input, Notes edits, clipboard and retained state plus new input on reconnect. |
+| `apps` | Chrome selection and punctuation, file round trip, selected file and task switching. |
+| `agent` | Approved local CLI handoff, two verified Notes edits, trusted reclaim click to observed Core revocation, rejected old input and confirmed owner edit. Reclaim time is an upper bound. |
+
+The sharpness probe switches from list to grid before checking hover feedback during a scroll. It polls every 40 ms for up to 30 intervals. Six successive samples must show the same hover pixel, no additional received bytes, no pending paint and no temporary compression. This keeps late tiles from the previous view out of the gesture. A timeout fails the probe.
+
+Sampling at 2 Mbps and 90 ms RTT covers the grid and Settings content area. The last visible change in the sampled area and the viewer’s switch to lossless mode can occur at different times. The Settings probe also compares the surrounding sidebar and window with a forced lossless refresh.
+
+[Launch](cli.py), [validation](evaluate.py), [aggregation](metrics.py) and [reporting](report.py) are separate. Timing statistics pool raw observations by workload and use nearest-rank percentiles. Comparisons use the median below 20 samples. The HTML hides P99 below 100. Pool success counts and denominators including failed attempts. Partial timings from failed probes never form a performance baseline.
+
+```sh
+python3 -B -m unittest discover -s tests -p 'test_benchmark*.py'
+python3 -B -m unittest discover -s tests -p 'test_scroll_harness.py'
+```

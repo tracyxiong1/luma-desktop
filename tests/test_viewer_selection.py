@@ -30,6 +30,13 @@ class ChromeSelectionTest(unittest.TestCase):
         self.assertEqual(sample(title.replace('260|56', '260.5|56'))[:2], [260.5, 56])
         self.assertEqual(sample(title.replace('15.199999809265137', '15'))[2:], target)
 
+    def test_scroll_and_pointer_coordinates_must_be_finite(self):
+        for fields in ('1|2|0|nan', 'inf|2|0|15', '2|3|-inf|15'):
+            with self.subTest(fields=fields), self.assertRaises(ValueError):
+                sample(f'Luma Chromium|{fields}|0|17|17||end')
+        self.assertEqual(sample('Luma Chromium|20.5|28.25|11.75|15|0|17|17||end')[:4],
+                         [20.5, 28.25, 11.75, 15])
+
     def test_selection_offsets_are_still_integer_character_counts(self):
         with self.assertRaises(ValueError):
             sample('Luma Chromium|260|56|0.5|15|0|17.5|17||end')
