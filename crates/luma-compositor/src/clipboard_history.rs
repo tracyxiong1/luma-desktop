@@ -997,6 +997,7 @@ mod tests {
             formatting_enabled: true,
             ..Default::default()
         };
+        let _no_spawn = crate::TEST_PROCESS_SPAWN.read().unwrap();
         let (primary, plain) = ClipboardCapture::open(16).unwrap();
         let (markup, html) = ClipboardCapture::open(16).unwrap();
         let (oversized, markdown) = ClipboardCapture::open(4).unwrap();
