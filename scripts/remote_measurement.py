@@ -2,6 +2,7 @@
 import hashlib
 from pathlib import Path
 import re
+from statistics import median
 from urllib.parse import parse_qs, urlsplit
 
 
@@ -23,6 +24,31 @@ SOLID_CANVAS = """(c, [r, g, b]) => {
     }
     return p.length > 0;
 }"""
+
+
+def grid_motion(ticks, inputs, *, callbacks=None):
+    """Use only successive visible changes during input, even in raw summaries."""
+    active = [t for t in ticks if inputs[0] <= t <= inputs[-1]]
+    gaps = [b - a for a, b in zip(active, active[1:])]
+    ordered = sorted(gaps)
+    result = dict(changes=len(active), first_ms=active[0] - inputs[0] if active else None,
+                  active_ms=inputs[-1] - inputs[0], active_gaps_ms=gaps,
+                  median_ms=median(ordered) if ordered else None,
+                  p95_ms=ordered[(95 * len(ordered) - 1) // 100] if ordered else None,
+                  max_gap_ms=ordered[-1] if ordered else None)
+    if gaps and callbacks is not None:
+        # Measure both clocks inside the same interval. A delayed callback
+        # elsewhere in the run says nothing about this particular gap.
+        index = gaps.index(ordered[-1])
+        start, end = active[index:index+2]
+
+        def longest_pause(times):
+            bounds = [start, *(t for t in times if start < t < end), end]
+            return max(b - a for a, b in zip(bounds, bounds[1:]))
+
+        result['longest_gap'] = dict(start_ms=start - inputs[0], callback_pause_ms=longest_pause(callbacks),
+                                     input_pause_ms=longest_pause(inputs))
+    return result
 
 
 def launch_flags(backend, mode):
@@ -95,6 +121,46 @@ def check_viewer(mode, state, handshakes):
     if direct and state['bandwidth_mode'] != 'automatic':
         raise ValueError('Direct viewer encoding was manually overridden')
     return dict(mode=mode, handshake=observed, **state)
+
+
+def wait_connected(page, timeout=20000):
+    """Observe viewer readiness on animation frames, without locator retry backoff."""
+    page.wait_for_function("() => document.body?.dataset.state === 'connected'", timeout=timeout)
+    canvas = page.locator('body[data-state=connected] #desktop canvas').first
+    assert canvas.is_visible(), 'Connected viewer has no visible canvas'
+    return canvas
+
+
+class IdleRecoveryPhase:
+    """Observe both watchdogs without inserting traffic or reading the viewer's state."""
+    # RFB FramebufferUpdateRequest, non-incremental, 1 x 1 at the origin.
+    pixel_request = bytes((3, 0, 0, 0, 0, 0, 0, 1, 0, 1))
+
+    def __init__(self):
+        self.probe = self.echo = self.pixel = self.frame = -float('inf')
+
+    def record(self, frame, sent, now):
+        if isinstance(frame, str):
+            if frame.startswith('luma-health:'):
+                if sent:
+                    self.probe = now
+                else:
+                    self.echo = now
+        elif sent:
+            if frame == self.pixel_request:
+                self.pixel = now
+        else:
+            self.frame = now
+
+    def ready(self, now):
+        # The first quiet cycle with both replies back is a conservative cut.
+        # The 100 ms JS timer may send the two probes one tick apart.
+        return (self.probe <= self.echo <= now and self.pixel <= self.frame <= now
+                and now - min(self.probe, self.pixel) <= .250)
+
+    def snapshot(self, now):
+        return {key + '_age_ms': round((now - stamp) * 1000, 1)
+                for key, stamp in vars(self).items() if stamp >= 0}
 
 
 class ViewerMeasurement:

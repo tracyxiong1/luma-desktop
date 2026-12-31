@@ -58,9 +58,9 @@ jobs:
         run: |
           case "$SUITE" in
             docs) coverage="Source checks only (documentation)" ;;
-            pr|pr+*) coverage="Source, portable and desktop ($SUITE)" ;;
-            smoke) coverage="Source, portable and desktop smoke checks" ;;
-            full) coverage="Source, portable, desktop smoke and extended checks" ;;
+            pr|pr+*) coverage="Source, portable, desktop ($SUITE) and performance budgets" ;;
+            smoke) coverage="Source, portable, desktop smoke checks and performance budgets" ;;
+            full) coverage="Source, portable, all desktop checks and performance budgets" ;;
             *) exit 1 ;;
           esac
           echo "### $GITHUB_EVENT_NAME · $coverage" >> "$GITHUB_STEP_SUMMARY"
@@ -130,14 +130,14 @@ jobs:
   desktop:
     needs: source
     outputs:
-      verified: ${{ steps.reports.outputs.verified }}
+      verified: ${{ steps.budgets.outcome == 'success' && steps.reports.outputs.verified || '' }}
       outcomes: ${{ steps.reports.outputs.outcomes }}
     if: needs.source.outputs.suite != 'docs'
     concurrency:
       group: desktop-${{ github.event_name }}-${{ github.ref }}-${{ needs.source.outputs.suite }}
       cancel-in-progress: true
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 70
     env:
       LIBGL_ALWAYS_SOFTWARE: '1'
       PYTHONDONTWRITEBYTECODE: '1'
@@ -186,7 +186,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends python3-venv python3-pil dbus-daemon dbus-bin \
             libegl1 libgl1-mesa-dri libgl1 liblzo2-2 libxkbcommon0 xkb-data \
             libwayland-client0 libwayland-cursor0 libwayland-egl1 libwayland-server0 \
-            libfontconfig1 libpangoft2-1.0-0 libpangocairo-1.0-0 xdotool \
+            libfontconfig1 libpangoft2-1.0-0 libpangocairo-1.0-0 xdotool xauth xvfb x11-utils \
             python3-gi gir1.2-gtk-3.0
           /usr/bin/python3 -m venv .local/venv
           source .local/venv/bin/activate
@@ -198,7 +198,38 @@ jobs:
         id: build
         run: bash .github/ci/build-release.sh
       - name: Verify headless startup, reconnect, selection, application proxy, focus and Chrome paste
+        id: smoke
         run: .local/venv/bin/python scripts/ci_desktop.py --suite smoke --report-dir "$RUNNER_TEMP/luma-ci/smoke"
+      - name: Check desktop interaction and performance budgets
+        id: budgets
+        if: ${{ !cancelled() && steps.smoke.outcome == 'success' }}
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          umask 077
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          mkdir "$RUNNER_TEMP/luma-ci/benchmarks"
+          # Only the numeric summary belongs in the hosted artifact.
+          if ! ./luma bench ci --summary "$RUNNER_TEMP/luma-ci/benchmarks/metrics.json" >/dev/null 2>&1; then
+            echo "::error::Desktop benchmarks failed. Check benchmarks/metrics.json if available."
+            exit 1
+          fi
+          python3 -B - "$RUNNER_TEMP/luma-ci/benchmarks/metrics.json" <<'PY'
+          import json
+          import sys
+          from harness.criteria import CI_RULES
+
+          with open(sys.argv[1]) as f:
+              report = json.load(f)
+          checks = report['checks']
+          fields = ('probe', 'key', 'scope', 'stat', 'limit')
+          actual = [tuple(check[k] for k in fields) for check in checks]
+          if (report['schema'] != 1 or report['code'] != 0
+                  or actual != [rule[:5] for rule in CI_RULES]
+                  or not all(check['passed'] is True for check in checks)):
+              raise SystemExit('Missing or failed desktop performance checks')
+          print(f"Passed {len(checks)} desktop performance budgets")
+          PY
       - name: Verify selected desktop handoff and collaboration scenarios
         if: >-
           ${{ !cancelled() && steps.build.outcome == 'success' &&
@@ -258,6 +289,7 @@ jobs:
           path: |
             ${{ runner.temp }}/luma-ci/*/junit.xml
             ${{ runner.temp }}/luma-ci/*/report.json
+            ${{ runner.temp }}/luma-ci/benchmarks/metrics.json
             ${{ runner.temp }}/luma-ci/*/notes-*.png
             ${{ runner.temp }}/luma-ci/*/firefox-*.png
           retention-days: 7

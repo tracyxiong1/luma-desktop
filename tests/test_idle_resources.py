@@ -1,9 +1,13 @@
+from contextlib import nullcontext
+import os
 from pathlib import Path
 import runpy
 import sys
+import tempfile
 import threading
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 
 SCRIPTS = Path(__file__).resolve().parents[1] / 'scripts'
@@ -14,6 +18,50 @@ WINDOWS = runpy.run_path(str(SCRIPTS / 'measure-idle-windows.py'))
 
 def process(start, own, waited=0):
     return dict(start_ticks=start, cpu_ticks=own, waited_child_ticks=waited, pss_kib=128)
+
+
+class HeadlessBuffers(unittest.TestCase):
+    def test_diagnostic_trace_can_be_read_live_and_archived_on_failure(self):
+        from peer_trace import delivery_log
+        receive = runpy.run_path(str(SCRIPTS / 'run-session.py'))['verifier_exporter_log']
+        with tempfile.TemporaryDirectory() as folder:
+            run = Path(folder)
+            with self.assertRaisesRegex(AssertionError, 'failed assertion'):
+                with delivery_log(run, True) as (path, fd):
+                    child_fd = os.dup(fd)
+                    os.set_inheritable(child_fd, True)
+                    with patch.dict(os.environ, LUMA_TRACE_DELIVERY='1', LUMA_VERIFIER_EXPORTER_FD=str(child_fd)):
+                        with receive(os.getppid()) as child:
+                            self.assertNotIn('LUMA_VERIFIER_EXPORTER_FD', os.environ)
+                            self.assertFalse(os.get_inheritable(child_fd))
+                            os.write(child_fd, b'capture 1\n')
+                            self.assertEqual(path.read_bytes(), b'capture 1\n')
+                            os.write(child_fd, b'send 2\n')
+                            self.assertEqual(path.read_bytes(), b'capture 1\nsend 2\n')
+                            self.assertFalse(list(run.iterdir()))
+                    raise AssertionError('failed assertion')
+            self.assertEqual((run / 'remote-exporter-1.log').read_bytes(), b'capture 1\nsend 2\n')
+            self.assertTrue(child.closed)
+
+    def test_verifier_log_requires_the_parent_and_an_anonymous_file(self):
+        receive = runpy.run_path(str(SCRIPTS / 'run-session.py'))['verifier_exporter_log']
+        with tempfile.TemporaryFile() as ordinary:
+            for fd, parent in [(2, os.getppid()), (ordinary.fileno(), os.getppid()), (ordinary.fileno(), 0)]:
+                with patch.dict(os.environ, LUMA_TRACE_DELIVERY='1', LUMA_VERIFIER_EXPORTER_FD=str(fd)):
+                    with self.assertRaises(ValueError):
+                        receive(parent)
+                    self.assertNotIn('LUMA_VERIFIER_EXPORTER_FD', os.environ)
+            ordinary.write(b'still open')
+
+    def test_no_trace_override_for_regular_sessions(self):
+        from peer_trace import delivery_log
+        receive = runpy.run_path(str(SCRIPTS / 'run-session.py'))['verifier_exporter_log']
+        with patch.dict(os.environ, clear=True):
+            self.assertIsNone(receive(0))
+        with tempfile.TemporaryDirectory() as folder, delivery_log(Path(folder), False) as (path, fd):
+            self.assertIsNone(fd)
+            self.assertEqual(path, Path(folder) / 'remote-exporter-1.log')
+            self.assertFalse(path.exists())
 
 
 class IdleCpuTests(unittest.TestCase):
@@ -30,9 +78,41 @@ class IdleCpuTests(unittest.TestCase):
     def test_native_measurement_omits_remote_tools(self):
         root = SCRIPTS.parent
         paths = IDLE['measured_sources'](root, root, False)
+        for service in ('session_owner.py', 'session_profile.py', 'session_bus_services.py'):
+            self.assertEqual(paths['scripts/' + service], SCRIPTS / service)
         self.assertIn('crates/luma-compositor/src/backend/target.rs', paths)
         self.assertNotIn('scripts/browser_fixture.py', paths)
         self.assertNotIn('scripts/releasectl.py', paths)
+
+    def test_runtime_fingerprint_follows_new_session_modules(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            service = root / 'scripts/session_helper.py'
+            service.parent.mkdir()
+            service.touch()
+            paths = IDLE['measured_sources'](SCRIPTS.parent, root, False)
+            self.assertEqual(paths['scripts/session_helper.py'], service)
+
+    def test_session_root_counts_support_workers_and_partitions_named_children(self):
+        roots = {name: i for i, name in enumerate(IDLE['COMPONENTS'], start=10)}
+        self.assertIn('session', roots)
+        for extras in ({}, {'xvfb': 30}, {'gateway': 31, 'exporter': 32}, {'xvfb': 30, 'gateway': 31, 'exporter': 32}):
+            with self.subTest(extras=extras):
+                named = {**roots, **extras}
+                supervisor = roots['session']
+                parents = {pid: supervisor for pid in named.values()}
+                # The supervisor also owns a bus and a registrar. The shell
+                # has its own helper. Neither the driver nor its viewer counts.
+                parents.update({supervisor: 1, 40: supervisor, 41: supervisor, 42: roots['shell'], 50: 1})
+                entries = [SimpleNamespace(name=str(pid)) for pid in parents]
+                table = {pid: dict(process(pid, 1), parent_pid=parent) for pid, parent in parents.items()}
+                with patch('os.scandir', return_value=nullcontext(entries)), \
+                        patch.dict(IDLE['process_groups'].__globals__, process_stat=table.get):
+                    groups = IDLE['process_groups'](named)
+                self.assertEqual(set(groups['session']), {supervisor, 40, 41})
+                self.assertEqual(set(groups['shell']), {roots['shell'], 42})
+                measured = [pid for group in groups.values() for pid in group]
+                self.assertCountEqual(measured, set(parents) - {50})
 
     def test_waited_child_cpu_replaces_live_ticks_without_double_counting(self):
         groups = [
@@ -78,6 +158,13 @@ class IdleCpuTests(unittest.TestCase):
         self.assertIsNone(delta([group(8), group(7)]))
         self.assertIsNone(delta([group(8), group(11, '12:130'), group(19)]))
         self.assertIsNone(delta([group(8), {12: dict(wakeups=None)}]))
+
+    def test_wakeup_counter_cannot_regress_between_samples(self):
+        def group(a, b):
+            return {12: dict(wakeups={'12:100': a, '13:100': b})}
+        delta = IDLE['wakeup_delta']
+        self.assertEqual(delta([group(10, 0), group(30, 0), group(30, 20)]), 40)
+        self.assertIsNone(delta([group(10, 0), group(30, 0), group(20, 20)]))
 
     def test_viewer_does_not_contribute_to_desktop_resources(self):
         def sample(i):
@@ -156,6 +243,14 @@ class ConnectionTests(unittest.TestCase):
         self.trace.update(total=5, headless_totals=dict(frames=1, pixels=42))
         with self.assertRaises(ValueError):
             self.observe('one')
+
+    def test_fenced_samples_reject_an_intervening_connection(self):
+        self.proxy.connections[0]['closed'] = True
+        self.remote.update(phase='fenced', terminal_count=1, allows_input=False)
+        before = self.observe(None)
+        for change in (dict(lease_generation=2), dict(terminal_count=2), dict(lease_generation=2, terminal_count=2)):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                IDLE['remote_delta']([before, dict(before, **change)])
 
     def test_retired_lease_may_be_retained_only_when_fenced(self):
         with self.assertRaises(ValueError):

@@ -64,7 +64,7 @@ In a source checkout, run `./luma password set`, then `./luma desktop --password
 | Manage Agent desktops, delegate browser tasks and install the optional Skill | [Agent desktops](docs/agent-desktop.md) |
 | Compositor, shell and remote access | [Architecture](docs/architecture.md) |
 | Built-in apps | [Files](files/README.md) · [System Settings](settings/README.md) |
-| Measuring scroll stalls | [Scroll diagnostics](harness/README.md) |
+| Local benchmarks, CI budgets and desktop comparisons | [Benchmark harness](harness/README.md) |
 | Pull requests, review settings and release checks | [Review and merge](docs/review.md) · [Delivery guide](docs/delivery.md) · [CI suites](docs/ci.md) |
 
 Most detailed guides are in Chinese. For local checks and contributions, see [Contributing](CONTRIBUTING.md). Report sensitive issues through the [private reporting process](SECURITY.md).

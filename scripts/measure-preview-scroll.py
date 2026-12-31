@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Compare a Qt or Chrome list on isolated TigerVNC and Luma displays through the same delayed link."""
+"""Compare a Qt or Chrome list on isolated VNC and Luma displays through the same delayed link."""
 import argparse
 import base64
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack, closing, contextmanager
+from contextlib import ExitStack, closing, contextmanager, nullcontext
+from functools import partial
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from itertools import groupby
 import json
@@ -305,15 +306,182 @@ def summarize_delivery(timeline, frames):
                 fragmented_ms=round(overlap, 2), remaining_ms=round(duration - overlap, 2))
 
 
+def wheel_levels(levels, observations):
+    """Validate the exporter's sequence against each observed rapid HD downgrade."""
+    if levels != [str(row['wire']) for row in observations]:
+        raise AssertionError('viewer and exporter quality sequences differ')
+    normalized = []
+    for level, row in zip(levels, observations):
+        if level == '0':
+            if not (row['hd'] and row['fast'] and row['pressure'] and row['requested'] == 3):
+                raise AssertionError('unexplained switch to quality 0')
+            level = '3'
+        normalized.append(level)
+    return normalized
+
+
+def track_line_setup(args):
+    return args.verify_adaptive_wheel and args.line_wheel and args.matched_pane and not args.feed
+
+
+def observe_line_setup(source):
+    """Trace the actual HD pressure branch and every SetEncodings before Dock entry."""
+    send = '    RFB.messages.clientEncodings(this._sock, ['
+    slow = '        this.previewMotion(SLOW_SCROLL_QUALITY, 500);'
+    # The original viewer only sends fast quality at level 1. It cannot
+    # generate a pressure transition while loading. Never infer one.
+    legacy = 'const fast = level === 1 && this.fastWheel;'
+    pressure = 'this.hdPressure' in source
+    if (source.count(send) != 1
+            or (pressure and (source.count(slow) != 1 or legacy in source))
+            or (not pressure and (source.count(legacy) != 1 or slow.strip() in source))):
+        raise AssertionError('unrecognized line-wheel viewer hooks')
+    # Keep the viewer and the original JPEG trace intact. The second trace
+    # also records requests without a JPEG level, including lossless resets.
+    source = 'window.lineProbe = {modes: [], slow: []};\n' + source
+    source = source.replace(send, """
+    window.lineProbe?.modes.push(this.scrollPreviewQuality
+        ? available.at(-1) - encodings.pseudoEncodingQualityLevel0 : -1);
+""" + send)
+    if not pressure:
+        return source
+    return source.replace(slow, """
+        window.lineProbe?.slow.push({at: window.lineProbe.modes.length, bytes, ms: elapsed});
+""" + slow)
+
+
+def exporter_modes(log):
+    """Reconstruct each HD Tight negotiation, including omitted JPEG settings."""
+    if log.count('Client Protocol Version ') != 1:
+        return None
+    modes = []
+    for kind, level in re.findall(r'Using (compression|image quality) level ([0-9]+) ', log):
+        if kind == 'compression' and level == '3':
+            modes.append(-1)
+        elif kind == 'image quality' and modes and modes[-1] == -1:
+            modes[-1] = int(level)
+        else:
+            return None
+    return modes
+
+
+def line_gesture_levels(row, normalized):
+    """Verify the setup trace before isolating the Dock and all wheel events."""
+    setup = row.get('line_setup')
+    if not isinstance(setup, dict):
+        raise AssertionError('missing line-wheel setup boundary')
+    boundary, preview = setup.get('count'), setup.get('preview')
+    modes, slow = setup.get('modes'), setup.get('slow')
+    exporter = row.get('line_modes')
+    if (type(boundary) is not int or not 0 <= boundary < len(normalized)
+            or type(preview) is not int or not isinstance(modes, list) or not modes
+            or not isinstance(exporter, list) or not isinstance(slow, list)
+            or any(type(q) is not int for q in modes + exporter)
+            or exporter[:len(modes)] != modes
+            or [str(q) for q in exporter if q != -1] != row['quality_levels']
+            or [str(q) for q in modes if q != -1] != row['quality_levels'][:boundary]):
+        raise AssertionError('invalid line-wheel setup boundary')
+    for event in row['viewer_qualities'][:boundary]:
+        if (event['hd'] is not True or event['fast'] is not False or event['requested'] != event['wire']
+                or (event['wire'] == 3 and event['pressure'] is not True)):
+            raise AssertionError('unexplained line-wheel setup quality')
+    # Each switch to 3 must come from a distinct slow HD transfer. A
+    # pressure flag alone can stay set for several seconds afterwards.
+    starts = [i for i, q in enumerate(modes) if q == 3 and (not i or modes[i-1] != 3)]
+    if len(slow) != len(starts):
+        raise AssertionError('unmatched setup pressure events')
+    for i, sample in zip(starts, slow):
+        if not isinstance(sample, dict):
+            raise AssertionError('missing setup pressure event')
+        size, ms = sample.get('bytes'), sample.get('ms')
+        if not (type(sample.get('at')) is int and sample['at'] == i
+                and type(size) is int and size >= 96 * 1024
+                and type(ms) in (float, int) and math.isfinite(ms) and ms >= 180
+                and size * 8 < ms * 7000):
+            raise AssertionError('invalid setup pressure event')
+    # Allow one initial preview at 6, with at most one independent slow
+    # lossless transfer before and after it. Each must return to lossless.
+    shape = ''.join('L' if q == -1 else str(q) for q, _ in groupby(modes))
+    if preview == 0 and shape in ('L', 'L3L', 'L6L', 'L3L6L', 'L6L3L', 'L3L6L3L'):
+        return normalized[boundary:]
+    # Only a still-active 6 can span the cut. A reset followed by a new
+    # Dock entry must supply its own 6 even if the last JPEG level was 6.
+    if preview == 6 and shape == 'L6':
+        carry = ['6'] if exporter[len(modes)] != -1 else []
+        return carry + normalized[boundary:]
+    raise AssertionError(f'unsettled line-wheel setup {shape}, preview {preview}')
+
+
+def verify_quality_levels(args, row):
+    """Check preparation and the complete Dock-to-wheel sequence separately."""
+    levels = row['quality_levels']
+    if args.verify_adaptive_wheel:
+        trace = row['viewer_qualities']
+        normalized = wheel_levels(levels, trace)
+        if args.pixel_notch:
+            # This fixture sends an explicit cold wheel on the header.
+            boundary = row['pre_gesture_levels']
+            assert normalized[:boundary] and set(normalized[:boundary]) <= {'6', '3'}, normalized
+            levels = normalized[boundary:]
+        elif track_line_setup(args):
+            levels = line_gesture_levels(row, normalized)
+        else:
+            levels = normalized
+    # Renegotiation can repeat a quality. A narrow Dock sweep must
+    # restore 6 on exit before the page negotiates its scroll quality.
+    expected = ['6', '4', '6'] if '4' in levels else ['6']
+    expected.append(str(args.check_refinement))
+    if args.resume_wheel and args.check_refinement == 0:
+        expected.extend(['1', '0'])
+    actual = [level for level, _ in groupby(levels)]
+    if actual != expected:
+        raise AssertionError(f'gesture quality levels {actual}, expected {expected}')
+
+
 def active_scroll_metrics(timeline):
     """Measure intervals between visible changes while input is active."""
     start, release = timeline['inputs'][0], timeline['inputs'][-1]
     active = [t for t in timeline['changes'] if start <= t <= release]
     intervals = sorted(b - a for a, b in zip(active, active[1:]))
-    return dict(changes=len(active),
-                p95_ms=round(intervals[int(len(intervals)*.95)]) if intervals else None,
-                longest_ms=round(intervals[-1]) if intervals else None,
-                pauses_over_100_ms=sum(gap > 100 for gap in intervals))
+    result = dict(changes=len(active), active_ms=release-start, active_gaps_ms=intervals,
+                  p95_ms=round(intervals[(95 * len(intervals) - 1) // 100]) if intervals else None,
+                  longest_ms=round(intervals[-1]) if intervals else None,
+                  pauses_over_100_ms=sum(gap > 100 for gap in intervals))
+    # A final pause can have no second paint. Keep this partial interval
+    # separate from the distribution of complete inter-paint intervals.
+    if active and ('last_dispatch_ms' in timeline or 'last_visible_ms' in timeline):
+        end = timeline['last_dispatch_ms']
+        visible = timeline['last_visible_ms']
+        assert release <= end and active[-1] <= visible
+        assert visible <= release or active[-1] == release
+        result['release_clock'] = dict(input_tick_ms=release, visible_tick_ms=active[-1],
+                                       last_dispatch_ms=end, last_visible_ms=visible, tail_ms=max(0, end-visible))
+    return result
+
+
+def wheel_timing(timeline, *, steps=480):
+    """Check actual dispatch, including the transition between opposite legs."""
+    inputs = timeline['inputs']
+    # Use the requested length. A truncated Sway trial is never an X11 trial.
+    assert steps == 480 or (steps == 120 and timeline.get('scroll_clock') == 'paced')
+    assert len(inputs) == steps and all(math.isfinite(t) for t in inputs)
+    gaps = sorted(b - a for a, b in zip(inputs, inputs[1:]))
+    tail = timeline['ticks'][-1] - inputs[-1]
+    assert math.isfinite(tail) and tail >= 640, tail
+    result = dict(target_ms=40, intervals=len(gaps), min_ms=gaps[0],
+                  p95_ms=gaps[(95 * len(gaps) - 1) // 100], max_ms=gaps[-1],
+                  active_ms=inputs[-1] - inputs[0], sample_after_release_ms=tail)
+    if timeline.get('scroll_clock') == 'paced':
+        turns = [inputs[i] - inputs[i-1] for i in range(20, len(inputs), 20)]
+        late = sorted(t - inputs[0] - i * 40 for i, t in enumerate(inputs))
+        assert gaps[0] >= 32 and min(turns) >= 40 and late[0] >= 0, (gaps[0], min(turns), late[0])
+        if steps == 120:
+            result['dispatch_ms'] = inputs
+        result.update(reversals=len(turns), reversal_min_ms=min(turns), early_inputs=sum(v < 0 for v in late),
+                      lateness_p95_ms=late[(95 * len(late) - 1) // 100], lateness_max_ms=late[-1])
+    else:
+        assert gaps[0] >= 40, gaps[0]
+    return result
 
 
 def grid_position_ms(samples):
@@ -340,7 +508,7 @@ def summarize_timeline(timeline):
         gaps = sorted(b - a for a, b in zip(times, times[1:]))
         assert gaps and gaps[0] >= 0, (source, times)
         summary[source] = dict(count=len(times), start_ms=round(times[0], 2),
-                               end_ms=round(times[-1], 2), p95_ms=round(gaps[int(len(gaps)*.95)], 2),
+                               end_ms=round(times[-1], 2), p95_ms=round(gaps[(95 * len(gaps) - 1) // 100], 2),
                                max_ms=round(gaps[-1], 2))
     changes = timeline['changes']
     # Count time spent looking at unchanged pixels beyond 100 ms, including
@@ -386,7 +554,7 @@ def summarize_timeline(timeline):
         excess += sum(max(0, b - a - 100) for a, b in zip(edges, edges[1:]))
     summary['continuous_motion'] = dict(
         intervals=len(durations), input_ms=round(sum(hi-lo for lo, hi in spans), 2),
-        p95_ms=round(durations[int(len(durations)*.95)], 2) if durations else None,
+        p95_ms=round(durations[(95 * len(durations) - 1) // 100], 2) if durations else None,
         unchanged_beyond_100ms=round(excess, 2))
     active = [(a, b) for a, b in continuous if int(b - a + .5) > 100]
     stalls = [pause(a, b) for a, b in active]
@@ -414,7 +582,9 @@ def pointer_events(log, start_byte, *, check_wheel=False, suffix='', feed=False,
         values = [int(match[1]) for line in events
                   if (match := re.search(rb'\.axis_value120\(0, (-?\d+)\)', line))]
         (log.parent/f'wheel-wayland{suffix}.json').write_text(json.dumps(values) + '\n')
-        assert values == ([120]*steps if feed else ([120]*20 + [-120]*20)*3), values
+        # Each back-and-forth contains exactly 20 notches per direction.
+        assert feed or steps % 40 == 0, steps
+        assert values == ([120]*steps if feed else ([120]*20 + [-120]*20)*(steps // 40)), values
     return {key: sum(b'.' + key.encode() + b'(' in line for line in events)
             for key in ('motion', 'axis')}
 
@@ -502,7 +672,8 @@ def replay_image_cache(messages, cache_type):
 
 
 def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, control, pointer_log=None, cards=False, scale=1, from_dock=False, trace_images=False, feed=False, line_wheel=False, resume_wheel=False, stall_wheel=False, delay_tail=False, steps=120, check_cards=False,
-            minute_rollover=False, floating_bar=False):
+            minute_rollover=False, floating_bar=False, matched_pane=False, kasm=False, pixel_notch=False, novnc_quality=None, scroll_clock='raf',
+            record_line_setup=False):
     from network_fault import viewer_url
 
     stock = password is not None
@@ -556,17 +727,22 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, 
             socket.on('framereceived', capture)
 
         page.on('websocket', attach)
-    if stock:
+    if kasm:
+        # Scale client coordinates as well as the image on a 2× guest.
+        page.goto(proxy.url('') + '?resize=scale&enable_hidpi=true&video_quality=1')
+        page.wait_for_function("document.querySelector('#noVNC_setting_video_quality')?.value === '1'")
+    elif stock:
         page.goto(proxy.url('') + 'core/')
-        page.evaluate("""async ([password, scale]) => {
+        page.evaluate("""async ([password, scale, quality]) => {
             const RFB = (await import('/core/rfb.js')).default;
             const viewer = document.createElement('div');
             viewer.style.cssText = 'width:1120px;height:704px';
             document.body.replaceChildren(viewer);
             window.client = new RFB(viewer, 'ws://' + location.host + '/websockify',
                                     {credentials:{password}});
+            if (quality !== null) window.client.qualityLevel = quality;
             if (scale > 1) window.client.scaleViewport = true;
-        }""", [password, scale])
+        }""", [password, scale, novnc_quality])
     else:
         if control:
             # Read only the isolated viewer's state. Never expose the client
@@ -590,6 +766,18 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, 
                 });
             """
             if trace_images:
+                quality = 'available.push(encodings.pseudoEncodingQualityLevel0 + (fast ? 0 : sweep ? 4 : level));'
+                assert source.count(quality) == 1
+                if record_line_setup:
+                    # Inspect the actual viewer before the observer references hdPressure.
+                    source = observe_line_setup(source)
+                source = source.replace(quality, quality + """
+                    (window.wireQualities ??= []).push({
+                        wire: available.at(-1) - encodings.pseudoEncodingQualityLevel0,
+                        requested: level, hd: hd.checked, fast: !!this.fastWheel,
+                        pressure: performance.now() < this.hdPressure?.until
+                    });
+                """)
                 # Observe completed rectangles in Luma's handler, without
                 # consuming socket bytes or altering the upstream decoder.
                 # Time both the visible-canvas fast path and the decoder fallback.
@@ -691,7 +879,7 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, 
         # Keep the guest viewport identical to TigerVNC across toolbar changes.
         chrome_height = page.locator('#desktop').evaluate('el => innerHeight - el.clientHeight')
         page.set_viewport_size(dict(width=1120, height=704 + chrome_height))
-    canvas = page.locator('canvas' if stock else '#desktop canvas').first
+    canvas = page.locator('canvas:visible' if stock else '#desktop canvas').first
     canvas.wait_for()
     page.wait_for_function("""([c, scale]) => c.width === 1120*scale && c.height === 704*scale
         && c.getBoundingClientRect().width === 1120""", arg=[canvas.element_handle(), scale], timeout=30000)
@@ -702,25 +890,30 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, 
         box = canvas.bounding_box()
         page.mouse.click(box['x'] + 450, box['y'] + 380)
         page.wait_for_timeout(800)
-    if (feed or grid) and stock:
+        if matched_pane:
+            page.keyboard.press('Escape')
+            page.wait_for_timeout(600)
+    if (feed or grid or matched_pane) and stock:
         # A constrained link can still be delivering the initial desktop
         # when the first scroll starts. Require an idle baseline before sampling the rail.
         socket = proxy.latest()
         for _ in range(40):
             received = socket['sent_down']
             page.wait_for_timeout(250)
-            if socket['sent_down'] == received:
+            if not socket['queued_down'] and socket['sent_down'] == received:
                 break
         else:
-            raise AssertionError('initial TigerVNC frame did not settle')
+            raise AssertionError('initial VNC frame did not settle')
     canvas.screenshot(path=screenshot)
-    locate = """(c, scale) => {
+    locate = """(c, [scale, matched]) => {
         const g = c.getContext('2d');
         if (c.width !== 1120*scale || c.height !== 704*scale) throw Error('unexpected resolution');
         const data = g.getImageData(0,0,c.width,c.height).data;
         for (let y=0;y<704-360;y+=4) {
             for (let x=0;x<1120-620;x+=4) {
-                if ([0,300,600].every(dx => {
+                // The Chrome update bubble can cover the right third of the page.
+                if (matched && (x+1024 > 1120 || y+464 > 704)) continue;
+                if ((matched ? [0,300,600,800,960,1000] : [0,300,600]).every(dx => {
                     const i = (y*c.width+x+dx)*scale*4;
                     return data[i]<40 && data[i+1]<80 && data[i+2]>220;
                 })) return [x+120,y+180];
@@ -728,7 +921,7 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, 
         }
         return null;
     }"""
-    point = canvas.evaluate(locate, scale)
+    point = canvas.evaluate(locate, [scale, matched_pane])
     if not point and chrome:
         # The update bubble can appear after the first focus click, or
         # its dismissal may still be in flight on a constrained HD link.
@@ -736,9 +929,9 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, 
         page.keyboard.press('Escape')
         for _ in range(16):
             page.wait_for_timeout(250)
-            if canvas.evaluate(locate, scale):
+            if canvas.evaluate(locate, [scale, matched_pane]):
                 page.wait_for_timeout(500)
-                point = canvas.evaluate(locate, scale)
+                point = canvas.evaluate(locate, [scale, matched_pane])
                 if point:
                     break
         canvas.screenshot(path=screenshot)
@@ -765,9 +958,37 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, 
             assert counts['thumbnail'] > 2000 and counts['text'] > 500, counts
             return counts
         initial_cards = card_ink()
+    if pixel_notch:
+        from peer_input import first_wheel
+        cold = first_wheel(canvas, point, screenshot.with_suffix('.first-wheel'))
+        cold_levels = page.evaluate('window.wireQualities?.length ?? 0')
     box = canvas.bounding_box()
     page.mouse.move(box['x'] + point[0], box['y'] + point[1])
     page.wait_for_timeout(300)
+    if matched_pane:
+        from peer_input import CARD_MOTION
+        canvas.evaluate(CARD_MOTION)
+        # Settle the previous paint before moving through the Dock. Keep
+        # the real transition from the Dock to the first wheel uninterrupted.
+        line_setup = canvas.evaluate("""async (c, [x, y, recordSetup]) => {
+            const g = c.getContext('2d'), scale = c.width / 1120;
+            const read = () => g.getImageData((x-110)*scale, (y-110)*scale, 240*scale, 68*scale).data;
+            const first = read(), until = performance.now() + 250;
+            do {
+                await new Promise(requestAnimationFrame);
+                const now = read();
+                for (let i = 0; i < now.length; i += 4)
+                    if (first[i] !== now[i]) throw Error('Card pane not stable before input');
+            } while (performance.now() < until);
+            // Mark the phase in the existing stability check. No extra
+            // browser round trip between the Dock and the first wheel.
+            if (recordSetup) {
+                const setup = window.lineProbe;
+                window.lineProbe = null;
+                return {...setup, count: window.wireQualities?.length ?? 0,
+                        preview: window.sampleFrame().previewQuality};
+            }
+        }""", [*point, record_line_setup])
     if minute_rollover and control:
         # Start the real wheel gesture about two seconds before the panel
         # clock changes. Never alter the host clock or the desktop timer.
@@ -785,6 +1006,10 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, 
             page.mouse.move(box['x'] + x, box['y'] + 668)
             page.wait_for_timeout(28)
         page.mouse.move(box['x'] + point[0], box['y'] + point[1])
+        if pixel_notch:
+            # A coalesced move and button can target the surface under the
+            # old pointer. Give every endpoint the same short lead-in.
+            page.wait_for_timeout(50)
     if control and trace_images:
         page.evaluate('() => { window.copyTrace = []; }')
     start = ws['sent_down']
@@ -797,7 +1022,7 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, 
             Timer(.55, blocked.discard, args=('up',)).start()
         page.expose_function('delayTail', hold_uplink)
     recording = True
-    result, trace = record_scroll(canvas, control, """(c,[x,y,sidebar,fromDock,feed,lineWheel,resumeWheel,steps,grid,stallWheel,cards]) => new Promise(resolve => {
+    result, trace = record_scroll(canvas, control, """(c,[x,y,sidebar,fromDock,feed,lineWheel,resumeWheel,steps,grid,stallWheel,cards,pixelNotch,timerWheel]) => new Promise((resolve, reject) => {
         const rect = c.getBoundingClientRect(), ctx = c.getContext('2d');
         const scale = c.width / 1120;
         const pixelsAt = (left, width, height) =>
@@ -831,10 +1056,18 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, 
         let lastBands;
         const gridTail = [];
         const reference = grid ? pixelsAt(x-110,240,212) : null;
+        const movement = window.trackCardMotion?.(scale);
+        const content = [];
+        let moved = false;
         function sampleHash(t) {
             const pixels = pixelsAt(x-110,240,68);
             let hash = 0;
             for (let i=0;i<pixels.length;i+=4) hash=(31*hash+pixels[i])|0;
+            if (movement && hash !== previous) {
+                const peak = movement(pixels);
+                content.push([t, peak]);
+                moved = peak > 32;
+            }
             if (baseline && next === steps) {
                 const bands = cardBands();
                 const edges = [];
@@ -868,8 +1101,67 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, 
             window.feedFrames = [];
         }
         const viewer = [], sampleCosts = [];
+        const shortPaced = timerWheel === 'paced' && steps === 120;
+        let last_dispatch_ms, last_visible_ms;
+        function dispatch(t) {
+            if (next === steps - 5) window.delayTail?.();
+            const event = new WheelEvent('wheel', {bubbles:true, clientX:rect.left+x,
+                clientY:rect.top+y, deltaMode:lineWheel ? WheelEvent.DOM_DELTA_LINE : WheelEvent.DOM_DELTA_PIXEL,
+                deltaY:(feed || next%40<20 ? 1 : -1) * (lineWheel ? 3 : pixelNotch ? 50 : 60)});
+            // On the short fixed schedule record dispatch after event creation.
+            // Keep the existing frame and 480-event protocols unchanged.
+            if (shortPaced) t = performance.now() - start;
+            if (next === steps - 1) last_dispatch_ms = shortPaced ? t : performance.now() - start;
+            c.dispatchEvent(event);
+            inputs.push(t);
+            next++;
+        }
+
+        // The relative timer shifts the rest of the gesture after a delay.
+        // The paced timer uses the same 25 Hz time grid for both endpoints.
+        // Recover at most 8 ms per step, never on an actual change of direction.
+        let wheelTimer, stopped = false, due = 0;
+        function nextDue(t, following) {
+            return Math.max((inputs[0] ?? t) + following * 40, t + (following % 20 === 0 ? 40 : 32));
+        }
+        function timerStep() {
+            if (stopped) return;
+            const t = performance.now() - start;
+            if (timerWheel === 'paced') {
+                const ready = t >= due;
+                const following = ready ? next + 1 : next;
+                if (ready) due = nextDue(t, following);
+                if (following < steps) {
+                    // Schedule the next input before the synchronous wheel handler.
+                    // Treat it as input work on both viewers, independently of painting.
+                    window.scheduler.postTask(timerStep, {priority:'user-blocking',
+                        delay:Math.ceil(due - t)}).catch(reject);
+                }
+                if (ready) {
+                    dispatch(t);
+                    // A late construction may move the deadline past the
+                    // already scheduled task. Its ready check will re-arm it.
+                    if (shortPaced) due = nextDue(inputs.at(-1), following);
+                }
+                return;
+            }
+            if (!next || t - inputs.at(-1) >= 40) dispatch(t);
+            if (next < steps) {
+                const remaining = 40 - (performance.now() - start - inputs.at(-1));
+                wheelTimer = setTimeout(timerStep, Math.max(0, Math.ceil(remaining)));
+            }
+        }
+        if (timerWheel === 'paced' && !window.scheduler?.postTask)
+            throw new Error('paced wheel input requires scheduler.postTask in both viewers');
+        const watchdog = setTimeout(() => {
+            stopped = true;
+            clearTimeout(wheelTimer);
+            reject(new Error('timed out waiting for wheel dispatch and canvas samples'));
+        }, steps * 40 + 10000);
+        if (timerWheel) timerStep();
         let paintBeforeStall;
         function tick() {
+            if (stopped) return;
             // Reproduce one busy viewer callback after a normal paint.
             // Leave the scheduled mid-feed pause responsive.
             if (stallWheel && next === 30) {
@@ -887,54 +1179,62 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, 
             // event too, shifting the rest of the feed by the same amount.
             const pause = resumeWheel && next >= 60
                 ? Math.max(160, inputs[59] + 160 - 60*40) : 0;
-            if (next < steps && t >= next*40 + pause) {
-                if (next === steps - 5) window.delayTail?.();
-                c.dispatchEvent(new WheelEvent('wheel', {bubbles:true, clientX:rect.left+x,
-                    clientY:rect.top+y, deltaMode:lineWheel ? WheelEvent.DOM_DELTA_LINE : WheelEvent.DOM_DELTA_PIXEL,
-                    deltaY:(feed || next%40<20 ? 1 : -1) * (lineWheel ? 3 : 60)}));
-                inputs.push(t);
-                next++;
-            }
+            if (!timerWheel && next < steps && t >= next*40 + pause) dispatch(t);
             const readStart = performance.now();
             const hash = sampleHash(t);
             sampleCosts.push(performance.now() - readStart);
-            if (previous !== undefined && hash !== previous) {
+            if (previous !== undefined && hash !== previous && (!movement || moved)) {
                 if (fixed) {
                     const current = rail();
                     for (let i=0; i<fixed.length; i++) {
                         if (Math.abs(current[i]-fixed[i]) > 32) { railChanges++; break; }
                     }
                 }
+                // Keep the original tick times for cadence, motion and P95.
+                // A change seen on the final wheel tick leaves no partial
+                // interval. Subsequent refinement must never reset this mark.
+                if (next < steps || t === inputs.at(-1)) last_visible_ms = readStart - start;
                 changes.push(t);
                 gaps.push(Math.round(t-last));
                 last=t;
             }
             previous=hash;
-            if (t<steps*40 + 600 + pause) requestAnimationFrame(tick);
+            // A stalled animation frame can arrive past the nominal end of
+            // the entire run. Finish the full gesture on both viewers and
+            // keep sampling for 640 ms after the actual last wheel event.
+            if (next < steps || t - last_dispatch_ms < 640)
+                requestAnimationFrame(tick);
             else {
                 // Keep the historical sample window intact. Observe later
                 // changes during the existing wait for the final snapshot.
                 const late = [];
                 let observed = t, pending;
                 function observe() {
+                    if (stopped) return;
                     observed = performance.now() - start;
                     const current = sampleHash(observed);
-                    if (current !== previous) late.push(observed);
+                    if (current !== previous && (!movement || moved)) late.push(observed);
                     previous = current;
                     pending = requestAnimationFrame(observe);
                 }
                 pending = requestAnimationFrame(observe);
                 setTimeout(() => {
-                    const end = snapshot();
-                    let changed = 0, rgbDiff = 0;
-                    for (let i=0;i<end.length;i+=4) {
-                        if (Math.abs(initial[i]-end[i]) > 32) changed++;
-                        if (initial[i] !== end[i] || initial[i+1] !== end[i+1] ||
-                            initial[i+2] !== end[i+2]) rgbDiff++;
+                    function difference() {
+                        const end = snapshot();
+                        let changed = 0, rgbDiff = 0;
+                        for (let i=0;i<end.length;i+=4) {
+                            if (Math.abs(initial[i]-end[i]) > 32) changed++;
+                            if (initial[i] !== end[i] || initial[i+1] !== end[i+1] ||
+                                initial[i+2] !== end[i+2]) rgbDiff++;
+                        }
+                        return {rgbDiff, changed};
                     }
-                    const report = {rgbDiff,timeline:{ticks, changes, inputs, viewer, late, observed, sampleCosts},inputs:next,gaps,changed,railChanges,epoch};
+                    if (pixelNotch) window.finalPaneDifference = difference;
+                    const report = {...difference(),timeline:{ticks, changes, inputs, viewer, late, observed, sampleCosts},inputs:next,gaps,railChanges,epoch};
+                    Object.assign(report.timeline, {last_dispatch_ms, last_visible_ms});
                     if (paintBeforeStall !== undefined) report.paint_before_stall_ms = paintBeforeStall;
                     if (baseline) report.timeline.card_tail = cardTail;
+                    if (movement) report.timeline.content = content;
                     if (grid) report.grid_tail = gridTail;
                     // Keep the original RGB deadline. A slow link can still
                     // be painting then, even if an intermediate frame happened
@@ -944,18 +1244,24 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, 
                         report.timeline.observed = observed;
                         if (fromDock && !feed) {
                             const current = snapshot();
-                            report.elapsedAfterInput = Math.round(performance.now()-start-inputs.at(-1));
+                            report.elapsedAfterInput = Math.round(performance.now()-start-last_dispatch_ms);
                             report.exact = current.every((v,i) => v === initial[i]);
                         }
+                        clearTimeout(watchdog);
                         resolve(report);
                     }
                     if (!fromDock || feed) return finish();
-                    setTimeout(finish, Math.max(0, start + inputs.at(-1) + 4000 - performance.now()));
+                    setTimeout(finish, Math.max(0, start + last_dispatch_ms + 4000 - performance.now()));
                 }, 1400);
             }
         }
         tick();
-    })""", [*point, sidebar, from_dock, feed, line_wheel, resume_wheel, steps, grid, stall_wheel, cards])
+    })""", [*point, sidebar, from_dock, feed, line_wheel, resume_wheel, steps, grid, stall_wheel, cards, pixel_notch,
+            scroll_clock if scroll_clock != 'raf' else None])
+    # Capture the wire count as soon as the browser returns its final
+    # sample. Offline analysis and the later queue drain can take seconds.
+    deadline = time.monotonic()
+    at_deadline = ws['sent_down'] - start
     if resume_wheel:
         inputs = result['timeline']['inputs']
         if stall_wheel:
@@ -967,6 +1273,12 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, 
         result['resume_gap_ms'] = inputs[60] - inputs[59]
         assert 120 <= result['resume_gap_ms'] < 430, result['resume_gap_ms']
     result['wheel_unit'] = 'line' if line_wheel else 'pixel'
+    result['wheel_delta'] = 3 if line_wheel else 50 if pixel_notch else 60
+    if pixel_notch:
+        result['first_wheel_delivered'] = cold
+        result['pre_gesture_levels'] = cold_levels
+    if matched_pane and record_line_setup:
+        result['line_setup'] = line_setup
     recording = False
     if trace_images:
         result['reuse'] = repeated_images(messages)
@@ -988,6 +1300,9 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, 
         result['wheel_pointer_events'] = counts
         assert counts == dict(motion=steps, axis=steps), counts
     timeline = result.pop('timeline')
+    if scroll_clock != 'raf':
+        result['scroll_clock'] = timeline['scroll_clock'] = scroll_clock
+        result['wheel_timing'] = wheel_timing(timeline, steps=steps)
     release = timeline['inputs'][-1]
     samples = timeline['changes'] + timeline['late']
     # Sampled canvas changes include the wait for the next animation frame.
@@ -998,6 +1313,8 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, 
         dispatch_ms=round(first_input, 1),
         first_change_ms=round(first_change - first_input, 1) if first_change is not None else None)
     active = result['while_scrolling'] = active_scroll_metrics(timeline)
+    if matched_pane and active['changes']:
+        assert 'release_clock' in active
     result['after_release'] = dict(
         changes=sum(t > release for t in samples),
         last_change_ms=round(max(0, samples[-1] - release)) if samples else None,
@@ -1043,14 +1360,16 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, 
     result.update(motion_p95_ms=active['p95_ms'],
                   pauses_over_100_ms=active['pauses_over_100_ms'])
     result.update(first_ms=result['gaps'][0], longest_during_scroll_ms=active['longest_ms'],
-                  changes=len(gaps), p95_ms=gaps[int(len(gaps)*.95)], max_ms=max(gaps),
+                  changes=len(gaps), p95_ms=gaps[(95 * len(gaps) - 1) // 100], max_ms=max(gaps),
                   bytes=ws['sent_down']-start)
     epoch = result.pop('epoch')
     if chrome:
         # A pause can split a gesture into several beacons. Keep the earliest
         # scroll event after dispatch, ignoring initial page positioning.
         times = screenshot.with_name(screenshot.stem + '-scroll.starts').read_text().splitlines()
-        app = min(int(t) - epoch for t in times if int(t) >= epoch)
+        seen = [int(t) - epoch for t in times if int(t) >= epoch]
+        assert seen, 'no scroll reached the guest page'
+        app = min(seen)
         first = result['first_ms']
     timestamps = screenshot.with_name(screenshot.stem + '-scroll.events').read_text().splitlines()
     timeline['scroll'] = [int(t) - epoch for t in timestamps if int(t) >= epoch]
@@ -1167,6 +1486,30 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, 
         assert result['grid_settled_diff'] == 0, 'grid retained lossy pixels after settling'
         if proxy.bits_per_second >= 4_000_000:
             assert result['grid_repaint_diff'] == 0, 'grid retained lossy pixels'
+    if matched_pane:
+        # Keep the four-second pixel deadline. Drain any remaining stream
+        # before the separate idle trials and count those bytes too.
+        result['bytes_at_deadline'] = at_deadline
+        result['motion_detection'] = 'thumbnail-rows'
+        if ws['bits_per_second'] != proxy.bits_per_second or ws['delay'] != .045:
+            raise AssertionError('desktop did not use the shaped WebSocket')
+        for _ in range(120):
+            received = ws['sent_down']
+            page.wait_for_timeout(250)
+            if not ws['queued_down'] and ws['sent_down'] - received <= 256:
+                break
+        else:
+            raise AssertionError('desktop stream still busy 30 seconds after the pixel deadline')
+        assert not ws['closed'] and ws is proxy.latest(), 'desktop reconnected'
+        result['drain_ms'] = round((time.monotonic() - deadline) * 1000)
+        result['bytes'] = ws['sent_down'] - start
+        if pixel_notch:
+            result['after_drain'] = canvas.evaluate("""() => {
+                const diff = window.finalPaneDifference();
+                delete window.finalPaneDifference;
+                return diff;
+            }""")
+        assert canvas.evaluate(locate, [scale, True]), 'scroll pane covered or moved during the trial'
     return result, canvas, point
 
 
@@ -1272,18 +1615,20 @@ def record_scroll(canvas, control, expression, args):
         return result, frames.result()
 
 
-def idle_scroll(canvas, point, log, start_y, connection, control):
+def idle_scroll(canvas, point, log, start_y, connection, control, step=60):
     # Keep isolated wheel notches out of the continuous-motion statistics.
     samples = []
     if control:
         previous = control.request('metrics')['remote_pointer_redraw_requests']
-    for delta in (60, -60) * 8:
+    for delta in (step, -step) * 8:
         connection["packet_times"] = []
         epoch, sample = canvas.evaluate("""async (c, [x, y, deltaY]) => {
             const ctx = c.getContext('2d'), rect = c.getBoundingClientRect();
             const scale = c.width / 1120;
             const read = () => ctx.getImageData((x-110)*scale,(y-110)*scale,240*scale,68*scale).data;
             const initial = read();
+            const movement = window.trackCardMotion?.(scale);
+            movement?.(initial);
             const epoch = Date.now(), start = performance.now();
             c.dispatchEvent(new WheelEvent('wheel', {bubbles:true, clientX:rect.left+x,
                 clientY:rect.top+y, deltaY}));
@@ -1293,11 +1638,14 @@ def idle_scroll(canvas, point, log, start_y, connection, control):
                 let changed = 0;
                 for (let i=0; i<row.length; i+=4)
                     if (Math.abs(row[i]-initial[i]) > 32) changed++;
-                if (changed >= 32*scale*scale) return [epoch, Math.round(performance.now()-start)];
+                if (changed >= 32*scale*scale && (!movement || movement(row) > 32))
+                    return [epoch, Math.round(performance.now()-start)];
             }
             throw Error('No visible response to isolated wheel input');
         }""", [*point, delta])
-        canvas.page.wait_for_timeout(900)
+        # Wait through the normal HD refinement window on both endpoints.
+        # A late repaint from the previous step must not count as new motion.
+        canvas.page.wait_for_timeout(1300)
         offset = float(log.read_text().splitlines()[-1]) - start_y
         assert abs(offset - (120 if delta > 0 else 0)) <= 1, (delta, offset)
         app = int(log.with_suffix('.time').read_text()) - epoch
@@ -1310,7 +1658,8 @@ def idle_scroll(canvas, point, log, start_y, connection, control):
     return samples
 
 
-def chrome_lists(stack, start, private, base, session, display, auth, tab, chrome, sidebar, large_window, row_height, cards, scale, trace_pointer, feed, check_cursor, changing_title, two_axis, disable_smooth, floating_bar=False):
+def chrome_lists(stack, start, private, base, session, display, auth, tab, chrome, sidebar, large_window, row_height, cards, scale, trace_pointer, feed, check_cursor, changing_title, two_axis, disable_smooth, floating_bar=False, peer='tiger', web_input=False, matched_pane=False, *, local_guest=False, desktop_env=None,
+                 luma_only=False, guest_probe=None):
     # The page records its own scroll positions without a debugging port.
     html = b"""<!doctype html><meta charset=utf-8><title>Scroll comparison</title>
     <style>body{margin:0;font:16px sans-serif}header{background:#1030ff;height:28px;position:sticky;top:0}
@@ -1318,7 +1667,17 @@ def chrome_lists(stack, start, private, base, session, display, auth, tab, chrom
     <header></header><main></main><script>
     document.querySelector('main').innerHTML=Array.from({length:1000},(_,i)=>
         '<article>Document '+i+' &nbsp; Project notes for meeting '+(i%31)+DETAILS+'</article>').join('');
-    scrollTo(0,16000);
+    // Different window managers reserve different amounts of desktop space.
+    // Give both transports exactly the same scrollable CSS area and card layout.
+    const pane = MATCHED_PANE ? document.querySelector('main') : null;
+    if (pane) {
+        Object.assign(pane.style, {width:'848px',height:'436px',overflow:'auto'});
+        document.querySelector('header').style.width = '1024px';
+        document.querySelector('aside').style.height = '436px';
+    }
+    const scrollPosition = () => pane ? pane.scrollTop : scrollY;
+    const scroller = pane || window;
+    scroller.scrollTo(0,16000);
     if (location.pathname === '/luma' && location.search === '?history') {
         history.replaceState('first', '');
         history.pushState('second', '');
@@ -1326,19 +1685,26 @@ def chrome_lists(stack, start, private, base, session, display, auth, tab, chrom
     }
     const wheel = [];
     if (TRACE_WHEEL) addEventListener('wheel', event => {
+        if (pane && event.target === document.querySelector('header')) {
+            navigator.sendBeacon(location.pathname + '/first-wheel', [event.deltaMode, event.deltaY].join(','));
+            return;
+        }
         wheel.push([Date.now(), event.deltaMode, event.deltaY]);
     }, {passive:true});
-    const positions = [scrollY], events = [Date.now()];
+    const positions = [scrollPosition()], events = [Date.now()];
     let timer, first = 0;
-    addEventListener('scroll', () => {
-        if (CHANGING_TITLE) document.title = 'Scroll comparison ' + Math.floor(scrollY / 300);
+    scroller.addEventListener('scroll', () => {
+        if (CHANGING_TITLE) document.title = 'Scroll comparison ' + Math.floor(scrollPosition() / 300);
         if (!timer) first = Date.now();
         events.push(Date.now());
-        positions.push(scrollY);
+        positions.push(scrollPosition());
         clearTimeout(timer);
         timer=setTimeout(()=>{
             timer = null;
-            navigator.sendBeacon(location.pathname, [first, devicePixelRatio, JSON.stringify(wheel), scrollX, events.join(','), ...positions].join('\\n'));
+            const rect = pane?.getBoundingClientRect();
+            const size = pane ? [JSON.stringify([rect.width, rect.height, pane.clientWidth, pane.clientHeight,
+                pane.scrollHeight, rect.right <= innerWidth && rect.bottom <= innerHeight])] : [];
+            navigator.sendBeacon(location.pathname, [first, devicePixelRatio, JSON.stringify(wheel), scrollX, events.join(','), ...size, ...positions].join('\\n'));
         },150);
     });
     </script>"""
@@ -1346,6 +1712,7 @@ def chrome_lists(stack, start, private, base, session, display, auth, tab, chrom
     if two_axis:
         html = html.replace(b'body{margin:0;', b'body{width:200vw;margin:0;')
     html = html.replace(b"CHANGING_TITLE", b"true" if changing_title else b"false")
+    html = html.replace(b"MATCHED_PANE", b"true" if matched_pane else b"false")
     html = html.replace(b"TRACE_WHEEL", b"true" if trace_pointer else b"false")
     html = html.replace(b"ROW_HEIGHT", str(row_height).encode())
     details = b"''"
@@ -1383,6 +1750,12 @@ def chrome_lists(stack, start, private, base, session, display, auth, tab, chrom
             line-height:34px;text-align:center;color:white;background:#303540;border-radius:12px;
             pointer-events:none">Selection &nbsp; Copy &nbsp; Share &nbsp; Save</div><main """)
 
+    if web_input:
+        from peer_input import GUEST
+        html += GUEST
+    if guest_probe is not None:
+        html += guest_probe.html
+
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
             pass
@@ -1400,6 +1773,17 @@ def chrome_lists(stack, start, private, base, session, display, auth, tab, chrom
             self.wfile.write(html)
 
         def do_POST(self):
+            if guest_probe is not None and self.path == '/luma/probe':
+                return guest_probe.post(self)
+            if self.path in ('/luma/first-wheel', '/' + peer + '/first-wheel'):
+                size = int(self.headers['Content-Length'])
+                if not 0 < size <= 32:
+                    return self.send_error(400)
+                with (base/(self.path.split('/')[1] + '.first-wheel')).open('ab') as log:
+                    log.write(self.rfile.read(size) + b'\n')
+                self.send_response(204)
+                self.end_headers()
+                return
             if self.path == '/history':
                 size = int(self.headers['Content-Length'])
                 if size not in (5, 6):
@@ -1409,13 +1793,16 @@ def chrome_lists(stack, start, private, base, session, display, auth, tab, chrom
                 self.send_response(204)
                 self.end_headers()
                 return
-            if self.path not in ('/tiger', '/luma'):
+            if self.path not in ('/' + peer, '/luma'):
                 return self.send_error(404)
             size = int(self.headers['Content-Length'])
             if not 0 < size < 65536:
                 return self.send_error(400)
             first, ratio, wheel, left, events, positions = self.rfile.read(size).split(b'\n', 5)
             log = base/f'{self.path[1:]}-scroll.txt'
+            if matched_pane:
+                size, positions = positions.split(b'\n', 1)
+                log.with_suffix('.pane').write_bytes(size)
             with log.with_suffix('.starts').open('ab') as starts:
                 starts.write(first + b'\n')
             if trace_pointer:
@@ -1432,23 +1819,47 @@ def chrome_lists(stack, start, private, base, session, display, auth, tab, chrom
     server = stack.enter_context(HTTPServer(('127.0.0.1', 0), Handler))
     Thread(target=server.serve_forever, daemon=True).start()
     stack.callback(server.shutdown)
-    version = subprocess.check_output([chrome, '--version'], text=True).strip()
+    from peer_desktop import guest_environment
+    version = subprocess.check_output([chrome, '--version'], text=True,
+                                      env=guest_environment(private/'version-home')).strip()
     (base/'browser.txt').write_text(version+'\n')
     print(version, flush=True)
-    for name, platform, env in [
-        ('tiger', 'x11', dict(DISPLAY=display, XAUTHORITY=auth)),
-        ('luma', 'wayland', dict(XDG_RUNTIME_DIR=session['runtime'], WAYLAND_DISPLAY=session['wayland_display'])),
-    ]:
+    # Apply the same policy to both fresh profiles. An update in only one
+    # idle window can dominate a short CPU sample.
+    policy = ['--disable-background-networking', '--disable-component-update'] if local_guest else []
+    if luma_only:
+        references = ()
+    elif peer == 'wayvnc':
+        sway = guest_environment(private/'sway-home', runtime=desktop_env['XDG_RUNTIME_DIR'],
+                                 address=desktop_env['DBUS_SESSION_BUS_ADDRESS'])
+        sway.update(WAYLAND_DISPLAY=desktop_env['WAYLAND_DISPLAY'], XDG_SESSION_TYPE='wayland',
+                    XDG_CURRENT_DESKTOP='sway', GDK_BACKEND='wayland')
+        references = ((peer, 'wayland', sway),)
+    else:
+        if desktop_env:
+            x11 = guest_environment(private/'x11-home', runtime=desktop_env['XDG_RUNTIME_DIR'],
+                                    address=desktop_env['DBUS_SESSION_BUS_ADDRESS'])
+            x11.update(XDG_CURRENT_DESKTOP=desktop_env['XDG_CURRENT_DESKTOP'], GDK_SCALE=desktop_env['GDK_SCALE'])
+        else:
+            x11 = guest_environment(private/'x11-home')
+        x11.update(DISPLAY=display, XAUTHORITY=auth, XDG_SESSION_TYPE='x11', GDK_BACKEND='x11')
+        references = ((peer, 'x11', x11),)
+    luma = guest_environment(private/'wayland-home', runtime=session['runtime'], address=session.get('dbus_address'))
+    luma.update(WAYLAND_DISPLAY=session['wayland_display'], XDG_SESSION_TYPE='wayland',
+                XDG_CURRENT_DESKTOP='Luma', GDK_BACKEND='wayland')
+    if trace_pointer:
+        luma['WAYLAND_DEBUG'] = 'client'
+    for name, platform, env in (*references, ('luma', 'wayland', luma)):
         # X11 needs an explicit device scale. Wayland follows the output
         # when the viewer switches to HD, so forcing it would double it.
-        start([chrome, '--no-first-run', '--no-default-browser-check', '--disable-gpu',
+        start([chrome, '--no-first-run', '--no-default-browser-check', '--disable-gpu', *policy,
                *(['--disable-smooth-scrolling'] if disable_smooth else []),
                *(['--force-device-scale-factor=2'] if scale == 2 and platform == 'x11' else []),
                f'--ozone-platform={platform}', f'--user-data-dir={private/name}',
                '--window-size=1080,640' if large_window else '--window-size=720,500',
                '--window-position=20,32' if large_window else '--window-position=180,90',
                ("" if tab else "--app=") + f'http://127.0.0.1:{server.server_port}/{name}' +
-               ('?history' if tab else '')], **env)
+               ('?history' if tab else '')], isolated=env)
 
 
 def check_history(page, canvas, point, base):
@@ -1510,14 +1921,59 @@ def check_tabs(page, run, desktop_id):
     return initial[2]
 
 
+def peer_display(stack, private, start):
+    """Reserve the display across checkouts before writing Xauthority or starting the server."""
+    from display_lease import DisplayLease
+    lease = stack.enter_context(DisplayLease(300, 400))
+    display = f':{lease.number}'
+    auth = private / 'auth'
+    auth.touch(mode=0o600)
+    subprocess.run(['xauth', '-f', str(auth), 'add', display, '.', secrets.token_hex(16)], check=True)
+    # Only the X server inherits the lease. The parent keeps it until all
+    # processes registered later on the stack have stopped.
+    return display, str(auth), partial(start, pass_fds=(lease.fd,))
+
+
+def start_peer(start, start_display, peer, display, auth, secret, port, scale):
+    geometry = f'{1120*scale}x{704*scale}'
+    if peer == 'tiger':
+        return start_display(['Xtigervnc', display, '-auth', auth, '-nolisten', 'tcp', '-localhost',
+                      '-rfbport', str(port), '-geometry', geometry, '-SecurityTypes', 'VncAuth',
+                      '-PasswordFile', str(secret)])
+    screen = start_display(['Xvfb', display, '-auth', auth, '-nolisten', 'tcp', '-screen', '0', geometry + 'x24'])
+    deadline = time.monotonic() + 5
+    while screen.poll() is None and time.monotonic() < deadline:
+        if subprocess.run(['xdpyinfo', '-display', display], env=dict(os.environ, XAUTHORITY=auth),
+                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0:
+            # Let the input thread drain the same 25 Hz wheel stream while the
+            # output thread is blocked by the shaped link.
+            return start(['x11vnc', '-norc', '-display', display, '-auth', auth, '-rfbauth', str(secret),
+                          '-localhost', '-rfbport', str(port), '-forever', '-threads'])
+        time.sleep(.05)
+    raise RuntimeError('private Xvfb display did not start')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--peer', choices=('tiger', 'x11vnc', 'kasm', 'wayvnc'), default='tiger')
+    parser.add_argument('--novnc-quality', type=int, choices=range(10),
+                        help='set the noVNC JPEG quality before connecting (0–9)')
+    parser.add_argument('--wayvnc-scroll-factor', choices=('native', '2/3'), default='native',
+                        help='leave Sway unchanged or run a separate 2/3 scroll-factor comparison')
+    parser.add_argument('--peer-resources', action='store_true', help='measure idle service and Chrome CPU, PSS and traffic after input')
+    parser.add_argument('--local-guest', action='store_true',
+                        help='disable background networking and component updates on both guest browsers')
+    parser.add_argument('--xfce', action='store_true', help='add an isolated Xfce desktop on the peer display')
+    parser.add_argument('--luma-first', action='store_true', help='reverse the measurement order')
     browsers = parser.add_mutually_exclusive_group()
     browsers.add_argument('--chrome', action='store_true', help='compare the installed Google Chrome')
     browsers.add_argument('--chromium', action='store_true', help='compare Debian Chromium')
     browsers.add_argument('--grid', action='store_true', help='compare Qt Quick with the launcher wheel handler')
     parser.add_argument("--tab", action="store_true", help="open the webpage in a normal Chrome tab")
     parser.add_argument('--idle', action='store_true', help='measure isolated wheel responses in Chrome')
+    parser.add_argument('--matched-pane', action='store_true', help='measure an identical 848 × 436 CSS pixel scroll pane')
+    parser.add_argument('--web-input', action='store_true',
+                        help='measure 24 trusted key and 24 trusted pointer presses to a numbered guest paint')
     parser.add_argument('--sidebar', action='store_const', const=176, default=0,
                         help='add a fixed navigation column alongside the browser list')
     content = parser.add_mutually_exclusive_group()
@@ -1526,6 +1982,8 @@ def main():
                         help='browser list line height in CSS pixels (default 36)')
     parser.add_argument('--check-refinement', type=int, choices=(0, 1, 3, 6), nargs='?', const=3,
                         help='require temporary HD compression and exact RGB recovery on the Chrome cards')
+    parser.add_argument('--verify-adaptive-wheel', action='store_true',
+                        help='cross-check temporary HD quality 0 against measured wheel and link pressure')
     parser.add_argument('--hd', action='store_true', help='compare Chrome or the Qt Quick grid at 2x on both desktops')
     parser.add_argument('--large-window', action='store_true', help='use a 1080 by 640 browser window')
     parser.add_argument('--mbps', type=float, default=4, help='simulated bandwidth in Mbps')
@@ -1537,10 +1995,15 @@ def main():
                         help='block one viewer callback for 130 ms during --resume-wheel')
     parser.add_argument('--resume-wheel', action='store_true',
                         help='pause halfway through a rapid line-wheel feed and verify quality re-entry')
+    parser.add_argument('--pixel-notch', action='store_true', help='use one 50 px notch for each continuous and isolated wheel input')
     parser.add_argument('--line-wheel', action='store_true',
                         help='send three-line wheel steps to both viewers instead of 60 pixel steps')
     parser.add_argument('--changing-title', action='store_true',
                         help='update the browser tab title while scrolling the feed')
+    parser.add_argument('--scroll-clock', choices=('raf', 'timer', 'paced'), default='raf',
+                        help='frame callback or fixed 25 Hz for matched peers, relative timer only for long Sway trials')
+    parser.add_argument('--scroll-cycles', type=int, choices=(1, 4), default=1,
+                        help='repeat the continuous 120-input path on both sides of a WayVNC comparison')
     parser.add_argument('--extended-feed', action='store_true', help='double both feed runs to 240 steps for slow links')
     parser.add_argument('--feed', action='store_true', help='scroll 120 steps down through varied Chrome cards and check a lossless repaint')
     parser.add_argument('--check-webp', action='store_true', help='require a lossless WebP update on a constrained feed')
@@ -1556,13 +2019,27 @@ def main():
     parser.add_argument('--trace-pointer', action='store_true', help='check Wayland pointer events during Chrome wheel and pixel input')
     parser.add_argument('--trace-images', action='store_true', help='estimate repeated JPEG bytes in the isolated Luma stream')
     parser.add_argument('--trace-frames', action='store_true', help='include Luma compositor timings in scroll comparisons')
+    parser.add_argument('--memory-trace', action='store_true', help='archive the exporter trace after playback')
     parser.add_argument('--floating-bar', action='store_true', help='overlay a fixed selection toolbar on both browser feeds')
     args = parser.parse_args()
     if args.floating_bar and not (args.chrome and args.sidebar and args.feed and args.trace_frames):
         parser.error('--floating-bar requires --chrome --sidebar --feed --trace-frames')
     if args.extended_feed and (not args.feed or args.resume_wheel):
         parser.error('--extended-feed requires --feed and excludes --resume-wheel')
-    steps = 240 if args.extended_feed else 120
+    if args.scroll_cycles != 1 and (args.peer != 'wayvnc' or args.feed or args.grid):
+        parser.error('--scroll-cycles 4 requires the WayVNC card comparison without --feed or --grid')
+    if args.scroll_clock == 'paced' and args.peer != 'wayvnc':
+        if not (args.chrome and args.tab and args.matched_pane and args.hd and args.web_input and args.idle
+                and args.from_dock and args.mbps == 4 and args.disable_smooth_scrolling
+                and (args.line_wheel or args.pixel_notch) and not args.feed and not args.grid):
+            parser.error('--scroll-clock paced requires the fixed-travel 4 Mbps HD Chrome card comparison')
+    elif args.scroll_clock != 'raf' and not (args.scroll_cycles == 4 and args.wayvnc_scroll_factor == '2/3'
+                                             and args.disable_smooth_scrolling):
+        parser.error(f'--scroll-clock {args.scroll_clock} requires --scroll-cycles 4, --wayvnc-scroll-factor 2/3 '
+                     'and --disable-smooth-scrolling')
+    # One continuous pass. The existing rAF sampler uses steps * 40 ms and
+    # keeps the same release-relative pixel deadlines for either length.
+    steps = 240 if args.extended_feed else 120 * args.scroll_cycles
     if args.minute_rollover and not (args.chrome and args.hd and args.trace_frames):
         parser.error('--minute-rollover requires --chrome --hd --trace-frames')
     if args.delay_tail and not args.resume_wheel:
@@ -1597,19 +2074,43 @@ def main():
         parser.error('--check-card-repaint requires --cards --trace-frames without --feed or --sidebar')
     if args.check_refinement is not None and not (args.hd and args.cards):
         parser.error('--check-refinement requires --hd --cards')
+    if args.pixel_notch and not (args.matched_pane and args.trace_pointer and args.hd):
+        parser.error('--pixel-notch needs HD matched cards with a pointer trace')
+    if args.line_wheel and args.pixel_notch:
+        parser.error('choose one wheel unit')
+    if args.peer == 'kasm' and not (args.pixel_notch and args.matched_pane and args.hd):
+        parser.error('KasmVNC requires the HD matched pane with --pixel-notch')
+    if args.verify_adaptive_wheel and not (args.check_refinement == 3 and args.trace_frames and
+                                           args.trace_images and (args.line_wheel or args.pixel_notch) and args.from_dock):
+        parser.error('--verify-adaptive-wheel needs the HD notch pair with quality 3 and frame/image traces')
     if args.two_axis and not use_browser:
         parser.error('--two-axis requires a browser')
     if args.hd and not (use_browser or args.grid):
         parser.error('--hd requires a browser or --grid')
     if (args.cards or args.row_height) and not use_browser:
         parser.error('--cards and --row-height require --tab, --chrome or --chromium')
+    if args.peer == 'kasm' and args.novnc_quality is not None:
+        parser.error('KasmVNC uses its own viewer and quality setting')
+    if args.wayvnc_scroll_factor != 'native' and args.peer != 'wayvnc':
+        parser.error('--wayvnc-scroll-factor is only for --peer wayvnc')
+    if args.peer == 'wayvnc':
+        if args.xfce or args.peer_resources or not (args.hd and args.chrome and args.tab and args.pixel_notch
+                and args.matched_pane and args.web_input and args.idle and args.from_dock and args.mbps == 4):
+            parser.error('WayVNC needs the calibrated 4 Mbps HD Chrome pair without --xfce or --peer-resources')
+    elif args.peer_resources and not (args.xfce and args.matched_pane and args.web_input):
+        parser.error('--peer-resources needs Xfce, matched cards and trusted input')
+    if args.matched_pane and not (use_browser and args.cards and args.sidebar and args.large_window):
+        parser.error('--matched-pane requires browser cards, a sidebar and a large window')
+    if args.memory_trace and not args.trace_frames:
+        parser.error('--memory-trace requires --trace-frames')
     if args.grid and args.tab:
         parser.error('--grid cannot be used with --tab')
-    if (args.idle or args.sidebar or args.large_window or args.trace_pointer) and not use_browser:
+    if (args.idle or args.sidebar or args.large_window or args.trace_pointer or args.web_input) and not use_browser:
         parser.error('--idle, --sidebar, --large-window and --trace-pointer require --tab, --chrome or --chromium')
     executable = '/usr/bin/chromium' if args.chromium else '/usr/bin/google-chrome-stable'
     from playwright.sync_api import sync_playwright
     from network_fault import FaultProxy
+    from peer_trace import delivery_log
 
     launch = runpy.run_path(str(ROOT/'scripts/verify-session-profile.py'))['launch']
     base = Path(tempfile.mkdtemp(prefix='scroll-pair-', dir=ROOT/'.local/verification'))
@@ -1617,55 +2118,95 @@ def main():
     home, run = base/'home', base/'live'
     home.mkdir(mode=0o700)
     with ExitStack() as stack:
-        _, session = stack.enter_context(launch(run, home, None, demo=False, remote=True,
+        exporter_log, exporter_fd = stack.enter_context(delivery_log(run, args.memory_trace))
+        supervisor, session = stack.enter_context(launch(run, home, None, demo=False, remote=True,
             extra_env={'LUMA_TRACE_DELIVERY': '1'} if args.trace_frames else None,
+            exporter_fd=exporter_fd,
             extra_args=['--headless', '--desktop-preview', '--profile', 'release']))
         url = (run/'remote-url').read_text().strip()
         private = Path(stack.enter_context(tempfile.TemporaryDirectory()))
-        log = stack.enter_context((base/'process.log').open('w'))
+        process_log = stack.enter_context((base/'process.log').open('w'))
 
-        def start(command, **env):
-            if args.trace_pointer and '--ozone-platform=wayland' in command:
-                env['WAYLAND_DEBUG'] = 'client'
-            process = subprocess.Popen(command, env=dict(os.environ, **env), stdout=log, stderr=log)
-            stack.callback(stop, process)
+        desktop_env = None
+        meter = None
+        if args.peer_resources:
+            from peer_resources import PeerResources
+            meter = PeerResources(supervisor, args.peer)
+
+        def start(command, *, isolated=None, cleanup=stack, pass_fds=(), **env):
+            process = subprocess.Popen(command, env=isolated or dict(os.environ, **env), pass_fds=pass_fds,
+                                       stdout=process_log, stderr=process_log)
+            cleanup.callback(stop, process)
+            if meter:
+                meter.record(command, process)
             return process
 
-        password = secrets.token_hex(4)
-        secret = private/'pwd'
-        secret.write_bytes(subprocess.check_output(['tigervncpasswd', '-f'], input=(password+'\n').encode()))
-        display = next(f':{i}' for i in range(440, 480) if not Path(f'/tmp/.X11-unix/X{i}').exists()
-                       and not Path(f'/tmp/.X{i}-lock').exists())
-        auth = str(private/'auth')
-        Path(auth).touch(mode=0o600)
-        subprocess.run(['xauth', '-f', auth, 'add', display, '.', secrets.token_hex(16)], check=True)
-        vnc, web = port(), port()
-        while web == vnc:
-            web = port()
-        server = start(['Xtigervnc', display, '-auth', auth, '-nolisten', 'tcp', '-localhost',
-                        '-rfbport', str(vnc), '-geometry', f'{1120*scale}x{704*scale}', '-SecurityTypes', 'VncAuth',
-                        '-PasswordFile', str(secret)])
-        bridge = start(['/usr/bin/websockify', '--web=/usr/share/novnc', f'127.0.0.1:{web}', f'127.0.0.1:{vnc}'])
-        time.sleep(1)
-        assert server.poll() is None and bridge.poll() is None
+        peer, web = args.peer, port()
+        display = auth = None
+        if peer != 'wayvnc':
+            display, auth, start_display = peer_display(stack, private, start)
+        if peer == 'wayvnc':
+            from peer_wayvnc import record_wheel, start_wayvnc
+            password, versions, desktop_running, desktop_env = start_wayvnc(
+                start, private, web, scroll_factor=args.wayvnc_scroll_factor)
+            packages = ('novnc', 'websockify')
+        elif peer == 'kasm':
+            from peer_kasm import start_kasm
+            password, versions = start_kasm(start_display, private, display, auth, web, scale)
+            packages = ()
+        else:
+            password = secrets.token_hex(4)
+            secret = private/'pwd'
+            secret.write_bytes(subprocess.check_output(['tigervncpasswd', '-f'], input=(password+'\n').encode()))
+            vnc = port()
+            while web == vnc:
+                vnc = port()
+            server = start_peer(start, start_display, peer, display, auth, secret, vnc, scale)
+            bridge = start(['/usr/bin/websockify', '--web=/usr/share/novnc', f'127.0.0.1:{web}', f'127.0.0.1:{vnc}'])
+            time.sleep(1)
+            assert server.poll() is None and bridge.poll() is None
+            versions = {}
+            packages = ('novnc', 'websockify', *(['tigervnc-standalone-server'] if peer == 'tiger' else ['x11vnc', 'xvfb']))
+        if args.xfce:
+            from peer_desktop import PACKAGES, start_desktop
+            desktop_running, desktop_env = start_desktop(start, private/'xfce', display, auth, scale)
+            packages += PACKAGES
         if use_browser:
-            chrome_lists(stack, start, private, base, session, display, auth, args.tab, executable,
+            launch_guest = meter.queue_guest if meter else start
+            chrome_lists(stack, launch_guest, private, base, session, display, auth, args.tab, executable,
                          args.sidebar, args.large_window, args.row_height or 36, args.cards, scale, args.trace_pointer, args.feed, args.check_cursor, args.changing_title, args.two_axis,
-                         args.disable_smooth_scrolling, args.floating_bar)
+                         args.disable_smooth_scrolling, args.floating_bar, peer, args.web_input, args.matched_pane,
+                         local_guest=args.local_guest, desktop_env=desktop_env)
         else:
             app = [sys.executable, __file__, '--show-grid' if args.grid else '--list']
-            start(app + [base/'tiger-scroll.txt'], LD_LIBRARY_PATH=str(ROOT/'.local/compat/usr/lib/x86_64-linux-gnu'),
+            start(app + [base/f'{peer}-scroll.txt'], LD_LIBRARY_PATH=str(ROOT/'.local/compat/usr/lib/x86_64-linux-gnu'),
                   QT_QUICK_BACKEND='software', QT_QPA_PLATFORM='xcb', QT_SCALE_FACTOR=str(scale), DISPLAY=display, XAUTHORITY=auth)
             start(app + [base/'luma-scroll.txt'], QT_QUICK_BACKEND='software', QT_QPA_PLATFORM='wayland', XDG_RUNTIME_DIR=session['runtime'],
                   WAYLAND_DISPLAY=session['wayland_display'])
         driver = stack.enter_context(sync_playwright())
-        browser = driver.chromium.launch(executable_path='/usr/bin/chromium', chromium_sandbox=True)
+        browser = driver.chromium.launch(executable_path=os.environ.get('LUMA_TEST_CHROMIUM', '/usr/bin/chromium'),
+                                         chromium_sandbox=True)
         stack.callback(browser.close)
         results = {}
-        for name, target, path, pw in [('tiger', web, '/websockify', password),
-                                       ('luma', urlsplit(url).port, '/websocket', None)]:
-            with closing(FaultProxy(target, delay=.045, bits_per_second=args.mbps * 1_000_000, path=path)) as proxy:
-                page = browser.new_page(viewport={"width": 1120, "height": 800}, device_scale_factor=scale)
+        endpoints = [(peer, web, '/websockify', password), ('luma', urlsplit(url).port, '/websocket', None)]
+        if args.luma_first:
+            endpoints.reverse()
+        if packages:
+            query = subprocess.run(['dpkg-query', '-W', *packages], stdout=subprocess.PIPE, text=True, check=True)
+            versions.update(line.split('\t') for line in query.stdout.splitlines())
+        reference = None
+        for name, target, path, pw in endpoints:
+            guest = meter.guest(name, start) if meter else nullcontext()
+            with guest, closing(FaultProxy(target, delay=.045, bits_per_second=args.mbps * 1_000_000,
+                                           path=path, backpressure=args.matched_pane)) as proxy:
+                kasm = name == 'kasm'
+                http_auth = kasm or name == 'wayvnc'
+                credentials = dict(username='benchmark', password=pw, origin=proxy.url('').rstrip('/')) if http_auth else None
+                if name == 'wayvnc':
+                    # Keep the HTTP credential out of the RFB client and URL.
+                    pw = ''
+                page = browser.new_page(viewport=dict(width=1120, height=704 if kasm else 800),
+                                        device_scale_factor=scale, http_credentials=credentials)
                 control = None
                 if args.trace_frames and name == 'luma':
                     from control_client import ControlClient
@@ -1676,10 +2217,21 @@ def main():
                     cards=args.cards, scale=scale, from_dock=args.from_dock, check_cards=args.check_card_repaint,
                     minute_rollover=args.minute_rollover, floating_bar=args.floating_bar,
                     trace_images=args.trace_images and name == 'luma', feed=args.feed, line_wheel=args.line_wheel,
-                    resume_wheel=args.resume_wheel, stall_wheel=args.stall_wheel, delay_tail=args.delay_tail, steps=steps)
+                    resume_wheel=args.resume_wheel, stall_wheel=args.stall_wheel, delay_tail=args.delay_tail, steps=steps, matched_pane=args.matched_pane,
+                    kasm=kasm, pixel_notch=args.pixel_notch, novnc_quality=args.novnc_quality,
+                    scroll_clock=args.scroll_clock,
+                    record_line_setup=name == 'luma' and track_line_setup(args))
+                if name != 'luma' and not kasm:
+                    actual = page.evaluate('window.client.qualityLevel')
+                    if args.novnc_quality is not None:
+                        assert actual == args.novnc_quality, (actual, args.novnc_quality)
+                    results[name]['novnc_quality'] = actual
                 if control:
                     timeline = json.loads((base/'luma.timeline.json').read_text())
-                    log = (run/'remote-exporter-1.log').read_text()
+                    log = exporter_log.read_text()
+                    if args.memory_trace:
+                        assert 'capture ' in log and 'send ' in log, 'missing in-memory delivery trace'
+                        results[name]['trace_storage'] = 'memfd'
                     markers = ('capture ', 'refresh_ms ', 'damage ', 'pull_ms ', 'encode_start ',
                                'encode_end ', 'send ', 'sparse ', 'refine ', 'split-hd ', 'shared-hd ', 'prepare-hd-copy')
                     (base/'luma.capture.log').write_text(''.join(
@@ -1704,7 +2256,7 @@ def main():
                         shapes.append(shape)
                     page.mouse.move(box['x'] + point[0], box['y'] + point[1])
                 if args.check_webp and name == 'luma':
-                    log = (run/'remote-exporter-1.log').read_text()
+                    log = exporter_log.read_text()
                     sizes = re.findall(r'^dense \d+ \d+ (\d+) 1$', log, re.M)
                     assert sizes, 'no lossless WebP rectangle sent'
                     results[name]['webp_bytes'] = list(map(int, sizes))
@@ -1715,17 +2267,38 @@ def main():
                 if args.from_dock:
                     results[name]['from_dock'] = True
                     if name == 'luma':
-                        log = (run/'remote-exporter-1.log').read_text()
+                        log = exporter_log.read_text()
                         results[name]['quality_levels'] = re.findall(r'Using image quality level ([0-9]) ', log)
+                        if args.verify_adaptive_wheel:
+                            results[name]['viewer_qualities'] = page.evaluate('window.wireQualities ?? []')
+                            if track_line_setup(args):
+                                results[name]['line_modes'] = exporter_modes(log)
                 results[name]['network'] = dict(mbps=args.mbps, rtt_ms=90)
+                results[name]['browser_version'] = browser.version
+                if name == 'luma':
+                    results[name]['core'] = session['compositor_build']['sha256']
+                else:
+                    results[name]['packages'] = versions
+                if args.xfce or peer == 'wayvnc':
+                    desktop_running()
+                    results[name]['peer_desktop'] = 'Sway' if peer == 'wayvnc' else 'Xfce'
+                results[name]['order'] = len(results)
                 results[name]['scale'] = scale
+                if args.scroll_cycles != 1:
+                    results[name]['scroll_cycles'] = args.scroll_cycles
                 results[name]['sidebar_px'] = args.sidebar
                 if args.floating_bar:
                     results[name]['floating_bar'] = True
                 if use_browser:
+                    results[name]['guest_browser'] = (base/'browser.txt').read_text().strip()
+                    results[name]['guest_background'] = 'disabled' if args.local_guest else 'default'
                     ratio = float((base/f'{name}-scroll.ratio').read_text())
                     assert ratio == scale, (name, ratio, scale)
                     results[name]['page_dpr'] = ratio
+                    if args.matched_pane:
+                        size = json.loads((base/f'{name}-scroll.pane').read_bytes())
+                        assert size[:2] == [848, 436] and size[3] == 436 and size[5] is True, (name, size)
+                        results[name]['scroll_pane'] = size[:5]
                     if args.changing_title:
                         results[name]['changing_title'] = True
                     if args.cards:
@@ -1753,21 +2326,35 @@ def main():
                         assert wheel and all(mode == 0 for _, mode, _ in wheel), wheel
                         results[name]['page_wheel'] = dict(count=len(wheel), total=sum(row[2] for row in wheel),
                             distance=sum(abs(row[2]) for row in wheel))
-                elif name == 'tiger':
+                elif reference is None:
                     reference = positions
                 else:
                     assert positions == reference, 'the lists did not receive identical scroll steps'
                 results[name].update(scroll_events=len(positions), span=max(positions)-min(positions))
+                if peer == 'wayvnc':
+                    record_wheel(base, name, results[name], args.wayvnc_scroll_factor)
                 if args.idle:
                     connection = proxy.latest()
                     if name == "luma":
                         results[name]["pull_only"] = page.locator("#continuous-updates-control").evaluate("c => c.hidden")
                     results[name]['idle'] = idle_scroll(
-                        canvas, point, base/f'{name}-scroll.txt', positions[-1], connection, control)
+                        canvas, point, base/f'{name}-scroll.txt', positions[-1], connection, control, 50 if args.pixel_notch else 60)
                     assert proxy.latest() is connection
+                if args.web_input:
+                    from peer_input import measure_input
+                    # Finish the common workload before the Luma-only diagnostics.
+                    # Keep a previous wheel's refinement out of the key timings.
+                    connection = proxy.latest()
+                    page.wait_for_timeout(2000)
+                    results[name]['web_input'] = measure_input(page, canvas, point, args.sidebar)
+                    assert proxy.latest() is connection
+                    box = canvas.bounding_box()
+                    page.mouse.move(box['x'] + point[0], box['y'] + point[1])
+                if meter:
+                    results[name]['idle_resources'] = meter.measure(name, page, proxy, base/f'{name}.idle.json')
                 if use_browser and name == 'luma':
                     if args.check_dense_reuse:
-                        log = run/'remote-exporter-1.log'
+                        log = exporter_log
                         cursor = log.stat().st_size
                         repeat = canvas.evaluate("""async (c,[x,y]) => {
                             const rect = c.getBoundingClientRect(), ctx = c.getContext('2d');
@@ -1924,9 +2511,17 @@ def main():
                     results[name]['history'] = check_history(page, canvas, point, base)
                     assert proxy.latest() is connection
                     results[name]['tab_switch'] = check_tabs(page, run, desktop_id)
+                if name == 'wayvnc':
+                    results[name]['sway_windows'] = desktop_running(windows=True)
+                elif args.xfce or peer == 'wayvnc':
+                    desktop_running()
                 page.close()
                 print(name, {k: v for k, v in results[name].items() if k not in ('gaps', 'idle', 'onset')}, flush=True)
                 (base/'result.json').write_text(json.dumps(results, indent=2)+'\n')
+        if args.matched_pane:
+            assert results['luma']['scroll_pane'] == results[peer]['scroll_pane'], 'different content geometry'
+            for name, row in results.items():
+                assert row['scroll_start']['first_change_ms'] >= 89, f'{name} unexpected pre-response paint'
         if args.minute_rollover:
             assert results['luma']['panel_rollover']['captures'], 'no panel capture during the scroll'
         # Keep the sample minimum for both endpoints, but collect the other
@@ -1949,26 +2544,23 @@ def main():
                 assert all(abs(row['offset'] - steps * 120) <= 1 for row in results.values()), results
             else:
                 assert all(abs(row['offset']) <= 1 for row in results.values()), results
-            if args.chrome and args.from_dock and args.trace_pointer and not args.feed and not args.line_wheel:
-                assert results['luma']['wheel_segments'] == [2400, -2400] * 3, results['luma']['wheel_segments']
-            assert abs(results['tiger']['span'] - results['luma']['span']) <= .05 * results['tiger']['span']
+            if (args.chrome and args.from_dock and args.trace_pointer and not args.feed
+                    and (not args.line_wheel or args.scroll_clock == 'paced')):
+                expected = [2400, -2400] * (3 * args.scroll_cycles)
+                assert results['luma']['wheel_segments'] == expected, results['luma']['wheel_segments']
+                if args.scroll_cycles != 1 or args.scroll_clock == 'paced':
+                    # Coalescing cannot remove any signed distance on either endpoint.
+                    assert results[peer]['wheel_segments'] == expected, results[peer]['wheel_segments']
+            assert abs(results[peer]['span'] - results['luma']['span']) <= .05 * results[peer]['span']
         if args.trace_pointer:
             assert results['luma']['page_wheel']['total'] == (steps * 120 if args.feed else 0), results['luma']['page_wheel']
         if args.trace_reversals:
             assert all(not row['total'] for row in results['luma']['reversals']), results['luma']['reversals']
             assert all(abs(row['offset']) <= 1 for row in results['luma']['reversals']), results['luma']['reversals']
         if args.check_refinement is not None:
-            assert f'Using image quality level {args.check_refinement} ' in (run/'remote-exporter-1.log').read_text()
+            assert f'Using image quality level {args.check_refinement} ' in exporter_log.read_text()
             if args.from_dock and args.check_refinement in (0, 1, 3):
-                # Renegotiation can repeat the current quality during a gesture.
-                levels = results['luma']['quality_levels']
-                # A narrow Dock sweep must restore level 6 on exit before
-                # the page negotiates its own scroll quality.
-                expected = ['6', '4', '6'] if '4' in levels else ['6']
-                expected.append(str(args.check_refinement))
-                if args.resume_wheel and args.check_refinement == 0:
-                    expected.extend(['1', '0'])
-                assert [level for level, _ in groupby(levels)] == expected, levels
+                verify_quality_levels(args, results['luma'])
             if args.feed:
                 assert all(row['rgbDiff'] > 10000 for row in results.values())
                 assert not results['luma']['feed_repaint_diff'], results['luma']
@@ -1976,7 +2568,14 @@ def main():
             assert not results['luma']['rgbDiff'], 'HD preview retained changed pixels after returning'
             if args.from_dock:
                 assert results['luma']['exact'], 'HD preview changed again after returning'
-        assert all(row['changed'] < 520*260*scale*scale*.01 for row in results.values()), 'return pixels differ'
+        # Validate the returned content on a settled canvas even when a
+        # viewer queues updates for longer than the 4 s recovery deadline.
+        # The earlier deadlines and Luma's strict RGB checks remain separate.
+        for name, row in results.items():
+            returned = row['after_drain'] if args.pixel_notch else row
+            assert returned['changed'] < 520*260*scale*scale*.01, f'{name} return pixels differ: {returned["changed"]}'
+            if args.pixel_notch and name == 'luma':
+                assert not returned['rgbDiff'], 'Luma changed after the pixel deadline'
 
 
 if __name__ == '__main__':

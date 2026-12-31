@@ -6,9 +6,9 @@ from contextlib import closing
 from functools import cache
 import hashlib
 import json
+import os
 from pathlib import Path
 import runpy
-from statistics import median
 import tempfile
 import time
 from urllib.parse import urlsplit
@@ -17,7 +17,7 @@ from playwright.sync_api import sync_playwright
 
 from control_client import ControlClient
 from network_fault import FaultProxy, viewer_url
-from remote_measurement import check_capture
+from remote_measurement import IdleRecoveryPhase, check_capture, grid_motion, wait_connected
 from validation import record_bundle_seal
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -142,8 +142,17 @@ def scroll_grid(run, runtime, page, canvas, proxy, connection, results, errors, 
     start = time.monotonic()
     while (time.monotonic() - start < results['grid_seconds'] or
            (results['vary_link'] and len(samples) < 3)):
+        settled = tracing and results.get('settle_grid', False)
         if results['vary_link']:
             sample_preview(run, results, mode + '_grid')
+            if settled:
+                # Finish the previous scroll at its original link rate. A
+                # fixed delay alone can land in the middle of a late repaint.
+                page.wait_for_timeout(1250)
+                deadline = time.monotonic() + 5
+                while connection['queued_down'] and time.monotonic() < deadline:
+                    page.wait_for_timeout(10)
+                assert not connection['queued_down'], 'previous grid round is still in flight'
             vary_link(connection, len(samples))
             connection['downlink_trace'] = []
         before = connection['sent_down']
@@ -163,7 +172,7 @@ def scroll_grid(run, runtime, page, canvas, proxy, connection, results, errors, 
                     control.request('trace_frames', enabled=False)
 
             page.expose_function('captureGridOnset', capture_onset)
-        changes, gap, p95, gap_start, pauses, rgb, probe = canvas.evaluate("""async (c, [x, y, capture]) => {
+        changes, gap, p95, gap_start, pauses, rgb, probe = canvas.evaluate("""async (c, [x, y, capture, settle]) => {
             const box = c.getBoundingClientRect(), scale = c.width / box.width;
             const ctx = c.getContext('2d');
             // Compare a patch spanning both sides of the original probe.
@@ -181,6 +190,13 @@ def scroll_grid(run, runtime, page, canvas, proxy, connection, results, errors, 
                 for (let j=0; j<data.length; j+=4) hash = (31*hash + data[j])|0;
                 return hash;
             };
+            if (settle) {
+                const baseline = patch(), until = performance.now() + 250;
+                do {
+                    await new Promise(requestAnimationFrame);
+                    if (patch() !== baseline) throw Error('Grid still changing before first input');
+                } while (performance.now() < until);
+            }
             // Read the same column independently of the input timer. A browser
             // animation callback observes canvas contents before presentation.
             const probe = window.gridTrace ? {frames: [], timers: [], inputs: []} : null;
@@ -228,7 +244,7 @@ def scroll_grid(run, runtime, page, canvas, proxy, connection, results, errors, 
             return [changes, Math.round(maxGap), Math.round(gaps[Math.ceil(.95*gaps.length)-1] || 0),
                     Math.round(gapStart), gaps.filter(g => g > 150).length,
                     {first_ms:firstRGB, max_gap_ms:Math.round(maxRGB), changes:rgbChanges}, probe];
-        }""", [x, y, tracing and not samples])
+        }""", [x, y, tracing and not samples, settled])
         if tracing:
             events = page.evaluate('() => {const t = window.gridTrace; delete window.gridTrace; return t}')
             writes = connection.pop('delivery_trace').copy()
@@ -255,13 +271,13 @@ def scroll_grid(run, runtime, page, canvas, proxy, connection, results, errors, 
             last_input = inputs[-1]
             ticks = [b[0] for a, b in zip(frames_seen, frames_seen[1:]) if a[1] != b[1]]
             assert len(ticks) > 1
-            intervals = sorted(b-a for a, b in zip(ticks, ticks[1:]))
-            samples[-1]['animation'] = dict(changes=len(ticks), callbacks=len(frames_seen)-1,
-                                            median_ms=median(intervals),
-                                            p95_ms=intervals[(95*len(intervals)-1)//100],
-                                            max_gap_ms=max(intervals), missed_windows=missed,
-                                            input_boundary_ms=boundary,
-                                            max_input_ms=max(b-a for a, b in zip(inputs, inputs[1:])))
+            animation = grid_motion(ticks, inputs, callbacks=(t for t, _ in frames_seen))
+            if settled:
+                assert (animation['first_ms'] is not None and
+                        animation['first_ms'] >= results['rtt_ms'] - 1), 'unexpected pre-response frame'
+            animation.update(callbacks=len(frames_seen)-1, missed_windows=missed, input_boundary_ms=boundary,
+                             max_input_ms=max(b-a for a, b in zip(inputs, inputs[1:])))
+            samples[-1]['animation'] = animation
         if results['vary_link']:
             waits = sorted(round(ahead * 1000) for _, _, ahead, _ in connection.pop('downlink_trace').copy())
             samples[-1]['backlog_p95_ms'] = waits[int(.95 * len(waits))] if waits else None
@@ -303,6 +319,15 @@ def exercise(run, runtime, page, proxy, results, product):
     link = proxy.url(url)
     if not results['repeated'] and not results['cold_hd']:
         link = viewer_url(link, 'low-bandwidth')
+    if results['idle_recovery']:
+        phase = IdleRecoveryPhase()
+
+        def track_idle(socket):
+            if urlsplit(socket.url).path == '/websocket':
+                socket.on('framesent', lambda frame: phase.record(frame, True, time.monotonic()))
+                socket.on('framereceived', lambda frame: phase.record(frame, False, time.monotonic()))
+
+        page.on('websocket', track_idle)
     if results['fullscreen']:
         probes = []
         replies = []
@@ -369,7 +394,7 @@ window.dockDelivery = () => ({
         page.route('**/viewer.js*', lambda route: route.fulfill(content_type='application/javascript', body=source))
     page.goto(link)
     connected = page.locator('body[data-state=connected]')
-    connected.wait_for(timeout=20000)
+    wait_connected(page)
     connected_at = time.monotonic()
     results['startup_s'] = connected_at - started
     if results['vary_link']:
@@ -985,6 +1010,17 @@ window.dockDelivery = () => ({
                 break
         assert len(replies) > count
         probes.clear()
+    if results['idle_recovery']:
+        # Wait out any input-triggered mid-interval echo and the HD transition.
+        # A fresh idle pixel and echo put *both* next deadlines near their
+        # maximum distance. Never shorten the fault or retry a failed cut.
+        prepared = time.monotonic()
+        page.wait_for_timeout(1100)
+        deadline = time.monotonic() + 45
+        while not phase.ready(time.monotonic() + .010):
+            assert time.monotonic() < deadline, ('idle probes did not align', phase.snapshot(time.monotonic()))
+            page.wait_for_timeout(10)
+        assert first is proxy.latest()
     # Blackhole the active connection. A fresh connection is allowed through.
     started = time.monotonic()
     disconnects = results['disconnect_requests_s'] = []
@@ -1092,9 +1128,12 @@ window.dockDelivery = () => ({
         results['steps_at_cut'] = page.evaluate('window.gridSteps')
         assert results['steps_at_cut'] < 20
         started = time.monotonic()
+    # Count an attempt at the fault boundary, even when recovery subsequently times out.
+    attempts = results['reconnect_attempts'] = [dict(confirmed=False)]
     if results['interrupt_input']:
         assert len(masks) == 1
         masks[0].clear()
+        cut = time.monotonic()
         first['blocked'].add('up')
         page.wait_for_timeout(50)
         sent, queued = first['sent_up'], first['queued_up']
@@ -1106,7 +1145,12 @@ window.dockDelivery = () => ({
         with ControlClient(runtime) as control:
             assert not control.request('metrics')['shell_popup_geometry']
     else:
+        cut = time.monotonic()
         first['blocked'].add('down')
+        if results['idle_recovery']:
+            results['fault_prepare_ms'] = round((cut - prepared) * 1000, 1)
+            results['fault_phase'] = phase.snapshot(cut)
+            assert phase.ready(cut), results['fault_phase']
         if results['fullscreen']:
             page.mouse.click(560, 400)
     if results['interrupt_grid']:
@@ -1218,7 +1262,7 @@ window.dockDelivery = () => ({
         assert page.locator('#reconnect').is_enabled()
         assert responses == [202] and not errors, (responses, errors)
         return
-    connected.wait_for(timeout=20000 if results['outage'] or results['slow_retirement'] else 12000)
+    wait_connected(page, timeout=20000 if results['outage'] or results['slow_retirement'] else 12000)
     if results['slow_retirement']:
         page.unroute('**/session?*', retiring)
         assert len(checks) >= 52 and checks[50] - checks[49] >= 2, checks
@@ -1291,10 +1335,12 @@ window.dockDelivery = () => ({
     results['additional_recoveries_s'] = []
     for cycle in range(4 if results['repeated'] else 1):
         if cycle:
+            attempts.append(dict(confirmed=False))
+            cut = time.monotonic()
             second['blocked'].add('down')
             started = time.monotonic()
             page.wait_for_function("() => document.body.dataset.state === 'retrying'", timeout=9000)
-            connected.wait_for(timeout=16000)
+            wait_connected(page, timeout=16000)
             second['blocked'].clear()
             previous, second = second, proxy.latest()
             assert second is not previous
@@ -1317,6 +1363,7 @@ window.dockDelivery = () => ({
             const scale = c.width / c.getBoundingClientRect().width;
             return c.getContext('2d').getImageData(38*scale, 55*scale, 1, 1).data[0] > 135;
         }""", timeout=5000)
+        attempts[-1].update(confirmed=True, interactive_ms=round((time.monotonic() - cut) * 1000, 2))
         if results['interrupt_input']:
             assert masks[1][-2:] == [1, 0], masks
             with ControlClient(runtime) as control:
@@ -1364,6 +1411,7 @@ def main():
                         help='apply --turn-delay-ms only after a full Dock round trip')
     parser.add_argument('--skip-repeat', action='store_true', help='omit duplicate Dock endpoints on reversal')
     parser.add_argument('--trace-dock', action='store_true', help='sample viewer delivery state during --vary-link Dock sweeps')
+    parser.add_argument('--settle-grid', action='store_true', help='verify a quiet canvas before each timed HD grid round')
     parser.add_argument('--trace-grid', action='store_true', help='record HD grid launch, compositor export and decode timing')
     parser.add_argument('--grid-seconds', type=int, default=0, help='scroll the launcher in both resolutions and after recovery')
     fault = parser.add_mutually_exclusive_group()
@@ -1373,6 +1421,8 @@ def main():
     fault.add_argument('--interrupt-standard-grid', action='store_true',
                       help='cut the standard downlink during a grid gesture and scroll again after reconnect')
     fault.add_argument('--cold-hd', action='store_true', help='share the constrained link across page assets and HD startup')
+    fault.add_argument('--idle-recovery', action='store_true',
+                       help='cut the HD downlink after both idle health replies')
     fault.add_argument('--fullscreen', action='store_true', help='interrupt the fullscreen HD viewer with hidden controls')
     fault.add_argument('--brief-outages', action='store_true', help='resume three short downlink stalls on the same socket')
     fault.add_argument('--repeated', action='store_true', help='interrupt four usable HD connections in succession')
@@ -1407,6 +1457,8 @@ def main():
         args.grid_seconds = args.grid_seconds or 12
     if args.trace_dock and not args.vary_link:
         parser.error('--trace-dock requires --vary-link')
+    if args.settle_grid and not (args.trace_grid and args.vary_link):
+        parser.error('--settle-grid requires --trace-grid and --vary-link')
     if args.trace_grid and not args.grid_seconds:
         parser.error('--trace-grid requires --grid-seconds or --vary-link')
     if args.interrupt_standard_grid:
@@ -1422,8 +1474,10 @@ def main():
     home, run = base/'home', base/'live'
     home.mkdir(mode=0o700)
     results = dict(passed=False, fault_resolution='standard' if args.interrupt_standard_grid else 'hd',
-                   trace_grid=args.trace_grid, trace_dock=args.trace_dock, interrupt_input=args.interrupt_input, cold_hd=args.cold_hd,
+                   trace_grid=args.trace_grid, settle_grid=args.settle_grid,
+                   trace_dock=args.trace_dock, interrupt_input=args.interrupt_input, cold_hd=args.cold_hd,
                    pause_after_return=args.pause_after_return, skip_repeat=args.skip_repeat, turn_delay_ms=args.turn_delay_ms, second_step_ms=args.second_step_ms,
+                   idle_recovery=args.idle_recovery,
                    fullscreen=args.fullscreen, brief_outages=args.brief_outages, vary_link=args.vary_link, interrupt_grid=args.interrupt_grid, repeated=args.repeated,
                    window_menu=args.window_menu, chrome_tabs=args.chrome_tabs, foreground=args.foreground or args.chrome_tabs,
                    output_glitch=args.output_glitch, output_failure=args.output_failure,
@@ -1465,7 +1519,8 @@ def main():
                         results['browser_version'] = fixture.browser.version
                         exercise(run, session['runtime'], page, proxy, results, product)
                 else:
-                    browser = driver.chromium.launch(executable_path='/usr/bin/chromium', chromium_sandbox=True)
+                    browser = driver.chromium.launch(executable_path=os.getenv('LUMA_TEST_CHROMIUM', '/usr/bin/chromium'),
+                                                     chromium_sandbox=True)
                     try:
                         results['browser_version'] = browser.version
                         page = browser.new_page(locale='zh-CN', viewport={'width': 1120, 'height': 800}, device_scale_factor=2)

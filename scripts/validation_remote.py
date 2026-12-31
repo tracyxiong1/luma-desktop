@@ -21,8 +21,9 @@ _spec.loader.exec_module(_transport)
 
 
 def supports_remote_fixed_size(product_root):
+    python = str(product_root/'.local/venv/bin/python') if (product_root/'bundle.json').is_file() else '/usr/bin/python3'
     help_text = subprocess.check_output(
-        ['/usr/bin/python3', '-B', str(product_root/'scripts/run-session.py'), '--help'],
+        [python, '-B', str(product_root/'scripts/run-session.py'), '--help'],
         text=True, timeout=15,
     )
     return '--remote-fixed-size' in help_text

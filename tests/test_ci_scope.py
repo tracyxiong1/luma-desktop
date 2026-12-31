@@ -53,9 +53,27 @@ class ScopeTest(unittest.TestCase):
     def test_workflow_changes(self):
         for path in ('.github/workflows/ci.yml', '.github/rulesets/main.json', 'scripts/check-ci.sh',
                      'scripts/check-desktop-release.sh', 'scripts/verify-remote-release-bundle.py',
-                     'scripts/ci_desktop.py', 'scripts/verify-viewer-selection.py'):
+                     'scripts/ci_desktop.py', 'scripts/verify-viewer-selection.py',
+                     'harness/criteria.py', 'harness/metrics.py', 'scripts/measure-workflows.py',
+                     'scripts/measure-latency.py', 'scripts/verify-preview-recovery.py'):
             self.assertEqual(select('push', MAIN, [path]), 'full')
             self.assertEqual(select('pull_request', 'refs/pull/42/merge', [path]), 'full')
+
+    def test_desktop_requires_one_serial_budget_run_after_smoke(self):
+        workflow = (SCRIPT.parents[2] / '.github/workflows/ci.yml').read_text()
+        job = workflow.split('\n  desktop:\n')[1].split('\n  devbox:\n')[0]
+        setup, rest = job.split('        id: smoke\n')
+        smoke, later = rest.split('        id: budgets\n')
+        budgets, following = later.split('      - name:', 1)
+        self.assertIn("if: needs.source.outputs.suite != 'docs'", setup)
+        self.assertIn("steps.budgets.outcome == 'success' && steps.reports.outputs.verified", setup)
+        self.assertIn('--suite smoke', smoke)
+        self.assertIn("!cancelled() && steps.smoke.outcome == 'success'", budgets)
+        self.assertEqual(workflow.count('./luma bench '), 1)
+        self.assertIn('./luma bench ci --summary "$RUNNER_TEMP/luma-ci/benchmarks/metrics.json"', budgets)
+        self.assertIn('mkdir "$RUNNER_TEMP/luma-ci/benchmarks"', budgets)
+        self.assertIn('${{ runner.temp }}/luma-ci/benchmarks/metrics.json', following)
+        self.assertNotIn('benchmarks/*', following)
 
     def test_desktop_qt_cache_covers_its_inputs_without_the_separate_qt5_client(self):
         root = SCRIPT.parents[2]

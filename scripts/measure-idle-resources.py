@@ -20,7 +20,9 @@ from validation import path_identity, wait
 
 ROOT = Path(__file__).resolve().parents[1]
 CLOCK_TICKS = os.sysconf('SC_CLK_TCK')
-COMPONENTS = ('compositor', 'shell', 'demo', 'gtk', 'chromium', 'x11', 'xwayland')
+# Include the supervisor, its worker threads and unlisted support processes
+# in every mode. process_groups partitions separately named child trees.
+COMPONENTS = ('compositor', 'shell', 'demo', 'gtk', 'chromium', 'x11', 'xwayland', 'session')
 
 
 def digest(path):
@@ -112,11 +114,13 @@ def wakeup_delta(groups):
     initial = counters(groups[0])
     if not initial:
         return None
+    previous = initial
     for group in groups[1:]:
         current = counters(group)
-        if not current or current.keys() != initial.keys() or any(current[k] < initial[k] for k in initial):
+        if not current or current.keys() != previous.keys() or any(current[k] < previous[k] for k in previous):
             return None
-    return sum(current.values()) - sum(initial.values())
+        previous = current
+    return sum(previous.values()) - sum(initial.values())
 
 
 def snapshot_process_groups(roots, with_wakeups=False):
@@ -210,10 +214,12 @@ def summarize(samples):
         counts = [values.get(field) for name, values in result.items() if not name.startswith('viewer_')]
         return sum(counts) if all(value is not None for value in counts) else None
 
-    summary = dict(seconds=round(seconds, 3), idle_rendered_frames=after['rendered_frames'] - before['rendered_frames'],
+    summary = dict(seconds=round(seconds, 3),
                    components=result, desktop_totals={key: total(key) for key in (
                        'cpu_percent_of_one_core', 'pss_initial_kib', 'pss_final_kib',
                        'pss_anon_initial_kib', 'pss_anon_final_kib', 'wakeups')})
+    if 'rendered_frames' in before:
+        summary['idle_rendered_frames'] = after['rendered_frames'] - before['rendered_frames']
     if any('wakeups' in values for values in result.values()):
         summary['wakeups_unavailable'] = [name for name, values in result.items() if values.get('wakeups') is None]
     if 'remote' in before:
@@ -241,7 +247,8 @@ def start_browser(stack, run, resources, chromium_executable, *, environment=Non
     from browser_fixture import BrowserFixture
 
     browser = BrowserFixture(run, stack.enter_context(sync_playwright()),
-                             chromium_executable=chromium_executable, environment=environment)
+                             chromium_executable=chromium_executable or os.getenv('LUMA_TEST_CHROMIUM'),
+                             environment=environment)
     stack.callback(browser.close)
     resources.update(display=browser.display_lease.number, pids=[child.pid for child in browser.children])
     resources['port'] = int((run / 'browser-profile/DevToolsActivePort').read_text().splitlines()[0])
@@ -301,6 +308,8 @@ def remote_delta(counters):
     fields = ('sent_up', 'sent_down', 'exported_frames', 'readback_bytes')
     for first, last in zip(counters, counters[1:]):
         if (first['trace_generation'] != last['trace_generation']
+                or first['lease_generation'] != last['lease_generation']
+                or first['terminal_count'] != last['terminal_count']
                 or any(last[key] < first[key] for key in (*fields, 'trace_total'))):
             raise ValueError('Connection or frame trace reset during measurement')
     return {key: counters[-1][key] - counters[0][key] for key in fields}
@@ -329,7 +338,7 @@ def remote_counters(metrics, proxy, expected_lease):
 
 def connection_phases(control, roots, args, stack, run, result, resources, chromium_executable):
     from network_fault import FaultProxy
-    from remote_measurement import ViewerMeasurement, link_mode
+    from remote_measurement import ViewerMeasurement, link_mode, wait_connected
     from validation_remote import wait_for_frame_encoding
 
     session = json.loads((run/'session.json').read_text())
@@ -391,7 +400,7 @@ def connection_phases(control, roots, args, stack, run, result, resources, chrom
         offset = log.stat().st_size
         started = time.monotonic()
         page.goto(link)
-        page.locator('body[data-state=connected] canvas').wait_for(timeout=20000)
+        wait_connected(page)
         first_frame = time.monotonic()
         viewer = observation.read('hd')
         output = result['scene']['output']
@@ -443,6 +452,7 @@ def measured_sources(workspace, product, remote):
     if product != workspace:
         scripts.extend(['releasectl.py', 'verify-release-bundle.py'])
     runtime = [product/'scripts/run-session.py', product/'scripts/run-session.sh', product/'shell/Shell.qml',
+               *sorted((product/'scripts').glob('session_*.py')),
                *sorted((product/'crates/luma-compositor/src').rglob('*.rs'))]
     if remote:
         scripts.extend(['browser_fixture.py', 'validation_remote.py', 'verify-remote-input-integration.py',
@@ -514,8 +524,6 @@ def main():
             raise RuntimeError('Isolated desktop exited before measurement')
         session = json.loads(manifest.read_text())
         roots = {name: session[f'{name}_pid'] for name in COMPONENTS}
-        if args.connection_phases:
-            roots['session'] = session['session_pid']
         result['host_backend'] = session['host_backend']
         if args.headless:
             assert session['host_backend'] == 'headless' and session['display'] is None

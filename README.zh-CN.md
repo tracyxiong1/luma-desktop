@@ -55,7 +55,7 @@ scripts/run-session.sh --desktop-preview --with-remote
 | 保存设置、配置输入法与排查问题 | [使用手册](docs/guide.md) |
 | 合成器、Shell 与远程访问 | [运行时架构](docs/architecture.md) |
 | 内置应用 | [文件管理器](files/README.md) · [系统设置](settings/README.md) |
-| 测量滚动停顿 | [滚动诊断](harness/README.zh-CN.md) |
+| 本地测评、CI 准出、版本和同类产品对比 | [桌面基准测试](harness/README.zh-CN.md) |
 | 提交 PR、设置代码审查与验收发行包 | [审查与合并](docs/review.md) · [交付与审核](docs/delivery.md) · [持续集成](docs/ci.md) |
 
 本地检查和参与开发的方式见[贡献指南](CONTRIBUTING.md)。涉及安全或隐私的问题，请按[安全报告流程](SECURITY.md)私下反馈。

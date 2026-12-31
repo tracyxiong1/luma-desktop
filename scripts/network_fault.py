@@ -105,10 +105,12 @@ class _SharedQueueTrace:
 
 class FaultProxy:
     def __init__(self, target_port, *, delay=0, bits_per_second=None, path=None, shared_rate=False,
-                 watch_stream=None, observe_viewer=False, observe_stream=None, trace_shared=False):
+                 watch_stream=None, observe_viewer=False, observe_stream=None, trace_shared=False,
+                 backpressure=False):
         if shared_rate and not (bits_per_second and bits_per_second > 0):
             raise ValueError('a shared relay requires a positive bit rate')
         self.target_port = target_port
+        self.backpressure = backpressure
         self.observe_viewer = observe_viewer
         self.observe_stream = observe_stream
         self.delay = delay
@@ -285,7 +287,10 @@ class FaultProxy:
                 now = time.monotonic()
                 blocked = set(state['blocked'])
                 reads = [client]
-                if not state['server_eof']:
+                # A push-based desktop can produce data faster than the
+                # shaped link. Stop reading until TCP flow control catches up
+                # instead of disconnecting one peer at the relay's hard cap.
+                if not state['server_eof'] and (not self.backpressure or state['queued_down'] < 256 * 1024):
                     reads.append(server)
                 writes = []
                 for direction, destination in (('up', server), ('down', client)):

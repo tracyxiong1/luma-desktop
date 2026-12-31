@@ -843,7 +843,8 @@ def main():
         with sync_playwright() as playwright, ControlClient(session['runtime']) as control:
             viewport = {'width': 1440, 'height': 1040}
             current_scale = args.scales[0]
-            browser = BrowserFixture(run, playwright, chromium_executable=viewer_executable,
+            browser = BrowserFixture(run, playwright,
+                                     chromium_executable=viewer_executable or os.getenv('LUMA_TEST_CHROMIUM'),
                                      firefox=firefox is not None, firefox_executable=firefox,
                                      device_scale_factor=current_scale if firefox else 1)
             browser_pids = [p.pid for p in browser.children]
