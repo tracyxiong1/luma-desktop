@@ -8,7 +8,7 @@ import unittest
 from unittest.mock import patch
 
 with patch.object(sys, 'path', [str(Path(__file__).resolve().parents[1]/'scripts'), *sys.path]):
-    from desktop_catalog import EntryError, desktop_paths, expand_exec, find_executable, read_entry
+    from desktop_catalog import EntryError, desktop_paths, expand_exec, find_executable, read_entry, scan_catalog
 
 
 class DesktopMetadata(unittest.TestCase):
@@ -42,6 +42,17 @@ class DesktopMetadata(unittest.TestCase):
         with patch('desktop_catalog.MAX_FILES', 2):
             with self.assertRaises(EntryError):
                 list(desktop_paths(env))
+
+    def test_invalid_tryexec_skips_only_the_malformed_entry(self):
+        apps = self.root / 'applications'
+        apps.mkdir()
+        data = self.entry.read_bytes()
+        (apps / 'bad.desktop').write_bytes(data.replace(b'TryExec=app', b'TryExec=app\x00suffix'))
+        (apps / 'good.desktop').write_bytes(data)
+        env = dict(self.env, XDG_DATA_HOME=str(self.root), XDG_DATA_DIRS=str(self.root / 'unused'))
+        entries, errors = scan_catalog(env)
+        self.assertEqual(list(entries), ['good.desktop'])
+        self.assertEqual(errors, [])
 
     def test_explicit_path_rechecks_permissions_and_link_targets(self):
         link = self.root/'alias'

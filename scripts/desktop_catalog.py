@@ -315,6 +315,8 @@ def _executable_path(value):
 
 
 def find_executable(value, environment):
+    if '\x00' in value:
+        return None
     if '/' in value:
         path = _executable_path(value) if type(value) is str and len(value) <= 512 else Path(value)
         return str(path) if path.is_absolute() and path.is_file() and os.access(path, os.X_OK) else None
