@@ -43,6 +43,13 @@ impl ClipboardSnapshot {
 }
 
 impl Luma {
+    pub(crate) fn deferred_clipboard_source(&self) -> Option<&SelectionSource> {
+        self.clipboard_snapshot
+            .as_ref()
+            .filter(|s| s.generation == self.clipboard_generation && s.deferred)
+            .map(|s| &s.source)
+    }
+
     pub(crate) fn retain_clipboard_snapshot(&mut self, source: &SelectionSource) -> bool {
         if self.session_locked() {
             return false;

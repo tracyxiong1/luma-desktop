@@ -1,5 +1,6 @@
 // Adapted from Smithay Smallvil v0.7.0; see licenses/Smithay-MIT.txt.
 mod compositor;
+mod data_device;
 mod scaling;
 pub(crate) mod text_input;
 pub(crate) mod xdg_foreign;
@@ -32,7 +33,7 @@ use smithay::wayland::selection::primary_selection::{
 use smithay::wayland::selection::{
     clear_destroyed_client_selection, SelectionHandler, SelectionSource, SelectionTarget,
 };
-use smithay::{delegate_data_device, delegate_primary_selection, delegate_seat};
+use smithay::{delegate_primary_selection, delegate_seat};
 
 impl SeatHandler for Luma {
     type KeyboardFocus = KeyboardFocus;
@@ -126,6 +127,11 @@ impl SelectionHandler for Luma {
     }
 
     fn selection_source_destroyed(&mut self, target: SelectionTarget, source: SelectionSource) {
+        if target == SelectionTarget::Clipboard
+            && self.departed_copies.cancelled.remove(&source.id())
+        {
+            return;
+        }
         if target == SelectionTarget::Clipboard && self.retain_clipboard_snapshot(&source) {
             return;
         }
@@ -336,8 +342,6 @@ impl ServerDndGrabHandler for Luma {
         }
     }
 }
-
-delegate_data_device!(Luma);
 
 impl PrimarySelectionHandler for Luma {
     fn primary_selection_state(&self) -> &PrimarySelectionState {

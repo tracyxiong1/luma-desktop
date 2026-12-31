@@ -1,6 +1,9 @@
 //! Allow a delivered copy or cut to finish across a focus change.
 
-use std::time::{Duration, Instant};
+use std::{
+    collections::{HashSet, VecDeque},
+    time::{Duration, Instant},
+};
 
 use smithay::{
     backend::input::{KeyState, Keycode},
@@ -21,6 +24,7 @@ use crate::{
 };
 
 const COPY_TIMEOUT: Duration = Duration::from_secs(2);
+const MAX_DEPARTED_COPIES: usize = 32;
 
 // The IME may still be returning Ctrl+C/X when Super+Tab is released.
 // Keep the original focus until delivery. Once the press is acknowledged,
@@ -53,6 +57,20 @@ pub(crate) struct ClipboardCopy {
     leave: Option<Serial>,
 }
 
+// A slow client can regain focus before processing the copy that preceded
+// its leave. Keep the delivered serials even if a new copy takes its place.
+struct DepartedCopy {
+    surface: ObjectId,
+    serials: [Option<Serial>; 3],
+    generation: u64,
+}
+
+#[derive(Default)]
+pub(crate) struct DepartedCopies {
+    pending: VecDeque<DepartedCopy>,
+    pub(crate) cancelled: HashSet<ObjectId>,
+}
+
 impl ClipboardCopy {
     pub(crate) fn retired_own_source(&mut self, source: &SelectionSource, generation: u64) -> bool {
         if self.generation == generation && self.surface.id().same_client_as(&source.id()) {
@@ -80,15 +98,53 @@ impl ClipboardCopy {
         }
     }
 
-    pub(crate) fn left(&mut self, surface: &WlSurface, serial: Serial) {
+    pub(crate) fn left(
+        &mut self,
+        surface: &WlSurface,
+        serial: Serial,
+        copies: &mut DepartedCopies,
+    ) {
         // GTK can use the leave serial when the copy key and leave arrived in one batch.
         if self.surface == *surface && self.press.is_some() && self.leave.is_none() {
             self.leave = Some(serial);
+            // A copy with an empty selection need never publish a source.
+            if copies.pending.len() == MAX_DEPARTED_COPIES {
+                copies.pending.pop_front();
+            }
+            copies.pending.push_back(DepartedCopy {
+                surface: surface.id(),
+                serials: [self.press, self.release, self.leave],
+                generation: self.generation,
+            });
         }
     }
 }
 
 impl Luma {
+    pub(crate) fn superseded_copy(&mut self, device: &ObjectId, serial: Serial) -> bool {
+        let pending = &mut self.departed_copies.pending;
+        let Some(idx) = pending.iter().position(|copy| {
+            copy.surface.same_client_as(device) && copy.serials.contains(&Some(serial))
+        }) else {
+            return false;
+        };
+        let copy = &pending[idx];
+        // GTK may retire its own old source while publishing the new one.
+        // In that case retired_own_source advanced this very copy as well.
+        let superseded = copy.generation != self.clipboard_generation
+            && !self.clipboard_copy.as_ref().is_some_and(|live| {
+                live.generation == self.clipboard_generation
+                    && live.surface.id() == copy.surface
+                    && live.press == copy.serials[0]
+            });
+        // A toolkit can submit multiple sources for one gesture. A rejected
+        // request must not make the other serials valid again.
+        if !superseded {
+            pending.remove(idx);
+        }
+        superseded
+    }
+
     pub(crate) fn defer_switch_for_copy(&mut self) -> bool {
         let Some(copy) = self.clipboard_copy.as_ref() else {
             return false;
