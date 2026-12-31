@@ -326,7 +326,12 @@ export class ConnectionHealth {
   sendProbe(extra) {
     // The echo acknowledges every write before the probe, including the
     // framebuffer request if the browser still reports it as buffered.
-    const nonce = 'luma-health:' + crypto.randomUUID().replaceAll('-', '');
+    // Preserve the full 16-byte challenge and the text control prefix.
+    // Older gateways accept only an echo of a hex UUID.
+    const token = this.limits.base64_probes === true
+      ? btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(16)))).slice(0, 22)
+      : crypto.randomUUID().replaceAll('-', '');
+    const nonce = 'luma-health:' + token;
     if (extra && this.socket.bufferedAmount + nonce.length > this.limits.send_bytes) return;
     this.pending = { nonce,
       started: performance.now(), extra, received: this.receivedBytes };

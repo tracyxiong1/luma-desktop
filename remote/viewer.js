@@ -73,6 +73,8 @@ const SLOW_FRAME_HOLD_MS = 3000;
 // cannot postpone the return to lossless updates indefinitely.
 const HD_REFINE_DEADLINE_MS = 2400;
 const HD_PRESSURE_HOLD_MS = 5000;
+const HD_RECOVERY_GUARD_MS = 900;
+const HD_PAINT_PAIR_MS = 650;
 const CONNECTION_END_MESSAGES = {
   graphics_timeout: t('桌面画面停止响应，已暂停操作。请重新连接。'),
   transport_closed: t('桌面连接中断，已暂停操作。请重新连接。'),
@@ -560,12 +562,30 @@ class ClearRFB extends RFB {
       if (!(now < this.hdPressure?.until)) this.hdPressure = {};
       const pressure = this.hdPressure;
       pressure.until = now + HD_PRESSURE_HOLD_MS;
+      // Remember a slow Tight transfer that started during wheel
+      // recovery. Never renegotiate while the protected update drains.
+      if (!complete && !this.scrollPreviewQuality && this.health.limits.lossless_webp &&
+          this._FBU.encoding === encodings.encodingTight &&
+          pressure.wheelRecovery && pressure.wheelRecovery === this.hdLosslessUntil &&
+          frame.time < pressure.wheelRecovery && frame.time >= pressure.wheelRecovery - HD_RECOVERY_GUARD_MS)
+        frame.wheelRecovery = pressure.wheelRecovery;
       // Don't interrupt the exporter's own lossless refinement.
       if (!this.scrollPreviewQuality && !(frame.time < this.hdLosslessUntil) &&
           this._FBU.encoding !== LUMA_WEBP && this._FBU.encoding !== LUMA_DENSE) {
         pressure.restoreBy = now + HD_REFINE_DEADLINE_MS;
         this.previewMotion(SLOW_SCROLL_QUALITY, 500);
       }
+    }
+    // Once per gesture, after a full lossless update and the guard,
+    // negotiate a smaller successor before the normal completion pull.
+    if (complete && frame.wheelRecovery && frame.wheelRecovery === this.hdLosslessUntil &&
+        frame.wheelRecovery === this.hdPressure?.wheelRecovery && this.health.limits.lossless_webp &&
+        now >= frame.wheelRecovery && now < this.hdPressure.until &&
+        !this.scrollPreviewQuality && !this.frameCopied && !frame.pulled &&
+        bytes >= 256 * 1024 && bytes * 8 < elapsed * SLOW_FRAME_BITS_PER_MS && this.inputConnected()) {
+      this.hdPressure.wheelRecovery = 0;
+      this.hdPressure.restoreBy = now + HD_REFINE_DEADLINE_MS;
+      this.previewMotion(SLOW_SCROLL_QUALITY, 500);
     }
     if (complete && now < this.hdPressure?.until && bytes >= 24 * 1024 &&
         this.scrollPreviewQuality === SLOW_SCROLL_QUALITY) {
@@ -574,7 +594,7 @@ class ClearRFB extends RFB {
       // not pin the preview to a connection that has recovered.
       if (elapsed >= 45 && bytes * 8 < elapsed * SLOW_FRAME_BITS_PER_MS)
         pressure.until = now + HD_PRESSURE_HOLD_MS;
-      if (now - pressure.lastPaint < 650) pressure.movingUntil = now + 600;
+      if (now - pressure.lastPaint < HD_PAINT_PAIR_MS) pressure.movingUntil = now + 600;
       pressure.lastPaint = now;
     }
   }
@@ -946,6 +966,13 @@ class ClearRFB extends RFB {
         this._FBU.encoding !== encodings.encodingCopyRect) {
       this.changedPixels = (this.changedPixels || 0) + this._FBU.width * this._FBU.height;
     }
+    // A Dock click can arrive while the previous popup is still decoding.
+    // Only a fresh Dock response can arm the wait for a cold window.
+    if (complete && this.launchWait && (!this.frameStart || this.frameStart !== this.launchWait.prior) &&
+        this._FBU.width * this._FBU.height >= 4096) {
+      if (this._FBU.y >= this._fbHeight - 160) this.launchWait.dock = true;
+      else this.launchWait = null;
+    }
     // Keep bandwidth sampling paused until the first bottom-edge image arrives.
     // Ignore fragments, tiny health responses and updates outside the strip.
     if (complete && this.awaitingDockPixels && this._FBU.width * this._FBU.height > 256 &&
@@ -1206,6 +1233,19 @@ class ClearRFB extends RFB {
   _handleMouse(event) {
     if (this.secondaryInput || this.touchInputInProgress) return stopEvent(event);
     if (event.type === 'mousemove' || event.type === 'mousedown') this.pad?.hide();
+    // A stationary mousemove immediately before a click can make Wayland
+    // clients schedule a hover frame and defer the press by one refresh.
+    // Only elide a duplicate of the last sent position. Leave pending
+    // motion, viewport transforms, scrolling, drags and all edges to noVNC.
+    if (event.type === 'mousemove' && !event.buttons && !this._mouseButtonMask &&
+        !event.movementX && !event.movementY && this._mouseMoveTimer == null &&
+        this.inputConnected() && this.lastPointer && !this.dragViewport &&
+        !this.waitingForOutputBoundary && !this.previewRegions[this.previewView]) {
+      const {x, y} = clientToElement(event.clientX, event.clientY, this._canvas);
+      if (x === this._mousePos.x && y === this._mousePos.y &&
+          this._display.absX(x) === this.lastPointer[0] &&
+          this._display.absY(y) === this.lastPointer[1]) return stopEvent(event);
+    }
     if (event.type === 'mousedown' || event.type === 'mouseup') {
       this.pixelCarry = null;
       this.wheelAxes = null;
@@ -1230,6 +1270,7 @@ class ClearRFB extends RFB {
       if (down) this.requestInputFrame();
       return;
     }
+    if (event.type === 'mousedown') this.launchWait = null;
     // A click just after launching an app can replace its initial
     // window before the previous state reaches a slow HD viewer.
     if (event.type === 'mousedown' && event.button === 0 && this.inputConnected() &&
@@ -1274,6 +1315,8 @@ class ClearRFB extends RFB {
         // first section change on those links.
         if (bottom && (!this.losslessStripBudget || this.losslessBitsPerMs < 5000)) {
           this.launchPreviewUntil = now + 6000;
+          if (this.losslessBitsPerMs < 2200 && this.health?.limits?.dock_sweep_quality === 4)
+            this.launchWait = {prior:this.frameStart};
         } else if (!this.scrollPreviewQuality && (afterLaunch || large)) {
           this.transitionFrameAt = now;
           this.transitionUntil = now + 2000;
@@ -1284,7 +1327,11 @@ class ClearRFB extends RFB {
     if (event.type === 'mousedown') {
       // Focus changes can expose a whole window in one update. Preserve
       // its pixels instead of scheduling a second repaint behind clicks.
-      if (hd.checked) this.hdLosslessUntil = performance.now() + 900;
+      if (hd.checked) this.hdLosslessUntil = performance.now() + HD_RECOVERY_GUARD_MS;
+      if (this.hdPressure) {
+        this.hdPressure.wheelActive = false;
+        this.hdPressure.wheelRecovery = 0;
+      }
       if (event.button === 0 && this.sceneChanges >= 3 && performance.now() < this.sceneUntil) {
         this.restoreStandardText();
       }
@@ -1305,7 +1352,7 @@ class ClearRFB extends RFB {
     if (event.type === 'mousedown') this.requestInputFrame();
   }
   // Temporary scroll quality requires an exporter that repaints on release.
-  trackHDScroll(now, magnitude, discrete = false) {
+  trackHDScroll(now, magnitude, discrete = false, pixelNotch = false) {
     if (!this.fullFrameReady || this.waitingForOutputBoundary) return;
     if (!hd.checked) {
       if (this.health?.limits?.constrained_scroll_quality !== 1) return;
@@ -1361,14 +1408,31 @@ class ClearRFB extends RFB {
       this._sendEncodings();
     }
     this.lastWheelAt = now;
+    const slowRoundTrip = this.initRoundTripMs >= 60 &&
+      this.losslessBitsPerMs >= NARROW_PULL_BITS_PER_MS && this.losslessBitsPerMs <= 6000;
     if (pressured && (notch || this.scrollTravel >= 180 || this.scrollPreviewQuality === SLOW_SCROLL_QUALITY)) {
       this.hdPressure.restoreBy = now + HD_REFINE_DEADLINE_MS;
+      this.hdPressure.wheelActive = true;
       this.launchPreviewUntil = this.transitionUntil = 0;
       if (rapid && !this.fastWheel) {
         this.fastWheel = true;
         if (this.scrollPreviewQuality === SLOW_SCROLL_QUALITY) this._sendEncodings();
       }
+      // Renegotiating the preview can spend the pending pull on a cursor
+      // update. Refill it once before sending a fresh notch, so its pixels
+      // don't have to wait a second round trip. Leave busy streams alone.
+      const firstStep = discrete && notch && !continuing && !this.scrollPreviewQuality &&
+        slowRoundTrip && !this.frameStart && !this.initialPullDeferred &&
+        !this.continuousUpdatesSupported && !document.hidden && !this._display.pending();
       this.previewMotion(SLOW_SCROLL_QUALITY, 500);
+      // A previous dense repaint can keep pressure active for seconds.
+      // Once a fine scroll produces cheap verified copies, keep the same
+      // bounded overlap as ordinary motion instead of waiting a full RTT.
+      const smallCopy = continuing && magnitude <= 24 && now < this.smallCopyUntil &&
+        this.lastFragmentMs < 45 && !this.frameStart && !this.initialPullDeferred &&
+        !this.continuousUpdatesSupported && !document.hidden && now >= (this.nextReusePull || 0);
+      if (firstStep) this.requestInputFrame();
+      else if (smallCopy && this.requestInputFrame()) this.nextReusePull = now + 56;
       return;
     }
     // Avoid queuing another costly lossless frame before motion is
@@ -1381,8 +1445,6 @@ class ClearRFB extends RFB {
     // Two three-line wheel events are only 114 units, but can expose 240
     // logical pixels. Avoid queuing detailed strips for another round trip
     // on a slow HD link. Keep the higher threshold for pixel gestures.
-    const slowRoundTrip = this.initRoundTripMs >= 60 &&
-      this.losslessBitsPerMs >= NARROW_PULL_BITS_PER_MS && this.losslessBitsPerMs <= 6000;
     const quickPair = rapid && !compact && (discrete ? slowRoundTrip : this.scrollTravel >= 120) &&
       this.scrollPreviewQuality === MEDIUM_SCROLL_QUALITY && this.hdScrollQuality === SLOW_SCROLL_QUALITY &&
       this.health?.limits?.recovery_quality === MEDIUM_SCROLL_QUALITY &&
@@ -1391,7 +1453,8 @@ class ClearRFB extends RFB {
     // A large pixel step on a slow 2x link can queue a lossless strip
     // before sustained motion is detected. Start with the gentler preview
     // only when the exporter can repaint it after an isolated step.
-    if (!this.scrollPreviewQuality && !compact && !discrete && magnitude >= 60 &&
+    const largeStep = pixelNotch ? notch : !discrete && magnitude >= 60;
+    if (!this.scrollPreviewQuality && !compact && largeStep &&
         !continuing && this.hdScrollQuality === SLOW_SCROLL_QUALITY &&
         this.health?.limits?.recovery_quality === MEDIUM_SCROLL_QUALITY) {
       this.previewMotion(MEDIUM_SCROLL_QUALITY, 240);
@@ -1492,7 +1555,13 @@ class ClearRFB extends RFB {
     // A slow update can still be in flight when the wheel stops. Release
     // the lowest quality now and wait briefly for the stream to drain.
     const pressure = this.hdPressure;
-    const holdUntil = this.frameStart?.saturated ? now + 500 : pressure?.movingUntil;
+    // A new update can still be arriving when the preview timer fires.
+    // Give it the rest of the existing two-paint window, within restoreBy.
+    const frame = this.frameStart;
+    let holdUntil = frame?.saturated ? now + 500 : pressure?.movingUntil;
+    if (frame && !this.frameCopied && frame.time >= pressure?.lastPaint &&
+        (this.imageReuse?.wireBytes ?? this.health?.receivedBytes) - frame.wire >= 24 * 1024)
+      holdUntil = Math.max(holdUntil || 0, pressure.lastPaint + HD_PAINT_PAIR_MS);
     if (hd.checked && this.scrollPreviewQuality === SLOW_SCROLL_QUALITY &&
         now < holdUntil && now < pressure?.restoreBy && rfb === this) {
       if (this.fastWheel) {
@@ -1524,7 +1593,12 @@ class ClearRFB extends RFB {
     // A pointer entering a newly opened pane often precedes a wheel
     // gesture. Avoid queueing a full lossless repaint ahead of that input.
     const entering = now < this.launchUntil && now - this.launchEntryAt < 650;
-    if (remaining > 0 && (entering || this.frameStart || now - this.transitionFrameAt < 240)) {
+    // A late window sent losslessly can block subsequent input for seconds.
+    // Reuse the existing transition deadline without moving it or pulling again.
+    const waiting = this.launchWait?.dock && now < this.launchUntil && now < this.launchPreviewUntil &&
+      this.scrollPreviewQuality === 4 && hd.checked && !document.hidden && this.fullFrameReady &&
+      !this.waitingForOutputBoundary && rfb === this && this.inputConnected();
+    if (remaining > 0 && (waiting || entering || this.frameStart || now - this.transitionFrameAt < 240)) {
       this.scrollEnd = setTimeout(() => this.finishPreview(), Math.min(remaining, 120));
       return;
     }
@@ -1535,14 +1609,24 @@ class ClearRFB extends RFB {
     this.wheelTailTimer = null;
     this.lastWheelFrameStart = undefined;
     clearTimeout(this.scrollTailPull);
+    this.launchWait = null;
+    const refiningResize = this.resizePreviewUntil;
     this.resizePreviewUntil = 0;
     this.launchPreviewUntil = 0;
     this.transitionUntil = 0;
     if (!this.scrollPreviewQuality) return;
-    // A level-6 compact pane can be the very first slow transfer on a
-    // link. A response that started in this interval is still refinement
-    // even if it takes much longer to finish.
-    if (hd.checked) this.hdLosslessUntil = performance.now() + 900;
+    // Shrinking a slow HD desktop can split its lossless repaint across
+    // several pulls. A late band must not start another preview on its own.
+    // Still learn the link rate and respond immediately to fresh input.
+    if (hd.checked) {
+      this.hdLosslessUntil = performance.now() + (refiningResize ? HD_REFINE_DEADLINE_MS : HD_RECOVERY_GUARD_MS);
+      const pressure = this.hdPressure;
+      if (pressure) {
+        pressure.wheelRecovery = pressure.wheelActive && !refiningResize &&
+          this.scrollPreviewQuality === SLOW_SCROLL_QUALITY ? this.hdLosslessUntil : 0;
+        pressure.wheelActive = false;
+      }
+    }
     const standardScroll = !hd.checked && this.scrollPreviewQuality === SLOW_SCROLL_QUALITY;
     clearTimeout(this.scrollEnd);
     this.scrollPreviewQuality = 0;
@@ -1595,8 +1679,6 @@ class ClearRFB extends RFB {
     const magnitude = Math.max(Math.abs(event.deltaX), Math.abs(event.deltaY)) * unit;
     // Empty wheel samples must neither start nor prolong a pixel gesture.
     if (!magnitude) return;
-    if (!event.ctrlKey) this.trackHDScroll(now, magnitude,
-      mode === WheelEvent.DOM_DELTA_LINE || magnitude >= 100);
     const posKey = [event.clientX, event.clientY, event.shiftKey, event.altKey, event.metaKey];
     // Match the compositor's finger timeout. A trackpad can accelerate past
     // 50px, but keep large single-axis steps and 100/120px mouse notches discrete.
@@ -1613,9 +1695,16 @@ class ClearRFB extends RFB {
     // A diagonal pixel sample can start above the single-axis notch
     // threshold. Rounding it to wheel buttons discards the smaller axis.
     const diagonal = event.deltaX !== 0 && event.deltaY !== 0;
-    if (this.pixelScroll && !this.previewRegions[this.previewView] &&
-        mode === WheelEvent.DOM_DELTA_PIXEL && !event.ctrlKey &&
-        magnitude < (continuing || diagonal ? 100 : 50)) {
+    const precisePixels = this.pixelScroll && !this.previewRegions[this.previewView] &&
+      mode === WheelEvent.DOM_DELTA_PIXEL && !event.ctrlKey &&
+      magnitude < (continuing || diagonal ? 100 : 50);
+    // Let motion detection use the same unit as the input sent below.
+    // A new 50 px single-axis step sends a notch, while an accelerating
+    // or diagonal trackpad gesture can still send 50 px as pixels.
+    const pixelNotch = mode === WheelEvent.DOM_DELTA_PIXEL && !precisePixels && magnitude >= 50 && magnitude < 100;
+    if (!event.ctrlKey) this.trackHDScroll(now, magnitude,
+      mode === WheelEvent.DOM_DELTA_LINE || magnitude >= 100 || pixelNotch, pixelNotch);
+    if (precisePixels) {
       // Qt Wayland can turn each fractional sample into a whole pixel.
       // Carry signed fractions across the gesture, including reversals.
       if (!continuing) carry = this.pixelCarry = {key: posKey, x: 0, y: 0, travelX: 0, travelY: 0};
@@ -3251,6 +3340,7 @@ async function updateOutput(client, connectionLease, secondaryChange = null, ref
     const geometryDeadline = performance.now() + 6000;
     let frameDeadline = null;
     let refresh = null;
+    let requestedSize = false;
     // A foreground return with the same presented configuration has
     // already checked the geometry too. Recheck after fresh pixels arrive.
     let presentedWhileDecoding = reuseLayout ? capabilities : null;
@@ -3259,12 +3349,22 @@ async function updateOutput(client, connectionLease, secondaryChange = null, ref
       const { canvas, output: primary, outputs, secondary_connected: secondary } = snapshot;
       const output = canvas ?? primary;
       const right = outputs.find(candidate => !candidate.primary);
-      const hasExpectedGeometry = output.configuration_id === applied.configuration_id && output.scale === scale &&
-          output.width === width && output.height === height &&
-          client._fbWidth === output.physical_width && client._fbHeight === output.physical_height;
+      const hasExpectedLayout = output.configuration_id === applied.configuration_id && output.scale === scale &&
+          output.width === width && output.height === height;
+      const hasExpectedGeometry = hasExpectedLayout && client._fbWidth === output.physical_width &&
+          client._fbHeight === output.physical_height;
       const secondaryReady = !secondaryChange ||
         (rotating ? right?.rotation === secondaryChange.rotation : secondary === secondaryChange.connected);
       const hasPresentation = output.presented_configuration_id === applied.configuration_id;
+      // Initial pulls are suspended. Give the exporter a request on which
+      // to deliver DesktopSize without waiting for the next health tick.
+      // This pixel never replaces the boundary and full refresh below.
+      if (client.initialPullDeferred && !requestedSize && secondaryReady && hasExpectedLayout &&
+          hasPresentation && !hasExpectedGeometry && !client.waitingForOutputBoundary &&
+          !document.hidden && current()) {
+        client.requestHealthFrame();
+        requestedSize = true;
+      }
       const now = performance.now();
       if (hasExpectedGeometry && secondaryReady && hasPresentation) {
         if (frameDeadline === null) {

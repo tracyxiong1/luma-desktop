@@ -19,6 +19,7 @@ import traceback
 
 sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(ROOT / 'remote'), str(ROOT / 'scripts')]
 
 
 def digest(path):
@@ -29,6 +30,7 @@ def check(module):
     source = 'f' * 32
     owner = module.InputOwner.__new__(module.InputOwner)
     owner.source_epoch = source
+    owner.delivery = 'host'
     owner._request_lock = threading.Lock()
     owner._state_lock = threading.Lock()
     owner._owner = (9, os.getpid(), 1)

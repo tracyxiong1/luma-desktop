@@ -150,6 +150,29 @@ export function copyVisibleStrip(display, canvas, socket, rect, leading = false,
     const previous = stripDamage.get(display);
     if (!previous || overlaps(previous.bounds) || overlaps(previous.strip)) return false;
   }
+  // The leading band is still present on screen. A canvas-to-canvas
+  // draw avoids allocating and reading back megabytes of RGBA per step.
+  // Clip the copy so an alpha channel cannot clear the rest of the frame.
+  const target = display._drawCtx;
+  if (leading && scrolling && !compact && display._target === canvas &&
+      display._targetCtx && target?.canvas && target.canvas === display._backbuffer &&
+      target.canvas !== canvas && target.canvas.width === canvas.width && target.canvas.height === canvas.height &&
+      typeof Path2D === 'function') {
+    if (target.isContextLost?.() || display._targetCtx.isContextLost?.()) return null;
+    const area = new Path2D();
+    area.rect(x, y, width, height);
+    target.save();
+    try {
+      target.clip(area);
+      target.globalCompositeOperation = 'copy';
+      target.drawImage(canvas, sx, sy, width, height, x, y, width, height);
+    } finally {
+      target.restore();
+    }
+    display._damage(x, y, width, height);
+    socket.rQskipBytes(4);
+    return true;
+  }
   const bounds = !leading && stripDamage.has(display) && {...dirty};
   // A failed read returns null so the decoder gets the untouched packet
   // and this preview pauses sampling. A failed write must never be replayed.

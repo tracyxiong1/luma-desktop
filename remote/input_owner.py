@@ -58,6 +58,42 @@ class Lease:
 
 
 class InputOwner:
+    _pump_event = None
+
+    @contextmanager
+    def pump_events(self):
+        """One reader per owner. Fall back to polling if no selectable FD is available."""
+        fd = None
+        with self._state_lock:
+            if self._pump_event is None:
+                try:
+                    fd = os.eventfd(0, os.EFD_CLOEXEC | os.EFD_NONBLOCK)
+                except OSError:
+                    pass
+                if fd is not None and fd >= 1024:  # Linux select() FD_SETSIZE
+                    os.close(fd)
+                    fd = None
+                self._pump_event = fd
+        try:
+            yield fd
+        finally:
+            if fd is not None:
+                with self._state_lock:
+                    self._pump_event = None
+                os.close(fd)
+
+    def _wake_pump_locked(self):
+        # Hold the same lock while writing and detaching the descriptor.
+        if self._pump_event is not None:
+            try:
+                os.eventfd_write(self._pump_event, 1)
+            except BlockingIOError:
+                pass  # Already readable.
+
+    def wake_pump(self):
+        with self._state_lock:
+            self._wake_pump_locked()
+
     def __init__(self, runtime, source_epoch, exporter_pid, exporter_start_ticks, event=None, *, delivery='host'):
         if not re.fullmatch(r'[0-9a-fA-F]{32}', source_epoch):
             raise ValueError('Invalid remote source epoch')
@@ -118,6 +154,7 @@ class InputOwner:
         # makefile buffer, inherited descriptor, or unbounded join is involved.
         with self._state_lock:
             self._failure = self._failure or reason
+            self._wake_pump_locked()
             connection, self._socket = self._socket, None
         if connection is not None:
             try:
@@ -130,6 +167,7 @@ class InputOwner:
     def close(self):
         with self._state_lock:
             self._closing = True
+            self._wake_pump_locked()
         self.fail('gateway_stopping')
 
     def stopping(self):
@@ -210,6 +248,8 @@ class InputOwner:
         complete = False
         with self._state_lock:
             self._remote = dict(value)
+            if value['phase'] != 'active':
+                self._wake_pump_locked()
             if self._retiring and value['phase'] == 'fenced':
                 if (self._lease is None or not self._lease.matches(value) or value.get('marker_down') is not False or
                         value['terminal_count'] != self._lease.expected_terminal):
@@ -295,6 +335,7 @@ class InputOwner:
                 # the new acquire RPC. A delayed old disconnect cannot set the
                 # retiring flag while the new grant is being acknowledged.
                 self._lease = None
+                self._wake_pump_locked()
                 self._acquiring = True
             try:
                 reply = self._rpc('remote_input_acquire', deadline, source_epoch=self.source_epoch,
@@ -325,6 +366,7 @@ class InputOwner:
             if lease is not self._lease:
                 raise OwnerError('stale_connection', 409)
             self._retiring = True
+            self._wake_pump_locked()
             self._retire_reason = self._retire_reason or reason
 
     def begin_retire(self, lease, reason, *, handoff=False):
