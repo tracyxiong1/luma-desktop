@@ -44,6 +44,26 @@ def tracked_issue(domain):
         page += 1
 
 
+def has_ci_label(labels):
+    return any(label['name'].casefold() == 'ci' for label in labels)
+
+
+def label_tracker(issue):
+    # Save the report first so a label failure can be retried on the next update.
+    if issue['state'] != 'open' or has_ci_label(issue['labels']):
+        return
+    if not has_ci_label(api('labels?per_page=100')):
+        try:
+            api('labels', 'POST', dict(name='ci', color='1D76DB', description='Continuous integration'))
+        except RuntimeError:
+            # The other workflow may have created it, or it was on a later page.
+            api('labels/ci')
+    # Add only our label so concurrent triage cannot lose a maintainer's labels.
+    labels = api(f"issues/{int(issue['number'])}/labels", 'POST', dict(labels=['ci']))
+    if not has_ci_label(labels):
+        raise RuntimeError('Missing ci label on tracking issue')
+
+
 def previous_green(domain, number):
     # Ordinary pushes may have exercised only docs or smoke. Use only a
     # scheduled, first-attempt full run as a comparison point.
@@ -96,7 +116,8 @@ def update(domain, outcomes, number, run, sha):
         # Advance only the hidden per-check counters so a delayed failure
         # cannot undo a newer successful observation.
         body = header + '\n' + issue['body'].split('\n', 1)[1]
-        api(f"issues/{int(issue['number'])}", 'PATCH', dict(body=body))
+        issue = api(f"issues/{int(issue['number'])}", 'PATCH', dict(body=body))
+        label_tracker(issue)
         return
     lines = [header, f'[本轮检查]({URL}/actions/runs/{run}) · [提交 `{sha[:9]}`]({URL}/commit/{sha})', '']
     if pending:
@@ -117,9 +138,10 @@ def update(domain, outcomes, number, run, sha):
     if len(body) > 65000:
         raise ValueError('Tracking report too large')
     if issue:
-        api(f"issues/{int(issue['number'])}", 'PATCH', dict(body=body, state='open' if pending else 'closed'))
+        issue = api(f"issues/{int(issue['number'])}", 'PATCH', dict(body=body, state='open' if pending else 'closed'))
     else:
-        api('issues', 'POST', dict(title=TITLES[domain], body=body))
+        issue = api('issues', 'POST', dict(title=TITLES[domain], body=body))
+    label_tracker(issue)
 
 
 def desktop(env):
