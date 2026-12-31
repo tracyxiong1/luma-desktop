@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 from harness import cli
 from harness.evaluate import evaluate, status
-from harness.report import publish, scroll_rows
+from harness.report import page_travel, publish, scroll_rows
 
 
 def grid_result():
@@ -54,6 +54,116 @@ class ScrollHarness(unittest.TestCase):
     def read(self, data, code=None):
         self.path.write_text(json.dumps(data))
         return evaluate(self.path, code)
+
+    def fixed_pair(self):
+        data = pair_result()
+        for name, row in data.items():
+            row.update(wheel_delta=3, disable_smooth_scrolling=True, scroll_events=8,
+                       wheel_segments=[2400, -2400] * 3, page_wheel=dict(count=7, total=0, distance=14400))
+            positions = [16000, 16000, 18400, 16000, 18400, 16000, 18400, 16000]
+            if name == 'luma':
+                positions[-2] -= 120
+            samples = [[max(0, n-1)*10, y] for n, y in enumerate(positions)]
+            wheel = [[0, 0, 0]] + [[10*i, 0, delta] for i, delta in enumerate(row['wheel_segments'], 1)]
+            row['excursions'] = [dict(delta=delta, events=1, min_px=y-16000, max_px=y-16000)
+                                 for delta, y in zip(row['wheel_segments'], positions[2:])]
+            (self.root / f'{name}-wheel.json').write_text(json.dumps(wheel))
+            (self.root / f'{name}-positions.json').write_text(json.dumps(samples))
+        return self.read(data, 0)
+
+    def test_compare_observed_positions_and_dom_without_changing_verdict(self):
+        report = self.fixed_pair()
+        original = json.loads(json.dumps(report))
+        cli.record_travel(report)
+        traces = report.pop('page_travel')
+        self.assertEqual(report, original)
+        self.assertEqual(traces['Luma']['positions'], [2400, -2400, 2400, -2400, 2280, -2280])
+        self.assertEqual(traces['Luma']['wheel'], [2400, -2400] * 3)
+        self.assertEqual(traces['TigerVNC']['positions'], traces['TigerVNC']['wheel'])
+        self.assertNotEqual(traces['Luma']['sha256'], traces['TigerVNC']['sha256'])
+        with patch.object(cli, 'ROOT', self.root), redirect_stdout(io.StringIO()) as messages:
+            self.assertEqual(cli.main(['report', str(self.path)]), 2)
+        self.assertIn('wheel 14400 CSS px, positions 14160 CSS px', messages.getvalue())
+        output, = self.root.glob('.local/harness/*/report.json')
+        self.assertEqual(json.loads(output.read_text())['reports'][0]['page_travel'], traces)
+        html = output.with_name('index.html').read_text()
+        self.assertIn('14,160', html)
+        self.assertIn('14,400', html)
+        self.assertIn('分段不同', html)
+
+    def test_position_archive_must_match_the_measured_run(self):
+        report = self.fixed_pair()
+        trace = self.root / 'tiger-positions.json'
+        valid = json.loads(trace.read_bytes())
+        for samples in (None, 'not samples', valid[:-1], valid[::-1], valid[:-1] + [[4, 16001]],
+                        [[0, False]] + valid[1:], valid[:3] + [[1, float('nan')]] + valid[4:],
+                        valid[:3] + [[1, 20000]] + valid[4:]):
+            with self.subTest(samples=samples):
+                if samples is None:
+                    trace.unlink()
+                else:
+                    trace.write_text(json.dumps(samples))
+                inspected = dict(report)
+                cli.record_travel(inspected)
+                self.assertIsNone(inspected['page_travel']['TigerVNC']['positions'])
+                self.assertIsNotNone(inspected['page_travel']['Luma']['positions'])
+        self.path.write_text('{}')
+        cli.record_travel(report)
+        self.assertNotIn('page_travel', report)
+
+    def test_other_trial_with_equal_sample_count_span_and_offset_is_unavailable(self):
+        report = self.fixed_pair()
+        trace = self.root / 'tiger-positions.json'
+        valid = json.loads(trace.read_bytes())
+        for samples in (json.loads((self.root / 'luma-positions.json').read_bytes()),
+                        [[t + 1000, y] for t, y in valid]):
+            trace.write_text(json.dumps(samples))
+            cli.record_travel(report)
+            self.assertIsNone(report['page_travel']['TigerVNC']['positions'])
+        trace.write_text(json.dumps(valid))
+        (self.root / 'tiger-wheel.json').unlink()
+        cli.record_travel(report)
+        self.assertIsNone(report['page_travel']['TigerVNC']['positions'])
+
+    def test_native_smooth_scroll_has_no_fixed_position_target(self):
+        report = self.fixed_pair()
+        report['fixed_travel'] = False
+        cli.record_travel(report)
+        self.assertNotIn('page_travel', report)
+
+    def test_position_and_wheel_files_from_another_trial_are_rejected_together(self):
+        self.fixed_pair()
+        data = json.loads(self.path.read_bytes())
+        data['luma'].update(onset=dict(epoch_ms=5), idle=[dict(epoch_ms=70)])
+        report = self.read(data, 0)
+        wheel = self.root / 'luma-wheel.json'
+        events = json.loads(wheel.read_bytes())
+        events[0][0] = 6
+        wheel.write_text(json.dumps(events))
+        cli.record_travel(report)
+        self.assertIsNotNone(report['page_travel']['Luma']['positions'])
+        for path in [wheel, self.root / 'luma-positions.json']:
+            rows = json.loads(path.read_bytes())
+            for row in rows:
+                row[0] += 1000
+            path.write_text(json.dumps(rows))
+        cli.record_travel(report)
+        self.assertIsNone(report['page_travel']['Luma']['positions'])
+
+    def test_equal_absolute_travel_does_not_hide_different_turns(self):
+        self.fixed_pair()
+        offsets = [16000, 16000, 17200, 16000, 17200, 16000, 18400, 16000, 18400, 16000]
+        data = json.loads(self.path.read_bytes())
+        data['luma']['scroll_events'] = len(offsets)
+        data['luma']['excursions'][0].update(min_px=0, max_px=1200)
+        data['luma']['excursions'][-2].update(min_px=2400, max_px=2400)
+        report = self.read(data, 0)
+        times = [0, 0, 10, 11, 12, 20, 30, 40, 50, 60]
+        (self.root / 'luma-positions.json').write_text(json.dumps(list(zip(times, offsets))))
+        cli.record_travel(report)
+        trace = report['page_travel']['Luma']
+        self.assertEqual(sum(map(abs, trace['wheel'])), sum(map(abs, trace['positions'])))
+        self.assertIn('分段不同', ''.join(page_travel([report])))
 
     def test_paced_pair_requires_six_complete_signed_legs_on_both_sides(self):
         data = pair_result()
@@ -420,7 +530,9 @@ class ScrollHarness(unittest.TestCase):
         runs = self.root / '.local/verification'
         own = runs / 'scroll-pair-own'
         own.mkdir(parents=True)
-        (own / 'result.json').write_text(json.dumps(pair_result()))
+        self.fixed_pair()
+        for path in self.root.glob('*.json'):
+            path.rename(own / path.name)
         (runs / 'scroll-pair-another').mkdir()
         (scripts / 'measure-preview-scroll.py').write_text(f'print({str(own)!r})\nraise SystemExit(7)\n')
         with patch.object(cli, 'ROOT', self.root), patch.object(cli, 'RUNS', runs), \
@@ -432,6 +544,7 @@ class ScrollHarness(unittest.TestCase):
         self.assertEqual(result['execution'], 'failed')
         self.assertEqual(Path(result['probe_log']), output / 'probe.log')
         self.assertEqual(len(result['samples']), 2)
+        self.assertEqual(result['page_travel']['Luma']['positions'][-1], -2280)
 
     def test_failed_assertion_keeps_metrics_and_only_publishes_its_location(self):
         scripts = self.root / 'scripts'

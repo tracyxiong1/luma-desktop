@@ -21,6 +21,7 @@ from .criteria import (CI, CI_RULES, CI_SUITES, DIRTY, FULL_RULES, PEER_PROBES, 
                        ci_checks, complete_probe, has_samples)
 from .evaluate import PEERS, evaluate, status
 from .report import environment, fmt, publish, read_baseline, resource_progress
+from .travel import record_travel
 
 ROOT = Path(__file__).resolve().parents[1]
 RUNS = ROOT / '.local/verification'
@@ -274,6 +275,7 @@ def launch(name, output, *, lock=None, **options):
         directory = next((Path(line.strip()) for line in lines
                           if line.startswith(str(RUNS / prefix)) and Path(line.strip()).parent == RUNS), None)
     report = evaluate(directory or output / 'result.json', code, kind)
+    record_travel(report)
     report.update(command=command, verifier_sha256=digest, checkout_before=before, checkout_after=after,
                   probe=name, elapsed_s=round(elapsed, 3), **sources)
     if directory is not None and (seeded := shell_qml_seeded(directory, kind)) is not None:
@@ -593,6 +595,8 @@ def main(argv=None):
     else:
         output = Path(tempfile.mkdtemp(dir=store, prefix='report-'))
         reports = [evaluate(path) for path in args.paths]
+        for report in reports:
+            record_travel(report)
         document = publish(output, started, reports)
         for report in reports:
             describe(report)
@@ -676,5 +680,11 @@ def describe(report):
         print(f"   host load (1 min) {load['before']} → {load['after']}")
     if report.get('probe_log'):
         print(f"   exit {report['exit_code']} · {report['probe_log']}")
+    for endpoint, trace in report.get('page_travel', {}).items():
+        if trace['positions'] is None:
+            print(f'   {endpoint} · sampled positions unavailable')
+        elif trace['positions'] != trace['wheel']:
+            print(f"   {endpoint} · sampled travel differs by leg · wheel {sum(map(abs, trace['wheel'])):g} CSS px, "
+                  f"positions {sum(map(abs, trace['positions'])):g} CSS px")
     for note in report['issues'] + report['missing']:
         print('  ', note)
