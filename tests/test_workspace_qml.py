@@ -4,6 +4,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 import zipfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
@@ -16,7 +17,7 @@ class WorkspaceQmlTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
         self.qml = self.root/'shell/Shell.qml'
-        for name in ('shell', 'settings', 'ui/Luma', '.local', 'run'):
+        for name in ('shell', 'settings', 'ui/Luma', 'files', '.local', 'run'):
             (self.root/name).mkdir(parents=True)
         self.run = self.root/'run'
         self.qml.write_text('import QtQml\nQtObject {}\n')
@@ -24,6 +25,10 @@ class WorkspaceQmlTests(unittest.TestCase):
         self.settings.write_text(self.qml.read_text())
         self.shared = self.root/'ui/Luma/Label.qml'
         self.shared.write_text('import QtQml\nQtObject {}\n')
+        self.notes = self.root/'shell/Probe.qml'
+        self.place = self.root/'files/PlaceSymbol.qml'
+        for component in (self.notes, self.place):
+            component.write_text(self.qml.read_text())
         self.archive = self.root/workspace_qml.ARCHIVE
         self.name = 'a' * 40 + '.qmlc'
         self.write_bundle(self.name)
@@ -49,13 +54,28 @@ class WorkspaceQmlTests(unittest.TestCase):
         self.assertEqual(second.parent.stat().st_mode & 0o077, 0)
 
     def test_updated_content_even_when_timestamps_are_preserved(self):
-        for source in (self.qml, self.settings, self.shared):
+        for source in (self.qml, self.settings, self.shared, self.notes, self.place):
             with self.subTest(source=source):
                 self.write_bundle(self.name)
                 timestamp = source.stat().st_mtime_ns
                 source.write_text('import QtQml\nQtObject { property bool value: true }\n')
                 os.utime(source, ns=(timestamp, timestamp))
                 self.assertIsNone(self.seed())
+
+    def test_roots_and_local_component_structure_are_part_of_the_cache_key(self):
+        self.assertIn('shell/Probe.qml', workspace_qml.COMPONENTS)
+        with patch.object(workspace_qml, 'COMPONENTS', ('shell/Shell.qml', 'settings/Displays.qml')):
+            self.assertIsNone(self.seed())
+        helper = self.root/'files/places/Label.qml'
+        helper.parent.mkdir()
+        helper.write_text(self.place.read_text())
+        self.assertIsNone(self.seed())
+        self.write_bundle(self.name)
+        helper.rename(helper.with_name('Symbol.qml'))
+        self.assertIsNone(self.seed())
+        self.write_bundle(self.name)
+        self.place.unlink()
+        self.assertIsNone(self.seed())
 
     def test_ignore_override_and_installed_release(self):
         self.assertIsNone(self.seed(QML_DISABLE_DISK_CACHE='1'))

@@ -1,4 +1,4 @@
-"""Build the release workspace's Shell and Settings bytecode once, seed each private Qt cache separately."""
+"""Build the release workspace's Shell, Settings and Notes bytecode once, seed each private Qt cache separately."""
 import hashlib
 import os
 from pathlib import Path
@@ -10,6 +10,7 @@ import zipfile
 
 
 ARCHIVE = Path('.local/shell-qml.zip')
+COMPONENTS = ('shell/Shell.qml', 'settings/Displays.qml', 'shell/Probe.qml')
 CACHE_FILE = re.compile(r'[0-9a-f]{40}\.qmlc')
 SIZE_LIMIT = 16 * 1024 * 1024
 OVERRIDES = ('QML_DISK_CACHE_PATH', 'QML_DISK_CACHE', 'QML_DISABLE_DISK_CACHE', 'QML_FORCE_DISK_CACHE')
@@ -19,8 +20,12 @@ def inputs(root):
     # Qt's file URLs are absolute. Include the contents as well as the
     # timestamps so a restored checkout cannot revive stale bytecode.
     digest = hashlib.sha256(os.fsencode(root))
-    for folder in ('shell', 'settings', 'ui/Luma'):
-        for path in sorted((root/folder).iterdir()):
+    for source in COMPONENTS:
+        digest.update(os.fsencode(source) + b'\0')
+    # The Notes picker imports ../files, including PlaceSymbol.qml. Cover
+    # nested local components and changes to the set of compiled roots too.
+    for folder in ('shell', 'settings', 'ui/Luma', 'files'):
+        for path in sorted((root/folder).rglob('*')):
             if path.name not in ('qmldir', 'requirements.txt') and path.suffix not in ('.qml', '.js', '.mjs'):
                 continue
             digest.update(os.fsencode(path.relative_to(root)) + b'\0')
@@ -30,7 +35,7 @@ def inputs(root):
 
 
 def seed(root, run, environment):
-    """Only Shell and Settings use the session cache. Respect overrides and installed releases."""
+    """Only Shell, Settings and Notes use the session cache. Respect overrides and installed releases."""
     archive = root/ARCHIVE
     if (any(name in environment for name in OVERRIDES)
             or (root/'shell/Shell.qmlc').exists() or not archive.is_file()):
@@ -77,8 +82,8 @@ def build(root):
         app.setApplicationName('Luma')
         engine = QQmlEngine()
         # Loading components compiles their dependencies without creating
-        # windows, reading preferences or starting either application.
-        for source in ('shell/Shell.qml', 'settings/Displays.qml'):
+        # windows, reading preferences or starting the applications.
+        for source in COMPONENTS:
             component = QQmlComponent(engine, QUrl.fromLocalFile(str(root/source)))
             if not component.isReady():
                 raise RuntimeError(component.errorString() or f'{source} is not ready')
@@ -94,7 +99,7 @@ def build(root):
             raise RuntimeError('Workspace QML cache exceeded its size budget')
         staged.chmod(0o600)
         staged.replace(archive)
-        print(f'Prepared {len(files)} workspace Shell and Settings QML components')
+        print(f'Prepared {len(files)} workspace Shell, Settings and Notes QML components')
 
 
 if __name__ == '__main__':
