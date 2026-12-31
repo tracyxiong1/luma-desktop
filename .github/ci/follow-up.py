@@ -6,8 +6,11 @@ import subprocess
 
 REPO = 'tracyxiong1/luma-desktop'
 URL = f'https://github.com/{REPO}'
-TITLES = {'desktop': '[CI] Desktop checks · 待跟进的失败',
-          'applications': 'Linux 应用兼容性测试失败跟踪'}
+TITLES = {'desktop': '[CI] Desktop test failures',
+          'applications': '[CI] Linux app compatibility failures'}
+# Keep updating and reopening existing trackers without renaming them.
+LEGACY_TITLES = {'desktop': '[CI] Desktop checks · 待跟进的失败',
+                 'applications': '[CI] Linux 应用兼容性 · 待跟进的失败'}
 WORKFLOWS = {'desktop': 'ci.yml', 'applications': 'linux-applications.yml'}
 LABELS = {'failed': '检查失败', 'timeout': '超时', 'intermittent': '首次失败，复测通过',
           'reproduced': '连续两次失败', 'incomplete': '准备或报告异常',
@@ -28,10 +31,7 @@ def api(path, method='GET', data=None):
 
 
 def tracked_issue(domain):
-    titles = {TITLES[domain]}
-    if domain == 'applications':
-        # Keep updating and reopening the original tracker without renaming it.
-        titles.add('[CI] Linux 应用兼容性 · 待跟进的失败')
+    titles = {TITLES[domain], LEGACY_TITLES[domain]}
     page = 1
     while True:
         items = api('issues?state=all&creator=github-actions%5Bbot%5D&per_page=100&page=' + str(page))
