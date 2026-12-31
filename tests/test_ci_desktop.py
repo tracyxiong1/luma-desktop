@@ -1,3 +1,4 @@
+from itertools import combinations
 import json
 import os
 from pathlib import Path
@@ -11,6 +12,57 @@ from scripts import ci_desktop as ci
 
 
 class DesktopSuiteTest(unittest.TestCase):
+    def test_pr_stages_and_dependencies_match_selected_cases(self):
+        self.assertEqual(ci.stages('pr'), ['smoke'])
+        self.assertEqual(ci.stages('pr+apps'), ['smoke', 'extended'])
+        self.assertEqual(ci.stages('pr+input'), ['smoke', 'extended', 'editors'])
+        self.assertEqual(ci.stages('pr+collaboration'), ['smoke', 'collaboration', 'cross-browser', 'firefox'])
+        self.assertEqual(ci.stages('pr+viewer'), ['smoke', 'collaboration', 'extended', 'cross-browser', 'firefox'])
+        self.assertEqual(ci.stages('smoke'), ['smoke', 'collaboration'])
+        self.assertEqual(ci.stages('full'), [*ci.SUITES, 'editors', 'firefox'])
+        self.assertEqual(ci.planned_cases('pr+viewer')['collaboration'], ['desktop-handoff', 'viewer-tools'])
+        self.assertEqual(ci.planned_cases('pr+input')['extended'],
+                         ['notes-1x', 'chrome-2x', 'chrome-find-2x', 'chrome-notes',
+                          'editor-mousepad', 'editor-featherpad', 'editor-code'])
+        for invalid in ('', 'docs', 'pr+', 'pr+unknown', 'full+viewer', 'pr+viewer+viewer', 'pr+viewer+apps'):
+            with self.assertRaises(ValueError):
+                ci.planned_cases(invalid)
+
+    def test_pr_plans_keep_smoke_and_never_duplicate_scenarios(self):
+        full = ci.planned_cases('full')
+        for size in range(len(ci.PR_GROUPS) + 1):
+            for groups in combinations(sorted(ci.PR_GROUPS), size):
+                plan = '+'.join(('pr', *groups))
+                cases = ci.planned_cases(plan)
+                self.assertEqual(cases['smoke'], full['smoke'])
+                names = [name for suite in cases.values() for name in suite]
+                self.assertEqual(len(names), len(set(names)))
+                self.assertEqual(set(names), set(full['smoke']).union(*(ci.PR_GROUPS[g] for g in groups)))
+        self.assertEqual(ci.planned_cases('+'.join(('pr', *sorted(ci.PR_GROUPS)))), full)
+
+    def test_pr_receipt_requires_exact_selected_cases_and_current_attempt(self):
+        def passed(name, command, logs):
+            return dict(name=name, status='passed', seconds=1, location='')
+
+        sha = 'b' * 40
+        plan = 'pr+input+viewer'
+        with tempfile.TemporaryDirectory() as directory, patch.object(ci, 'run_case', passed), patch.dict(
+                os.environ, GITHUB_RUN_ID='42', GITHUB_RUN_ATTEMPT='2', GITHUB_STEP_SUMMARY=''):
+            root = Path(directory)
+            for suite in ci.planned_cases(plan):
+                with self.assertRaises(FileNotFoundError):
+                    ci.verify_reports(root, plan, sha)
+                self.assertEqual(ci.execute(suite, sha, root / suite, root / 'logs', plan=plan), 0)
+            ci.verify_reports(root, plan, sha)
+            with self.assertRaises(ValueError):
+                ci.verify_reports(root, 'full', sha)
+            path = root / 'extended/report.json'
+            report = json.loads(path.read_text())
+            for change in (dict(attempt='1'), dict(run='41'), dict(results=report['results'][:-1])):
+                path.write_text(json.dumps(report | change))
+                with self.assertRaises(ValueError):
+                    ci.verify_reports(root, plan, sha)
+
     def test_schedule_and_capture_scope(self):
         report = Path('reports')
         smoke = dict(ci.scenarios('smoke', report))

@@ -98,6 +98,49 @@ def scenarios(suite, report):
     ]
 
 
+SUITES = ('smoke', 'collaboration', 'extended', 'cross-browser')
+# A PR always runs every smoke case. Additional groups can overlap, but each
+# selected case runs once in its original suite, in the original order.
+PR_GROUPS = {
+    'viewer': {'desktop-handoff', 'viewer-tools', 'chrome-2x', 'firefox-1x', 'cross-browser-handoff'},
+    'collaboration': {'desktop-handoff', 'viewer-tools', 'codex-collaboration', 'agent-desktop',
+                      'cross-browser-handoff'},
+    'input': {'notes-1x', 'chrome-2x', 'chrome-find-2x', 'chrome-notes',
+              'editor-mousepad', 'editor-featherpad', 'editor-code'},
+    'apps': {'gtk-activation', 'shell-frame'},
+    'display': {'notes-1x', 'chrome-2x', 'firefox-1x', 'shell-frame'},
+    'recovery': {'core-recovery'},
+}
+
+
+def planned_cases(plan):
+    suites = {suite: [name for name, _ in scenarios(suite, Path('.'))] for suite in SUITES}
+    if plan == 'full':
+        return suites
+    if plan == 'smoke':
+        return {suite: suites[suite] for suite in ('smoke', 'collaboration')}
+    kind, *groups = plan.split('+')
+    if kind != 'pr' or groups != sorted(set(groups)) or set(groups) - PR_GROUPS.keys():
+        raise ValueError('Unknown desktop plan')
+    selected = set(suites['smoke'])
+    for group in groups:
+        selected.update(PR_GROUPS[group])
+    if selected.difference(*suites.values()):
+        raise ValueError('Unknown desktop scenario in PR plan')
+    return {suite: [name for name in names if name in selected]
+            for suite, names in suites.items() if selected.intersection(names)}
+
+
+def stages(plan):
+    cases = planned_cases(plan)
+    required = list(cases)
+    if any(name.startswith('editor-') for name in cases.get('extended', ())):
+        required.append('editors')
+    if 'firefox-1x' in cases.get('extended', ()) or 'cross-browser' in cases:
+        required.append('firefox')
+    return required
+
+
 def run_case(name, args, logs):
     start = time.monotonic()
     location = ''
@@ -180,12 +223,10 @@ def read_report(directory, sha, expected, *, statuses=('passed', 'failed', 'time
 
 def outcomes(root, plan, sha):
     """Publish only case names and controlled classifications, never child output."""
-    suites = {'smoke': ('smoke', 'collaboration'),
-              'full': ('smoke', 'collaboration', 'extended', 'cross-browser')}
     results = {}
-    for suite in suites[plan]:
+    for suite, expected in planned_cases(plan).items():
         directory = root / suite
-        original = read_report(directory, sha, [name for name, _ in scenarios(suite, directory)])
+        original = read_report(directory, sha, expected)
         if results.keys() & original.keys():
             raise ValueError('Duplicate desktop scenario')
         results.update(original)
@@ -206,14 +247,14 @@ def verify_reports(root, plan, sha, output=None):
         raise ValueError(f'Failed {plan} desktop checks for {sha[:12]}')
 
 
-def execute(suite, sha, report, logs, *, diagnose=False):
-    def run(label, directory, private, selected=None):
+def execute(suite, sha, report, logs, *, diagnose=False, plan='full'):
+    def run(label, directory, private, selected):
         directory.mkdir(parents=True)
         private.mkdir(parents=True, exist_ok=True)
         print(f'Reports: {directory}  Private logs: {private}', flush=True)
         rows = []
         for name, command in scenarios(suite, directory):
-            if selected is not None and name not in selected:
+            if name not in selected:
                 continue
             print(f'Running {name}', flush=True)
             row = run_case(name, command, private)
@@ -222,7 +263,7 @@ def execute(suite, sha, report, logs, *, diagnose=False):
         publish(label, sha, rows, directory)
         return [row['name'] for row in rows if row['status'] != 'passed']
 
-    failed = run(suite, report, logs)
+    failed = run(suite, report, logs, planned_cases(plan)[suite])
     if failed and diagnose:
         # Each driver starts a new desktop. Rebuild its arguments so even
         # failure screenshots cannot overwrite evidence from the first pass.
@@ -233,8 +274,8 @@ def execute(suite, sha, report, logs, *, diagnose=False):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group(required=True)
-    mode.add_argument('--suite', choices=['smoke', 'collaboration', 'extended', 'cross-browser'])
-    mode.add_argument('--verify', choices=['smoke', 'full'], help='check the expected reports for this GitHub run')
+    mode.add_argument('--suite', choices=SUITES)
+    mode.add_argument('--verify', help='check the expected reports for this GitHub run')
     parser.add_argument('--report-dir', type=Path, help='New directory for shareable reports')
     args = parser.parse_args()
     if args.verify:
@@ -251,7 +292,8 @@ def main():
     work = Path(tempfile.mkdtemp(prefix='desktop-ci-', dir=VERIFY))
     report = args.report_dir.resolve() if args.report_dir else work / 'reports'
     sha = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip()
-    return execute(args.suite, sha, report, work, diagnose=os.getenv('LUMA_CI_RECHECK') == 'true')
+    return execute(args.suite, sha, report, work, plan=os.getenv('LUMA_CI_PLAN', 'full'),
+                   diagnose=os.getenv('LUMA_CI_RECHECK') == 'true')
 
 
 if __name__ == '__main__':

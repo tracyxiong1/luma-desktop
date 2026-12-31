@@ -1,4 +1,5 @@
 from fnmatch import fnmatchcase
+import json
 import os
 from pathlib import Path
 import re
@@ -7,6 +8,8 @@ import subprocess
 import sys
 import tempfile
 import unittest
+
+from scripts import ci_desktop as desktop
 
 SCRIPT = Path(__file__).resolve().parents[1] / '.github/ci/select-suite.py'
 planner = runpy.run_path(str(SCRIPT))
@@ -38,16 +41,16 @@ class ScopeTest(unittest.TestCase):
         for event in ('push', 'pull_request'):
             self.assertEqual(select(event, MAIN, ['README.md', 'CHANGELOG.md', 'docs/decisions/test.md']), 'docs')
             for code in ('docs/images/desktop.png', 'docs/tool.py', 'scripts/old.py', 'other.md',
-                         'shell/new\nfile.py', 'tests/fixtures/control-v1.json', 'remote/video.js'):
-                self.assertEqual(select(event, MAIN, ['docs/new.md', code]), 'smoke')
+                         'tests/fixtures/control-v1.json', 'settings/main.py', 'files/Files.qml'):
+                expected = 'pr' if event == 'pull_request' else 'smoke'
+                self.assertEqual(select(event, MAIN, ['docs/new.md', code]), expected)
+        self.assertEqual(select('pull_request', MAIN, ['shell/new\nfile.py']), 'pr+apps')
+        self.assertEqual(select('push', MAIN, ['remote/video.js']), 'smoke')
 
     def test_workflow_changes(self):
         for path in ('.github/workflows/ci.yml', '.github/rulesets/main.json', 'scripts/check-ci.sh',
                      'scripts/check-desktop-release.sh', 'scripts/verify-remote-release-bundle.py',
-                     'scripts/ci_desktop.py', 'scripts/verify-viewer-selection.py',
-                     'scripts/verify-desktop-handoff.py', 'scripts/verify-codex-collaboration.py',
-                     'scripts/verify-viewer-tools.py',
-                     'scripts/verify-agent-desktop.py'):
+                     'scripts/ci_desktop.py', 'scripts/verify-viewer-selection.py'):
             self.assertEqual(select('push', MAIN, [path]), 'full')
             self.assertEqual(select('pull_request', 'refs/pull/42/merge', [path]), 'full')
 
@@ -73,13 +76,23 @@ class ScopeTest(unittest.TestCase):
                  'scripts/selection_fixture.py', 'scripts/validation_protocols.py', 'scripts/validation_remote.py',
                  'scripts/validation_dock.py', 'scripts/verify-session-profile.py', 'scripts/validation_apps.py',
                  'scripts/verify-editor-paste.py', 'scripts/verify-shell-frame.py', 'tests/clients/selection_protocol.c')
-        for event, ref in (('push', MAIN), ('pull_request', 'refs/pull/42/merge')):
-            expected = select(event, ref, ['scripts/ci_desktop.py'])
-            for path in paths:
-                with self.subTest(event=event, path=path):
-                    self.assertEqual(select(event, ref, ['docs/guide.md', path]), expected)
+        for path in (*paths, *planner['PR_PROBES']):
+            with self.subTest(path=path):
+                self.assertEqual(select('push', MAIN, [path]), 'full')
+                plan = select('pull_request', MAIN, ['docs/guide.md', path])
+                if path not in planner['PR_PROBES']:
+                    self.assertEqual(plan, 'full')
+                else:
+                    # Every hosted invocation of the changed driver must run,
+                    # including handoff across browsers and core recovery.
+                    cases = desktop.planned_cases(plan)
+                    matching = [name for suite in desktop.SUITES
+                                for name, args in desktop.scenarios(suite, Path('reports'))
+                                if args[0] == Path(path).name]
+                    self.assertTrue(matching)
+                    self.assertTrue(set(matching).issubset(sum(cases.values(), [])))
 
-    def test_application_code_alone_selects_full_on_pr_and_main(self):
+    def test_application_code_keeps_extended_checks_on_pr_and_full_on_main(self):
         core = 'crates/luma-compositor/src/'
         modules = ('clipboard_copy.rs', 'clipboard_snapshot.rs', 'focus.rs', 'modal.rs', 'gtk_shell.rs',
                    'handlers/xdg_shell.rs', 'handlers/text_input/children.rs', 'ime_gate.rs', 'ime_gate/echo.rs',
@@ -94,11 +107,33 @@ class ScopeTest(unittest.TestCase):
                  'remote/viewer.js', 'remote/text-input.js', 'remote/transport.py',
                  'scripts/verify-transport.py', 'remote/rfb_capture.py',
                  'dependencies/smithay/new-clipboard.patch', *(core + name for name in modules))
-        for event, ref in (('push', MAIN), ('pull_request', 'refs/pull/42/merge')):
-            for path in paths:
-                with self.subTest(event=event, path=path):
-                    self.assertEqual(select(event, ref, [path]), 'full')
-            self.assertEqual(select(event, ref, [core + 'frame_trace.rs', 'docs/ci.md']), 'smoke')
+        for path in paths:
+            with self.subTest(path=path):
+                self.assertEqual(select('push', MAIN, [path]), 'full')
+                plan = select('pull_request', 'refs/pull/42/merge', [path])
+                self.assertIn('extended', desktop.planned_cases(plan))
+        unrelated = [core + 'frame_trace.rs', 'docs/ci.md']
+        self.assertEqual(select('push', MAIN, unrelated), 'smoke')
+        self.assertEqual(select('pull_request', MAIN, unrelated), 'pr')
+
+    def test_pr_uses_the_union_of_relevant_checks(self):
+        def plan(*paths):
+            return select('pull_request', 'refs/pull/42/merge', paths)
+
+        self.assertEqual(plan('files/main.py'), 'pr')
+        self.assertEqual(plan('shell/Shell.qml'), 'pr+apps')
+        self.assertEqual(plan('remote/viewer.js'), 'pr+viewer')
+        self.assertEqual(plan('remote/text-input.js'), 'pr+input+viewer')
+        self.assertEqual(plan('remote/gateway.py'), 'pr+recovery+viewer')
+        self.assertEqual(plan('crates/luma-compositor/src/clipboard_history.rs'), 'pr+input')
+        self.assertEqual(plan('scripts/agent.py'), 'pr+collaboration')
+        self.assertEqual(plan('scripts/collaboration_files.py'), 'pr+collaboration')
+        mixed = ['README.md', 'remote/collaboration.js', 'remote/viewer.js', 'remote/toolbar.js']
+        self.assertEqual(plan(*mixed), 'pr+collaboration+viewer')
+        self.assertEqual(plan(*reversed(mixed)), plan(*mixed))
+        for path in ('scripts/ci_desktop.py', 'scripts/run-session.py', 'dependencies/qt-wayland/a.patch',
+                     'protocols/new.xml', 'scripts/package_devbox.py', '.github/workflows/ci.yml'):
+            self.assertEqual(plan(*mixed, path), 'full')
 
     def test_chrome_wheel_changes_alone_run_the_2x_browser_on_pr_and_main(self):
         core = 'crates/luma-compositor/src/'
@@ -107,7 +142,8 @@ class ScopeTest(unittest.TestCase):
         for event, ref in (('push', MAIN), ('pull_request', 'refs/pull/42/merge')):
             for path in paths:
                 with self.subTest(event=event, path=path):
-                    self.assertEqual(select(event, ref, [path]), 'full')
+                    plan = select(event, ref, [path])
+                    self.assertIn('chrome-2x', desktop.planned_cases(plan)['extended'])
 
     def test_full_coverage_without_a_normal_diff(self):
         docs = ['docs/guide.md']
@@ -116,6 +152,8 @@ class ScopeTest(unittest.TestCase):
         self.assertEqual(select('push', 'refs/tags/v1.0', docs), 'full')
         self.assertEqual(select('push', MAIN, docs, forced=True), 'full')
         self.assertEqual(select('push', MAIN, []), 'full')
+        self.assertEqual(select('pull_request', MAIN, []), 'full')
+        self.assertEqual(select('pull_request', MAIN, docs, forced=True), 'full')
 
     def test_pr_keeps_the_deleted_code_path_after_a_docs_followup(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -134,7 +172,12 @@ class ScopeTest(unittest.TestCase):
                                stdout=subprocess.DEVNULL,
                                env=dict(env, GITHUB_EVENT_NAME=event, GITHUB_REF=ref,
                                         GITHUB_OUTPUT=str(output), FORCED='false'))
-                return output.read_text()
+                fields = dict(line.split('=', 1) for line in output.read_text().splitlines())
+                if fields['suite'] == 'docs':
+                    self.assertNotIn('stages', fields)
+                else:
+                    self.assertEqual(json.loads(fields['stages']), desktop.stages(fields['suite']))
+                return fields['suite']
 
             git('init', '-q')
             old = root / 'helper.py'
@@ -148,10 +191,10 @@ class ScopeTest(unittest.TestCase):
             (root / 'README.md').write_text('Description\n')
             git('add', '.')
             git('commit', '-qm', 'Docs follow-up')
-            self.assertEqual(plan('push', 'HEAD^'), 'suite=docs\n')
-            self.assertEqual(plan('pull_request', 'HEAD~2'), 'suite=smoke\n')
-            self.assertEqual(plan('schedule', 'HEAD^'), 'suite=full\n')
-            self.assertEqual(plan('workflow_dispatch', 'HEAD^'), 'suite=full\n')
+            self.assertEqual(plan('push', 'HEAD^'), 'docs')
+            self.assertEqual(plan('pull_request', 'HEAD~2'), 'pr')
+            self.assertEqual(plan('schedule', 'HEAD^'), 'full')
+            self.assertEqual(plan('workflow_dispatch', 'HEAD^'), 'full')
 
             # A fork contribution is tested as the proposed merge, not just
             # its tip. An independent base update must not hide the changes.
@@ -167,5 +210,5 @@ class ScopeTest(unittest.TestCase):
             git('add', '.')
             git('commit', '-qm', 'Advance base')
             git('merge', '--no-ff', '-qm', 'Test merge', 'contribution')
-            self.assertEqual(plan('pull_request', 'HEAD^1'), 'suite=full\n')
-            self.assertEqual(plan('pull_request', 'HEAD^2'), 'suite=docs\n')
+            self.assertEqual(plan('pull_request', 'HEAD^1'), 'full')
+            self.assertEqual(plan('pull_request', 'HEAD^2'), 'docs')
