@@ -94,7 +94,9 @@ const MAX_CONTEXTS: usize = 64;
 // These are not receipts and can never authorize a menu action.
 struct PrimaryRelease {
     edge: GestureEdge<InputOrigin>,
-    surface: Option<WlSurface>,
+    // WlSurface equality uses the full ObjectId. Keeping the surface here
+    // also keeps its SHM textures alive after the client exits.
+    surface_id: Option<ObjectId>,
     at: Instant,
 }
 
@@ -137,8 +139,8 @@ impl PopupAuthority {
                     && r.at.elapsed() < HOST_TTL
             })
             .map(|r| {
-                r.surface.as_ref() != Some(&binding.parent)
-                    && r.surface.as_ref() != Some(binding.popup.wl_surface())
+                r.surface_id != Some(binding.parent.id())
+                    && r.surface_id != Some(binding.popup.wl_surface().id())
             })
     }
     pub(super) fn snapshot(&self) -> Value {
@@ -391,7 +393,7 @@ impl Luma {
         }
         authority.primary_releases.push_back(PrimaryRelease {
             edge,
-            surface,
+            surface_id: surface.as_ref().map(Resource::id),
             at: now,
         });
         authority.contexts.iter().any(|context| {
@@ -1164,7 +1166,7 @@ impl Luma {
                         && (permit.release.kind() != GestureKind::Button
                             || authority.primary_releases.iter().any(|release| {
                                 release.edge == permit.release
-                                    && release.surface.as_ref() == Some(popup)
+                                    && release.surface_id == Some(popup.id())
                             }))
                 })
                 && focus

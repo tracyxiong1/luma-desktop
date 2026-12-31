@@ -74,6 +74,14 @@ impl super::Scrolling {
         self.profile.is_some() && preview_input(frame, onset, self.preview.is_some())
     }
 
+    // A late notch can warrant a fresh redraw while Chromium is still
+    // animating the preceding notch. Use the same quiet interval for
+    // entering a new density as for returning to native density.
+    pub(crate) fn preview_settled(&self, now: Instant) -> bool {
+        self.last_remote_axis
+            .is_none_or(|last| now.duration_since(last) >= SETTLE)
+    }
+
     pub(crate) fn enable_preview(&mut self, display: &EGLDisplay) {
         // A Devbox may have a /dev/dri entry but only a software EGL context.
         let renderer = match EGLDevice::device_for_display(display) {
@@ -205,7 +213,7 @@ impl Luma {
         } else {
             // Changing scale inside an existing Chromium scroll animation
             // can reapply a physical-pixel offset in the new coordinate space.
-            if !onset || !chromium_window(&KeyboardFocus::Wayland(root.clone())) {
+            if !chromium_window(&KeyboardFocus::Wayland(root.clone())) {
                 return;
             }
             let Some((native, decision)) = with_states(root, |states| {
@@ -215,7 +223,7 @@ impl Luma {
                 if pixel {
                     cadence.pixel_input(now);
                 }
-                if frame.axis.0 != 0.0 {
+                if frame.axis.0 != 0.0 || !starts_preview(onset, frame.source) {
                     return None;
                 }
                 let decision = cadence.choose(now, native, self.scrolling.profile.as_ref()?)?;
@@ -260,6 +268,14 @@ impl Luma {
     }
 }
 
+// A precise gesture already carries pixel distances. Chromium can apply
+// the new buffer density to just the first continuous deltas, before its
+// viewport catches up. Retain any active preview until it settles, but
+// only negotiate a new density on the first discrete wheel event.
+fn starts_preview(onset: bool, source: Option<AxisSource>) -> bool {
+    onset && source == Some(AxisSource::Wheel)
+}
+
 fn continuous_wheel(frame: &mut AxisFrame) {
     // Continuous input avoids starting a wheel animation across the scale
     // transition. Chromium maps one continuous unit to twelve CSS pixels.
@@ -299,6 +315,30 @@ mod tests {
             let stop = AxisFrame::new(124).source(source).stop(Axis::Vertical);
             assert!(!preview_input(&stop, false, true));
         }
+    }
+
+    #[test]
+    fn a_redraw_after_a_late_notch_need_not_change_density() {
+        let mut scrolling = crate::scrolling::Scrolling::default();
+        let mut at = Instant::now();
+        assert!(scrolling.preview_settled(at));
+        assert!(scrolling.remote_scroll_started(at));
+        for ms in [124, 213, 299, 300] {
+            at += Duration::from_millis(ms);
+            assert_eq!(scrolling.preview_settled(at), ms >= 300);
+            assert!(scrolling.remote_scroll_started(at));
+        }
+    }
+
+    #[test]
+    fn precise_input_does_not_start_a_scale_change() {
+        for onset in [false, true] {
+            assert!(!starts_preview(onset, Some(AxisSource::Finger)));
+            assert!(!starts_preview(onset, Some(AxisSource::Continuous)));
+            assert!(!starts_preview(onset, None));
+        }
+        assert!(!starts_preview(false, Some(AxisSource::Wheel)));
+        assert!(starts_preview(true, Some(AxisSource::Wheel)));
     }
 
     #[test]

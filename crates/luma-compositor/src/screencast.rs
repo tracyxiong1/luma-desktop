@@ -110,6 +110,10 @@ impl Screencast {
         }
     }
 
+    pub(crate) fn needs_tick(&self) -> bool {
+        self.review.is_some() || self.stream.is_some() || self.pending.is_some()
+    }
+
     pub(crate) fn active_generation(&self) -> Option<u64> {
         self.stream.as_ref().map(|_| self.generation)
     }

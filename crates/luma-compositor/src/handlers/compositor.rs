@@ -21,6 +21,8 @@ use smithay::{
 
 use super::xdg_shell;
 
+mod shm_damage;
+
 impl Luma {
     pub(crate) fn compositor_for_client(client: &Client) -> &CompositorClientState {
         if let Some(data) = client.get_data::<XWaylandClientData>() {
@@ -56,15 +58,17 @@ impl CompositorHandler for Luma {
     fn commit(&mut self, surface: &WlSurface) {
         let traced_at = self.frame_trace.commit_start();
         self.needs_redraw = true;
+        let scan_deadline = self.input_damage_deadline(surface);
         let buffer_attached = with_states(surface, |states| {
-            matches!(
-                states
-                    .cached_state
-                    .get::<SurfaceAttributes>()
-                    .current()
-                    .buffer,
-                Some(BufferAssignment::NewBuffer(_))
-            )
+            let mut cache = states.cached_state.get::<SurfaceAttributes>();
+            let attrs = cache.current();
+            if !matches!(attrs.buffer, Some(BufferAssignment::NewBuffer(_))) {
+                return false;
+            }
+            if let Some(deadline) = scan_deadline {
+                shm_damage::trim(states, attrs, || self.damage_now() < deadline);
+            }
+            true
         });
         let previous_view = if buffer_attached {
             None

@@ -189,6 +189,7 @@ mod tests {
             diagnostics: false,
             model: Value::Null,
             applications_revision: None,
+            window_fields: Vec::new(),
             snapshot: Default::default(),
         };
         let request = json!({"command":"remote_audio","epoch":"first","id":12,"source_epoch":source,

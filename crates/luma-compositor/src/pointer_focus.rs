@@ -237,13 +237,14 @@ impl PointerTarget<Luma> for PointerFocus {
         }
         let remote = data.remote_input.uses_control_events();
         let finger = remote && frame.source == Some(AxisSource::Finger);
-        let onset = remote
+        let input = (remote
             && data.remote_pointer_redraw.enabled
             && seat == &data.seat
-            && frame.axis != (0.0, 0.0)
-            && data
-                .scrolling
-                .remote_scroll_started(std::time::Instant::now());
+            && frame.axis != (0.0, 0.0))
+            .then(std::time::Instant::now);
+        // Read the previous axis before recording this one for redraw.
+        let settled = input.is_some_and(|now| data.scrolling.preview_settled(now));
+        let onset = input.is_some_and(|now| data.scrolling.remote_scroll_started(now));
         let preview =
             remote && seat == &data.seat && data.scrolling.handles_preview_input(onset, &frame);
         if finger || onset || preview {
@@ -252,7 +253,7 @@ impl PointerTarget<Luma> for PointerFocus {
                 root = parent;
             }
             if preview {
-                data.preview_browser_scroll(&root, onset, &mut frame);
+                data.preview_browser_scroll(&root, onset && settled, &mut frame);
             }
             if onset {
                 data.remote_pointer_redraw

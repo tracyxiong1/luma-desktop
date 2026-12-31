@@ -52,6 +52,19 @@ def model(desk, width, height, scale, *, primary_scale=1.0):
     return (left, right) if consistent else None
 
 
+def wallpaper_ids(desk, outputs):
+    # These fixtures divide exactly at every tested scale, with no rotation.
+    surfaces = wallpaper.backgrounds(desk)
+    if set(surfaces) != {PRIMARY, SECONDARY}:
+        return None
+    for output in outputs:
+        window = surfaces[output['name']]
+        if dual.rect(window) != dual.rect(output) or any(
+                window['buffer'][axis] != output['physical_' + axis] for axis in ('width', 'height')):
+            return None
+    return {name: window['id'] for name, window in surfaces.items()}
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--scale', type=float, choices=(1.25, 1.5, 2.0), default=1.5)
@@ -102,12 +115,8 @@ def main():
                 first, second = wait(lambda: model(desk, 1920, 960, scale, primary_scale=primary_scale),
                                      'mixed physical and logical Wayland modes')
 
-                def background_buffers():
-                    surfaces = wallpaper.backgrounds(desk)
-                    return set(surfaces) == {PRIMARY, SECONDARY} and all(
-                        (w['buffer']['width'], w['buffer']['height']) == (960,960) for w in surfaces.values())
-
-                wait(background_buffers, 'independent wallpaper buffers in both physical regions')
+                backgrounds = wait(lambda: wallpaper_ids(desk, (first, second)),
+                                   'each wallpaper matches its logical output and physical buffer')
                 colors = sample(desk, 'wallpaper', [(60, 60), (1800, 900)], [LEFT, RIGHT])
                 record('different Wayland logical modes fill their respective physical regions', pixels=colors)
 
@@ -226,6 +235,8 @@ def main():
                 floating = wait(lambda: w if (w := mapped_buffer(scale)) and not w['fullscreen']
                                 and not w['layout_pending'] and w['x'] == moved['x'] + right['x'] - second['x'] else None,
                                 'unfullscreen restores the translated logical right window')
+                wait(lambda: wallpaper_ids(desk, (left, right)) == backgrounds,
+                     'both original wallpapers follow their outputs after resize and unfullscreen')
                 record('host resize keeps both scales and restores the original position relative to the right output',
                        rect=dual.rect(floating))
 

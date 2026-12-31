@@ -150,11 +150,15 @@ def exercise(desk, report, wallpaper_paths, record):
     new_position = wait(lambda: w if (w := by_id(probe['id'])) and w['x'] >= right['x']
                         and helpers.read(report).get('dpr') == 1.25 else None,
                         'same window can move onto the recreated output')
-    desk.send('mousemove', *mixed.physical(right, 94, 115, new_position), 'click', 1)
-    click = wait(lambda: pos if (pos := helpers.read(report).get('click'))
+    before = helpers.read(report)
+    dx, dy = before['content_origin']
+    desk.send('mousemove', *mixed.physical(right, dx + 94, dy + 115, new_position), 'click', 1)
+    click = wait(lambda: pos if (sample := helpers.read(report))['click_count'] > before['click_count']
+                 and (pos := sample.get('click'))
                  and abs(pos[0] - 94) <= 1 and abs(pos[1] - 115) <= 1 else None,
                  'pointer projects into the recreated output through the live scale')
-    record('actual input reaches the same application on the new output', click=click)
+    record('actual input reaches the same application on the new output', click=click,
+           content_origin=[dx, dy])
 
     activate_window_menu(control, run, settings['id'], desk.send)
     live.choose(desk, 2)

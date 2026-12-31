@@ -143,6 +143,16 @@ impl Scrolling {
             .is_none_or(|last| now.duration_since(last) >= REMOTE_SCROLL_IDLE)
     }
 
+    // An input response can overlap the last wheel commit after its early
+    // redraw has been consumed. Preview motion and cadence use that damage.
+    pub(crate) fn awaiting_scroll_damage(&self, now: Instant) -> bool {
+        self.preview.is_some()
+            || self.remote_stop.is_some()
+            || self
+                .last_remote_axis
+                .is_some_and(|last| now.saturating_duration_since(last) < REMOTE_SCROLL_IDLE)
+    }
+
     pub(crate) fn continuing_remote_scroll(&self) -> bool {
         // Chromium receives Continuous axes and needs no synthetic finger
         // stop. Track the incoming gesture independently of stop delivery.
@@ -294,10 +304,13 @@ mod tests {
     fn remote_scroll_only_starts_after_idle() {
         let mut scrolling = Scrolling::default();
         let start = Instant::now();
+        assert!(!scrolling.awaiting_scroll_damage(start));
         assert!(scrolling.remote_scroll_started(start));
         for ms in [0, 40, 80, 120, 239] {
             assert!(!scrolling.remote_scroll_started(start + Duration::from_millis(ms)));
         }
+        assert!(scrolling.awaiting_scroll_damage(start + Duration::from_millis(358)));
+        assert!(!scrolling.awaiting_scroll_damage(start + Duration::from_millis(359)));
         assert!(scrolling.remote_scroll_started(start + Duration::from_millis(359)));
     }
 

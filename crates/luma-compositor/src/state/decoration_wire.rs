@@ -120,6 +120,10 @@ fn decoration_and_geometry_follow_the_same_commit() {
 
 // Real wl_shm pool and opaque XRGB8888 buffers, without a GPU or a renderer.
 fn attach(p: &mut Peer, pool: u32, w: u32, h: u32) {
+    attach_file(p, pool, w, h);
+}
+
+fn attach_file(p: &mut Peer, pool: u32, w: u32, h: u32) -> std::fs::File {
     use rustix::{
         fs::{ftruncate, memfd_create, MemfdFlags},
         net::{sendmsg, SendAncillaryBuffer, SendAncillaryMessage, SendFlags},
@@ -146,6 +150,7 @@ fn attach(p: &mut Peer, pool: u32, w: u32, h: u32) {
     p.request(pool, 0, &[pool + 1, 0, w, h, w * 4, 1]);
     p.request(pool, 1, &[]);
     p.request(ROOT, 1, &[pool + 1, 0, 0]);
+    fd.into()
 }
 
 fn mapped_fixture(s: &mut Luma) -> (Peer, smithay::desktop::Window) {
@@ -420,4 +425,144 @@ fn bottom_tile_reserves_the_caption_inside_its_own_half() {
     assert_eq!(bar.loc.y, work.loc.y + work.size.h / 2);
     let client = s.space.element_geometry(&window).unwrap();
     assert_eq!(client.loc.y + client.size.h, work.loc.y + work.size.h);
+}
+
+// Exercise two 2x SHM buffers from the same toplevel, reusing each only
+// after receiving its release. Query damage with an older renderer commit.
+#[test]
+fn input_damage_tracks_release_reuse_and_skipped_commits() {
+    use smithay::backend::renderer::utils::with_renderer_surface_state;
+    use std::os::unix::fs::FileExt;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    let mut event_loop = EventLoop::try_new().unwrap();
+    let mut s = Luma::new(&mut event_loop, Display::new().unwrap(), Default::default()).unwrap();
+    let (mut p, window) = mapped_fixture(&mut s);
+    let root = window.toplevel().unwrap().wl_surface().clone();
+    s.active_window = Some(window);
+
+    // Bind a viewporter on this connection without changing the fixture's
+    // existing object numbering.
+    p.request(1, 1, &[13]);
+    let (_, _, mut args) = p
+        .events(&mut s)
+        .into_iter()
+        .find(|(id, op, args)| {
+            let name = "wp_viewporter";
+            (*id, *op) == (13, 0)
+                && args[1] as usize == name.len() + 1
+                && args[2..]
+                    .iter()
+                    .flat_map(|w| w.to_ne_bytes())
+                    .take(name.len())
+                    .eq(name.bytes())
+        })
+        .unwrap();
+    *args.last_mut().unwrap() = 1;
+    args.push(14);
+    p.request(13, 0, &args);
+    p.request(14, 1, &[15, ROOT]);
+    p.request(15, 2, &[640, 480]);
+
+    let source = "0123456789abcdef0123456789abcdef";
+    s.remote_input = crate::remote_input::RemoteInput::test_control_source(source);
+    let identity = serde_json::json!({"source_epoch":source, "owner_generation":1, "previous_terminal":0,
+                                     "browser_lease":"first", "lease_generation":1});
+    for cmd in ["register_remote_owner", "remote_input_acquire"] {
+        assert!(s.remote_input.command(1, 2, cmd, &identity).0.is_ok());
+    }
+    s.remote_key_redraw.enabled = true;
+    s.narrow_headless_input = true;
+
+    // A descheduled test can legitimately hit the 6 ms fallback. Exercise
+    // both paths with the same buffers, independently of host load.
+    let now = Instant::now();
+    s.damage_clock = Some(Box::new(move || now));
+    let background = vec![0x37; 1280 * 960 * 4];
+    let a = attach_file(&mut p, 16, 1280, 960);
+    a.write_all_at(&background, 0).unwrap();
+    p.request(ROOT, 2, &[0, 0, 640, 480]);
+    p.request(ROOT, 6, &[]);
+    p.events(&mut s);
+    let last = || with_renderer_surface_state(&root, |state| state.current_commit()).unwrap();
+    let damage = |since| {
+        with_renderer_surface_state(&root, |state| {
+            state
+                .damage_since(Some(since))
+                .iter()
+                .map(|r| r.loc.y..r.loc.y + r.size.h)
+                .collect::<Vec<_>>()
+        })
+        .unwrap()
+    };
+    let present = |p: &mut Peer, s: &mut Luma, previous| {
+        p.request(ROOT, 2, &[0, 0, 640, 480]);
+        p.request(ROOT, 6, &[]);
+        s.remote_key_redraw
+            .pressed(&root, s.remote_input.input_source());
+        assert!(p.events(s).contains(&(previous, 0, vec![])));
+    };
+    let start = last();
+    let b = attach_file(&mut p, 18, 1280, 960);
+    b.write_all_at(&background, 0).unwrap();
+    b.write_all_at(&[1], 40 * 1280 * 4).unwrap();
+    present(&mut p, &mut s, 17);
+    let top = damage(start);
+    assert_eq!(top.len(), 1);
+    assert!(top[0].contains(&40) && !top[0].contains(&919), "{top:?}");
+
+    // A is now writable. Its top matches B, only the bottom changed.
+    let after_b = last();
+    a.write_all_at(&[1], 40 * 1280 * 4).unwrap();
+    a.write_all_at(&[1], 919 * 1280 * 4).unwrap();
+    p.request(ROOT, 1, &[17, 0, 0]);
+    present(&mut p, &mut s, 19);
+    let bottom = damage(after_b);
+    assert_eq!(bottom.len(), 1);
+    assert!(
+        bottom[0].contains(&919) && !bottom[0].contains(&40),
+        "{bottom:?}"
+    );
+    let both = damage(start);
+    assert!(both.iter().any(|r| r.contains(&40)));
+    assert!(both.iter().any(|r| r.contains(&919)));
+
+    // A wheel commit can still be pending after the early scroll redraw.
+    // Keep all damage so the scroll preview can recognize that frame.
+    let expect_full = |since| {
+        let full = damage(since);
+        assert_eq!(full.len(), 1);
+        assert_eq!(full[0], 0..960);
+    };
+    s.scrolling.remote_scroll_started(now);
+    let before = last();
+    b.write_all_at(&[1], 919 * 1280 * 4).unwrap();
+    b.write_all_at(&[1], 400 * 1280 * 4).unwrap();
+    p.request(ROOT, 1, &[19, 0, 0]);
+    present(&mut p, &mut s, 17);
+    expect_full(before);
+
+    // Other backends keep full client damage even for a one-byte change.
+    s.scrolling = Default::default();
+    s.narrow_headless_input = false;
+    let before = last();
+    p.request(ROOT, 1, &[17, 0, 0]);
+    present(&mut p, &mut s, 19);
+    expect_full(before);
+
+    // A deadline reached partway through a sparse scan must keep the
+    // entire client damage, including rows that were already compared.
+    s.narrow_headless_input = true;
+    let ticks = Arc::new(AtomicU64::new(0));
+    let clock = Arc::clone(&ticks);
+    s.damage_clock = Some(Box::new(move || {
+        now + Duration::from_millis(clock.fetch_add(1, Ordering::Relaxed))
+    }));
+    let before = last();
+    p.request(ROOT, 1, &[19, 0, 0]);
+    present(&mut p, &mut s, 17);
+    assert!(ticks.load(Ordering::Relaxed) >= 7);
+    expect_full(before);
 }

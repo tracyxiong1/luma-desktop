@@ -461,6 +461,9 @@ impl Backdrop {
         let program = self.program.as_ref().unwrap();
         // Record geometry even when source damage already invalidated the cache.
         let shape_changed = target.shape.replace(filter) != Some(filter);
+        // Keep the source texture and its tracker current, including padding
+        // needed when a different material takes this slot.
+        let damage = damage.filter(|rect| filter.samples_damage(*rect, strip));
         let changed = damage.is_some() || shape_changed;
         let grid = filter.grid_bands(strip);
         if let Some(cache) = target.filtered.as_mut() {
@@ -556,6 +559,27 @@ impl FilterShape {
             middle: band(cap, height - 2 * cap),
             bottom: band(height - cap, cap),
         })
+    }
+
+    fn samples_damage(
+        self,
+        damage: Rectangle<i32, Physical>,
+        strip: Rectangle<i32, Physical>,
+    ) -> bool {
+        if !self.grid {
+            return true;
+        }
+        // backdrop_blur.frag projects grid taps vertically about the centre
+        // at most 2 * 0.46 half-heights away. No tap reaches the vertical
+        // padding. Leave one texel for bilinear filtering and use only the
+        // smaller margin so clipping and either texture orientation are safe.
+        // The horizontal blur still needs its entire padding.
+        let top = self.bounds.loc.y - strip.loc.y;
+        let bottom = strip.size.h - top - self.bounds.size.h;
+        let margin = top.min(bottom) - 1;
+        margin <= 0
+            || (damage.loc.y < strip.loc.y + strip.size.h - margin
+                && damage.loc.y + damage.size.h > strip.loc.y + margin)
     }
 
     fn patch(
@@ -745,6 +769,33 @@ mod tests {
         let mut small = grid;
         small.bounds.size.h = 102;
         assert!(small.grid_bands(strip).is_none());
+    }
+
+    #[test]
+    fn grid_ignores_only_unsampled_vertical_padding() {
+        let strip = Rectangle::from_size((400, 340).into());
+        let mut grid = FilterShape {
+            bounds: Rectangle::new((20, 20).into(), (360, 300).into()),
+            radius: 20.0,
+            corner_radius: 10.0,
+            grid: true,
+            menu_bar: false,
+            application: false,
+            dock_scale: 0.0,
+        };
+        let band = |y, h| Rectangle::new((0, y).into(), (400, h).into());
+        assert!(!grid.samples_damage(band(0, 19), strip));
+        assert!(!grid.samples_damage(band(321, 19), strip));
+        assert!(grid.samples_damage(band(0, 20), strip));
+        assert!(grid.samples_damage(band(320, 20), strip));
+        assert!(grid.samples_damage(Rectangle::new((0, 100).into(), (1, 1).into()), strip));
+        assert!(grid.samples_damage(strip, strip));
+
+        grid.bounds.loc.y = -10;
+        assert!(grid.samples_damage(band(321, 19), strip));
+        grid.bounds.loc.y = 20;
+        grid.grid = false;
+        assert!(grid.samples_damage(band(321, 19), strip));
     }
 
     #[test]
