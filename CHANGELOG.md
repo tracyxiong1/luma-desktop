@@ -13,6 +13,10 @@
 
 - 可在本地运行 `./luma bench ci` 检查桌面性能预算，用 `./luma compare` 对比两次测量，或[运行同类产品对照](https://github.com/tracyxiong1/luma-desktop/blob/main/harness/README.zh-CN.md)。
 
+### 优化
+
+- 改进高清远程桌面的输入响应与窄带滚动，减少空闲唤醒和重复画面传输。
+
 ## [v0.1.0-beta.4](https://github.com/tracyxiong1/luma-desktop/releases/tag/v0.1.0-beta.4) - 2026-12-31
 
 ### 修复

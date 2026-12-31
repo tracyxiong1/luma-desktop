@@ -105,13 +105,23 @@ The probe now derives `animation.p95_ms`, `median_ms` and `max_gap_ms` from `act
 
 When a grid gap exceeds 150 ms, the report includes the start of the longest gap and the longest pauses in browser animation callbacks and input dispatch within that gap. Inspect `animation.longest_gap` in the raw data to diagnose sampling delays. All stalls still count against the budget.
 
+On estimated links below 2.2 Mbps the HD viewer can keep a level 4 preview within the existing 2.4 s transition deadline. This requires support from the exporter and a fresh Dock response while the window is still pending. It keeps a large lossless redraw from queuing ahead of the first actions. Use `./luma bench sharpness` to check the final Settings and grid pixels.
+
+A slow large frame can temporarily limit speculative requests. While a fine wheel gesture continues, the viewer may request another frame after a large copy that transferred at most 12 KiB with a fragment duration under 45 ms. These requests are at least 56 ms apart and require a visible page, a completed frame and a pull-based connection.
+
 Rebuild before each run. Match hardware and execution settings, scenario, repetitions, viewer version, probes and fixtures. The report includes Git state, commands, runtime and probe fingerprints, the observed compositor digest and source result hashes. Git metadata alone cannot prove that the build is fresh.
 
 The recovery probe uses `--idle-recovery`. It waits for a health echo and a binary reply after a 1 × 1 framebuffer request. Both requests must be at most 250 ms old when the relay blocks the existing connection’s downlink. New connections can pass. This aligns the interruption with the same idle probe cycle across builds. The probe records all four ages in `fault_phase` and fails if the cycle does not align within 45 seconds. That wait counts toward total probe runtime. The 8 s recovery budget still runs from the interruption to a visible menu response.
 
+Idle connections continue to check both gateway and graphics delivery. When the gateway advertises compact echoes, the viewer encodes a 16-byte random value in 22 Base64 characters. Each downstream echo saves 10 bytes. The one-second cadence, three-second timeout and legacy gateway format remain supported. The application catalog wakes on file changes or incoming requests, with the existing 250 ms refresh deadline. Active children and pending asynchronous work keep their short polling interval.
+
+Without a controller idle policy, the gateway can sleep until the next heartbeat after one successful heartbeat and a drain of all queues and receipts. Sessions with an idle policy retain the shorter wait. Socket activity, ownership transitions, recording and shutdown can wake it earlier. Fragments, in-flight input, active recording and an unavailable notification descriptor keep the shorter wait. After a resize the exporter returns whole memory pages beyond the new image. It releases all frame pages after the last viewer disconnects. The next viewer still needs a validated full frame.
+
 The startup, connection and recovery probes check viewer readiness on animation frames and verify canvas visibility before sending input. The startup timer starts just before a new desktop session launches, with the viewer browser and a blank page ready. It stops when Core confirms that `Meta+F6` moved keyboard focus to the Dock. This excludes local browser startup and the return trip of the updated image. The keyboard and pointer probes separately measure input to canvas. After any probe change, rerun both builds with the updated scripts to separate changes in measurement overhead from product improvements.
 
 To investigate a slow first grid update, inspect `grid-onset.json` in the verification directory. Its `frames.samples` cover only the beginning of the gesture. The `backdrop_filters` counters track refreshes, reuse and direct drawing. The grid shader samples vertically inside the panel. Changes confined to the outer top or bottom padding preserve the cached grid backdrop. Side padding, shape changes and ordinary popups still invalidate the cache.
+
+On a new connection the compositor can present a new layout before the viewer receives the framebuffer size. When this happens, the viewer requests one pixel so the exporter can deliver the new size. Input still waits for a fresh full frame at the correct size and a second configuration check after decoding.
 
 The version comparison shows absolute and relative changes. Rates use percentage points and a zero baseline has no relative change. Peer timings are shown for context. A slowdown in another product cannot fail the Luma regression check. The leaderboard still compares Luma with the best peer measured in the current run.
 
@@ -120,6 +130,10 @@ If the suites, probe counts or metric coverage differ, `compare` still shows the
 Keep the same number of Luma-first and peer-first trials in both runs. `compare` can quantify a change from a slow baseline if all samples and correctness checks are valid. A missing event, an incorrect final image or a failed probe makes the affected comparison inconclusive. A baseline with a scroll timing issue reported by the probe still blocks `gate`.
 
 Keep CPU affinity, libc and operator settings identical.
+
+For software rendering, the headless compositor reads back regions of at least 1 MiB in strips of 32 rows. It writes the strips into one frame file in display order and seals the file after the last row. Smaller regions and GPU transfers keep a single readback per region.
+
+For a focused application's response to a key or button press, the software compositor can compare large shared-memory updates before releasing the previous buffer. It narrows damage only for an exact mapping with differences confined to a small range of rows. The scan covers at most 8 MiB per buffer in blocks of up to 32 KiB. It skips scrolling and any response within 6 ms of a redraw deadline. Before each block read it checks the 6 ms scan budget. If time has run out, it keeps the entire original damage region. Use end-to-end input to canvas latency to account for the scan itself.
 
 The [relative checks](criteria.py) reject a latency or resource increase above `max(10% of baseline, absolute noise floor)`. Floors include 5 ms for keyboard and pointer, 0.5 percentage points of one core for aggregate CPU and 16 MiB for PSS. Success rates may not decrease and stall rates may not increase. On identical runners, use both a reference and the absolute budgets. Shared hosted runners use the initial absolute budgets.
 
@@ -272,7 +286,11 @@ Each round includes six alternating gestures on a 2× card list at 4 Mbps and 90
 
 The sharpness probe switches from list to grid before checking hover feedback during a scroll. It polls every 40 ms for up to 30 intervals. Six successive samples must show the same hover pixel, no additional received bytes, no pending paint and no temporary compression. This keeps late tiles from the previous view out of the gesture. A timeout fails the probe.
 
-Sampling at 2 Mbps and 90 ms RTT covers the grid and Settings content area. The last visible change in the sampled area and the viewer’s switch to lossless mode can occur at different times. The Settings probe also compares the surrounding sidebar and window with a forced lossless refresh.
+Sampling at 2 Mbps and 90 ms RTT covers the grid and Settings content area. The last visible change in the sampled area and the viewer’s switch to lossless mode can occur at different times. The Settings probe also compares the surrounding sidebar and window with a forced lossless refresh. When bandwidth is constrained, Luma starts a large pane’s repaint at the first band intersecting the scroll area and retains unsent pixels until requested.
+
+When an icon in the first or last grid row changes under the pointer, the exporter checks the columns on either side row by row. It copies matching pixels only, leaving at least one scroll displacement between the copies to preserve both sources. Run `--check-scroll-copy` to cover both directions, boundary displacements, wide icons and unaligned updates.
+
+When the panel clock updates during a scroll, the exporter checks the rectangle count and request bounds. It keeps distant updates separate if they fit the encoder limit and the request cannot split them further. It retains the bounding rectangle when those checks fail.
 
 [Launch](cli.py), [validation](evaluate.py), [aggregation](metrics.py) and [reporting](report.py) are separate. Timing statistics pool raw observations by workload and use nearest-rank percentiles. Comparisons use the median below 20 samples. The HTML hides P99 below 100. Pool success counts and denominators including failed attempts. Partial timings from failed probes never form a performance baseline.
 
