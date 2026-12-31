@@ -57,6 +57,7 @@ DESKTOP_CHECKS = {
     'scripts/ci_desktop.py',
     'scripts/measure-latency.py',
     'scripts/measure-workflows.py',
+    'scripts/preview_grid.py',
     'scripts/releasectl.py',
     'scripts/verify-desktop-startup.py',
     'scripts/verify-launch-proxy.py',

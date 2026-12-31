@@ -55,7 +55,7 @@ class ScopeTest(unittest.TestCase):
                      'scripts/check-desktop-release.sh', 'scripts/verify-remote-release-bundle.py',
                      'scripts/ci_desktop.py', 'scripts/verify-viewer-selection.py',
                      'harness/criteria.py', 'harness/metrics.py', 'scripts/measure-workflows.py',
-                     'scripts/measure-latency.py', 'scripts/verify-preview-recovery.py'):
+                     'scripts/measure-latency.py', 'scripts/preview_grid.py', 'scripts/verify-preview-recovery.py'):
             self.assertEqual(select('push', MAIN, [path]), 'full')
             self.assertEqual(select('pull_request', 'refs/pull/42/merge', [path]), 'full')
 

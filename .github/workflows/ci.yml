@@ -210,25 +210,25 @@ jobs:
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           mkdir "$RUNNER_TEMP/luma-ci/benchmarks"
           # Only the numeric summary belongs in the hosted artifact.
-          if ! ./luma bench ci --summary "$RUNNER_TEMP/luma-ci/benchmarks/metrics.json" >/dev/null 2>&1; then
-            echo "::error::Desktop benchmarks failed. Check benchmarks/metrics.json if available."
-            exit 1
-          fi
-          python3 -B - "$RUNNER_TEMP/luma-ci/benchmarks/metrics.json" <<'PY'
+          status=0
+          ./luma bench ci --summary "$RUNNER_TEMP/luma-ci/benchmarks/metrics.json" 2>&1 |
+            sed -nE 's/^   probe assertion failed at ((verify-preview-recovery|measure-latency|measure-workflows)\.py:[0-9]{1,7})$/::error::Probe assertion failed at \1/p' || status=$?
+          python3 -B - "$RUNNER_TEMP/luma-ci/benchmarks/metrics.json" "$status" <<'PY'
           import json
           import sys
-          from harness.criteria import CI_RULES
+          from harness.criteria import hosted_budget_errors
 
-          with open(sys.argv[1]) as f:
-              report = json.load(f)
-          checks = report['checks']
-          fields = ('probe', 'key', 'scope', 'stat', 'limit')
-          actual = [tuple(check[k] for k in fields) for check in checks]
-          if (report['schema'] != 1 or report['code'] != 0
-                  or actual != [rule[:5] for rule in CI_RULES]
-                  or not all(check['passed'] is True for check in checks)):
+          try:
+              with open(sys.argv[1]) as f:
+                  report = json.load(f)
+          except (OSError, ValueError):
+              raise SystemExit('No readable desktop performance summary')
+          errors = hosted_budget_errors(report)
+          for reason in errors:
+              print(f"::error::{reason}")
+          if errors or int(sys.argv[2]):
               raise SystemExit('Missing or failed desktop performance checks')
-          print(f"Passed {len(checks)} desktop performance budgets")
+          print(f"Passed {len(report['checks'])} desktop performance budgets")
           PY
       - name: Verify selected desktop handoff and collaboration scenarios
         if: >-

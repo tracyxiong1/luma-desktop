@@ -2,6 +2,7 @@ import json
 from pathlib import Path
 import runpy
 import sys
+import tempfile
 import unittest
 
 SCRIPTS = Path(__file__).resolve().parents[1]/'scripts'
@@ -22,6 +23,19 @@ def handshake(mode):
 
 
 class GridMotionTests(unittest.TestCase):
+    def test_launcher_fixture_needs_no_host_applications(self):
+        from desktop_catalog import scan_catalog
+        from preview_grid import grid_catalog
+
+        with tempfile.TemporaryDirectory() as temp:
+            data = grid_catalog(Path(temp), SCRIPTS.parent)
+            entries, errors = scan_catalog(dict(XDG_DATA_HOME=str(Path(temp)/'empty'),
+                                                XDG_DATA_DIRS=str(data), XDG_CURRENT_DESKTOP='Luma'))
+            self.assertEqual(errors, [])
+            self.assertEqual(len(entries), 48)
+            self.assertTrue(all(Path(e.icon).is_file() for e in entries.values()))
+            self.assertGreater(len({e.icon for e in entries.values()}), 1)
+
     def test_clock_diagnostics_stay_inside_the_first_longest_active_gap(self):
         result = grid_motion([100, 200, 500, 800, 1400], [0, 195, 225, 480, 810],
                              callbacks=iter([100, 200, 225, 490, 500, 800, 1400]))

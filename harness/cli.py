@@ -31,7 +31,7 @@ LATENCY = ('measure-latency.py --profile release --backend headless --viewer-mod
 PRESETS = {
     'keyboard': LATENCY + 'keyboard',
     'pointer': LATENCY + 'pointer',
-    'grid': 'verify-preview-recovery.py --vary-link --trace-grid --settle-grid --hd-soak-seconds 6',
+    'grid': 'verify-preview-recovery.py --vary-link --trace-grid --settle-grid --fixture-grid --hd-soak-seconds 6',
     'precision': 'verify-precision-scroll.py --rounds 4',
     'pair': ('measure-preview-scroll.py --chrome --tab --large-window --sidebar --cards '
              '--mbps 4 --trace-frames --memory-trace --hd --from-dock --trace-pointer --check-refinement 3 '
@@ -76,6 +76,8 @@ def inputs(name):
                 'scripts/verify-remote-input-integration.py',
                 'scripts/browser_fixture.py', 'scripts/control_client.py', 'scripts/remote_measurement.py',
                 'harness/metrics.py', 'harness/evaluate.py']
+    if name == 'grid':
+        fixtures += ['scripts/preview_grid.py', 'scripts/application_model.py', 'ui/icons/*.png']
     if name in SUITES['latency']:
         fixtures += ['tests/clients/render_probe.py', 'tests/clients/RenderProbe.qml', 'scripts/measurement_*.py',
                      'tests/clients/qt_bootstrap.py', 'scripts/display_lease.py', 'scripts/capture.py']

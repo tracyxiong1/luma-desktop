@@ -95,6 +95,8 @@ The extended `./luma bench ci-full` runs nine probes including the 15 checks abo
 | Application and delegated workflows | One fresh session each | First input ≤ 15 s, both workflows pass and both sessions exit cleanly |
 | Scripted collaboration | Two Notes tasks | Both pass, approval to CLI control ≤ 5 s, reclaim click to confirmation ≤ 100 ms |
 
+The grid probe uses 48 temporary application entries with bundled icons. It isolates the test session from the host catalog and requires at least 300 pixels of travel before scrolling. Rerun both builds when migrating to this fixture.
+
 For each grid rate, the probe waits for the previous scroll to finish on the same connection. It requires an empty queue and a stable canvas for 250 ms. Animation callbacks track the first visible column change after input. A sub-RTT change fails the round, allowing 1 ms for timestamp resolution. Omit `--settle-grid` when running the underlying recovery script to stress uninterrupted bandwidth changes.
 
 Grid motion intervals cover adjacent visible changes between the first and last input. The gate also fails if the grid stops changing for more than 150 ms before release, even when no subsequent frame arrives. Settling after release is measured separately.

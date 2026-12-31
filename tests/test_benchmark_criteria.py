@@ -11,7 +11,7 @@ import unittest
 from unittest.mock import patch
 
 from harness import cli
-from harness.criteria import CI_GRID, CI_INPUT, DIRTY, compare, gate, leaderboard
+from harness.criteria import CI_GRID, CI_INPUT, DIRTY, compare, gate, hosted_budget_errors, leaderboard
 from harness.evaluate import timing_issue
 from harness.metrics import PHASES, observe, ratio, summarize
 from harness.report import decisions, environment, publish, read_baseline, resource_progress
@@ -117,6 +117,28 @@ def peers(names=('TigerVNC', 'x11vnc')):
 
 
 class Criteria(unittest.TestCase):
+    def test_hosted_summary_identifies_failed_or_missing_rules_without_echoing_raw_data(self):
+        def summary(elapsed):
+            result = gate(ci(elapsed), ci=True)
+            return dict(schema=1, code=result['code'], checks=result['checks'])
+
+        self.assertEqual(hosted_budget_errors(summary(50)), [])
+        bad = summary(90)
+        self.assertIn('90.000 ms, limit 85 ms', ' '.join(hosted_budget_errors(bad)))
+        bad['code'] = 0
+        bad['checks'][0]['passed'] = True
+        self.assertTrue(hosted_budget_errors(bad))
+        for field, value in [('value', float('nan')), ('n', 1), ('probe', 'secret'), ('unit', 'secret')]:
+            bad = summary(50)
+            bad['checks'][0][field] = value
+            result = ' '.join(hosted_budget_errors(bad))
+            self.assertIn('keyboard', result)
+            self.assertNotIn('secret', result)
+        good = summary(50)
+        self.assertTrue(hosted_budget_errors(dict(good, code=2)))
+        self.assertTrue(hosted_budget_errors(dict(good, checks=good['checks'][::-1])))
+        self.assertTrue(hosted_budget_errors(dict(good, checks=good['checks'] * 2)))
+
     def test_rejected_baseline_identifies_the_paced_trial_with_drift(self):
         trial = peers()['reports'][0]
         clock = dict(target_ms=40, intervals=119, min_ms=40, p95_ms=42, max_ms=90,

@@ -40,6 +40,17 @@ class ScrollHarness(unittest.TestCase):
         self.root = Path(directory.name)
         self.path = self.root / 'result.json'
 
+    def test_grid_fixture_is_scoped_and_changes_comparison_identity(self):
+        self.assertIn('--fixture-grid', cli.probe_command('grid'))
+        self.assertNotIn('--fixture-grid', cli.probe_command('recovery'))
+        icons = self.root/'ui/icons'
+        icons.mkdir(parents=True)
+        with patch.object(cli, 'ROOT', self.root):
+            grid, recovery = (cli.inputs(name)['fixtures_sha256'] for name in ('grid', 'recovery'))
+            (icons/'sample.png').write_bytes(b'icon')
+            self.assertNotEqual(grid, cli.inputs('grid')['fixtures_sha256'])
+            self.assertEqual(recovery, cli.inputs('recovery')['fixtures_sha256'])
+
     def read(self, data, code=None):
         self.path.write_text(json.dumps(data))
         return evaluate(self.path, code)

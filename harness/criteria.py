@@ -1,6 +1,7 @@
 """Compare like-for-like runs, enforce release budgets and score paired trials."""
 from collections import Counter
 import json
+import math
 from statistics import median
 
 from .evaluate import PEERS, status, validate_scroll_clock, validate_short_release
@@ -289,6 +290,37 @@ def ci_checks(document):
                            n=row.get('n', row.get('total')), unit=unit,
                            passed=value == 100 if stat == 'value' else value <= limit))
     return checks, missing
+
+
+def hosted_budget_errors(report):
+    """Name failed checks on Actions without publishing raw logs or arbitrary labels."""
+    if (not isinstance(report, dict) or report.get('schema') != 1
+            or not isinstance(report.get('checks'), list)):
+        return ['Invalid performance summary']
+    checks = report['checks']
+    fields = ('probe', 'key', 'scope', 'stat', 'limit')
+    actual = [tuple(row.get(k) for k in fields) for row in checks if isinstance(row, dict)]
+    errors = []
+    if len(actual) != len(checks) or actual != [rule[:5] for rule in CI_RULES]:
+        errors.append('Incomplete or unexpected desktop performance checks')
+    for probe, key, scope, stat, limit, minimum in CI_RULES:
+        label = f'{probe} / {scope} / {key} {stat}'
+        matches = [row for row in checks if isinstance(row, dict) and
+                   tuple(row.get(k) for k in fields) == (probe, key, scope, stat, limit)]
+        if len(matches) != 1:
+            errors.append(f'{label} missing or duplicated')
+            continue
+        row, = matches
+        n, value = row.get('n'), row.get('value')
+        unit = UNITS.get(key, 'ms')
+        if (type(n) is not int or n < minimum or row.get('unit') != unit
+                or type(value) not in (int, float) or not math.isfinite(value) or value < 0):
+            errors.append(f'{label} invalid sample')
+        elif row.get('passed') is not True or (value != limit if stat == 'value' else value > limit):
+            errors.append(f'{label} measured {value:.3f} {unit}, limit {limit} {unit}')
+    if type(report.get('code')) is not int or report['code'] != 0:
+        errors.append('Desktop benchmarks rejected the run')
+    return errors
 
 
 def gate(document, baseline=None, *, ci=False):

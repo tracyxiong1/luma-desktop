@@ -131,6 +131,11 @@ def scroll_grid(run, runtime, page, canvas, proxy, connection, results, errors, 
         page.wait_for_timeout(1500)
         grid = ui()['catalog_actions']
         assert grid['grid_columns'] and grid['result_scroll_limit'] > 0, grid
+        if results['fixture_grid']:
+            # Each leg below sends 25 consecutive 12-pixel wheel inputs.
+            travel = grid['result_scroll_limit'] - grid['result_offset']
+            results[mode + '_available_px'] = travel
+            assert travel >= 300, travel
         popup = control.request('metrics')['shell_popup_geometry']
         tile = grid['result_popup_geometry']
         x = popup['x'] + tile['x'] + tile['width'] * 1.5
@@ -1411,6 +1416,7 @@ def main():
                         help='apply --turn-delay-ms only after a full Dock round trip')
     parser.add_argument('--skip-repeat', action='store_true', help='omit duplicate Dock endpoints on reversal')
     parser.add_argument('--trace-dock', action='store_true', help='sample viewer delivery state during --vary-link Dock sweeps')
+    parser.add_argument('--fixture-grid', action='store_true', help='use an isolated scrollable launcher catalog')
     parser.add_argument('--settle-grid', action='store_true', help='verify a quiet canvas before each timed HD grid round')
     parser.add_argument('--trace-grid', action='store_true', help='record HD grid launch, compositor export and decode timing')
     parser.add_argument('--grid-seconds', type=int, default=0, help='scroll the launcher in both resolutions and after recovery')
@@ -1459,6 +1465,8 @@ def main():
         parser.error('--trace-dock requires --vary-link')
     if args.settle_grid and not (args.trace_grid and args.vary_link):
         parser.error('--settle-grid requires --trace-grid and --vary-link')
+    if args.fixture_grid and not args.grid_seconds:
+        parser.error('--fixture-grid requires --grid-seconds or --vary-link')
     if args.trace_grid and not args.grid_seconds:
         parser.error('--trace-grid requires --grid-seconds or --vary-link')
     if args.interrupt_standard_grid:
@@ -1474,7 +1482,7 @@ def main():
     home, run = base/'home', base/'live'
     home.mkdir(mode=0o700)
     results = dict(passed=False, fault_resolution='standard' if args.interrupt_standard_grid else 'hd',
-                   trace_grid=args.trace_grid, settle_grid=args.settle_grid,
+                   trace_grid=args.trace_grid, settle_grid=args.settle_grid, fixture_grid=args.fixture_grid,
                    trace_dock=args.trace_dock, interrupt_input=args.interrupt_input, cold_hd=args.cold_hd,
                    pause_after_return=args.pause_after_return, skip_repeat=args.skip_repeat, turn_delay_ms=args.turn_delay_ms, second_step_ms=args.second_step_ms,
                    idle_recovery=args.idle_recovery,
@@ -1498,9 +1506,12 @@ def main():
             results['installed_bundle']['payload_sha256'] = bundle['payload']['sha256']
         else:
             flags.extend(['--profile', 'release'])
+        env = {'LUMA_TRACE_DELIVERY': '1'} if args.trace_dock else {}
+        if args.fixture_grid:
+            from preview_grid import grid_catalog
+            env['XDG_DATA_DIRS'] = str(grid_catalog(base, ROOT))
         with launch(run, home, None, demo=False, remote=True,
-                    extra_env={'LUMA_TRACE_DELIVERY': '1'} if args.trace_dock else None,
-                    extra_args=flags) as (_, session):
+                    extra_env=env, extra_args=flags) as (_, session):
             results['capture'] = check_capture(session, 'headless', product, bundle)
             results['viewer_sha256'] = hashlib.sha256((product/'remote/viewer.js').read_bytes()).hexdigest()
             results['core'] = session['compositor_build']['sha256']
