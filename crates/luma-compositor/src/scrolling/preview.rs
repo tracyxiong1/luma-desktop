@@ -66,7 +66,9 @@ pub(crate) fn watch(surface: &WlSurface) {
 fn preview_input(frame: &AxisFrame, onset: bool, active: bool) -> bool {
     matches!(frame.source, Some(AxisSource::Wheel | AxisSource::Finger))
         && frame.axis != (0.0, 0.0)
-        && (active || onset)
+        // Precise input never starts a preview. Keep the last pixel time
+        // current even when a native gesture outlives the feedback window.
+        && (active || onset || frame.source == Some(AxisSource::Finger))
 }
 
 impl super::Scrolling {
@@ -309,12 +311,47 @@ mod tests {
                 .source(source)
                 .value(Axis::Horizontal, 12.0);
             assert!(preview_input(&turn, false, true));
-            assert!(!preview_input(&turn, false, false));
+            assert_eq!(
+                preview_input(&turn, false, false),
+                source == AxisSource::Finger
+            );
+            assert!(!starts_preview(false, turn.source));
             let diagonal = turn.value(Axis::Vertical, -5.0);
             assert!(preview_input(&diagonal, false, true));
             let stop = AxisFrame::new(124).source(source).stop(Axis::Vertical);
             assert!(!preview_input(&stop, false, true));
         }
+    }
+
+    #[test]
+    fn a_long_native_pixel_gesture_protects_the_next_notch() {
+        let mut scrolling = crate::scrolling::Scrolling {
+            profile: Some(Profile::new(Renderer::Software, Some(8))),
+            ..Default::default()
+        };
+        let mut cadence = Cadence::default();
+        let start = Instant::now();
+        let finger = AxisFrame::new(123)
+            .source(AxisSource::Finger)
+            .value(Axis::Vertical, 5.0);
+        // Only the first event is a redraw onset. The final event is at
+        // 4760 ms, with large commits 140 ms apart at native density.
+        for i in 0..=68 {
+            let t = start + Duration::from_millis(i * 70);
+            let onset = scrolling.remote_scroll_started(t);
+            assert_eq!(onset, i == 0);
+            assert!(scrolling.handles_preview_input(onset, &finger));
+            assert!(!starts_preview(onset, finger.source));
+            cadence.pixel_input(t);
+            if i % 2 == 0 {
+                cadence.commit(t);
+            }
+        }
+        let now = start + Duration::from_millis(5100);
+        assert!(scrolling.preview_settled(now));
+        assert!(scrolling.remote_scroll_started(now));
+        let profile = scrolling.profile.as_ref().unwrap();
+        assert_eq!(cadence.choose(now, 2.0, profile).unwrap().scale, 1.0);
     }
 
     #[test]
