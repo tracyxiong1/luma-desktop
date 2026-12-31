@@ -1,4 +1,4 @@
-"""Check the synthetic Chrome fixture without starting a browser."""
+"""Check the synthetic Notes and Chrome fixtures without starting a browser."""
 from pathlib import Path
 import runpy
 import sys
@@ -10,6 +10,32 @@ SCRIPTS = Path(__file__).resolve().parents[1] / 'scripts'
 with patch.object(sys, 'path', [str(SCRIPTS), *sys.path]):
     fixture = runpy.run_path(str(SCRIPTS / 'verify-viewer-selection.py'))
     sample = fixture['chrome_selection_sample']
+
+
+class NotesSelectionTest(unittest.TestCase):
+    def test_drag_requires_the_current_selection_and_a_matching_displayed_frame(self):
+        matches = fixture['notes_view_matches']
+        drag = dict(anchor=0, cursor=17, scroll_y=0)
+        reverse = dict(anchor=17, cursor=0, scroll_y=0)
+        home = dict(anchor=0, cursor=0, scroll_y=0)
+        wheel = dict(anchor=0, cursor=17, scroll_y=4)
+        sample = dict(selection=[0, 17], chrome=dict(editorView=drag))
+        self.assertTrue(matches(sample, drag))
+        self.assertFalse(matches(sample, wheel))
+        self.assertFalse(matches(sample, reverse))
+        sample['selection'] = [0, 0]
+        self.assertFalse(matches(sample, drag))
+        self.assertFalse(matches(sample, home))
+        sample['chrome']['editorView'] = home
+        self.assertTrue(matches(sample, home))
+        sample['selection'] = [0, 17]
+        self.assertFalse(matches(sample, home))
+        sample['chrome']['editorView'] = reverse
+        self.assertTrue(matches(sample, reverse))
+        sample['chrome']['editorView'] = wheel
+        self.assertTrue(matches(sample, wheel))
+        sample['selection'] = [0, 0]
+        self.assertFalse(matches(sample, wheel))
 
 
 class ChromeSelectionTest(unittest.TestCase):

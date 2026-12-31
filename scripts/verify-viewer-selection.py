@@ -83,6 +83,13 @@ def observe_input(socket, sent, wheel):
     socket.on('framesent', frame)
 
 
+def notes_view_matches(snapshot, expected):
+    # Qt publishes the live range on selection changes and the directional
+    # view on frame swaps. A previous frame can outlive a collapsed selection.
+    return (snapshot['chrome']['editorView'] == expected
+            and snapshot['selection'] == sorted((expected['anchor'], expected['cursor'])))
+
+
 def exercise(desk, home, sent, wheel):
     line = 'Alpha Bravo 项目 📝'
     end = len(line.encode('utf-16-le')) // 2
@@ -115,7 +122,7 @@ def exercise(desk, home, sent, wheel):
     def expect(stage, anchor, cursor, scroll, *, step=None):
         expected = dict(anchor=anchor, cursor=cursor, scroll_y=scroll)
         try:
-            wait(lambda: view() == expected, 'selection and scroll', 3)
+            wait(lambda: notes_view_matches(state(), expected), 'selection and scroll', 3)
         except AssertionError:
             # Only report positions relative to the synthetic first line.
             current = state()
@@ -141,7 +148,8 @@ def exercise(desk, home, sent, wheel):
             print(f"CI_NOTES {stage} editor={int(bool(current.get('focused')))} "
                   f"anchor={positions.get(actual['anchor'], 'other')} "
                   f"cursor={positions.get(actual['cursor'], 'other')} "
-                  f"scroll_ok={int(actual['scroll_y'] == scroll)}{extra}", flush=True)
+                  f"scroll_ok={int(actual['scroll_y'] == scroll)} "
+                  f"live_ok={int(current['selection'] == sorted((anchor, cursor)))}{extra}", flush=True)
             raise AssertionError((expected, actual)) from None
 
     def move(x, y):

@@ -198,6 +198,35 @@ class DesktopSuiteTest(unittest.TestCase):
             self.assertEqual(json.loads((report / 'report.json').read_text())['failures'], 1)
             self.assertEqual(ET.parse(report / 'junit.xml').find('testcase/failure').get('type'), 'failed')
 
+    def test_launch_focus_reports_only_bounded_callers_and_exact_final_timeouts(self):
+        with tempfile.TemporaryDirectory() as directory, patch.object(ci, 'ROOT', Path(directory)):
+            root = Path(directory)
+            (root / 'scripts').mkdir()
+            args = dict(ci.scenarios('smoke', root))['launch-focus']
+            dock = 'Timed out: Launcher geometry on the mapped Dock'
+            search = 'Timed out: Launcher search focus'
+            cases = [('AssertionError', dock, ' dock-hover'), ('AssertionError', search, ' search-focus'),
+                     ('AssertionError', dock + ' private-value', ''), ('AssertionError', search + ' private-value', ''),
+                     ('AssertionError', 'Timed out: private-value', ''), ('RuntimeError', search, '')]
+            rows = []
+            for error, message, stage in cases:
+                with self.subTest(error=error, message=message):
+                    (root / 'scripts' / args[0]).write_text(
+                        f"def choose():\n    raise {error}({message!r})\n"
+                        "def start():\n    choose()\ndef exercise():\n    start()\n"
+                        f"print('AssertionError: {dock}', flush=True)\nexercise()\n")
+                    row = ci.run_case('launch-focus', args, root)
+                    rows.append(row)
+                    self.assertEqual(row['status'], 'failed')
+                    self.assertEqual(row['location'], f'{args[0]}:2 via 4,6{stage}')
+            report = root / 'reports'
+            report.mkdir()
+            with patch.dict(os.environ, GITHUB_STEP_SUMMARY=str(report / 'summary')):
+                self.assertEqual(ci.publish('smoke', 'a' * 40, rows, report), 1)
+            for path in report.iterdir():
+                for private in (directory, 'private-value', 'AssertionError', 'RuntimeError', 'Timed out:'):
+                    self.assertNotIn(private, path.read_text())
+
     def test_only_bounded_notes_diagnostics_are_published(self):
         with tempfile.TemporaryDirectory() as directory, patch.object(ci, 'ROOT', Path(directory)):
             root = Path(directory)
@@ -260,6 +289,10 @@ class DesktopSuiteTest(unittest.TestCase):
         self.assertEqual(ci.NOTES_RESULT.fullmatch(flags)[1], flags.removeprefix(b'CI_NOTES '))
         wheel = flags.replace(b'reverse', b'wheel') + b' step=6 dom=replaced wire=missing'
         self.assertIsNotNone(ci.NOTES_RESULT.fullmatch(wheel))
+        for value in (b'0', b'1'):
+            current = wheel.replace(b' step=', b' live_ok=' + value + b' step=')
+            self.assertIsNotNone(ci.NOTES_RESULT.fullmatch(current))
+        self.assertIsNone(ci.NOTES_RESULT.search(flags + b' live_ok=private-value'))
         self.assertIsNone(ci.NOTES_RESULT.search(wheel.replace(b'step=6', b'step=29')))
         self.assertIsNone(ci.NOTES_RESULT.search(wheel.replace(b'replaced', b'private')))
         home = flags.replace(b'reverse', b'rewind') + b' same=0 focus=0 sent=0 encoding=1'

@@ -13,6 +13,10 @@ import xml.etree.ElementTree as ET
 ROOT = Path(__file__).resolve().parents[1]
 VERIFY = ROOT / '.local/verification'
 # Match a complete diagnostic line. Do not forward exception messages or session data.
+LAUNCH_FOCUS_TIMEOUTS = {
+    b'AssertionError: Timed out: Launcher geometry on the mapped Dock': 'dock-hover',
+    b'AssertionError: Timed out: Launcher search focus': 'search-focus',
+}
 EDITOR_START = re.compile(
     rb'^CI_EDITOR_START (sandbox-helper|sandbox-unavailable|namespace|library|display|path-length|'
     rb'file-monitor|nested-sandbox|other-window|no-window|exited|unconfirmed)$', re.MULTILINE)
@@ -29,7 +33,7 @@ FIND_RESULT = re.compile(
 NOTES_RESULT = re.compile(
     rb'^CI_NOTES ((?:burst|focus|copy|end|paste)(?: canvas=[01] editor=[01] sent=[01]{3} copied=[01] end=[01])?'
     rb'|(?:drag|wheel|home|reverse|repeat|rewind|toolbar|refocus) editor=[01] '
-    rb'anchor=(?:start|end|other) cursor=(?:start|end|other) scroll_ok=[01]'
+    rb'anchor=(?:start|end|other) cursor=(?:start|end|other) scroll_ok=[01](?: live_ok=[01])?'
     rb'(?: step=[1-8] dom=(?:missing|extra|changed|match|replaced|offtarget|unavailable)'
     rb' wire=(?:missing|extra|changed|match)| same=[01] focus=[01] sent=[01] encoding=[01])?)$',
     re.MULTILINE,
@@ -172,9 +176,15 @@ def run_case(name, args, logs):
             tail = log.read()
             lines = re.findall(rb'File "[^"\n]*/' + re.escape(script.encode()) + rb'", line (\d{1,7})', tail)
             location = script + (':' + lines[-1].decode() if lines else '')
-            if script == 'verify-desktop-handoff.py' and len(lines) > 1:
-                # Several joins share one state assertion. Include its caller and the scenario.
+            launch_focus = name == 'launch-focus' and script == 'verify-launch-token.py'
+            if (script == 'verify-desktop-handoff.py' or launch_focus) and len(lines) > 1:
+                # Several scenarios share an assertion. Include up to two callers.
                 location += ' via ' + ','.join(line.decode() for line in reversed(lines[-3:-1]))
+            if launch_focus and status == 'failed' and lines:
+                # Earlier output can mention a different timeout. Only classify the final exception.
+                final = tail.removesuffix(b'\n').rpartition(b'\n')[2]
+                if stage := LAUNCH_FOCUS_TIMEOUTS.get(final):
+                    location += ' ' + stage
             if script == 'verify-viewer-selection.py':
                 diagnostic = {'chrome-2x': CHROME_RESULT, 'chrome-find-2x': FIND_RESULT}.get(name, NOTES_RESULT)
                 if match := diagnostic.search(tail):
