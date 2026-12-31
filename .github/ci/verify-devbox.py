@@ -74,14 +74,18 @@ with ControlClient(session['runtime']) as control:
 """, run, str(terminal_pid or 0)], cwd=root/'scripts', capture_output=True, timeout=90)
     # Keep private session data and application diagnostics out of CI output.
     check(result.returncode != 2, 'No desktop content in the RFB frame')
-    check(result.returncode != 3, 'The installed terminal did not map or survive reconnect')
+    check(result.returncode != 3, 'The installed terminal did not survive reconnect' if terminal_pid
+          else 'The installed terminal did not map')
     check(result.returncode != 4, 'The terminal did not load the bundled VTE and PyGObject libraries')
     check(result.returncode == 0 and result.stdout.strip().isdigit(), 'Installed desktop probe failed')
     return int(result.stdout)
 
 
 def exercise(root, installer):
-    process = subprocess.Popen([COMMAND, 'start', '--clipboard', '--files'], start_new_session=True)
+    # Starting outside a login shell must work on both the host and the minimal image.
+    environment = os.environ.copy()
+    environment.pop('SHELL', None)
+    process = subprocess.Popen([COMMAND, 'start', '--clipboard', '--files'], env=environment, start_new_session=True)
     try:
         deadline = time.monotonic() + 90
         while True:

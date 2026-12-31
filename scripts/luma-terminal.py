@@ -873,7 +873,7 @@ class TerminalApplication:
         # Terminal=true applications own their original argv and exit status.
         # They must never replay that command or turn into an extra login shell.
         self.interactive = args.app_id == APP_ID and not command
-        self.shell = [os.environ.get('SHELL') or GLib.get_user_shell()]
+        self.shell = [os.environ.get('SHELL') or Vte.get_user_shell() or '/bin/sh']
         self.status = 0
         self.windows = set()
 

@@ -1,4 +1,5 @@
 """Exercise the terminal's actual window logic without GTK, a display or a child process."""
+import os
 from pathlib import Path
 import runpy
 import sys
@@ -23,6 +24,19 @@ class TerminalLanguageTests(unittest.TestCase):
                 patch.object(sys, 'path', [str(SCRIPTS), *sys.path]):
             script = runpy.run_path(str(SCRIPTS / 'luma-terminal.py'))
         self.terminal = script['TerminalWindow'].__init__.__globals__
+
+    def test_shell_without_login_environment(self):
+        args = SimpleNamespace(title='Terminal', app_id=self.terminal['APP_ID'])
+        app = self.terminal['TerminalApplication']
+        lookup = self.gi.Vte.get_user_shell
+        with patch.dict(os.environ, SHELL='/bin/custom-shell'):
+            self.assertEqual(app({}, args, []).shell, ['/bin/custom-shell'])
+            lookup.assert_not_called()
+            del os.environ['SHELL']
+            lookup.return_value = '/bin/bash'
+            self.assertEqual(app({}, args, []).shell, ['/bin/bash'])
+            lookup.return_value = None
+            self.assertEqual(app({}, args, []).shell, ['/bin/sh'])
 
     def test_system_language_and_explicit_overrides(self):
         label = self.terminal['window_label']
