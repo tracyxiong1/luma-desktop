@@ -221,6 +221,10 @@ The report counts desktop services and guest Chrome together and shows each sepa
 
 ### Inputs and recovery
 
+For fixed-travel runs, open the page travel section in the local HTML report. It compares the wheel deltas delivered to each page with the changes in its sampled scroll positions, in CSS pixels. The table shows the total absolute distance of each series and checks every signed leg. Equal totals can hide different turns. The browser can merge position samples around a reversal, so a difference alone does not prove input loss. Rankings still use the delivered wheel deltas.
+
+To inspect an earlier pair, run `./luma report "$PAIR"` with its raw directory. Keep `result.json`, `*-wheel.json` and `*-positions.json` together for both endpoints. The reader checks the counts, span, final offset and recorded range within each wheel time window. Missing or inconsistent samples appear as unavailable. The local `report.json` stores the signed legs and file hashes in `page_travel`. Replaying this diagnostic cannot certify the original process exit.
+
 Window reservations vary by desktop. Use the same 848 × 436 CSS pixel scroll area, check the visible width after the scrollbar, height and total document height, and verify the header is unobstructed. A pre-existing paint that looks like a response before the 90 ms round trip invalidates the trial (1 ms timestamp tolerance).
 
 By default each endpoint receives 120 three-line wheel events with six alternating 2,400 CSS pixel legs, 16 isolated 60 px wheel steps, 24 trusted key presses and 24 trusted pointer presses. The inner page paints a six-bit sequence. The outer viewer samples the matching number on the canvas. Before each event both endpoints wait the same sequence of 0–16 ms offsets to cover a 60 Hz refresh cycle. This avoids synchronizing all inputs with the frame callback. The measured interval starts at the trusted viewer event. The controlled comparison disables guest smooth scrolling on both sides to make travel reproducible. Use `--native-scroll` separately to measure Chrome's interpolation. Standalone `pair` and `x11vnc` keep native scrolling.

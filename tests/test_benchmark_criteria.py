@@ -152,6 +152,22 @@ class Criteria(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'probe 2 .*Luma invalid timer duration or over 5% drift'):
                 read_baseline(path)
 
+    def test_replay_keeps_signed_scroll_diagnostics_out_of_the_ranking(self):
+        data = peers()
+        before = leaderboard(data)
+        travel = dict(wheel=[2400, -2400] * 3, positions=[2400, -2400, 2280, -2280, 2400, -2400])
+        data['reports'][0]['page_travel'] = {'Luma': travel}
+        with tempfile.TemporaryDirectory() as output:
+            path = Path(output) / 'report.json'
+            path.write_text(json.dumps(data))
+            restored = read_baseline(path)
+            self.assertEqual(restored['reports'][0]['page_travel']['Luma'], travel)
+            self.assertEqual(leaderboard(restored), before)
+            travel['positions'] = [2400, False]
+            path.write_text(json.dumps(data))
+            with self.assertRaises(ValueError):
+                read_baseline(path)
+
     def test_csv_separates_relative_regression_from_passing_absolute_budget(self):
         data = ci(59)
         with tempfile.TemporaryDirectory() as directory:

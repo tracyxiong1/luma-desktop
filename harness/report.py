@@ -14,6 +14,7 @@ from .evaluate import PEERS, check_pair_motion, grid_tail, status, validate_pane
 from .exports import csv_exports
 from .metrics import STALL_MS, UNITS, number, percentile, summarize
 from .sensitivity import paired_sensitivity
+from .travel import finite_numbers
 
 
 LABELS = ('未见异常', '发现问题', '证据不足')
@@ -105,6 +106,12 @@ def read_baseline(path):
                 raise ValueError('invalid pair order')
             if report.get('peer') is not None and not isinstance(report['peer'], str):
                 raise ValueError('invalid peer')
+            if 'page_travel' in report:
+                for name, trace in report['page_travel'].items():
+                    if (report.get('peer') not in PEERS.values() or name not in ('Luma', report['peer'])
+                            or not trace['wheel'] or not finite_numbers(trace['wheel'])
+                            or trace['positions'] is not None and not finite_numbers(trace['positions'])):
+                        raise ValueError('invalid page travel')
             if 'novnc_quality' in report and (type(report['novnc_quality']) is not int
                                               or not 0 <= report['novnc_quality'] <= 9
                                               or report.get('peer') == PEERS['kasm']):
@@ -406,6 +413,32 @@ def scroll_rows(report):
             yield row
 
 
+def page_travel(reports):
+    rows = []
+    differing = missing = 0
+    for index, report in enumerate(reports, 1):
+        for endpoint, trace in report.get('page_travel', {}).items():
+            wheel, samples = trace['wheel'], trace['positions']
+            observed = sum(map(abs, samples)) if samples is not None else None
+            if samples is None:
+                match = '缺少有效采样'
+                missing += 1
+            elif wheel != samples:
+                match = '分段不同'
+                differing += 1
+            else:
+                match = '分段一致'
+            rows.append([index, report['peer'], endpoint, sum(map(abs, wheel)), observed, match])
+    if rows:
+        yield (f'<details><summary>客体页面滚动行程 · {len(rows)} 个端点记录，'
+               f'{differing} 个分段不同，{missing} 个缺少采样</summary>')
+        yield ('<p>滚轮事件与页面位置分别按方向分段，表中列出各段绝对值之和。'
+               '位置采样可能错过折返点，分段不同不能单独证明丢步。'
+               '对标仍按收到的滚轮事件核对行程，位置采样仅用于诊断。</p>')
+        yield from table(['序号', '配对', '受测端', '滚轮事件 CSS px', '位置采样 CSS px', '逐段核对'], rows)
+        yield '</details>'
+
+
 def render(document, *, downloads=()):
     reports = document['reports']
     yield """<!doctype html><html lang="zh-CN"><meta charset="utf-8">
@@ -445,6 +478,7 @@ small,p{color:#496477}.s0{color:#147253}.s1{color:#ad321d}.s2{color:#90520b}
     if build := build_label(reports):
         yield f'<p>本次 {fmt(build)}{" · * 含未提交改动" if "*" in build else ""}</p>'
     yield from decisions(document)
+    yield from page_travel(reports)
     yield f'<p>延迟以毫秒计。滚动停顿指连续画面间隔超过 {STALL_MS} ms，首变单列。小于 20 个样本时仅展示实测值或中位数和最大值。</p>'
     for kind, title in (('ms', '响应与流畅度'), ('other', '正确性、停顿与资源')):
         rows = []
