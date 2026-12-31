@@ -436,9 +436,6 @@ def install_titlebar(window, overlay):
     controls = []
     timer = None
 
-    def translate(text):
-        return window_label(text, preference.language)
-
     def refresh():
         nonlocal timer
         now = time.time()
@@ -457,10 +454,11 @@ def install_titlebar(window, overlay):
             preference = read_preference(preference_path(), tokens)
         except (OSError, ValueError):
             pass  # Keep the last usable theme during a partial write.
+        window.set_language(preference.language)
         for button, style, name in controls:
             if style != 'full-dot':
-                button.set_tooltip_text(translate(name))
-            button.get_accessible().set_name(translate(name))
+                button.set_tooltip_text(window.translate(name))
+            button.get_accessible().set_name(window.translate(name))
         if timer is not None:
             GLib.source_remove(timer)
         refresh()
@@ -488,7 +486,7 @@ def install_titlebar(window, overlay):
         button.set_focus_on_click(False)
         controls.append((button, style, name))
         if style == 'full-dot':
-            install_layout_menu(window, overlay, button, translate)
+            install_layout_menu(window, overlay, button, window.translate)
         button.get_style_context().add_class(style)
         # Locale-dependent font metrics must not stretch the traffic-light disc.
         face = Gtk.Overlay()
@@ -556,6 +554,8 @@ class TerminalWindow(Gtk.Window):
         self.pending_paste = None
         self.held = set()
         self.dialog = None
+        self.language = Preferences.language
+        self.label_updates = {}
         self.tabs = Gtk.Notebook(show_tabs=False, show_border=False, scrollable=True)
         self.tabs.get_style_context().add_class('terminal-tabs')
         self.tabs.connect_after('switch-page', self.selected)
@@ -564,8 +564,13 @@ class TerminalWindow(Gtk.Window):
         if app.interactive:
             add = Gtk.Button(label='+', focus_on_click=False)
             add.get_style_context().add_class('add-tab')
-            add.set_tooltip_text(window_label('New Tab') + '   ⌘T')
-            add.get_accessible().set_name(window_label('New Tab'))
+
+            def new_tab_label():
+                name = self.translate('New Tab')
+                add.set_tooltip_text(name + '   ⌘T')
+                add.get_accessible().set_name(name)
+
+            self.bind_labels(add, new_tab_label)
             add.connect('clicked', lambda _button: self.new_tab())
             header.pack_end(add)
         # Paint behind VTE so the profile is opaque except for the padded corners.
@@ -589,17 +594,29 @@ class TerminalWindow(Gtk.Window):
         self.connect('destroy', self.destroyed)
         self.realize()
 
+    def translate(self, text):
+        return window_label(text, self.language)
+
+    def bind_labels(self, widget, update):
+        # The window can outlive many tabs and confirmation dialogs.
+        self.label_updates[widget] = update
+        widget.connect('destroy', lambda item: self.label_updates.pop(item, None))
+        update()
+
+    def set_language(self, language):
+        if self.language != language:
+            self.language = language
+            for update in tuple(self.label_updates.values()):
+                update()
+
     def append_shell(self, command, directory):
         terminal = Vte.Terminal()
         columns, rows = configure(terminal, self.app.settings)
         terminal.set_clear_background(False)
         label = Gtk.Box(spacing=6)
         number = self.next_tab
-        name = window_label('Shell') + ' ' + str(number)
-        caption = Gtk.Label(label=name, ellipsize=Pango.EllipsizeMode.END, max_width_chars=26, xalign=0)
+        caption = Gtk.Label(ellipsize=Pango.EllipsizeMode.END, max_width_chars=26, xalign=0)
         close = Gtk.Button(label='×', focus_on_click=False)
-        close.set_tooltip_text(window_label('Close Tab') + '   ⌘W')
-        close.get_accessible().set_name(window_label('Close Tab') + ' ' + str(number))
         close.connect('clicked', lambda _button: self.close_tab(terminal))
         label.pack_start(caption, True, True, 0)
         label.pack_end(close, False, False, 0)
@@ -608,8 +625,15 @@ class TerminalWindow(Gtk.Window):
         def update_caption(widget, *_args):
             # A shell-provided OSC title must remain plain, bounded text.
             title = ' '.join((widget.get_window_title() or '')[:160].split())
-            caption.set_text(f'{number} · {title}' if title else name)
+            caption.set_text(f'{number} · {title}' if title else self.translate('Shell') + ' ' + str(number))
 
+        def tab_labels():
+            name = self.translate('Close Tab')
+            close.set_tooltip_text(name + '   ⌘W')
+            close.get_accessible().set_name(name + ' ' + str(number))
+            update_caption(terminal)
+
+        self.bind_labels(terminal, tab_labels)
         terminal.connect('window-title-changed', update_caption)
         index = self.tabs.append_page(terminal, label)
         self.tabs.child_set_property(terminal, 'tab-expand', True)
@@ -662,13 +686,20 @@ class TerminalWindow(Gtk.Window):
         if self.dialog:
             return
         dialog = Gtk.MessageDialog(transient_for=self, modal=True, destroy_with_parent=True,
-                                   text=window_label(title), message_type=Gtk.MessageType.WARNING)
+                                   message_type=Gtk.MessageType.WARNING)
         self.dialog = dialog
-        if detail:
-            dialog.format_secondary_text(window_label(detail))
-        dialog.add_button(window_label('Cancel' if action else 'Close'), Gtk.ResponseType.CANCEL)
-        if action:
-            dialog.add_button(window_label(action), Gtk.ResponseType.ACCEPT)
+        cancel = dialog.add_button('', Gtk.ResponseType.CANCEL)
+        confirm = dialog.add_button('', Gtk.ResponseType.ACCEPT) if action else None
+
+        def dialog_labels():
+            dialog.set_property('text', self.translate(title))
+            if detail:
+                dialog.format_secondary_text(self.translate(detail))
+            cancel.set_label(self.translate('Cancel' if action else 'Close'))
+            if action:
+                confirm.set_label(self.translate(action))
+
+        self.bind_labels(dialog, dialog_labels)
         dialog.set_default_response(Gtk.ResponseType.CANCEL)
 
         def response(widget, choice):
@@ -842,7 +873,7 @@ class TerminalApplication:
         # Terminal=true applications own their original argv and exit status.
         # They must never replay that command or turn into an extra login shell.
         self.interactive = args.app_id == APP_ID and not command
-        self.shell = [os.environ.get('SHELL') or GLib.get_user_shell()]
+        self.shell = [os.environ.get('SHELL') or Vte.get_user_shell() or '/bin/sh']
         self.status = 0
         self.windows = set()
 

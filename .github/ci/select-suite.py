@@ -16,6 +16,9 @@ DEVBOX_PATHS = {
     '.github/workflows/ci.yml', '.github/workflows/publish-devbox.yml',
     '.github/ci/build-release.sh', '.github/ci/build-qt.sh', '.github/ci/prepare-debs.py',
     'scripts/install-devbox.sh', 'scripts/devbox_launcher.py', 'scripts/package_devbox.py',
+    'scripts/luma-terminal.py', 'scripts/terminal_session.py', 'ui/foot/foot.ini',
+    'scripts/bootstrap-vte-terminal.sh', 'scripts/terminal-package-cache.sh',
+    'dependencies/terminal-vte-packages.txt', 'dependencies/terminal-vte-packages.sha256',
     'scripts/releasectl.py', 'scripts/release_archive.py', 'scripts/release_deb.py',
     'tests/test_devbox_install.py',
 }
