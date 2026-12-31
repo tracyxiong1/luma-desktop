@@ -30,6 +30,21 @@ def verification_root(repo_root):
     return (repo_root/'.local/verification').resolve()
 
 
+def session_python(product):
+    """The supervisor imports the relocated package when launched from a bundle."""
+    return str(product/'.local/venv/bin/python') if (product/'bundle.json').is_file() else '/usr/bin/python3'
+
+
+def trash_monitor_sources(product):
+    """Older monitors use the already recorded files/trash_entries.py implementation."""
+    if b'luma.files.mounts' not in (product/'files/trash_monitor.py').read_bytes():
+        return ()
+    folder = product/'src/luma/files'
+    if (product/'bundle.json').is_file():
+        folder, = product.glob('.local/venv/lib/python*/site-packages/luma/files')
+    return tuple(str((folder/name).relative_to(product)) for name in ('directory.py', 'mounts.py'))
+
+
 def supervised_shell_entry(product):
     """Use the archived revision's Shell entry. Notes still starts main.py directly."""
     return 'shell/launch.py' if (product/'shell/launch.py').is_file() else 'shell/main.py'

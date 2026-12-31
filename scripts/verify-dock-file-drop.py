@@ -24,7 +24,7 @@ from control_client import ControlClient
 from profile_record import read_private_json, write_private_json
 from releasectl import Releases
 from session_profile import SessionProfile
-from validation import path_identity, verification_root, wait
+from validation import path_identity, trash_monitor_sources, verification_root, wait
 from validation_dock import activate_window_menu, dock_drop_timeout
 from validation_remote import RemoteInput
 
@@ -2038,6 +2038,7 @@ def main():
         *(('scripts/validation_x11_receiver.py',) if args.x11_behind else ()),
         *(('scripts/verify-session-lock.py', 'tests/clients/session-lock.c') if args.lock_on_crossing else ()),
         'scripts/validation_dock.py', str(Path(__file__).relative_to(ROOT)))
+    paths += trash_monitor_sources(product)
     result['source_sha256'] = application.sources(product, product_files=paths, checks=driver_files)
 
     def record(name, **details):

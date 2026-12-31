@@ -14,10 +14,30 @@ ROOT = Path(__file__).resolve().parents[1]
 with patch.object(sys, 'path', [str(ROOT/'scripts'), *sys.path]):
     import desktop_package
     from releasectl import python_runtime_ignore
-    from validation import shell_receipts_source, supervised_shell_entry
+    from validation import session_python, shell_receipts_source, supervised_shell_entry, trash_monitor_sources
 
 
 class DesktopPackageTests(unittest.TestCase):
+    def test_verifiers_use_the_selected_session_interpreter_and_trash_modules(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            monitor = root/'files/trash_monitor.py'
+            monitor.parent.mkdir()
+            monitor.write_text('from luma.files.mounts import trash_roots\n')
+            self.assertEqual(session_python(root), '/usr/bin/python3')
+            names = ('directory.py', 'mounts.py')
+            self.assertEqual(trash_monitor_sources(root), tuple('src/luma/files/'+name for name in names))
+            (root/'bundle.json').write_text('{}')
+            self.assertEqual(session_python(root), str(root/'.local/venv/bin/python'))
+            (root/'src/luma/files').mkdir(parents=True)
+            with self.assertRaises(ValueError):
+                trash_monitor_sources(root)
+            package = '.local/venv/lib/python3.11/site-packages/luma/files'
+            (root/package).mkdir(parents=True)
+            self.assertEqual(trash_monitor_sources(root), tuple(package+'/'+name for name in names))
+            monitor.write_text('from trash_entries import trash_roots\n')
+            self.assertEqual(trash_monitor_sources(root), ())
+
     def test_private_site_must_be_unique_and_cannot_follow_links(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()

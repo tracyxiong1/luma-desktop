@@ -17,7 +17,7 @@ from capture import capture
 from control_client import ControlClient
 from qt_runtime import BUILD_INPUTS, PREFIX_ENV, prepare
 from remote_measurement import check_capture
-from validation import source_digests, upstream_qt_mappings, verification_root, wait
+from validation import session_python, source_digests, upstream_qt_mappings, verification_root, wait
 from validation_dock import activate_window_menu
 from validation_remote import RemoteInput
 from validation_shell_supervision import presented_shell
@@ -155,8 +155,9 @@ runpy.run_path({str(product_root/'scripts/run-session.py')!r}, run_name='__main_
                 flags.append('--remote-stock-capture')
             else:
                 flags += ['--remote-exporter-build', str(product_root/'.local/remote-exporter')]
-        process = subprocess.Popen(['bash','-c','source "$1"; shift; cd "$LUMA_ROOT"; exec /usr/bin/python3 "$@"',
-                                    'modal-owner-test', str(product_root/'scripts/env.sh'), str(wrapper),
+        process = subprocess.Popen(['bash','-c','source "$1"; shift; cd "$LUMA_ROOT"; exec "$@"',
+                                    'modal-owner-test', str(product_root/'scripts/env.sh'), session_python(product_root),
+                                    str(wrapper),
                                     '--with-demo', *flags, '--output-dir', str(run)],
                                    env=launch_env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                    start_new_session=True)
