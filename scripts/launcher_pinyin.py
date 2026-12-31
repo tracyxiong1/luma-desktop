@@ -2,8 +2,10 @@
 from functools import lru_cache
 from importlib.util import module_from_spec, spec_from_file_location
 from itertools import groupby
+import json
 from pathlib import Path
 import re
+import subprocess
 import sys
 import sysconfig
 from unicodedata import name as character_name, normalize
@@ -59,5 +61,35 @@ def pinyin_forms(label):
     return ' '.join(full), ' '.join(initials), ' '.join(alternate) if alternate != full else ''
 
 
-if __name__ == '__main__' and converter() is None:
-    raise SystemExit('Pinned launcher Pinyin dependency is unavailable. Install shell/search-requirements.txt in .local/venv.')
+def catalog_forms(labels, cached):
+    """Keep the active aliases in the supervisor, release the full phrase dictionary after each batch."""
+    result = {label: cached[label] for label in labels if label in cached}
+    missing = [label for label in labels if label not in result and any(map(han, normalize('NFKC', label)))]
+    if not missing:
+        return result
+    try:
+        # Names go only through a private pipe. Use the same pinned package,
+        # normalization and phrase-aware conversion as the in-process path.
+        child = subprocess.run([sys.executable, '-I', '-B', __file__, '--batch'],
+                               input=json.dumps(missing).encode('ascii'), capture_output=True,
+                               check=True, timeout=5)
+        forms = json.loads(child.stdout)
+        if not isinstance(forms, list) or len(forms) != len(missing):
+            raise ValueError('incomplete pronunciation batch')
+        for name, form in zip(missing, forms):
+            if form is None:
+                result[name] = None
+            elif isinstance(form, list) and len(form) == 3 and all(isinstance(part, str) for part in form):
+                result[name] = tuple(form)
+            else:
+                raise ValueError('invalid pronunciation aliases')
+    except (OSError, subprocess.SubprocessError, ValueError):
+        result.update((name, pinyin_forms(name)) for name in missing)
+    return result
+
+
+if __name__ == '__main__':
+    if sys.argv[1:] == ['--batch']:
+        print(json.dumps([pinyin_forms(label) for label in json.load(sys.stdin)]))
+    elif converter() is None:
+        raise SystemExit('Pinned launcher Pinyin dependency is unavailable. Install shell/search-requirements.txt in .local/venv.')

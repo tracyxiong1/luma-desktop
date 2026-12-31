@@ -45,7 +45,8 @@ def owns(preview, session):
         argv = (process/'cmdline').read_bytes().split(b'\0')
         run = session_dir(preview)
         return (run is not None and (process/'cwd').readlink() == preview/'source'
-                and argv[1] == b'scripts/run-session.py'
+                and (argv[1:2] == [b'scripts/run-session.py']
+                     or argv[1:3] == [b'scripts/session_entry.py', b'scripts/run-session.py'])
                 and argv[argv.index(b'--output-dir')+1] == os.fsencode(run))
     except (OSError, ValueError, IndexError):
         return False

@@ -13,6 +13,7 @@ import venv
 ROOT = Path(__file__).resolve().parents[1]
 with patch.object(sys, 'path', [str(ROOT/'scripts'), *sys.path]):
     import desktop_package
+    from validation_remote import supports_remote_fixed_size
     from releasectl import python_runtime_ignore
     from validation import session_python, shell_receipts_source, supervised_shell_entry, trash_monitor_sources
 
@@ -123,6 +124,16 @@ class DesktopPackageTests(unittest.TestCase):
             env = dict(os.environ, PYTHONPATH=os.pathsep.join(map(str, (installed/'scripts', ROOT/'src'))))
             location = Path(subprocess.check_output(command, cwd=home, env=env, text=True).strip())
             self.assertTrue(location.is_relative_to(installed/'.local/venv'))
+            # The session imports the shared directory watcher before parsing its options.
+            for name in ('env.sh', 'run-session.sh', 'session_entry.py', 'desktop_catalog.py',
+                         'application_catalog_watch.py'):
+                shutil.copy(ROOT/'scripts'/name, installed/'scripts')
+            (installed/'scripts/run-session.py').write_text(
+                'from application_catalog_watch import CatalogWatch\nimport luma, sys\n'
+                'print("--remote-fixed-size" if "--help" in sys.argv else luma.__file__)\n')
+            launched = subprocess.check_output(['bash', installed/'scripts/run-session.sh'], cwd=home, text=True)
+            self.assertEqual(Path(launched.strip()), location)
+            self.assertTrue(supports_remote_fixed_size(installed))
             worker = [*command[:-1], 'import runpy, sys; scan = runpy.run_path(sys.argv[1]); '
                       'from luma.files import directory; assert scan["display"] is directory.display; '
                       'assert scan["watch"] is directory.watch; print(directory.__file__)',

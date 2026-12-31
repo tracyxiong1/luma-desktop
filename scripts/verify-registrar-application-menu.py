@@ -309,7 +309,8 @@ def main():
     before = [path_identity(path) for path in reference]
     sources = ('scripts/verify-registrar-application-menu.py', 'tests/clients/registrar_menu_probe.py',
                'tests/clients/x11_startup_probe.py', 'scripts/x11_test_client.py', 'scripts/appmenu_registrar.py',
-               'scripts/appmenu_supervision.py', 'scripts/dbus_menu_worker.py', 'scripts/preference_watch.py',
+               'scripts/appmenu_supervision.py', 'scripts/dbus_menu_worker.py', 'scripts/gtk_menu_worker.py',
+               'scripts/preference_watch.py',
                'scripts/run-session.py', 'scripts/x11_client_identity.py',
                'shell/gtk_menu.py', 'shell/main.py', 'shell/GtkApplicationMenu.qml')
     def fingerprints():

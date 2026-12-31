@@ -18,3 +18,4 @@ LD_LIBRARY_PATH="$remote_lib" /usr/bin/python3 scripts/build-headless-capture.py
 LD_LIBRARY_PATH="$remote_lib" ldd .local/remote/headless-capture | grep -F "libjpeg.so.62 => $remote_lib/libjpeg.so.62 "
 cargo build --release --locked --workspace
 python -m compileall -q shell settings files
+python -IB scripts/workspace_qml.py

@@ -188,7 +188,8 @@ class DevWorkspace(unittest.TestCase):
             scripts = preview/'source/scripts'
             scripts.mkdir(parents=True)
             script = scripts/'run-session.sh'
-            script.write_text('#!/bin/sh\nexec /usr/bin/python3 scripts/run-session.py "$@"\n')
+            (scripts/'session_entry.py').write_bytes((ROOT/'scripts/session_entry.py').read_bytes())
+            script.write_text(f'#!/bin/sh\nexec /usr/bin/python3 {command} "$@"\n')
             script.chmod(0o700)
             (scripts/'run-session.py').write_text("""
 import json, os, signal, sys
@@ -205,7 +206,7 @@ signal.pause()
 """)
         with patch.object(dev, 'prepare', fixture):
             paths = []
-            for _ in range(2):
+            for command in ('scripts/run-session.py', 'scripts/session_entry.py scripts/run-session.py'):
                 self.execute('start')
                 try:
                     paths.append(dev_session.session_dir(self.preview))

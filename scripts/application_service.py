@@ -37,7 +37,7 @@ from portal_launch_lifetime import (
 from application_journal import ApplicationJournal, JournalConflict, JournalError
 from control_client import ControlClient, SnapshotPoller
 from desktop_catalog import EntryError, desktop_paths, scan_catalog,read_entry,resolve_entry_path
-from launcher_pinyin import pinyin_forms
+from launcher_pinyin import catalog_forms
 from application_content import FOLDER_HANDLER,TERMINAL_HANDLER,ContentIntent,ContentInput,create_sealed_content,entry_plan
 from application_content import ContentSource, current_identity
 from remote_files import FileError, FileTransfer, revision
@@ -279,6 +279,10 @@ class ApplicationService(NativeWindowOwners):
         self.revision = 0
         self.catalog, self.catalog_errors = {}, []
         self.catalog_rows = []
+        self.display_plans = {}
+        self.watch_backoff = 0
+        self.pronunciations = {}
+        self.pronunciation_labels = {}
         self.catalog_rows_until = 0
         self.catalog_cache = None
         self.catalog_watch = CatalogWatch(self.environment)
@@ -338,6 +342,7 @@ class ApplicationService(NativeWindowOwners):
         directories = set()
         self.catalog, self.catalog_errors = scan_catalog(self.environment, observe_directory=directories.add)
         self.catalog_rows_until = 0
+        self.display_plans.clear()
         self.catalog_watch.sync(directories)
 
     def audit(self, command, **values):
@@ -448,7 +453,8 @@ class ApplicationService(NativeWindowOwners):
         return identity
 
     def entry_plan(self, entry, content=None, *, desktop_action='', display_homes=None):
-        return entry_plan(entry, self.environment, content, desktop_action=desktop_action, display_homes=display_homes)
+        return entry_plan(entry, self.environment, content, desktop_action=desktop_action, display_homes=display_homes,
+                          display_plans=self.display_plans if display_homes is not None else None)
 
     def plan_entry(self, desktop_id, content):
         if content is None:return self.catalog.get(desktop_id)
@@ -541,8 +547,42 @@ class ApplicationService(NativeWindowOwners):
         else:
             self.reply(peer, request, False, 'Unknown application service command')
 
+    def idle_catalog(self):
+        # Keep the short poll while a child, process owner or asynchronous
+        # activation can change independently of the server sockets.
+        return not (self.slots or self.plans or self.children or self.model.records or
+                    self.pending_window_owner or self.window_owners or self.owner_failures or
+                    self.bus_pending or self.portal_waiting or self.portal_bus_open or
+                    any(not peer.authenticated or peer.incoming or peer.outgoing for peer in self.peers.values()))
+
+    def wait_for_work(self, next_update):
+        watcher = self.catalog_watch
+        if not next_update or watcher.fd < 0 or not self.idle_catalog():
+            return self.io(.05)
+        # Core snapshots, directory rescans and live executable checks keep
+        # their existing deadlines. Incoming requests still wake immediately.
+        now = time.monotonic()
+        delay = min(next_update, watcher.next_scan, self.catalog_rows_until) - now
+        if delay <= .05 or now < self.watch_backoff:
+            return self.io(.05)
+        try:
+            self.selector.register(watcher.fd, selectors.EVENT_READ, watcher)
+        except OSError:
+            return self.io(.05)
+        try:
+            self.io(delay)
+        finally:
+            self.selector.unregister(watcher.fd)
+
     def io(self, timeout):
         for key, events in self.selector.select(timeout):
+            if key.data == 'stop':
+                return
+            if key.data is self.catalog_watch:
+                # changed() drains and filters notifications after this batch.
+                # A busy parent directory must not turn the worker into a spin loop.
+                self.watch_backoff = time.monotonic() + .25
+                continue
             if key.data == 'portal':
                 self.receive_portal_launch()
                 continue
@@ -2289,6 +2329,10 @@ class ApplicationService(NativeWindowOwners):
             return self.catalog_rows
         rows = []
         display_homes = {}
+        labels = dict.fromkeys(name for entry in self.catalog.values() for name in (entry.name, *entry.chinese_names))
+        if labels != self.pronunciation_labels:
+            self.pronunciations = catalog_forms(labels, self.pronunciations)
+            self.pronunciation_labels = labels
         for entry in sorted(self.catalog.values(), key=lambda value: (value.name.casefold(), value.desktop_id)):
             try:
                 fingerprint, _, _ = self.entry_plan(entry, display_homes=display_homes)
@@ -2309,7 +2353,7 @@ class ApplicationService(NativeWindowOwners):
                                         launch_blocked=bool(reason), detail=reason))
                 public['actions'] = actions
             pronunciation = tuple(dict.fromkeys(form for name in (entry.name, *entry.chinese_names)
-                                                if (form := pinyin_forms(name)) is not None))
+                                                if (form := self.pronunciations.get(name)) is not None))
             if pronunciation:
                 public['pronunciation'] = pronunciation
             rows.append((entry.desktop_id, public, fingerprint, launch_error))
@@ -2416,7 +2460,7 @@ class ApplicationService(NativeWindowOwners):
                 else:
                     self.enqueue(peer, dict(event='snapshot', epoch=self.epoch, revision=self.revision, state=state))
 
-    def serve(self, stopped):
+    def serve(self, stopped, wake=None):
         control = None
         try:
             self.refresh()
@@ -2436,9 +2480,13 @@ class ApplicationService(NativeWindowOwners):
             if self.portal_socket is not None:
                 self.portal_socket.setblocking(False)
                 self.selector.register(self.portal_socket, selectors.EVENT_READ, 'portal')
+            if wake is not None:
+                self.selector.register(wake, selectors.EVENT_READ, 'stop')
             next_update = 0
             while not stopped.is_set():
-                self.io(.05)
+                self.wait_for_work(next_update if wake is not None else None)
+                if stopped.is_set():
+                    break
                 if self.catalog_watch.changed():
                     self.refresh()
                 self.reconcile_window_owners()
@@ -2466,6 +2514,8 @@ class ApplicationService(NativeWindowOwners):
                     next_update = time.monotonic()+.25
                 self.publish()
         finally:
+            if wake is not None:
+                wake.close()
             if control is not None:
                 control.close()
             self.shutdown()

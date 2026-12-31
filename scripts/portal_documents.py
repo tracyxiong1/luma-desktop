@@ -185,7 +185,9 @@ def main():
     from display_lease import user_key
 
     mode, args = sys.argv[1:2], sys.argv[2:]
-    command = ['/usr/bin/python3', str(Path(__file__).with_name('run-session.py')), *args]
+    root = Path(__file__).parents[1]
+    python = str(root/'.local/venv/bin/python') if (root/'bundle.json').is_file() else '/usr/bin/python3'
+    command = [python, str(Path(__file__).with_name('run-session.py')), *args]
     if mode == ['--enter-flatpak-session']:
         namespace()
         if FLATPAK_RUNTIME_ROOT.is_symlink() or not FLATPAK_RUNTIME_ROOT.is_dir():
@@ -204,7 +206,7 @@ def main():
         mapping = []
     flatpak = FLATPAK_SESSION_FLAG in args
     if flatpak:
-        command = ['/usr/bin/python3', __file__, '--enter-flatpak-session', *args]
+        command = [python, __file__, '--enter-flatpak-session', *args]
     if mapping or flatpak:
         command = ['/usr/bin/unshare', *mapping, '--mount', '--propagation', 'private', *command]
     os.execv(command[0], command)

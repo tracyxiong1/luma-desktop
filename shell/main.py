@@ -45,6 +45,14 @@ from application_model import process_start
 from application_content import FOLDER_HANDLER
 from desktop_catalog import SESSION_BROWSER_ID
 from standard_folders import LOCATIONS, standard_folders
+
+# PySide examines module sources when deciding which bindings to use.
+# Drop those temporary copies between startup groups so later imports
+# can reuse their pages. Only the supervised Shell owns this interpreter.
+if __name__ == 'luma_shell_main':
+    import linecache
+    linecache.clearcache()
+
 from dock_trash import DockTrash
 from popup_authority import PopupAuthority
 from switcher_actions import PreviewActions, SwitcherConfirmations, overview_operation
@@ -68,6 +76,9 @@ from gtk_menu import ApplicationMenu
 from menu_label import (application_label, browser_entry, external_browser_entry, launched_browser_icon,
                         launcher_entry, menu_label, workspace_summaries)
 from output_observer import OutputObserver
+
+if __name__ == 'luma_shell_main':
+    linecache.clearcache()
 
 
 class WindowModel(QAbstractListModel):

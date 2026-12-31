@@ -22,6 +22,9 @@ menu = runpy.run_path(str(ROOT/'scripts/verify-menu-bar-material.py'))
 helpers, placement = menu['helpers'], menu['placement']
 SETTINGS, LEFT, RIGHT = (menu[name] for name in ('SETTINGS', 'LEFT', 'RIGHT'))
 
+# The default side Dock has a 6 px inset and a 16 px status slot.
+SIDE_MARK_CENTER = 6 + 16 // 2
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -275,7 +278,7 @@ def main():
                         slot = row['geometry']
                         assert abs(cy - (y + slot['y'] + slot['height']/2)) <= 1, (box, slot)
                         edge = x if prefix == 'left-' else x + width
-                        assert abs(cx - edge) == 13, (box, edge, cx)
+                        assert abs(cx - edge) == SIDE_MARK_CENTER, (box, edge, cx)
                     line = [image.getpixel((cx, cy+i) if vertical else (cx+i, cy))[0] for i in range(-6, 6)]
                     if kind == 'minimized':
                         # White paper needs the dark rim to separate the line
@@ -287,7 +290,10 @@ def main():
                             if vertical:
                                 # The ring surrounds the artwork now, inside the running mark.
                                 direction = 1 if prefix == 'left-' else -1
-                                rim = [image.getpixel((cx + direction*i, cy))[0] for i in range(1, 8)]
+                                # The two center pixels straddle cx. Start on the
+                                # outer one so left and right sample mirrored offsets.
+                                outer = cx - 1 if direction > 0 else cx
+                                rim = [image.getpixel((outer + direction*i, cy))[0] for i in range(1, 8)]
                                 if min(rim[:3]) >= 145 or max(rim[5:]) <= 235:
                                     return None
                             else:
@@ -424,7 +430,8 @@ def main():
                         return mark
                     box = mark['geometry']
                     center = box['x'] + box['width']/2
-                    return mark if center == (13 if side == 'left' else dock_rect()[2] - 13) else None
+                    target = SIDE_MARK_CENTER if side == 'left' else dock_rect()[2] - SIDE_MARK_CENTER
+                    return mark if center == target else None
                 initial = wait(positioned_mark, side+' running mark reaches the outer edge')
                 activate_window_menu(desk.control, run, original, desk.send, operation='minimize')
                 wait(lambda: desk.state()['dock_keyboard']['active'], 'minimize returns keyboard focus to the Dock')

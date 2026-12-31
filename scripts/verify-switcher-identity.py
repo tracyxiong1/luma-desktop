@@ -27,7 +27,8 @@ def grouping_gate(directory):
 from pathlib import Path
 import sys
 
-if sys.argv[0].endswith('scripts/run-session.py'):
+if (sys.argv[0].endswith('scripts/run-session.py')
+        or (sys.argv[0].endswith('scripts/session_entry.py') and sys.argv[1:2] == ['scripts/run-session.py'])):
     from application_model import SessionApplications
 
     hold = Path({str(hold)!r})

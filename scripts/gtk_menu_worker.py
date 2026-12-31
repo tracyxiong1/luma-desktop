@@ -7,8 +7,6 @@ import sys
 
 from gi.repository import Gio, GLib
 
-from x11_client_identity import X11IdentityError, process_start_ticks
-
 
 MAX_ITEMS = 32
 MAX_MODELS = 32
@@ -181,6 +179,8 @@ def verified_exporter(connection, endpoint):
     if pid.unpack()[0] != endpoint['pid']:
         return False
     if 'start_ticks' in endpoint:
+        # Only Core-bound X11 windows carry this additional identity proof.
+        from x11_client_identity import X11IdentityError, process_start_ticks
         try:
             if process_start_ticks(endpoint['pid']) != endpoint['start_ticks']:
                 return False

@@ -126,7 +126,15 @@ scripts/build.sh --release
 
 配对测量还要求基线和候选中 Luma 先测、对手先测的次数分别相同。旧版本仅因耗时超限而失败时，`compare` 仍可计算优化收益。丢失事件、回到错误画面或探针执行失败会使对应的对比无效。探针自身报告滚动超时的基线仍会阻止 `gate` 准出。
 
-两次运行应使用相同的 CPU 核集合、系统库和环境设置。
+工作区的 Release 构建使用离屏引擎生成 Shell 和设置应用的 [Qt QML 磁盘缓存](https://doc.qt.io/qt-6/qmldiskcache.html)。启动时校验源码并向本次会话的私有目录复制缓存。启动计时覆盖校验和复制、加载 Shell、连接查看器与首次操作确认。缓存过期或不存在时直接加载源码。`session.json` 的 `shell_qml_seeded` 记录本次是否预置缓存。工作区的设置应用与 Shell 读取同一会话的私有缓存，其他应用沿用自己的路径。正式安装包沿用包内的字节码。若要检查无缓存的启动路径，两次测试都设置 `QML_DISABLE_DISK_CACHE=1`。
+
+缓存关联工作区的绝对路径和源码时间戳。复制或迁移工作区后，在目标目录执行 `source scripts/env.sh && python -IB scripts/workspace_qml.py` 重新生成缓存。每次实测的 `report.json` 和 HTML 明细会记录可用的 `shell_qml_seeded`。字段缺失表示未记录。同一轮若混用了预置缓存和源码加载，严格准出与竞品排名都不会给出通过结论。不同版本可以分别使用各自的正常启动方式。
+
+两次运行应使用相同的 CPU 核集合、系统库和环境设置。无头合成器与采集程序默认将 [glibc 的 mmap 阈值](https://sourceware.org/glibc/manual/latest/html_node/Memory-Allocation-Tunables.html)固定为 1 MiB，便于释放滚动和缩放时的大缓冲。会话保留显式配置的 `MALLOC_MMAP_THRESHOLD_` 和 `glibc.malloc.mmap_threshold`。报告只记录分配器、软件渲染和输入重绘相关环境变量的组合摘要。
+
+无头合成器使用软件渲染，且进程可用的逻辑核至少有 16 个时，默认将 [llvmpipe 渲染线程数](https://docs.mesa3d.org/envvars.html#envvar-LP_NUM_THREADS)设为 12。显式设置的 `LP_NUM_THREADS` 优先。其他渲染驱动和较小的机器沿用原设置。
+
+无头交互会话只为 Shell 设置 [Qt Wayland 帧回调超时](https://codebrowser.dev/qt6/qtbase/src/plugins/platforms/wayland/qwaylandwindow.cpp.html#60) 500 ms。在小核数机器上，切换到 HD 时的首帧可能超过 [Qt 默认的 100 ms](https://codebrowser.dev/qt6/qtbase/src/plugins/platforms/wayland/qwaylandwindow_p.h.html#327)，反复超时会触发整窗重绘。显式设置的 `QT_WAYLAND_FRAME_CALLBACK_TIMEOUT` 优先。准出仍按实际画布的 100 ms P95 和 150 ms 最大连续间隔检查。
 
 无头合成器使用软件渲染时，按每批 32 行读回至少 1 MiB 的画面区域。所有分片按显示顺序写入同一帧文件，最后一行完成后才封存并送交采集程序。较小区域和 GPU 路径仍按区域一次读回。
 
