@@ -121,6 +121,7 @@ def exercise(root, installer):
                 process.wait()
                 raise
     check(json.loads(sessions[0].read_text())['session_status'] == 'stopped', 'Desktop did not stop')
+    check(not Path(f'/proc/{terminal_pid}').exists(), 'The installed terminal outlived its desktop')
     check(not (run/'remote-url').exists(), 'Session link outlived the desktop')
 
 
