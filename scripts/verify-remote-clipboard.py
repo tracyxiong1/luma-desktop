@@ -255,9 +255,8 @@ def check_long_edits(desk, browser, fixture, language, record):
     cases = [('fill', chinese), ('paste-edit', chinese), ('paste', chinese), ('paste-replace', digits),
              ('dense-replace', dense)]
     for index, (method, text) in enumerate(cases):
-        # Chromium's automated fill can take over 30 s for 65536 line
-        # breaks even on a bare textarea. Use longer lines for that driver
-        # step only. Both browsers paste the same dense drafts via X11.
+        # Exercise Chromium's non-paged multiline insertText path as well
+        # as the denser drafts pasted from the private X11 clipboard.
         if method == 'fill' and chromium:
             text = ('汉' * 85 + '\n') * (TEXT_LIMIT // 256)
         excess = 'xx' if method == 'dense-replace' else 'x'
@@ -274,6 +273,16 @@ def check_long_edits(desk, browser, fixture, language, record):
             assert desk.field.input_value() == 'a中文c'
             page.keyboard.press('Control+z')
             assert desk.field.input_value() == 'abc'
+            if chromium:
+                desk.field.evaluate('''field => {
+                    let count = 0;
+                    const input = () => count++;
+                    field.addEventListener('input', input);
+                    window.finishCountingEdits = () => {
+                        field.removeEventListener('input', input);
+                        return count;
+                    };
+                }''')
             desk.field.fill(text + 'x')
         else:
             paste_on_private_display(browser, text if method == 'paste' else text + excess)
@@ -299,6 +308,22 @@ def check_long_edits(desk, browser, fixture, language, record):
         expect(desk.panel.locator('#clipboard-limit')).to_have_text(f'{TEXT_LIMIT} / {TEXT_LIMIT} {units}')
         expect(send).to_be_enabled()
         check_draft(text)
+        if method == 'fill' and chromium:
+            # A single native insertText used to dispatch thousands of input
+            # events, blocking frame receipts even before pressing Send.
+            assert page.evaluate('finishCountingEdits()') <= 2
+            expect(desk.field).to_be_focused()
+            page.keyboard.press('Control+z')
+            check_draft(text + excess)
+            expect(send).to_be_disabled()
+            page.keyboard.press('Control+a')
+            replacement = '测' + text[1:]
+            paste_on_private_display(browser, replacement)
+            check_draft(replacement)
+            # The final Wayland read must verify the bulk insert itself.
+            desk.field.fill(text)
+            check_draft(text)
+            expect(send).to_be_enabled()
         if method == 'paste' and chromium:
             page.keyboard.press('Control+a')
             page.keyboard.press('Control+c')

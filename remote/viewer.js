@@ -2365,8 +2365,8 @@ let clipboardHtmlReceive = false;
 let clipboardPngMax = 0;
 let clipboardSequence = 0;
 let clipboardEdit = null;
-const clipboardPages = new ClipboardPages(clipboardText, () => clipboardEdit.text, text => {
-  setClipboardDraft(clipboardEdit, text);
+const clipboardPages = new ClipboardPages(clipboardText, () => clipboardEdit?.text, (text, caret = null) => {
+  setClipboardDraft(clipboardEdit, text, '', null, false, caret);
   updateClipboardButtons('');
 });
 let clipboardAbort = null;
