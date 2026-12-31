@@ -37,47 +37,53 @@ from PySide6.QtQml import QQmlApplicationEngine
 from PySide6.QtQuick import QQuickItem
 from PySide6.QtNetwork import QLocalSocket
 import shiboken6
-from luma.shell.input_receipts import ReceiptApplication
-from actions import ActionError, DockActions, U64_MAX, identity_string, canonical_u64
-from catalog_search import ranked_entries, search_text
-from application_icons import ApplicationIcons, BUILTIN_ARTWORK, PROVIDER, icon_url
-from application_model import process_start
-from application_content import FOLDER_HANDLER
-from desktop_catalog import SESSION_BROWSER_ID
-from standard_folders import LOCATIONS, standard_folders
-
-# PySide examines module sources when deciding which bindings to use.
-# Drop those temporary copies between startup groups so later imports
-# can reuse their pages. Only the supervised Shell owns this interpreter.
-if __name__ == 'luma_shell_main':
-    import linecache
-    linecache.clearcache()
-
-from dock_trash import DockTrash
-from popup_authority import PopupAuthority
-from switcher_actions import PreviewActions, SwitcherConfirmations, overview_operation
-from window_actions import (APPLICATION_WINDOW_OPERATIONS, ARRANGEMENTS, TILE_LABELS, TILE_SIZE_MESSAGES,
-                            WindowActions, hidden_window_commands, menu_window_operations, tile_action_restrictions,
-                            tile_size_summary, window_arrangement)
-from workspace_actions import WorkspaceActions
-from system_actions import SystemActions, UNDO
-from automation import Automation
-from automation_draft import read_draft
-from launch_actions import LaunchActions, hexadecimal
-from launch_owners import LaunchOwners, ITEM_ID as LAUNCH_ITEM_ID
-from clipboard_history import ClipboardHistory
-from content_open import ContentOpen
-from dock_pins import DockPins
-from control_frames import ControlFrames
-from file_search import FileSearch
-from search_calculation import calculate
-from settings_sections import take_shortcuts
-from gtk_menu import ApplicationMenu
-from menu_label import (application_label, browser_entry, external_browser_entry, launched_browser_icon,
-                        launcher_entry, menu_label, workspace_summaries)
 from output_observer import OutputObserver
 
-if __name__ == 'luma_shell_main':
+
+# A direct Notes process uses the editor and shared Qt types. Keep the
+# supervised Shell and ordinary imports complete for desktop clients.
+_direct_args = parse_args() if __name__ == '__main__' else None
+if _direct_args is None or not _direct_args.demo:
+    from luma.shell.input_receipts import ReceiptApplication
+    from actions import ActionError, DockActions, U64_MAX, identity_string, canonical_u64
+    from catalog_search import ranked_entries, search_text
+    from application_icons import ApplicationIcons, BUILTIN_ARTWORK, PROVIDER, icon_url
+    from application_model import process_start
+    from application_content import FOLDER_HANDLER
+    from desktop_catalog import SESSION_BROWSER_ID
+    from standard_folders import LOCATIONS, standard_folders
+
+    if __name__ == 'luma_shell_main':
+        import linecache
+        linecache.clearcache()
+
+    from dock_trash import DockTrash
+    from popup_authority import PopupAuthority
+    from switcher_actions import PreviewActions, SwitcherConfirmations, overview_operation
+    from window_actions import (APPLICATION_WINDOW_OPERATIONS, ARRANGEMENTS, TILE_LABELS, TILE_SIZE_MESSAGES,
+                                WindowActions, hidden_window_commands, menu_window_operations, tile_action_restrictions,
+                                tile_size_summary, window_arrangement)
+    from workspace_actions import WorkspaceActions
+    from system_actions import SystemActions, UNDO
+    from automation import Automation
+    from automation_draft import read_draft
+    from launch_actions import LaunchActions, hexadecimal
+    from launch_owners import LaunchOwners, ITEM_ID as LAUNCH_ITEM_ID
+    from clipboard_history import ClipboardHistory
+    from content_open import ContentOpen
+    from dock_pins import DockPins
+    from control_frames import ControlFrames
+    from file_search import FileSearch
+    from search_calculation import calculate
+    from settings_sections import take_shortcuts
+    from gtk_menu import ApplicationMenu
+    from menu_label import (application_label, browser_entry, external_browser_entry, launched_browser_icon,
+                            launcher_entry, menu_label, workspace_summaries)
+
+# PySide reads Python sources to choose its bindings. Only release those
+# copies in dedicated processes, preserving callers' import caches.
+if __name__ in ('luma_shell_main', '__main__'):
+    import linecache
     linecache.clearcache()
 
 
@@ -3471,7 +3477,7 @@ class Probe(QObject):
 
 def main(entry_ns=_STARTUP_ENTRY_NS, entry_cpu_ns=_STARTUP_ENTRY_CPU_NS):
     os.environ["QT_WAYLAND_DISABLE_WINDOWDECORATION"] = "1"
-    args = parse_args()
+    args = _direct_args or parse_args()
     if not args.demo:
         trace_startup('entry', entry_ns, entry_cpu_ns)
         trace_startup('imports')

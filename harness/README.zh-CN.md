@@ -126,7 +126,7 @@ scripts/build.sh --release
 
 配对测量还要求基线和候选中 Luma 先测、对手先测的次数分别相同。旧版本仅因耗时超限而失败时，`compare` 仍可计算优化收益。丢失事件、回到错误画面或探针执行失败会使对应的对比无效。探针自身报告滚动超时的基线仍会阻止 `gate` 准出。
 
-工作区的 Release 构建使用离屏引擎生成 Shell 和设置应用的 [Qt QML 磁盘缓存](https://doc.qt.io/qt-6/qmldiskcache.html)。启动时校验源码并向本次会话的私有目录复制缓存。启动计时覆盖校验和复制、加载 Shell、连接查看器与首次操作确认。缓存过期或不存在时直接加载源码。`session.json` 的 `shell_qml_seeded` 记录本次是否预置缓存。工作区的设置应用与 Shell 读取同一会话的私有缓存，其他应用沿用自己的路径。正式安装包沿用包内的字节码。若要检查无缓存的启动路径，两次测试都设置 `QML_DISABLE_DISK_CACHE=1`。
+工作区的 Release 构建使用离屏引擎生成 Shell、设置和笔记应用的 [Qt QML 磁盘缓存](https://doc.qt.io/qt-6/qmldiskcache.html)。启动时校验源码并向本次会话的私有目录复制缓存。启动计时覆盖校验和复制、加载 Shell、连接查看器与首次操作确认。缓存过期或不存在时直接加载源码。`session.json` 的 `shell_qml_seeded` 记录本次是否预置缓存。Shell、设置、笔记输入探针和从默认启动器打开的笔记共用本次会话的私有缓存。传入文件路径打开笔记或启动其他应用时，沿用原有缓存路径。正式安装包沿用包内的字节码。若要检查无缓存的启动路径，两次测试都设置 `QML_DISABLE_DISK_CACHE=1`。
 
 缓存关联工作区的绝对路径和源码时间戳。复制或迁移工作区后，在目标目录执行 `source scripts/env.sh && python -IB scripts/workspace_qml.py` 重新生成缓存。每次实测的 `report.json` 和 HTML 明细会记录可用的 `shell_qml_seeded`。字段缺失表示未记录。同一轮若混用了预置缓存和源码加载，严格准出与竞品排名都不会给出通过结论。不同版本可以分别使用各自的正常启动方式。
 

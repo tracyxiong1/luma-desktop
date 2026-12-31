@@ -34,6 +34,25 @@ class CatalogSnapshot(unittest.TestCase):
         self.binary.chmod(0o700)
         self.path = install_fixture_entry(self.data, self.ident, 'Test', [self.binary], visible=True)
 
+    def test_notes_cache_applies_only_to_the_verified_private_child(self):
+        argv = ('/usr/bin/env', '/private/python', '/private/shell/main.py', '--demo')
+        slot = LaunchSlot('org.luma.Notes.desktop', 'instance', 'Notes', argv=argv)
+        env = {}
+        self.service.apply_notes_cache(slot, env)
+        self.assertEqual(env, {})
+        self.service.notes_cache = argv, '/private/qml'
+        for change in (dict(desktop_id='other.desktop'), dict(argv=('/other',)),
+                       dict(argv=(*argv, '/document')), dict(content=object()),
+                       dict(desktop_action='Other'), dict(portal_sequence=1)):
+            self.service.apply_notes_cache(replace(slot, **change), env)
+            self.assertEqual(env, {})
+        self.service.apply_notes_cache(slot, env)
+        self.assertEqual(env, {'QML_DISK_CACHE_PATH': '/private/qml'})
+        self.assertEqual(slot.argv, argv)
+        env['QML_DISK_CACHE_PATH'] = '/custom'
+        self.service.apply_notes_cache(slot, env)
+        self.assertEqual(env['QML_DISK_CACHE_PATH'], '/custom')
+
     def test_pinyin_batches_only_new_labels_and_releases_removed_names(self):
         self.service.refresh()
         original = self.service.catalog[self.ident]

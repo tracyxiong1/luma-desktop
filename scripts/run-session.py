@@ -1681,6 +1681,8 @@ def launch_generation(parser, args, core_recovery=None):
         if args.with_demo:
             demo_env = dict(qt_env, LUMA_TEST_INPUT_LOG=str(run / "input.txt"),
                             LUMA_IME_STATE_LOG=str(run / 'qt-ime.json'))
+            if shell_qml_seeded:
+                demo_env['QML_DISK_CACHE_PATH'] = shell_env['QML_DISK_CACHE_PATH']
             demo_env.pop("LUMA_CONTROL_TOKEN", None)
             demo_env.pop('LUMA_MANAGED_NOTES', None)
             demo_env.pop('LUMA_APPLICATION_INSTANCE', None)
@@ -1779,6 +1781,7 @@ def launch_generation(parser, args, core_recovery=None):
             bootstrap_capability=worker_capability, recovery=recovery,
             file_reveals=(reveal_worker, tuple(files_command)) if reveal_worker else None,
             files_fonts=(tuple(files_command), verified_fonts) if verified_fonts is not None else None,
+            notes_cache=(tuple(notes_command), shell_env['QML_DISK_CACHE_PATH']) if shell_qml_seeded else None,
             document_recovery=documents, portal_socket=portal_worker,
             usage_state=env['XDG_STATE_HOME'] if args.with_usage_time else None,
             owned_processes=[process for process in (demo, gtk, gtk4, x11) if process is not None])

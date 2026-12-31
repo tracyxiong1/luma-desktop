@@ -215,6 +215,57 @@ with patch.object(main, 'QGuiApplication') as plain:
 assert input_receipts.QGuiApplication.instance() is None
 """], cwd=ROOT/'files', check=True)
 
+    def test_standalone_notes_loads_without_the_desktop_services(self):
+        for mode in ('probe', 'editor', 'document', 'restore'):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as tmp:
+                subprocess.run([sys.executable, '-B', '-c', r"""
+import json, os, runpy, sys
+from pathlib import Path
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path.cwd().parent / 'scripts'))
+from qt_runtime import preload_python_gui
+preload_python_gui()
+from PySide6.QtGui import QGuiApplication
+from PySide6.QtQuick import QQuickItem
+
+mode = sys.argv[1]
+sys.argv[:] = ['main.py', '--demo']
+expected = ''
+if mode != 'probe':
+    os.environ['LUMA_APPLICATION_INSTANCE'] = 'test'
+if mode in ('document', 'restore'):
+    source = Path.home() / 'Example note.txt'
+    expected = 'Example note'
+    source.write_text(expected, encoding='utf-8')
+    if mode == 'document':
+        sys.argv.append(str(source))
+    else:
+        os.environ.update(LUMA_MANAGED_NOTES='restore', XDG_STATE_HOME=str(Path.home()))
+        record = Path.home() / 'notes-document.json'
+        record.write_text(json.dumps(dict(version=1, document=str(source))))
+        record.chmod(0o600)
+
+# Stop just after the application selected the Notes path. Keep the
+# launch arguments, the production QML and the built-in models intact.
+def verify():
+    assert QGuiApplication.applicationName() == 'Luma Notes'
+    window, = (w for w in QGuiApplication.topLevelWindows() if w.property('documentMode') is not None)
+    assert window.property('documentMode') == (mode != 'probe')
+    assert window.findChild(QQuickItem, 'editor').property('text') == expected
+    assert not {'dock_trash', 'gtk_menu', 'file_search', 'luma.shell.input_receipts'} & sys.modules.keys()
+    return 0
+
+with patch.object(QGuiApplication, 'exec', side_effect=verify) as loop:
+    try:
+        runpy.run_path('main.py', run_name='__main__')
+    except SystemExit as exc:
+        assert exc.code == 0
+    loop.assert_called_once()
+""", mode], cwd=ROOT/'shell', check=True, timeout=20,
+                    env=dict(PATH=os.environ['PATH'], HOME=tmp, XDG_RUNTIME_DIR=tmp,
+                             QT_QPA_PLATFORM='offscreen', QT_QUICK_BACKEND='software'))
+
     def test_source_models_and_shell_probe(self):
         subprocess.run([sys.executable, '-B', '-c', """
 from desktop_package import activate

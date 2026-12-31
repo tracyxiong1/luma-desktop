@@ -256,7 +256,8 @@ class Peer:
 class ApplicationService(NativeWindowOwners):
     def __init__(self, model, runtime, run, environment, *, bootstrap_capability=None,
                  owned_processes=(), recovery=None, document_recovery=None, portal_socket=None,
-                 usage_state=None, files_fonts=None, file_reveals=None, with_ime=False, qt5_plugins=None):
+                 usage_state=None, files_fonts=None, file_reveals=None, with_ime=False, qt5_plugins=None,
+                 notes_cache=None):
         self.model = model
         self.runtime, self.run = Path(runtime), Path(run)
         self.environment = dict(environment)
@@ -268,6 +269,7 @@ class ApplicationService(NativeWindowOwners):
         self.environment.pop(WORKER_CAPABILITY, None)
         self.environment.pop(FILES_FONTS_ENV, None)
         self.files_fonts = files_fonts
+        self.notes_cache = notes_cache
         self.environment.pop('DISPLAY', None)
         self.environment.pop('XAUTHORITY', None)
         # Generic X11 applications may use only this session's private server.
@@ -1296,6 +1298,16 @@ class ApplicationService(NativeWindowOwners):
                 if self.peers.get(peer.socket.fileno()) is peer:
                     self.reply_commit(peer, request, result)
 
+    def apply_notes_cache(self, slot, environment):
+        # A session-specific path in the desktop command would change the
+        # persisted document fingerprint. Only update the exact built-in child.
+        if (self.notes_cache is None or slot.desktop_id != 'org.luma.Notes.desktop'
+                or slot.content is not None or slot.desktop_action or slot.portal_sequence):
+            return
+        command, path = self.notes_cache
+        if slot.argv == command:
+            environment.setdefault('QML_DISK_CACHE_PATH', path)
+
     def files_font_record(self, slot):
         # A desktop ID alone does not establish which program will run.
         if (self.files_fonts is None or slot.desktop_id != FOLDER_HANDLER or slot.content is not None
@@ -1327,6 +1339,7 @@ class ApplicationService(NativeWindowOwners):
             environment = application_environment(self.environment, entry, slot.argv[0],
                                                   browser_gtk=self.browser_gtk_trial, with_ime=self.with_ime,
                                                   qt5_plugins=self.qt5_plugins)
+            self.apply_notes_cache(slot, environment)
             environment.update(LUMA_APPLICATION_INSTANCE=slot.instance,
                 LUMA_APPLICATION_STATE_DIR=str(directory), LUMA_TEST_INPUT_LOG=str(directory/'input.txt'),
                 LUMA_IME_STATE_LOG=str(directory/'ime.json'))
