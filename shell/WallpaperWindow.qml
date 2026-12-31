@@ -11,13 +11,28 @@ Window {
     title: background ? "Luma Desktop Background: " + background.name : "Luma Desktop Background"
     transientParent: null
     flags: Qt.FramelessWindowHint | Qt.WindowDoesNotAcceptFocus
-    width: background ? Math.max(1, background.output.width) : 1
-    height: background ? Math.max(1, background.output.height) : 1
+    // Seed an unmapped window from the latest output. Once visible, the
+    // compositor supplies its size via xdg_toplevel.configure in the same
+    // Wayland stream as the preferred scale. A separate control snapshot
+    // must not race that configure and present the same geometry twice.
+    property bool geometryReady: false
+    function seedGeometry() {
+        if (visible || !background) return
+        width = Math.max(1, background.output.width)
+        height = Math.max(1, background.output.height)
+    }
+    onVisibleChanged: if (!visible) seedGeometry()
+    Connections {
+        target: backgroundWindow.background
+        function onOutputChanged() { backgroundWindow.seedGeometry() }
+    }
     property bool imageAvailable: false
-    visible: bridge.ready && background &&
+    visible: geometryReady && bridge.ready && background &&
              (imageAvailable || (primary && (desktopCalendar.shown || desktopWidgets.rows.length > 0)))
     color: image.backdrop
     Component.onCompleted: {
+        seedGeometry()
+        geometryReady = true
         bridge.bindPanelRoot(backgroundWindow, false)
         // Changing the output list can replace the primary window while
         // its menu is open, without a closed signal from the old popup.

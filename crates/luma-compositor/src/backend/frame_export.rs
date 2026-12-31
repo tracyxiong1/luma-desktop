@@ -24,7 +24,7 @@ use smithay::{
         allocator::Fourcc,
         renderer::{
             gles::{GlesRenderer, GlesTarget},
-            ExportMem, TextureMapping,
+            ExportMem, Renderer, TextureMapping,
         },
     },
     reexports::calloop::{
@@ -51,6 +51,7 @@ pub(super) struct FrameExport {
     pending_damage: Cell<Option<Rectangle<i32, Physical>>>,
     last_size: Cell<Option<Size<i32, Physical>>>,
     trace_delivery: bool,
+    software: bool,
 }
 
 fn inherited_socket(fd: RawFd) -> Result<OwnedFd, Error> {
@@ -65,6 +66,29 @@ fn inherited_socket(fd: RawFd) -> Result<OwnedFd, Error> {
     let socket = unsafe { OwnedFd::from_raw_fd(fd) };
     rustix::io::fcntl_setfd(&socket, rustix::io::FdFlags::CLOEXEC)?;
     Ok(socket)
+}
+
+// Large software readbacks can allocate and fault a whole transfer
+// buffer per frame. Limit the live staging area to 32 rows and preserve
+// top-to-bottom output. Small updates and GPU transfers stay in one piece.
+fn readback_strips(
+    region: Rectangle<i32, Physical>,
+    software: bool,
+) -> impl Iterator<Item = Rectangle<i32, Physical>> {
+    const MIB_PIXELS: i32 = 1024 * 1024 / 4;
+    let step = if software && region.size.w.saturating_mul(region.size.h) >= MIB_PIXELS {
+        32
+    } else {
+        region.size.h.max(1)
+    };
+    (0..region.size.h)
+        .step_by(step as usize)
+        .map(move |offset| {
+            let mut part = region;
+            part.loc.y += offset;
+            part.size.h = step.min(region.size.h - offset);
+            part
+        })
 }
 
 impl FrameExport {
@@ -88,6 +112,7 @@ impl FrameExport {
             request_owner: Cell::default(),
             pending_damage: Cell::default(),
             last_size: Cell::default(),
+            software: std::env::var_os("LIBGL_ALWAYS_SOFTWARE").is_some_and(|v| v == "1"),
             trace_delivery: std::env::var_os("LUMA_TRACE_DELIVERY")
                 .is_some_and(|v| v == "segments"),
         });
@@ -102,6 +127,7 @@ impl FrameExport {
             recovery::install(state, exporter.clone(), inherited_socket(control)?, &socket)?;
         }
         exporter.attach(&state.loop_handle, socket)?;
+        state.narrow_headless_input = exporter.software;
         Ok(Some(exporter))
     }
 
@@ -288,7 +314,14 @@ impl FrameExport {
             MemfdFlags::CLOEXEC | MemfdFlags::ALLOW_SEALING,
         )?);
         let (mut copied, mut readback, mut count, mut reversed) = (0, 0, 0, false);
-        for (index, region) in regions.iter().enumerate() {
+        if regions.iter().any(|region| region.size.is_empty()) {
+            return Err("Empty headless frame region".into());
+        }
+        let mut chunks = regions
+            .iter()
+            .flat_map(|region| readback_strips(*region, self.software))
+            .peekable();
+        while let Some(region) = chunks.next() {
             let begin = start.is_some().then(Instant::now);
             let mapping = renderer.copy_framebuffer(
                 target,
@@ -307,10 +340,16 @@ impl FrameExport {
             }
             count += region.size.w as u64 * region.size.h as u64;
             reversed = mapping.flipped();
-            if index + 1 == regions.len() {
+            if chunks.peek().is_none() {
                 crate::screenshot::write_frame(bytes, region.size, reversed, &mut pixels)?;
             } else {
                 crate::screenshot::append_frame_rows(bytes, region.size, reversed, &mut pixels)?;
+                // Smithay defers destruction until the next cleanup. Release
+                // this mapping before allocating the next transfer buffer.
+                if self.software {
+                    drop(mapping);
+                    renderer.cleanup_texture_cache()?;
+                }
             }
         }
         let mut header = [request; 9];
@@ -363,5 +402,30 @@ impl FrameExport {
             }
         }
         Ok(timing.filter(|_| trace))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_large_software_readbacks_are_split_and_preserve_row_order() {
+        for (width, height) in [(1666, 920), (2240, 1512), (1024, 256), (1024, 255), (3, 7)] {
+            let whole = Rectangle::new((13, 47).into(), (width, height).into());
+            assert!(readback_strips(whole, false).eq([whole]));
+            if width * height < 256 * 1024 {
+                assert!(readback_strips(whole, true).eq([whole]));
+                continue;
+            }
+            let mut next = whole.loc.y;
+            for part in readback_strips(whole, true) {
+                assert_eq!((part.loc.x, part.size.w), (whole.loc.x, whole.size.w));
+                assert_eq!(part.loc.y, next);
+                assert!((1..=32).contains(&part.size.h));
+                next += part.size.h;
+            }
+            assert_eq!(next, whole.loc.y + height);
+        }
     }
 }

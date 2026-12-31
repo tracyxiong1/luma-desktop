@@ -227,6 +227,16 @@ try:
         assert stats['browser_probe_count'] == 1
         record('idle heartbeats, browser probe excluded from RFB, exact binary bytes and interleaved control', stats)
 
+    with connection() as (client, backend, _, stats, thread):
+        compact = b'luma-health:' + b'+/' * 10 + b'Ag'
+        client.sendall(frame(compact, opcode=1) + frame(b'rfb'))
+        assert read_exact(backend, 3) == b'rfb'
+        assert read_frame(client) == (1, compact)
+        client.shutdown(socket.SHUT_RDWR)
+        finished(thread, stats, {'peer_closed', 'socket_error'})
+        assert stats['browser_probe_count'] == 1
+        record('compact browser probe echoed unchanged outside the RFB stream', stats)
+
     credit = 64 * 1024
     for elapsed, expected in [(.24, 64), (.20, 80), (.20, 96), (.20, 96), (.14, 112),
                               (.31, 64), (.31, 64)]:
@@ -512,6 +522,9 @@ try:
         ('decoded frame object queue bounded', frame(b'') * 65, 'frame_queue_limit'),
         ('oversized browser probe rejected before body', frame(b'', opcode=1, advertised=1024), 'health_protocol'),
         ('invalid browser probe rejected', frame(b'x' * 44, opcode=1), 'health_protocol'),
+        ('invalid compact probe rejected', frame(b'luma-health:' + b'a' * 22, opcode=1), 'health_protocol'),
+        ('compact probe wrong length', frame(b'luma-health:' + b'A' * 21, opcode=1), 'health_protocol'),
+        ('compact probe flood bounded', frame(b'luma-health:' + b'A' * 22, opcode=1) * 9, 'health_limit'),
         ('fragmented browser probe rejected', frame(b'luma-health:' + b'c' * 32, opcode=1, final=False), 'health_protocol'),
         ('browser probe flood bounded', frame(b'luma-health:' + b'd' * 32, opcode=1) * 9, 'health_limit'),
     ):

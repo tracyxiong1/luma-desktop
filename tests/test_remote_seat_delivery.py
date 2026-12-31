@@ -42,6 +42,18 @@ class SeatDeliveryTests(unittest.TestCase):
             self.assertEqual(sock.joined_key_messages, 2)
             self.assertEqual(self.receive([down])._recv_queue[0]['payload'], down)
 
+    def test_direction_boundary_preserves_key_release_and_compact_echo(self):
+        forward, reverse, release = [struct.pack('!BBHH', 5, mask, 40, 70) for mask in (8, 16, 0)]
+        request = struct.pack('!BBHHHH', 3, 1, 0, 0, 320, 200)
+        down, up = [struct.pack('!BBxxI', 4, pressed, 97) for pressed in (1, 0)]
+        probe = dict(fin=True, opcode=1, payload=b'luma-health:' + b'A' * 22)
+        sock = self.receive([forward, release, forward, release, reverse, release, down, request, probe, up])
+        self.assertEqual([f['payload'] for f in sock._recv_queue],
+                         [(forward + release) * 2, reverse + release, down + request + up])
+        self.assertEqual([p for p, _ in sock.health_replies], [probe['payload']])
+        self.assertEqual(sock.joined_key_messages, 1)
+        self.assertEqual(sock.joined_wheel_messages, 4)
+
     def test_release_fits_after_an_odd_prefix_without_raising_the_limit(self):
         for key in (lambda down: struct.pack('!BBxxI', 4, down, 97),
                     lambda down: struct.pack('!BBHII', 255, 0, down, 97, 30)):
@@ -181,6 +193,113 @@ class SeatDeliveryTests(unittest.TestCase):
     def test_failed_wheel_releases_exception_frame(self):
         reference = self.exercise(reject=True)
         self.assertIsNone(reference())
+
+    def test_only_sustained_discrete_reversals_wait(self):
+        with patch.object(sys, 'path', [str(ROOT/'remote'), str(RUNTIME), *sys.path]):
+            import transport
+            from rfb_capture import PointerEvent, ScrollEvent, KeyEvent
+
+        def notch(mask, x=11):
+            return [PointerEvent(mask, x, 22), PointerEvent(0, x, 22)]
+
+        with patch.object(transport.time, 'monotonic', return_value=50):
+            for first, back in [(8, 16), (16, 8), (32, 64), (64, 32)]:
+                single, delay = transport.wheel_run(notch(first), None)
+                self.assertEqual(delay, 0)
+                self.assertEqual(transport.wheel_run(notch(back), single)[1], 0)
+                previous, delay = transport.wheel_run(notch(first), single)
+                self.assertEqual(delay, 0)
+                # A WebSocket read can split the release from its press.
+                self.assertIs(transport.wheel_run([PointerEvent(0, 11, 22)], previous)[0], previous)
+                self.assertAlmostEqual(transport.wheel_run(notch(back), previous)[1], transport.REVERSAL_GAP_S)
+                for events in [notch(first), notch(back, 12), notch(1), notch(first) + notch(back),
+                               [KeyEvent(65, True)], [ScrollEvent(11, 22, 0, -120)]]:
+                    self.assertEqual(transport.wheel_run(events, previous)[1], 0)
+                with patch.object(transport.time, 'monotonic', return_value=50.025):
+                    self.assertAlmostEqual(transport.wheel_run(notch(back), previous)[1], .015)
+                with patch.object(transport.time, 'monotonic', return_value=50.1):
+                    self.assertEqual(transport.wheel_run(notch(back), previous)[1], 0)
+
+    def test_close_interrupts_reversal_without_replaying_it(self):
+        with patch.object(sys, 'path', [str(ROOT/'remote'), str(RUNTIME), *sys.path]):
+            import transport
+            from rfb_capture import PointerEvent
+        down = [PointerEvent(16, 10, 30), PointerEvent(0, 10, 30)]
+        up = [PointerEvent(8, 10, 30), PointerEvent(0, 10, 30)]
+        received = []
+        waiting = Event()
+        seat = transport.SeatDelivery(received.extend, lambda: False, None)
+        wait = seat.stopped.wait
+
+        def observe(delay):
+            waiting.set()
+            return wait(delay)
+
+        try:
+            with patch.object(transport.time, 'monotonic', return_value=23), \
+                    patch.object(transport, 'REVERSAL_GAP_S', 5), patch.object(seat.stopped, 'wait', observe):
+                seat.send(down * 2)
+                self.assertTrue(select([seat.signal], [], [], 2)[0])
+                seat.finish()
+                seat.send(up)
+                self.assertTrue(waiting.wait(1))
+        finally:
+            seat.close()
+        self.assertEqual(received, down * 2)
+
+    def test_batched_and_queued_notches_keep_direction_boundaries(self):
+        with patch.object(sys, 'path', [str(ROOT/'remote'), str(RUNTIME), *sys.path]):
+            import transport
+            from rfb_capture import PointerEvent
+        ws = transport.BoundedWebSocket()
+        frames = [bytes((5, mask, 0, 11, 0, 22)) for mask in (16, 0, 16, 0, 8, 0, 8, 0)]
+        ws._recv_queue = [dict(payload=f, fin=True, opcode=2) for f in frames]
+        ws._batch_seat_frames()
+        self.assertEqual([f['payload'] for f in ws._recv_queue], [b''.join(frames[:4]), b''.join(frames[4:])])
+
+        received = []
+        seat = transport.SeatDelivery(received.append, lambda: False, None)
+        down = [PointerEvent(16, 11, 22), PointerEvent(0, 11, 22)]
+        up = [PointerEvent(8, 11, 22), PointerEvent(0, 11, 22)]
+        try:
+            with patch.object(transport.time, 'monotonic', return_value=20), \
+                    patch.object(seat.stopped, 'wait', return_value=False) as wait:
+                seat.send(down[:])
+                seat.send(down[:])
+                seat.send(down[:])
+                seat.send(up)
+                self.assertFalse(seat.can_read())
+                while seat.pending:
+                    self.assertTrue(select([seat.signal], [], [], 1)[0])
+                    seat.finish()
+                wait.assert_called_once_with(transport.REVERSAL_GAP_S)
+            self.assertEqual(received, [down, down * 2, up])
+        finally:
+            seat.close()
+
+    def test_recheck_original_deadline_after_wait(self):
+        with patch.object(sys, 'path', [str(ROOT/'remote'), str(RUNTIME), *sys.path]):
+            import transport
+            from rfb_capture import PointerEvent
+
+        received = []
+        seat = transport.SeatDelivery(received.append, lambda: False, None)
+        now = [50.0]
+
+        def advance(delay):
+            now[0] += delay
+            return False
+
+        try:
+            with patch.object(transport.time, 'monotonic', side_effect=lambda: now[0]), \
+                    patch.object(seat.stopped, 'wait', side_effect=advance):
+                seat._call([PointerEvent(8, 1, 2), PointerEvent(0, 1, 2)] * 2)
+                arrived = now[0] - transport.LIMITS['input_age_s'] + transport.REVERSAL_GAP_S / 2
+                with self.assertRaisesRegex(transport.Expired, 'input_timeout'):
+                    seat._call([PointerEvent(16, 1, 2)], arrived)
+                self.assertEqual(len(received), 1)
+        finally:
+            seat.close()
 
     def test_normal_wheel_drains_next_key_once(self):
         reference = self.exercise()

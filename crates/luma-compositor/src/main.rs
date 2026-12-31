@@ -157,7 +157,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     color_management::init(&data.display_handle);
     background_effect::init(&data.display_handle);
-    data.control = Some(control::Control::new()?);
+    data.control = Some(control::Control::new(
+        data.remote_input
+            .uses_control_events()
+            .then_some(&data.loop_handle),
+    )?);
     event_loop
         .handle()
         .insert_source(signals, |event, _, state| {

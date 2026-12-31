@@ -24,6 +24,7 @@ import sys
 import tempfile
 import threading
 import time
+import warnings
 from urllib.parse import parse_qs, quote, unquote, urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -31,8 +32,13 @@ if not (ROOT / '.local/remote/usr/lib/python3/dist-packages/websockify/__init__.
     raise SystemExit('Run scripts/bootstrap-remote.sh before starting the remote gateway')
 sys.path.insert(0, str(ROOT / '.local/remote/usr/lib/python3/dist-packages'))
 sys.path.insert(0, str(ROOT / 'scripts'))
-from websockify.websocketproxy import LibProxyServer, ProxyRequestHandler
-from websockify.websocket import WebSocketWantReadError, WebSocketWantWriteError
+with warnings.catch_warnings():
+    # BoundedWebSocket supplies its own mask operation, including on hosts
+    # where the optional upstream accelerator isn't installed.
+    warnings.filterwarnings('ignore', "no 'numpy' module, HyBi protocol will be slower$",
+                            UserWarning, r'websockify\.websocket$')
+    from websockify.websocketproxy import LibProxyServer, ProxyRequestHandler
+    from websockify.websocket import WebSocketWantReadError, WebSocketWantWriteError
 from clipboard_buffer import clipboard_buffer, load_payload, store_payload
 from clipboard_png import MAX_BYTES as PNG_MAX_BYTES, check_png
 from collaboration import Collaboration
@@ -216,6 +222,7 @@ class AudioStream:
 def stop_connection(server, connection, reason='client_disconnect'):
     # Wake the pump so it can quarantine the lease and reap its media worker.
     connection.stop.set()
+    server.input_owner.wake_pump()
     with server.state_lock:
         lease, raw_socket = connection.lease, connection.socket
     try:
@@ -1326,15 +1333,16 @@ class Handler(ProxyRequestHandler):
                                         break
                                     connection.lease = lease
                             raw_socket.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-                            stats = proxy(self.request, target, lambda: connection.stop.is_set() or
-                                          self.server.stopping.is_set() or not owner.pump_allowed(lease) or
-                                          connection.expired(),
-                                          activity=(lambda: self.server.activity(connection)) if connection.idle else None,
-                                          receipts=connection.receipts, interactive=connection.interactive,
-                                          microphone_active=connection.microphone_active.is_set,
-                                          image_cache=connection.image_cache, delivery=delivery,
-                                          capture_input=(lambda events: owner.seat_input(lease, events))
-                                          if control_input else None)
+                            with owner.pump_events() as idle_wake:
+                                stats = proxy(self.request, target, lambda: connection.stop.is_set() or
+                                              self.server.stopping.is_set() or not owner.pump_allowed(lease) or
+                                              connection.expired(),
+                                              activity=(lambda: self.server.activity(connection)) if connection.idle else None,
+                                              receipts=connection.receipts, interactive=connection.interactive,
+                                              microphone_active=connection.microphone_active.is_set,
+                                              image_cache=connection.image_cache, delivery=delivery, idle_wake=idle_wake,
+                                              capture_input=(lambda events: owner.seat_input(lease, events))
+                                              if control_input else None)
                     else:
                         stats = {'reason': 'target_closed'}
                     break
@@ -1416,6 +1424,7 @@ class Handler(ProxyRequestHandler):
                 fcntl.fcntl(fd, fcntl.F_SETPIPE_SZ, MICROPHONE_FRAME_BYTES)
                 os.set_blocking(fd, False)
                 connection.microphone_active.set()
+                owner.wake_pump()
                 ws.sendmsg(b'\x01')
                 last_frame = next_frame = time.monotonic()
                 frame_seconds = MICROPHONE_FORMAT['frame_samples'] / MICROPHONE_FORMAT['rate']
@@ -1482,6 +1491,7 @@ class Handler(ProxyRequestHandler):
             reason = 'microphone_unavailable'
         finally:
             connection.microphone_active.clear()
+            owner.wake_pump()
         if rows is not None:
             self.microphone_delivery = dict(
                 started_us=started_us, finished_us=time.monotonic_ns() // 1000,
@@ -1723,6 +1733,8 @@ def main():
         metadata['password_url'] = base_url + '/' + query
     if args.https_origin:
         metadata['https_origin'] = args.https_origin
+    from session_memory import release_startup_heap
+    release_startup_heap()
     temporary = args.run / 'remote.json.tmp'
     temporary.write_text(json.dumps(metadata, indent=2) + '\n')
     temporary.replace(args.run / 'remote.json')
@@ -1743,6 +1755,7 @@ def main():
         sys.exit(os.EX_TEMPFAIL)
     finally:
         server.stopping.set()
+        server.input_owner.wake_pump()
         # Stop accepting TCP connections before waiting on lease and media cleanup.
         server.server_close()
         if server.reveal:

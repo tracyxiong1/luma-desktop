@@ -104,6 +104,8 @@ def main():
                 desk = helpers.Desktop(run, session, control)
                 desk.send('windowsize', '--sync', session['host_window'], 1920, 960)
                 left, right = wait(lambda: mixed.model(desk, 1920, 960, 1.0), 'actual equal scale dual modes')
+                backgrounds = wait(lambda: mixed.wallpaper_ids(desk, (left, right)),
+                                   'both wallpapers match the starting modes')
                 assert not left['virtual_scale_editable'] and right['virtual_scale_editable']
                 for name, scale in ((left['name'], 2), ('missing-output', 2), (right['name'], 1.7)):
                     denial = control.request('configure_virtual_output_scale', output=name, scale=scale)
@@ -163,6 +165,8 @@ def main():
                 assert floated['x'] >= right['x'] and floated['y'] + floated['height'] <= right['height']
                 assert floated['id'] == original['id']
                 pixels = mixed.sample(desk, 'restored-wallpaper', [(60, 60), (980, 60)], [mixed.LEFT, mixed.RIGHT])
+                wait(lambda: mixed.wallpaper_ids(desk, (left, right)) == backgrounds,
+                     'the original wallpapers match the 1x and 2x modes after unfullscreen')
                 record('restoring the oversized-positioned floating window keeps it reachable and shows both wallpapers',
                        rect=dual.rect(floated), pixels=pixels)
 
@@ -171,6 +175,8 @@ def main():
                 choose(desk, 1.5)
                 _, right = apply(desk, 1.5)
                 settled(desk, 1.5)
+                wait(lambda: mixed.wallpaper_ids(desk, (left, right)) == backgrounds,
+                     'the same wallpapers follow the 150 percent secondary scale')
                 before = wait(lambda: sample if (sample := helpers.read(report)).get('dpr') == 1.5
                               and not sample['fullscreen'] else None, 'real Qt receives the new preferred density')
                 window = desk.window(dual.APP)
@@ -187,8 +193,10 @@ def main():
 
                 activate_window_menu(control, run, identifier, desk.send)
                 choose(desk, 1.0)
-                apply(desk, 1.0)
+                modes = apply(desk, 1.0)
                 final = settled(desk, 1.0)
+                wait(lambda: mixed.wallpaper_ids(desk, modes) == backgrounds,
+                     'both wallpapers return to their initial geometry and density')
                 queued = [a['request'] for a in final['events'] if a['event'] == 'queued']
                 accepted = [a['reply'] for a in final['events'] if a['event'] == 'reply']
                 assert [row['scale'] for row in queued] == [1.25, 2.0, 1.5, 1.0]

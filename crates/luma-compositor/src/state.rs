@@ -107,6 +107,9 @@ pub struct Luma {
     pub(crate) remote_text_input: crate::remote_text_input::RemoteTextInput,
     pub remote_input: crate::remote_input::RemoteInput,
     pub(crate) last_user_activity: Option<std::time::Instant>,
+    pub(crate) narrow_headless_input: bool,
+    #[cfg(test)]
+    pub(crate) damage_clock: Option<Box<dyn Fn() -> std::time::Instant + Send + Sync>>,
     pub(crate) remote_key_redraw: crate::backend::RemoteInputRedraw,
     pub(crate) remote_pointer_redraw: crate::backend::RemoteInputRedraw,
     pub remote_return_target: Option<Window>,
@@ -334,6 +337,9 @@ impl Luma {
             dock_keyboard: Default::default(),
             remote_input,
             last_user_activity: None,
+            narrow_headless_input: false,
+            #[cfg(test)]
+            damage_clock: None,
             remote_key_redraw: Default::default(),
             remote_pointer_redraw: Default::default(),
             remote_return_target: None,

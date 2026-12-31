@@ -32,6 +32,8 @@ mod contract_tests;
 mod diagnostics;
 mod frame_audio;
 mod protocol;
+mod window_fields;
+use window_fields::{Decimal, WindowFields};
 
 /// These mutation RPCs carried no original input authority. Standard client
 /// protocols and the registered Shell action API are separate paths.
@@ -483,6 +485,7 @@ pub struct Control {
     revision: u64,
     model: Value,
     applications_revision: Option<u64>,
+    window_fields: Vec<WindowFields>,
     snapshot: OnceCell<Option<Rc<SnapshotWire>>>,
 }
 
@@ -491,7 +494,9 @@ impl Control {
         self.revision
     }
 
-    pub fn new() -> Result<Self, Box<dyn std::error::Error>> {
+    pub fn new(
+        wake: Option<&LoopHandle<'static, Luma>>,
+    ) -> Result<Self, Box<dyn std::error::Error>> {
         let path = std::path::PathBuf::from(std::env::var("XDG_RUNTIME_DIR")?).join("control.sock");
         let token = std::env::var("LUMA_CONTROL_TOKEN")?;
         if token.len() < 32 {
@@ -500,6 +505,12 @@ impl Control {
         let listener = UnixListener::bind(&path)?;
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
         listener.set_nonblocking(true)?;
+        if let Some(handle) = wake {
+            // An idle headless loop may have a long heartbeat. Wake on a new
+            // connection, leaving accept and authentication in the bounded pump.
+            let source = Generic::new(listener.try_clone()?, Interest::READ, Mode::Edge);
+            handle.insert_source(source, |_, _, _| Ok(PostAction::Continue))?;
+        }
         Ok(Self {
             listener,
             token,
@@ -515,12 +526,17 @@ impl Control {
             revision: 0,
             model: Value::Null,
             applications_revision: None,
+            window_fields: Vec::new(),
             snapshot: OnceCell::new(),
         })
     }
 
     fn refresh(&mut self, state: &mut Luma) -> bool {
-        let changed = state.update_control_model(&mut self.model, &mut self.applications_revision);
+        let changed = state.update_control_model(
+            &mut self.model,
+            &mut self.applications_revision,
+            &mut self.window_fields,
+        );
         if changed {
             self.revision += 1;
             self.snapshot.take();
@@ -1930,7 +1946,7 @@ impl Luma {
 
     pub(crate) fn control_model(&mut self) -> Value {
         let mut model = Value::Null;
-        self.update_control_model(&mut model, &mut None);
+        self.update_control_model(&mut model, &mut None, &mut Vec::new());
         model
     }
 
@@ -1938,6 +1954,7 @@ impl Luma {
         &mut self,
         previous: &mut Value,
         applications_revision: &mut Option<u64>,
+        window_fields: &mut Vec<WindowFields>,
     ) -> bool {
         // Reuse the fields at each list position. A reordered or replaced
         // window updates the same fields, including its identity.
@@ -1954,6 +1971,7 @@ impl Luma {
             .map(|output| (output, self.foreground_fullscreen_on(output)))
             .collect();
         let mut windows_changed = false;
+        let mut row_index = 0;
         let mut windows: Vec<_> = self
             .space
             .elements()
@@ -1973,8 +1991,10 @@ impl Luma {
                 [("width", json!(size.map(|s| s.w))), ("height", json!(size.map(|s| s.h))),
                  ("scale", json!(state.buffer_scale()))]
             }));
+            let mut popup_count = 0;
             let input_popups: Vec<_> = surface.iter().flat_map(|surface| smithay::desktop::PopupManager::popups_for_surface(surface))
                 .filter_map(|(popup, offset)| {
+                    popup_count += 1;
                     let smithay::desktop::PopupKind::InputMethod(popup) = popup else { return None };
                     let bbox = smithay::desktop::utils::bbox_from_surface_tree(popup.wl_surface(), (0, 0));
                     if bbox.size.is_empty() { return None; }
@@ -2047,43 +2067,67 @@ impl Luma {
                     None if window.x11_surface().is_some_and(|x| x.is_override_redirect()) => "popup",
                     None => "application",
                 };
-                update_model_fields!(value, windows_changed, {"id":id, "pid":self.window_pid(window),
-                "role":role, "shell_panel":panel.map(ShellPanel::name),
-                "backend": if window.x11_surface().is_some() {"x11"} else {"wayland"},
-                "parent":self.window_store.parent(window).and_then(|p| self.window_ids.get(p)),
-                "modal_hint":self.modal_hint(window),
-                "blocked_by":blocked_by,
-                "x":location.x, "y":location.y, "width":geometry.size.w, "height":geometry.size.h,
-                "popup_count":surface.iter().flat_map(|surface| smithay::desktop::PopupManager::popups_for_surface(surface)).count(),
-                "x11_id":window.x11_surface().map(|x| x.window_id()),
-                "client_generation":self.launch_window_client_generation(window).map(|g|g.to_string()),
-                "window_generation":id.to_string(),
-                "launch_instance_generation":self.launch_window_instance(window).map(|g|g.to_string()),
-                "xwayland_generation":window.x11_surface().map(|_|self.xwayland_generation.to_string()),
-                "mapped":self.mapped_windows.contains(window),
-                "minimized":self.minimized_windows.contains_key(window),
-                "restoring":self.window_store.restoring(window).is_some(),
-                "visible":visible,
-                "workspace":self.window_workspace(window).map(|id|id.to_string()),
-                "maximized":maximized,
-                "maximized_horizontal":maximized_axes.0,
-                "maximized_vertical":maximized_axes.1,
-                "fullscreen":fullscreen,
-                "tile":self.window_tile(window).map(|tile| tile.name()),
-                "can_tile":can_tile,
-                "can_center":can_center,
-                "arrange_output":if can_center {self.window_output(window).map(|output| output.name())} else {None},
-                "can_move_to_other_display": self.other_display(window).is_some(),
-                "can_close": self.can_request_window_close(window),
-                "can_open_files_window": files_receiver_version >= 2,
-                "can_open_files_trash": files_receiver_version >= 3, "showing_trash": showing_trash,
-                "can_minimize":controls.available.contains(Control::Minimize),
-                "can_maximize":controls.available.contains(Control::Maximize),
-                "can_unmaximize":controls.available.contains(Control::Unmaximize),
-                "can_fullscreen":controls.available.contains(Control::Fullscreen),
-                "can_unfullscreen":controls.available.contains(Control::Unfullscreen),
-                "layout_pending":controls.pending,
-                "active":self.active_window.as_ref() == Some(window)});
+                let fields = WindowFields {
+                    id: *id,
+                    pid: self.window_pid(window),
+                    role,
+                    shell_panel: panel.map(ShellPanel::name),
+                    backend: if window.x11_surface().is_some() {
+                        "x11"
+                    } else {
+                        "wayland"
+                    },
+                    parent: self
+                        .window_store
+                        .parent(window)
+                        .and_then(|p| self.window_ids.get(p))
+                        .copied(),
+                    modal_hint: self.modal_hint(window),
+                    blocked_by: blocked_by.copied(),
+                    x: location.x,
+                    y: location.y,
+                    width: geometry.size.w,
+                    height: geometry.size.h,
+                    popup_count,
+                    x11_id: window.x11_surface().map(|x| x.window_id()),
+                    client_generation: self.launch_window_client_generation(window).map(Decimal),
+                    window_generation: Decimal(*id),
+                    launch_instance_generation: self.launch_window_instance(window).map(Decimal),
+                    xwayland_generation: window
+                        .x11_surface()
+                        .map(|_| Decimal(self.xwayland_generation)),
+                    mapped: self.mapped_windows.contains(window),
+                    minimized: self.minimized_windows.contains_key(window),
+                    restoring: self.window_store.restoring(window).is_some(),
+                    visible,
+                    workspace: self.window_workspace(window).map(Decimal),
+                    maximized,
+                    maximized_horizontal: maximized_axes.0,
+                    maximized_vertical: maximized_axes.1,
+                    fullscreen,
+                    tile: self.window_tile(window).map(|tile| tile.name()),
+                    can_tile,
+                    can_center,
+                    arrange_output: if can_center {
+                        self.window_output(window).map(|output| output.name())
+                    } else {
+                        None
+                    },
+                    can_move_to_other_display: self.other_display(window).is_some(),
+                    can_close: self.can_request_window_close(window),
+                    can_open_files_window: files_receiver_version >= 2,
+                    can_open_files_trash: files_receiver_version >= 3,
+                    showing_trash,
+                    can_minimize: controls.available.contains(Control::Minimize),
+                    can_maximize: controls.available.contains(Control::Maximize),
+                    can_unmaximize: controls.available.contains(Control::Unmaximize),
+                    can_fullscreen: controls.available.contains(Control::Fullscreen),
+                    can_unfullscreen: controls.available.contains(Control::Unfullscreen),
+                    layout_pending: controls.pending,
+                    active: self.active_window.as_ref() == Some(window),
+                };
+                windows_changed |= fields.update(window_fields, row_index, &mut value);
+                row_index += 1;
                 windows_changed |= update_record(&mut value, "geometry_offset",
                     [("x", json!(geometry.loc.x)), ("y", json!(geometry.loc.y))]);
                 windows_changed |= update_optional_field(&mut value, "presentation", presentation);
@@ -2119,6 +2163,7 @@ impl Luma {
                 Some(value)
             })
             .collect();
+        window_fields.truncate(row_index);
         windows_changed |= old_windows.len() != 0;
         let mut applications = previous
             .get_mut("applications")

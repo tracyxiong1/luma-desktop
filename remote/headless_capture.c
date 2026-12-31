@@ -27,6 +27,9 @@
 // Use the same boundary for matching, copying, JPEG bands and pull pacing.
 enum { MAX_GRID_PIXELS = 768 * 1024, MAX_SCROLL_PIXELS = 2 * 1024 * 1024 };
 
+enum { MAX_FRAME_WIDTH = 3200, MAX_FRAME_HEIGHT = 2400,
+       MAX_FRAME_BYTES = MAX_FRAME_WIDTH * MAX_FRAME_HEIGHT * 4 };
+
 static int viewer = -1;
 static int negotiating_layout;
 static int awaiting_pull = 0;
@@ -225,7 +228,10 @@ static void observe_delivery(int64_t now, unsigned bytes) {
     if (bytes * 8LL <= elapsed * 10) slow_delivery_until = now + 6000000; // <= 10 Mbit/s
 }
 
+static void invalidate_unsaved_strip(void);
+
 static void finish_delivery(rfbClientPtr client, int result) {
+    if (!result) invalidate_unsaved_strip();
     if (probe_copy) {
         if (result && !sraRgnEmpty(probe_copy)) {
             client->copyDX = probe_dx;
@@ -281,7 +287,7 @@ static void finish_delivery(rfbClientPtr client, int result) {
 // marker. Store the first clean, lossless strip before any JPEG motion.
 enum { LUMA_STRIP = 0x4c535452, LUMA_SWEEP = 0x4c535750, STRIP_ROWS = 240 };
 static struct {
-    int enabled, sweep, width, height, lossy, pending, staged;
+    int enabled, sweep, width, height, lossy, pending, staged, recovered;
     sraRect rect;
     char *pixels;
 } strip;
@@ -289,6 +295,13 @@ static struct {
 static void clear_strip(void) {
     free(strip.pixels);
     memset(&strip, 0, sizeof(strip));
+}
+
+static void invalidate_unsaved_strip(void) {
+    if (!strip.pixels) {
+        strip.lossy = 1;
+        strip.recovered = 0;
+    }
 }
 
 static rfbBool enable_strip(rfbClientPtr client, void **data, int encoding) {
@@ -334,6 +347,40 @@ static int full_strip_requested(rfbClientPtr client) {
     int full = sraRgnEmpty(area);
     sraRgnDestroy(area);
     return full;
+}
+
+// The startup repaint can arrive in several full-width bands. Only
+// advance past contiguous lossless rows. A partial pull cannot certify
+// its whole damage region. A copy may propagate a lossy source again.
+static void track_strip_repaint(rfbClientPtr client) {
+    if (strip.pixels) return;
+    if (client->tightQualityLevel >= 0 && !sraRgnEmpty(client->modifiedRegion))
+        invalidate_unsaved_strip();
+    if (!strip.lossy) return;
+    rfbScreenInfoPtr s = client->screen;
+    if (s->width != strip.width || s->height != strip.height) {
+        strip.width = s->width;
+        strip.height = s->height;
+        strip.recovered = 0;
+    }
+    if (!sraRgnEmpty(client->copyRegion) || client->preferredEncoding != rfbEncodingTight) {
+        strip.recovered = 0;
+        return;
+    }
+    if (client->tightQualityLevel >= 0 || s->height < STRIP_ROWS ||
+        sraRgnEmpty(client->modifiedRegion) || !full_strip_requested(client)) return;
+    int top = s->height - STRIP_ROWS;
+    sraRegion *missing = sraRgnCreateRect(0, top + strip.recovered, s->width, s->height);
+    sraRgnSubtract(missing, client->modifiedRegion);
+    if (sraRgnEmpty(missing)) {
+        strip.lossy = strip.recovered = 0;
+    } else {
+        sraRegion *box = sraRgnBBox(missing);
+        sraRect r;
+        if (sraRgnPopRect(box, &r, 0)) strip.recovered = r.y1 - top;
+        sraRgnDestroy(box);
+    }
+    sraRgnDestroy(missing);
 }
 
 static void save_strip(rfbClientPtr client) {
@@ -584,19 +631,7 @@ static void track_scroll_damage(rfbClientPtr client) {
     // Save the untouched bottom before this unrelated update starts refinement.
     if (!strip.pixels && !sraRgnEmpty(client->modifiedRegion) && !sraRgnEmpty(client->requestedRegion))
         save_strip(client);
-    if (!strip.pixels && client->tightQualityLevel >= 0 && !sraRgnEmpty(client->modifiedRegion)) {
-        strip.lossy = 1;
-    } else if (strip.lossy && client->tightQualityLevel < 0 && client->preferredEncoding == rfbEncodingTight &&
-               client->screen->height >= STRIP_ROWS && sraRgnEmpty(client->copyRegion) &&
-               full_strip_requested(client)) {
-        // A compressed startup or reconnect can be followed by a complete
-        // lossless repaint. Only trust the strip once every row is covered.
-        rfbScreenInfoPtr s = client->screen;
-        sraRegion *missing = sraRgnCreateRect(0, s->height - STRIP_ROWS, s->width, s->height);
-        sraRgnSubtract(missing, client->modifiedRegion);
-        strip.lossy = !sraRgnEmpty(missing);
-        sraRgnDestroy(missing);
-    }
+    track_strip_repaint(client);
     restore_sweep_edge(client);
     int compact = compact_tight_damage(client);
     if (client->preferredEncoding == rfbEncodingTight &&
@@ -683,17 +718,28 @@ static void track_scroll_damage(rfbClientPtr client) {
             // Keep the entire queued copy in the repaint without joining a
             // one-pixel health probe to the distant scrolling pane.
             int limit = client->screen->maxRectsPerUpdate;
+            // An HD pane can share the first wheel update with a small
+            // Dock repaint. Even a narrow gap can cost a full refinement
+            // band. Keep the same encoder and pull safety checks below.
+            size_t area = region_pixels(pending), box = region_pixels(bounds);
+            int wide_gap = client->copyDY && !sraRgnEmpty(client->copyRegion) &&
+                box >= area + 256 * 1024 && single_pixel_or_full_pull(client);
             int sparse = limit > 0 && pieces <= (size_t)limit &&
-                region_pixels(bounds) > region_pixels(pending) * 3 / 2 &&
+                (box > area * 3 / 2 || wide_gap) &&
                 (sraRgnEmpty(client->copyRegion) || (constrained_scroll && count <= 8) ||
-                 (client->tightQualityLevel == 3 && count <= limit && single_pixel_or_full_pull(client)) ||
-                 // A full HD grid scroll can coincide with a small panel tick.
-                 // hd_grid_copy can persist beyond the last vertical copy.
-                 (client->tightQualityLevel == 6 && client->copyDY && hd_grid_copy && count <= limit &&
+                 // A panel tick can also arrive with a fragmented grid
+                 // at low quality. Avoid a full-height repaint if the
+                 // request cannot split these pieces any further.
+                 ((constrained_scroll || medium_scroll) && count <= limit &&
+                  single_pixel_or_full_pull(client)) ||
+                 // The first wheel step can use quality 6 even on a small
+                 // output. A distant panel tick must stay separate there too.
+                 (client->tightQualityLevel == 6 && client->copyDY &&
+                  !sraRgnEmpty(client->copyRegion) && count <= limit &&
                   region_pixels(client->requestedRegion) ==
                       (size_t)client->screen->width * client->screen->height));
             if (trace_enabled && sparse)
-                fprintf(stderr, "sparse %zu %zu %zu\n", pieces, region_pixels(pending), region_pixels(bounds));
+                fprintf(stderr, "sparse %zu %zu %zu\n", pieces, area, box);
             sraRgnOr(refine, sparse ? pending : bounds);
             sraRgnDestroy(bounds);
         }
@@ -1132,6 +1178,22 @@ static void queue_repaint_band(rfbClientPtr client) {
     sraRgnDestroy(box);
     if (!found) return;
     const int rows = (112 * 1024) / (r.x2 - r.x1);
+    // A launch and a large scroll can share the same preview. Start
+    // sharpening at the scrolled rows. Include damaged side columns in
+    // each band to avoid spending a slow link on many narrow updates.
+    if (scroll_focus && region_pixels(scroll_focus) >= 512 * 1024) {
+        sraRegion *pending = sraRgnCreateRgn(scroll_focus);
+        if (sraRgnAnd(pending, refine)) {
+            sraRegion *bounds = sraRgnBBox(pending);
+            sraRect first;
+            // Keep the original band boundaries. Cutting at the exact
+            // top of the pane would leave an extra short band above it.
+            if (sraRgnPopRect(bounds, &first, 0) && rows > 0)
+                r.y1 += (first.y1 - r.y1) / rows * rows;
+            sraRgnDestroy(bounds);
+        }
+        sraRgnDestroy(pending);
+    }
     sraRegion *band = sraRgnCreateRect(r.x1, r.y1, r.x2, r.y1 + rows);
     sraRgnAnd(band, refine);
     rfbMarkRegionAsModified(client->screen, band);
@@ -1385,6 +1447,27 @@ struct copied_area {
     int middle_start, middle_end; // absolute rows enclosing a partial-width band
 };
 
+// Bound all mismatches between a destination band and its scrolled
+// source. Columns outside the box must agree on every row.
+static int scroll_hole(const char *pixels, const char *old, int width, int start, int end, int dy,
+                       size_t stride, size_t pitch, int *first, int *last) {
+    int left = width, right = 0;
+    for (int row = start; row < end; ++row) {
+        const char *line = pixels + row * stride;
+        const char *source = old + (row - dy) * pitch;
+        int col = 0;
+        while (col < left && !memcmp(line + col * 4, source + col * 4, 4)) ++col;
+        left = col;
+        col = width;
+        while (col > right && !memcmp(line + (col - 1) * 4, source + (col - 1) * 4, 4)) --col;
+        right = col;
+        if (right - left > width / 2) return 0;
+    }
+    *first = left;
+    *last = right;
+    return left < right;
+}
+
 // Copy the two longest disjoint runs together, in LibVNCServer's scroll
 // order. Verify both runs across the proposed copy width.
 static int copy_split_rows(rfbScreenInfoPtr screen, const char *pixels, const char *old,
@@ -1436,23 +1519,13 @@ static int copy_split_rows(rfbScreenInfoPtr screen, const char *pixels, const ch
     const int columns = separated && shift > 48 && shift <= 96;
     if (columns || (shift <= 48 && shift < length && shift < second && length + second >= height / 2 &&
         (gap - 2 * shift) * width >= min_saved)) {
-        int left = width, right = 0;
-        for (int row = top + length; row < other; ++row) {
-            const char *line = pixels + row * stride;
-            const char *source = old + (row - dy) * pitch;
-            int col = 0;
-            while (col < left && !memcmp(line + col * 4, source + col * 4, 4)) ++col;
-            left = col;
-            col = width;
-            while (col > right && !memcmp(line + (col - 1) * 4, source + (col - 1) * 4, 4)) --col;
-            right = col;
-            if (right - left > width / 2) break;
-        }
+        int left = 0, right = width;
+        int narrow = scroll_hole(pixels, old, width, top + length, other, dy, stride, pitch, &left, &right);
         // Move the backing rows once. Copying a region with a hole can
         // overwrite a later source in the local buffer. The RFB encoder
         // orders CopyRects by displacement, so send all four matching
         // sides and repaint the entire hole, even its unchanged pixels.
-        if (columns && right > left && right - left <= width / 2 &&
+        if (narrow && columns &&
             gap * width - (other + second - top) * (right - left) >= min_saved) {
             int a = y + top, b = y + other + second;
             rfbDoCopyRect(screen, x, a, x + width, b, 0, dy);
@@ -1469,7 +1542,7 @@ static int copy_split_rows(rfbScreenInfoPtr screen, const char *pixels, const ch
             return 1;
         }
         const int saved = (gap - shift) * (width - (right - left)) - shift * width;
-        if (!columns && right > left && right - left <= width / 2 && saved >= min_saved) {
+        if (narrow && !columns && saved >= min_saved) {
             // Keep source and destination bands disjoint across the
             // change in width, regardless of rectangle traversal order.
             int above = dy < 0 ? -dy : 0, below = dy > 0 ? dy : 0;
@@ -1715,6 +1788,23 @@ static int try_copy_scroll(rfbScreenInfoPtr screen, const char *pixels, int x, i
                             width / 4, 32, copied))
             return 1;
     }
+    // A blinking caret above a scrolling grid can extend the damage
+    // upwards. Only on the final failed probe, retry the two-band match
+    // within the original grid budget. The ordinary damage pass still
+    // checks every row of the header and both margins.
+    if (grid && width * height > 576 * 1024 && length >= height / 4 && length < min_rows &&
+        inset == width / 4 && trailing == inset && abs(best) <= 48 &&
+        sraRgnEmpty(screen->clientHead->copyRegion)) {
+        const int rows = 576 * 1024 / width;
+        const int skip = height - rows;
+        if (top >= skip &&
+            copy_split_rows(screen, pixels - inset * 4 + skip * stride, old - inset * 4 + skip * pitch,
+                            x, y + skip, width, rows, best, stride, copied)) {
+            if (trace_enabled)
+                fprintf(stderr, "split-header %d %d %d %d\n", width, height, best, skip);
+            return 1;
+        }
+    }
     if (length < min_rows) return 0;
 
     // A large update can include a static sidebar or header. Cap the
@@ -1730,6 +1820,37 @@ static int try_copy_scroll(rfbScreenInfoPtr screen, const char *pixels, int x, i
         // normal damage pass can send both in a single contiguous strip.
         if (best > 0) top += length - max_rows;
         length = max_rows;
+    }
+    // A hover in the first or last row of a grid has no second
+    // full-width run. Copy the verified side columns too, leaving a
+    // displacement-wide strip between the two regions so neither
+    // can overwrite a source still needed by the other.
+    int shift = abs(best);
+    if (grid && width * height <= 576 * 1024 && !left && right == width &&
+        shift <= 48 && length >= height / 2 &&
+        (above >= height / 5 || below >= height / 5) &&
+        sraRgnEmpty(screen->clientHead->copyRegion)) {
+        int start = above > below ? top - above : top + length + shift;
+        int stop = above > below ? top - shift : top + length + below;
+        int l, r;
+        if (scroll_hole(pixels - inset * 4, old - inset * 4, width, start, stop, best, stride, pitch, &l, &r) &&
+            (stop - start) * (width - (r - l)) >= 8 * 1024) {
+            sraRegion *region = sraRgnCreateRect(x, y + start, x + width, y + stop);
+            sraRegion *hole = sraRgnCreateRect(x + l, y + start, x + r, y + stop);
+            sraRegion *main = sraRgnCreateRect(x, y + top, x + width, y + top + length);
+            sraRgnSubtract(region, hole);
+            sraRgnOr(region, main);
+            rfbDoCopyRegion(screen, region, 0, best);
+            sraRgnDestroy(main);
+            sraRgnDestroy(hole);
+            sraRgnDestroy(region);
+            copied->split_edges[0] = y + start;
+            copied->split_edges[1] = y + stop;
+            copied->split_edges[2] = y + top;
+            copied->split_edges[3] = y + top + length;
+            if (trace_enabled) fprintf(stderr, "grid-edge %d %d %d %d %d\n", width, height, best, l, r);
+            return 1;
+        }
     }
     rfbDoCopyRect(screen, x + left, y + top, x + right, y + top + length, 0, best);
     *copied = (struct copied_area){.left = left, .top = top, .right = right, .bottom = top + length};
@@ -2140,7 +2261,7 @@ static int frame(int channel, rfbScreenInfoPtr screen, int *waiting) {
         height = le16toh(rect[3]);
         if (x + (int)width > screen->width || y + (int)height > screen->height) return -1;
     } else if (header[0] != 'F' && header[0] != 'N') return -1;
-    if (!width || !height || width > 3200 || height > 2400) return -1;
+    if (!width || !height || width > MAX_FRAME_WIDTH || height > MAX_FRAME_HEIGHT) return -1;
     size_t bytes = (size_t)width * height * 4;
     struct stat st;
     int seals = fcntl(fd, F_GET_SEALS);
@@ -2195,7 +2316,12 @@ static int frame(int channel, rfbScreenInfoPtr screen, int *waiting) {
     }
     int64_t refresh_start = trace_enabled ? monotonic_ms() : 0;
     int64_t refresh_begin = trace_segments ? monotonic_us() : 0;
-    if (first_height) {
+    if (*waiting >= 0 && header[0] == 'F' && !current && !screen->scaledScreenNext &&
+        (int)width == screen->width && (int)height == screen->height) {
+        // No viewer has received this image yet. The new client starts
+        // with the entire framebuffer dirty, so no old-pixel diff is needed.
+        memcpy(screen->frameBuffer, pixels, bytes);
+    } else if (first_height) {
         refresh(screen, pixels, width, first_height, 0, y, FRAME_BAND);
         refresh(screen, (const char *)pixels + (size_t)width * first_height * 4,
                 width, height - first_height, 0, second_y, FRAME_BAND);
@@ -2298,6 +2424,25 @@ static int resume_capture(int channel, rfbClientPtr client) {
     return request_next(channel, client, latest_export, VIEWER_PULL);
 }
 
+// Keep the framebuffer address stable for LibVNCServer. Only the prefix
+// containing current pixels survives a resize. After the last viewer has
+// gone, frame() requires a fresh sealed full image before rfbNewClient().
+// Run outside LibVNCServer callbacks. Encoder jobs have their own copies.
+static void trim_framebuffer(rfbScreenInfoPtr screen, int waiting, size_t *retained) {
+    const size_t keep = viewer < 0 && waiting < 0 && !screen->clientHead
+        ? 0 : (size_t)screen->paddedWidthInBytes * screen->height;
+    if (keep < *retained) {
+        long page = sysconf(_SC_PAGESIZE);
+        if (page > 0) {
+            // The last partial page still contains valid pixels.
+            size_t start = (keep + page - 1) / page * page;
+            if (start < MAX_FRAME_BYTES)
+                (void)madvise(screen->frameBuffer + start, MAX_FRAME_BYTES - start, MADV_DONTNEED);
+        }
+    }
+    *retained = keep;
+}
+
 int main(int argc, char **argv) {
     if (argc != 4) return 2;
     int channel = atoi(argv[1]);
@@ -2310,8 +2455,10 @@ int main(int argc, char **argv) {
     int count = 1;
     rfbScreenInfoPtr screen = rfbGetScreen(&count, argv, 1280, 800, 8, 3, 4);
     if (!screen) return 1;
-    screen->frameBuffer = calloc(3200 * 2400, 4);
-    if (!screen->frameBuffer) return 1;
+    screen->frameBuffer = mmap(NULL, MAX_FRAME_BYTES, PROT_READ | PROT_WRITE,
+                               MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (screen->frameBuffer == MAP_FAILED) return 1;
+    size_t retained = 0;
     screen->displayHook = track_scroll_damage;
     const char *trace = getenv("LUMA_TRACE_DELIVERY");
     trace_segments = trace && !strcmp(trace, "segments");
@@ -2389,5 +2536,6 @@ int main(int argc, char **argv) {
         if (viewer >= 0) send_cursor(screen->clientHead);
         if (!background_due) refine_after_scroll(screen->clientHead);
         if (resume_capture(channel, screen->clientHead)) return 1;
+        trim_framebuffer(screen, waiting, &retained);
     }
 }

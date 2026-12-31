@@ -286,6 +286,67 @@ test('large first HD scroll band reuses only valid, unchanged visible pixels', (
   assert.equal(draws, 1);
 });
 
+test('a direct HD scroll copy clips alpha writes and consumes the source only once', () => {
+  const previous = globalThis.Path2D;
+  globalThis.Path2D = class { rect(...coords) { this.coords = coords; } };
+  try {
+    const display = new Display();
+    const presentations = [];
+    installCanvasDamage(display, right => presentations.push(right));
+    const canvas = display._target = {width:2560, height:1600};
+    display._targetCtx = {};
+    const dst = display._backbuffer = {width:2560, height:1600};
+    const rect = {x:100, y:0, width:1530, height:880, rects:2};
+    const socket = {rQlen:5, rQslice:() => [0,100,0,96], rQskipBytes(n) { this.rQlen -= n; }};
+    const calls = [];
+    display._drawCtx = {
+      canvas:dst,
+      save() { calls.push('save'); },
+      restore() { calls.push('restore'); },
+      clip(area) { calls.push(area.coords); },
+      drawImage(source, ...args) {
+        assert.equal(source, canvas);
+        assert.equal(this.globalCompositeOperation, 'copy');
+        calls.push(args);
+      },
+    };
+    const copy = () => copyVisibleStrip(display, canvas, socket, rect, true, false, true);
+    // A resized or detached target must not receive a direct copy. This
+    // fixture has no readable source, so the regular decoder keeps the bytes.
+    dst.width--;
+    assert.equal(copy(), null);
+    dst.width++;
+    delete display._drawCtx.canvas;
+    assert.equal(copy(), null);
+    display._drawCtx.canvas = dst;
+    display._targetCtx.isContextLost = () => true;
+    assert.equal(copy(), null);
+    delete display._targetCtx.isContextLost;
+    display.waiting = true;
+    assert.equal(copy(), false);
+    display.waiting = false;
+    assert.equal(socket.rQlen, 5);
+    assert.deepEqual(calls, []);
+    const draw = display._drawCtx.drawImage;
+    display._drawCtx.drawImage = () => { throw Error('write failed'); };
+    assert.throws(copy, /write failed/);
+    assert.deepEqual(calls.splice(0), ['save', [100,0,1530,880], 'restore']);
+    assert.equal(socket.rQlen, 5);
+    display._drawCtx.drawImage = draw;
+    assert.equal(copy(), true);
+    assert.deepEqual(calls, ['save', [100,0,1530,880], [100,96,1530,880,100,0,1530,880], 'restore']);
+    assert.deepEqual(display._damageBounds, {left:100, top:0, right:1630, bottom:880});
+    assert.equal(socket.rQlen, 1);
+    // Secondary presentation is notified by the flip, once per update.
+    assert.deepEqual(presentations, []);
+    display.flip();
+    assert.deepEqual(presentations, [1630]);
+  } finally {
+    if (previous === undefined) delete globalThis.Path2D;
+    else globalThis.Path2D = previous;
+  }
+});
+
 function scrollCopy(display, {x, y, width, height, sy}, leading = true) {
   const packet = Uint8Array.of(x >> 8, x & 255, sy >> 8, sy & 255, 0x55);
   const socket = {rQlen:packet.length, rQslice:(a,b) => packet.subarray(a,b),

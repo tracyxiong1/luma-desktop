@@ -83,9 +83,9 @@ capture 210
 """) == [30]
     active = metrics['active_scroll_metrics']
     assert active(dict(inputs=[25, 300], changes=[5, 40, 160, 220, 300, 637])) == dict(
-        changes=4, p95_ms=120, longest_ms=120, pauses_over_100_ms=1)
+        changes=4, active_ms=275, active_gaps_ms=[60, 80, 120], p95_ms=120, longest_ms=120, pauses_over_100_ms=1)
     assert active(dict(inputs=[0, 40], changes=[30, 70])) == dict(
-        changes=1, p95_ms=None, longest_ms=None, pauses_over_100_ms=0)
+        changes=1, active_ms=40, active_gaps_ms=[], p95_ms=None, longest_ms=None, pauses_over_100_ms=0)
     position = metrics['grid_position_ms']
     moving = dict(ms=50, errors=[12, 1, 15, 10])
     arrived = dict(ms=100, errors=[1.5, 17, 6, 20])
@@ -265,6 +265,18 @@ def verify(version):
     if version >= 2:
         aligned.encode(row)
         assert image_chunks(pad + row, len(row), aligned) == (pad, row)
+        # New thumbnails share the JPEG tables, but their scans must
+        # not evict each other as a result of splitting every landmark.
+        thumbnails = ImageCache(version)
+        trace = runpy.run_path(str(ROOT/'scripts/measure-preview-scroll.py'))['ImageTraceDecoder'](version)
+        samples = [row[:600] + bytes([i]) + row[601:-3] + bytes([i]) + row[-2:] for i in range(100)]
+        for sample in samples:
+            assert trace.decode(thumbnails.encode(sample)) == sample
+        assert image_chunks(pad + samples[0], len(row), thumbnails) == (pad, samples[0])
+        for sample in samples:
+            repeat = thumbnails.encode(sample)
+            assert len(repeat) == 21
+            assert trace.decode(repeat) == sample
     frames = [cache.encode(m) for m in messages]
     assert len(frames[webp_pair+1]) == 5 and len(frames[webp_pair+3]) == 13
     wire_frames = frames
@@ -323,6 +335,7 @@ def verify(version):
     decoder = viewer[start:viewer.index('\n}', start)+2]
     for marker in ('const RECOVERED_RFB_ROUND_TRIP_MS =', 'const HD_SCROLL_BITS_PER_MS =',
                    'const HD_REFINE_DEADLINE_MS =', 'const HD_PRESSURE_HOLD_MS =',
+                   'const HD_RECOVERY_GUARD_MS =', 'const HD_PAINT_PAIR_MS =',
                    'const mouseButtonBits =', 'const backMask =', 'const heldMouseMask ='):
         start = viewer.index(marker)
         decoder += '\n' + viewer[start:viewer.index(';', start)+1]
@@ -355,7 +368,7 @@ class PointerProbe extends class {
   _framebufferUpdate() { return !this.fragment; }
   _handleDataRect() { return this.rectComplete; }
   _handleRect() { this.paint.push("tight"); return this.rectComplete; }
-  _handleMouse() { this.fallbackMouse = true; }
+  _handleMouse(e) { this.fallbackMouse = true; this.handledMouse = e; }
   _handleWheel(e) { this.notch = e.deltaY; this.notches?.push(e.deltaY); }
   _sendMouse(...args) { this.sent = args; }
 } {
@@ -881,7 +894,7 @@ for (const [bytes, age, fragment, scrolling, quality, requests] of [
   rfb = undefined;
   hd.checked = true;
 }
-const encodings = {encodingCopyRect:1, pseudoEncodingQualityLevel0:-32};
+const encodings = {encodingCopyRect:1, encodingTight:7, pseudoEncodingQualityLevel0:-32};
 // Replay a large HD repaint on a busy 5 Mbps link. The pressure signal
 // comes from the wire, not the much larger cache-expanded RFB stream.
 {
@@ -926,6 +939,30 @@ const encodings = {encodingCopyRect:1, pseudoEncodingQualityLevel0:-32};
     const p = probe(bytes,elapsed,overrides);
     p._framebufferUpdate();
     assert.equal(p.hdPressure,undefined);
+  }
+  // A SetEncodings response can consume the pending pull on a new
+  // discrete wheel gesture. Refill once, only on a settled pull stream.
+  for (const [change, expected] of [
+    [{}, 1], [{initRoundTripMs:59}, 0], [{losslessBitsPerMs:2499}, 0],
+    [{losslessBitsPerMs:6001}, 0], [{initialPullDeferred:true}, 0],
+    [{continuousUpdatesSupported:true}, 0], [{frameStart:{}}, 0],
+    [{scrollPreviewQuality:3}, 0], [{lastWheelAt:now-100}, 0],
+    [{waitingForOutputBoundary:true}, 0], [{fullFrameReady:false}, 0],
+    [{_display:{pending:()=>true}}, 0], [{hidden:true}, 0],
+    [{discrete:false}, 0], [{step:49}, 0], [{step:57}, 1],
+  ]) {
+    let requests = 0;
+    rfb = probe(120000,200,{frameStart:null, hdPressure:{until:now+5000},
+      _fbWidth:2240, _fbHeight:1408, lastWheelAt:now-500,
+      initRoundTripMs:90, losslessBitsPerMs:4000, _display:{pending:()=>false},
+      requestInputFrame(){ requests++; return true; }, ...change});
+    document.hidden = !!change.hidden;
+    rfb.trackHDScroll(now,change.step ?? 50,change.discrete ?? true);
+    rfb.trackHDScroll(now+40,50,true);
+    assert.equal(requests,expected,JSON.stringify(change));
+    clearTimeout(rfb.scrollEnd);
+    levels.length = 0;
+    document.hidden = false;
   }
   // Switching windows can be one slow, lossless update. It must not
   // trigger a second full repaint behind the next selection. A real
@@ -976,6 +1013,27 @@ const encodings = {encodingCopyRect:1, pseudoEncodingQualityLevel0:-32};
   assert.equal(pullCount,original.pullCount+1);
   rfb.observeHDTransfer({time:now+80,wire:1000},now+1600,true);
   assert.deepEqual(levels,[3,0,3,null]); // slow refinement stays lossless
+  // A narrow HD resize can still be settling after resizePreviewUntil.
+  // The next lossless band must not trigger a new preview on its own.
+  // Keep the existing guard for other gestures and expire the resize
+  // guard from the switch to lossless, never from the most recent reply.
+  for (const [resize, at, late] of [
+    [0, 899, false], [0, 900, true],
+    [now-1, 1200, false], [now+1000, 2399, false], [now-1, 2400, true],
+  ]) {
+    rfb = probe(120000,200,{scrollPreviewQuality:6,frameStart:null,resizePreviewUntil:resize,
+                             _fbWidth:1280,_fbHeight:968});
+    rfb.endHDScroll();
+    assert.equal(rfb.resizePreviewUntil,0);
+    levels.length=0;
+    rfb.observeHDTransfer({time:now+at,wire:1000},now+at+500,true);
+    assert.deepEqual(levels,late ? [3] : [],'late repaint at '+at);
+    assert.ok(rfb.hdPressure.until > now+at+500);
+    // A fresh wheel still activates the existing slow-link behavior.
+    rfb.trackHDScroll(now+at+540,80);
+    assert.deepEqual(levels,[3]);
+    clearTimeout(rfb.scrollEnd);
+  }
   // A medium preview can produce a first large repaint even when no
   // earlier transfer has seeded the low-bandwidth path.
   rfb = probe(120000,200,{scrollPreviewQuality:6,frameStart:null});
@@ -989,6 +1047,77 @@ const encodings = {encodingCopyRect:1, pseudoEncodingQualityLevel0:-32};
   rfb.trackHDScroll(now=rfb.hdPressure.until,10);
   assert.equal(rfb.fastWheel,false);
   assert.equal(levels.at(-1),3);
+  // A second, fragmented paint can race the lossless timer. It may use
+  // the remainder of the two-paint window, never the next deadline.
+  for (const [age,copied,started,limit,keep,size=24576] of [
+    [500,false,20,800,true], [500,false,20,800,false,24575], [650,false,20,800,false],
+    [500,true,20,800,false], [500,false,-2,800,false], [500,false,20,500,false],
+  ]) {
+    const base = now;
+    rfb = probe(size,80,{scrollPreviewQuality:3, frameCopied:copied,
+      hdPressure:{until:base+5000,lastPaint:base,restoreBy:base+limit},
+      frameStart:{time:base+started,wire:1000},requestInputFrame(){}});
+    now = base+age;
+    rfb.finishPreview();
+    assert.equal(rfb.scrollPreviewQuality,keep ? 3 : 0);
+    clearTimeout(rfb.scrollEnd);
+    if (keep) {
+      now = base+650;
+      rfb.finishPreview();
+      assert.equal(rfb.scrollPreviewQuality,0);
+    }
+    levels.length = 0;
+  }
+  // After a real wheel gesture, an unrelated large Tight update can
+  // occupy the entire recovery period. Keep the current update lossless.
+  // Only its successor can use a preview, at most once per gesture.
+  for (const [test,expected] of [
+    [{},true], [{size:262143},false], [{finish:899},false], [{finish:900},true],
+    [{enc:LUMA_WEBP},false], [{enc:LUMA_DENSE},false], [{enc:1},false],
+    [{pulled:true},false], [{copy:true},false], [{webp:false},false],
+    [{resize:true},false], [{passive:true},false], [{click:true},false],
+    [{sameTick:true},false], [{lostWebp:true},false],
+    [{laterClick:true},false], [{hidden:true},false], [{disconnect:true},false],
+    [{finish:921,size:700000},false], [{disabled:true},false],
+  ]) {
+    rfb = probe(98304,200,{scrollPreviewQuality:3, frameStart:null,
+      hdPressure:{until:now+5000}, extendLaunchPreview(){}, requestInputFrame(){},
+      health:{limits:{...capabilities,lossless_webp:test.webp ?? true},receivedBytes:850000}});
+    if (!test.passive) rfb.trackHDScroll(now,24);
+    if (test.click) rfb._handleMouse({type:'mousedown',button:0});
+    now += 500;
+    if (test.resize) rfb.resizePreviewUntil = now+100;
+    rfb.endHDScroll();
+    if (test.sameTick) rfb._handleMouse({type:'mousedown',button:0});
+    for (let attempt=0;attempt<2;attempt++) {
+      const base = now;
+      const frame = {wire:1000,time:base+240,pulled:test.pulled};
+      levels.length = 0;
+      rfb._FBU.encoding = test.enc ?? 7;
+      rfb.imageReuse.wireBytes = 99304;
+      now = base+460;
+      rfb.observeHDTransfer(frame,now,false);
+      assert.deepEqual(levels,[]);
+      if (test.laterClick) rfb._handleMouse({type:'mousedown',button:0});
+      rfb.imageReuse.wireBytes = 1000+(test.size ?? 262144);
+      rfb._FBU.encoding = null;
+      rfb.frameCopied = test.copy;
+      document.hidden = !!test.hidden;
+      if (test.disconnect) rfb.inputConnected = () => false;
+      if (test.lostWebp) rfb.health.limits.lossless_webp = false;
+      if (test.disabled) rfb.health.limits = {};
+      now = base+(test.finish ?? 1000);
+      rfb.observeHDTransfer(frame,now,true);
+      document.hidden = false;
+      assert.deepEqual(levels,!attempt && expected ? [3] : [],JSON.stringify(test));
+      if (!expected || attempt) break;
+      now += 500;
+      rfb.endHDScroll();
+      assert.equal(levels.at(-1),null);
+    }
+    clearTimeout(rfb.scrollEnd);
+    levels.length = 0;
+  }
   now=original.now; rfb=original.rfb; pullCount=original.pullCount;
 }
 {
@@ -1291,6 +1420,37 @@ const pad = Object.assign(new PointerProbe(), {
   _display:{absX:x=>x,absY:y=>y}, _sock:{send:p=>packets.push([...p])},
   trackHDScroll(){}, followPointerMotion(){}
 });
+// Suppress only a stationary hover at an already delivered location.
+for (const [state, event, handled] of [
+  [{}, {}, false], [{}, {movementX:1}, true], [{}, {buttons:1}, true],
+  [{_mouseMoveTimer:123}, {}, true], [{_mouseButtonMask:1}, {}, true],
+  [{lastPointer:[8,9]}, {}, true], [{dragViewport:true}, {}, true],
+  [{secondaryInput:true}, {}, false], [{previewView:'primary',previewRegions:{primary:{}}}, {}, true],
+  [{waitingForOutputBoundary:true}, {}, true], [{}, {type:'mouseup',button:0}, true]
+]) {
+  let hidden = 0;
+  const target = Object.assign(new PointerProbe(), {
+    inputConnected:()=>true, lastPointer:[8,8], _mousePos:{x:8,y:8},
+    pad:{hide(){ hidden++; }}, previewRegions:{}, _display:pad._display, ...state
+  });
+  const move = {type:'mousemove',clientX:8,clientY:8,...event};
+  target._handleMouse(move);
+  assert.equal(target.handledMouse === move, handled);
+  assert.equal(hidden, move.type === 'mousemove' && !state.secondaryInput ? 1 : 0);
+}
+{
+  const modes = [];
+  const probe = Object.assign(new PointerProbe(), {
+    pixelScroll:true, previewRegions:{}, inputConnected:()=>true, followPointerMotion(){},
+    _display:pad._display, _sock:{send() {}},
+    trackHDScroll(t,d,discrete,pixelNotch) { modes.push([discrete,pixelNotch]); },
+  });
+  for (const [dy, delay] of [[50,150], [8,150], [50,20]]) {
+    now += delay;
+    probe._handleWheel({clientX:8,clientY:8,deltaMode:0,deltaX:0,deltaY:dy});
+  }
+  assert.deepEqual(modes, [[true,true],[false,false],[false,false]]);
+}
 // Even the first sample of a diagonal gesture must retain the smaller axis.
 for (const [dx,dy] of [[16,72],[-71,13],[1,-99]]) {
   now += 150;
@@ -2140,6 +2300,71 @@ for (const replaced of [false,true]) {
     assert.ok(dock.ended);
   }
 }
+// A Dock response can precede a cold window by more than the ordinary
+// idle timeout. Do not mistake an update already in flight for that window.
+{
+  const saved = {now,rfb};
+  for (const mode of ['late','idle','dockOnly','content','partial','otherClick',
+      'panel','layout','closed','hidden','fast','unsupported','stale','wheel']) {
+    now = 1000;
+    const previous = {time:940,bytes:0};
+    const p = rfb = Object.assign(new PointerProbe(), launch, finish, wheel, {
+      inputConnected:()=>true, fullFrameReady:true, _fbWidth:1280, _fbHeight:1600,
+      _display:{absY:y=>y}, previewRegions:{}, framebufferScale:2,
+      losslessBitsPerMs:mode==='fast' ? 2200 : 2000, hdScrollQuality:3,
+      health:{receivedBytes:15000,limits:{recovery_quality:6, dock_sweep_quality:mode==='unsupported' ? 0 : 4}},
+      frameStart:previous, scrollPreviewQuality:0, requests:0,
+      requestInputFrame(){this.requests++;}, _sendEncodings(){},
+      endHDScroll(){this.ended = now;}
+    });
+    p._handleMouse({type:'mousedown', button:0, clientY:1510});
+    const draw = (y, width, height, complete = true) => {
+      p.rectComplete = complete;
+      p._FBU = {encoding:7,x:15,y,width,height};
+      p._handleDataRect();
+    };
+    assert.equal(p.scrollEnd.delay,1800);
+    assert.equal(p.transitionUntil,3400);
+    assert.equal(p.requests,1);
+    draw(400,800,80);
+    p.frameStart = null;
+    if (mode!=='idle') draw(1450,320,60,mode!=='partial');
+    draw(0,1,1);
+    draw(15,35,15);
+    if (mode==='content') {
+      draw(240,600,90);
+      draw(1450,320,60);
+    }
+    if (mode==='layout') p.waitingForOutputBoundary = true;
+    if (mode==='closed') p.inputConnected = ()=>false;
+    if (mode==='stale') rfb = null;
+    if (mode==='otherClick') p._handleMouse({type:'mousedown', button:0, clientY:400});
+    if (mode==='panel') p._handleMouse({type:'mousedown', button:0, clientY:20});
+    if (mode==='wheel') p.trackHDScroll(1200,8);
+    document.hidden = mode==='hidden';
+    now = 2800;
+    clearTimeout(p.scrollEnd);
+    p.finishPreview();
+    if (mode==='late' || mode==='dockOnly') {
+      assert.equal(p.ended,undefined);
+      for (let step=1; step<=5; step++) {
+        assert.equal(p.scrollEnd.delay,120);
+        clearTimeout(p.scrollEnd);
+        now += 120;
+        if (mode==='late' && step===3) {
+          draw(180,800,140);
+          p.transitionFrameAt = now;
+        }
+        p.scrollEnd.fn();
+      }
+      assert.equal(p.ended,3400);
+      assert.equal(p.requests,1);
+    } else assert.equal(p.ended,2800,mode);
+    document.hidden = false;
+  }
+  now=saved.now; rfb=saved.rfb;
+}
+
 // A late first window gets time to finish. An idle window still settles
 // immediately, and continuous traffic cannot defer restoration indefinitely.
 // Only the crossing from the Dock into a pane starts the grace period.
@@ -2200,7 +2425,7 @@ assert.deepEqual(previews.pop(), [6,240]);
 const narrow = {...compact, health:{limits}, losslessBitsPerMs:1500, lastWheelAt:0,
   _fbWidth:2240, _fbHeight:1408};
 // An isolated pixel step can start a refinable preview before the
-// sustained threshold. Keep fine motion, notches and stock links lossless.
+// sustained threshold. Keep fine motion, line notches and stock links lossless.
 for (const [step, discrete, change, expected] of [
     [60,false,{},true], [59,false,{},false], [60,true,{},false],
     [60,false,{health:{limits}},false], [60,false,{hdScrollQuality:6},false],
@@ -2211,6 +2436,15 @@ for (const [step, discrete, change, expected] of [
     scrollPreviewQuality:0, previewMotion(q,hold) { calls.push([q,hold]); }, ...change};
   probe.trackHDScroll(1000,step,discrete);
   assert.deepEqual(calls, expected ? [[6,240]] : []);
+}
+// A single 50 px wheel step should get the same bounded preview as
+// a larger pixel gesture. A continuing finger sample stays precise.
+for (const pixelNotch of [false, true]) {
+  const calls = [];
+  const probe = {...narrow, health:{limits:{...limits,recovery_quality:6}},
+    scrollPreviewQuality:0, previewMotion(q,hold) { calls.push([q,hold]); }};
+  probe.trackHDScroll(1000,50,pixelNotch,pixelNotch);
+  assert.deepEqual(calls, pixelNotch ? [[6,240]] : []);
 }
 // Limit quality zero to exporters that restore it and rapid wheel streams.
 for (const [capable, rate, interval, discrete, expected] of [
@@ -2526,6 +2760,36 @@ wheel.smallCopyUntil = 1710;
 wheel.scrollPreviewQuality = 6;
 wheel.trackHDScroll(1630, 12);
 assert.equal(pulls, 5);
+// A previous slow transfer can outlast several small scroll updates.
+// The most recent copy is valid for 120 ms. Replenish the request only
+// on a continuing gesture, with at least 56 ms between successful pulls.
+{
+  const stream = change => ({
+    trackHDScroll:wheel.trackHDScroll, fullFrameReady:true, _fbWidth:2240, _fbHeight:1408,
+    scrollPreviewQuality:3, scrollTravel:240, lastWheelAt:960, smallCopyUntil:1120,
+    lastFragmentMs:10, hdPressure:{until:4000}, requests:0,
+    previewMotion(quality, hold) { assert.equal(quality,3); assert.equal(hold,500); },
+    requestInputFrame() { this.requests++; return true; }, ...change
+  });
+  const moving = stream({});
+  for (const at of [1000, 1055, 1056, 1120]) moving.trackHDScroll(at,12);
+  assert.equal(moving.requests, 2);
+  assert.equal(moving.nextReusePull, 1112);
+  assert.equal(moving.hdPressure.until, 4000);
+  for (const change of [{lastWheelAt:880}, {frameStart:{}}, {initialPullDeferred:true},
+      {continuousUpdatesSupported:true}, {smallCopyUntil:1000}, {nextReusePull:1001},
+      {lastFragmentMs:45}, {waitingForOutputBoundary:true}, {hidden:true}, {magnitude:25}]) {
+    const current = stream(change);
+    document.hidden = !!change.hidden;
+    current.trackHDScroll(1000, change.magnitude || 12);
+    document.hidden = false;
+    assert.equal(current.requests, 0);
+  }
+  const busy = stream({requestInputFrame() { return false; }});
+  busy.trackHDScroll(1000,24);
+  assert.equal(busy.nextReusePull, undefined);
+}
+
 const socket = connect();
 assert.equal(socket.reuse.until, 0);
 for (const [original, encoded] of rows) {

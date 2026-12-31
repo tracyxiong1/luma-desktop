@@ -100,6 +100,38 @@ test('the failure snapshot identifies a waiting probe without including its cont
   });
 });
 
+test('compact and legacy probes require an exact echo on the same schedule', () => {
+  for (const compact of [false, true]) {
+    withSocket(({ socket, health, lost, at, roundTrips }) => {
+      if (compact) health.limits = { ...limits, base64_probes: true };
+      let requests = 0;
+      health.start(() => { ++requests; });
+      const { nonce } = health.pending;
+      assert.match(nonce, compact ? /^luma-health:[A-Za-z0-9+/]{21}[AQgw]$/ : /^luma-health:[0-9a-f]{32}$/);
+      assert.equal(socket.bufferedAmount, compact ? 34 : 44);
+      socket.bufferedAmount = 0;
+      at(50);
+      socket.receive(nonce.slice(0, -1) + (nonce.endsWith('A') ? 'Q' : 'A'));
+      assert.equal(health.pending.nonce, nonce);
+      at(90);
+      socket.receive(nonce);
+      assert.deepEqual(roundTrips, [90]);
+      assert.equal(health.pending, null);
+      assert.equal(requests, 1);
+      at(999);
+      health.tick();
+      assert.equal(health.pending, null);
+      at(1000);
+      health.tick();
+      assert.notEqual(health.pending.nonce, nonce);
+      socket.bufferedAmount = 0;
+      at(3000);
+      assert.equal(health.check(), false);
+      assert.deepEqual(lost, ['graphics_timeout']);
+    });
+  }
+});
+
 test('an echoed probe cannot expire from a stale browser send count', () => {
   withSocket(({ socket, health, lost, at }) => {
     health.start(() => {});
@@ -210,8 +242,9 @@ test('a late echo for an earlier probe leaves the next write eligible for confir
 });
 
 test('early echoes respect the byte cap and cannot renew expired writes or allow input', () => {
-  for (const space of [43, 44, 128]) {
+  for (const [compact, space] of [[false,43], [false,44], [false,128], [true,33], [true,34], [true,128]]) {
     withSocket(({socket, health, lost, details, at, rechecks}) => {
+      if (compact) health.limits = { ...limits, base64_probes: true };
       health.start(() => {});
       socket.bufferedAmount = 0;
       socket.receive(health.pending.nonce);
@@ -219,7 +252,7 @@ test('early echoes respect the byte cap and cannot renew expired writes or allow
       at(900);
       health.tick();
       const probe = health.pending;
-      assert.equal(Boolean(probe), space >= 44);
+      assert.equal(Boolean(probe), space >= (compact ? 34 : 44));
       assert.deepEqual(lost, []);
       const before = socket.bufferedAmount;
       at(1000);

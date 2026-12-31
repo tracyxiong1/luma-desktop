@@ -50,7 +50,57 @@ impl HeldClick {
     }
 }
 
+// The scan runs on the dispatch thread. Protect the earlier of the two
+// redraw deadlines, including any response already waiting to be dispatched.
+fn scan_deadline(now: Instant, deadlines: [Option<Instant>; 2]) -> Option<Instant> {
+    let finish = now + Duration::from_millis(6);
+    (finish < deadlines.into_iter().flatten().min()?).then_some(finish)
+}
+
 impl Luma {
+    #[inline]
+    pub(crate) fn damage_now(&self) -> Instant {
+        #[cfg(test)]
+        if let Some(clock) = &self.damage_clock {
+            return clock();
+        }
+        Instant::now()
+    }
+
+    // Consider only the first response of a focused application. Scroll,
+    // shell, resize and session transitions use the original damage path.
+    pub(crate) fn input_damage_deadline(&self, surface: &WlSurface) -> Option<Instant> {
+        let waiting = |redraw: &RemoteInputRedraw| {
+            redraw.pending.as_ref().is_some_and(|r| {
+                !r.committed
+                    && r.surface == *surface
+                    && matches!(r.kind, ResponseKind::Press | ResponseKind::Release(_))
+                    && Some(r.source) == self.remote_input.input_source()
+            })
+        };
+        let eligible = self.narrow_headless_input
+            && !self.remote_pointer_redraw.scrolling()
+            && (waiting(&self.remote_key_redraw) || waiting(&self.remote_pointer_redraw))
+            && !self.scrolling.awaiting_scroll_damage(self.damage_now())
+            && self.pending_output.is_none()
+            && self.output_preview.is_none()
+            && !self.session_locked()
+            && self.active_window.as_ref().is_some_and(|window| {
+                !self.is_shell(window)
+                    && window
+                        .toplevel()
+                        .is_some_and(|top| top.wl_surface() == surface)
+            });
+        if !eligible {
+            return None;
+        }
+        scan_deadline(
+            self.damage_now(),
+            [&self.remote_key_redraw, &self.remote_pointer_redraw]
+                .map(|redraw| redraw.pending.as_ref().map(|r| r.expires)),
+        )
+    }
+
     fn click_context(&self) -> ClickContext {
         ClickContext {
             focus: self.ime_gate.focus_epoch(),
@@ -225,6 +275,22 @@ impl RemoteInputRedraw {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scan_needs_more_than_six_milliseconds_before_either_deadline() {
+        let now = Instant::now();
+        let close = now + Duration::from_millis(6);
+        let later = now + INPUT_REDRAW_VALIDITY;
+        assert_eq!(scan_deadline(now, [None, None]), None);
+        assert_eq!(scan_deadline(now, [Some(close), Some(later)]), None);
+        assert_eq!(scan_deadline(now, [Some(later), Some(close)]), None);
+        assert_eq!(scan_deadline(later, [Some(close), None]), None);
+        assert_eq!(
+            scan_deadline(now, [None, Some(close + Duration::from_nanos(1))]),
+            Some(close)
+        );
+        assert_eq!(scan_deadline(now, [Some(later), None]), Some(close));
+    }
 
     #[test]
     fn release_requires_same_gesture_focus_and_output_after_press_window() {

@@ -6,6 +6,7 @@ gateway release its input lease. Desktop processes have a separate lifetime.
 """
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 import fcntl
 import os
 import re
@@ -14,6 +15,7 @@ import select
 import socket
 import struct
 import termios
+from threading import Event
 import time
 import zlib
 
@@ -41,6 +43,7 @@ LIMITS = {
 BROWSER_LIMITS = {
     'connect_timeout_s': 8.0,
     'probe_interval_s': 1.0,
+    'base64_probes': True,
     'probe_timeout_s': 3.0,
     'graphics_timeout_s': 3.0,
     'graphics_progress_limit_s': 12.0,
@@ -52,6 +55,10 @@ BROWSER_LIMITS = {
     'send_age_s': 1.0,
 }
 CHUNK = 64 * 1024
+
+# Four striped byte translations implement RFC 6455 section 5.3. The tables
+# are shared by all connections. Each frame starts with a fresh mask.
+_MASK_TABLE = tuple(bytes(i ^ key for i in range(256)) for key in range(256))
 
 
 class Expired(Exception):
@@ -119,6 +126,12 @@ class BoundedWebSocket(CompatibleWebSocket):
             self.expected_pong = None
             self.pong_count += 1
 
+    def _unmask(self, buf, mask):
+        data = bytearray(buf)
+        for start, key in enumerate(mask):
+            data[start::4] = data[start::4].translate(_MASK_TABLE[key])
+        return bytes(data)
+
     def _decode_hybi(self, buf):
         # Check advertised length before upstream waits for/allocates a full
         # frame. Account fragments when decoding, including still queued ones.
@@ -144,8 +157,8 @@ class BoundedWebSocket(CompatibleWebSocket):
             if size < 65536:
                 raise Expired('frame_protocol')
         if opcode == 1:
-            # Both text messages are fixed, unfragmented transport controls.
-            if not final or self.fragmenting or (size != 44 and not (self.receipt_window and size == 30)):
+            # Fixed-length text controls only. Keep accepting legacy hex probes.
+            if not final or self.fragmenting or (size not in (34, 44) and not (self.receipt_window and size == 30)):
                 raise Expired('health_protocol')
         elif opcode >= 8:
             if not final or size > 125:
@@ -173,7 +186,7 @@ class BoundedWebSocket(CompatibleWebSocket):
         # Keep the RFB bytes in wire order. CaptureProtocol extracts the seat
         # events and forwards each display request to the view-only exporter.
         # A key, control frame, fragment, drag or position change ends a wheel
-        # burst. Preserve each press/release, including direction changes.
+        # burst. Keep direction changes separate for wheel pacing.
         frames = []
         keys = wheel = updates = 0
         key_frame = None
@@ -207,7 +220,8 @@ class BoundedWebSocket(CompatibleWebSocket):
                 key_frame['payload'] += payload
                 keys += count
                 self.joined_key_messages += 1
-            elif (0 < wheel < 32 and (button == 0 if wheel % 2 else press)
+            elif (0 < wheel < 32
+                  and button == (0 if wheel % 2 else frames[-1]['payload'][1])
                   and payload[2:] == point):
                 frames[-1]['payload'] += payload
                 wheel += 1
@@ -243,7 +257,9 @@ class BoundedWebSocket(CompatibleWebSocket):
                 self.last_receipt = time.monotonic()
                 self.receipt_count += 1
                 continue
-            if not re.fullmatch(b'luma-health:[0-9a-f]{32}', payload):
+            # A 16-byte nonce uses 22 unpadded Base64 characters. The final
+            # character carries two bits and its four unused bits must be zero.
+            if not re.fullmatch(b'luma-health:(?:[0-9a-f]{32}|[A-Za-z0-9+/]{21}[AQgw])', payload):
                 raise Expired('health_protocol')
             if len(self.health_replies) >= LIMITS['control_frames']:
                 raise Expired('health_limit')
@@ -404,7 +420,8 @@ def image_chunks(data, limit, cache):
             prefix = _strip_prefix(data, _dimension_gap(data, left, scan), scan, end+2)
             if prefix is not None and data[scan:prefix] in cache.index:
                 edges = _strip_edges(data, prefix, end+2, 5)
-                known_image = all(data[a:b] in cache.index for a, b in zip(edges, edges[1:]))
+                known_image = data[prefix:end+2] in cache.index or all(
+                    data[a:b] in cache.index for a, b in zip(edges, edges[1:]))
         # If the cut splits the tables or the scan marker, even a partial
         # image can reuse a cached header. Never wait for the next read.
         known_header = False
@@ -488,8 +505,14 @@ class ImageCache:
                         if len(edges) == 3 and len(commands) <= 112:
                             prefix = _strip_prefix(data, gap, scan, pos)
                             if prefix is not None:
-                                spare = (112 - len(commands)) // 4
-                                edges = (gap, scan, *_strip_edges(data, prefix, pos, spare))
+                                # A fresh thumbnail often repeats as a whole.
+                                # Keep it in two slots until a familiar prefix
+                                # has a new suffix, as in changing file columns.
+                                if data[scan:prefix] in self.index and data[prefix:pos] not in self.index:
+                                    spare = (112 - len(commands)) // 4
+                                    edges = (gap, scan, *_strip_edges(data, prefix, pos, spare))
+                                else:
+                                    edges = (gap, scan, prefix, pos)
             for edge in edges:
                 if left == gap:
                     left += 4
@@ -545,6 +568,51 @@ class InputActivity:
         return active
 
 
+# A busy client can merge opposite wheel notches into a zero delta before
+# committing a frame. After sustained motion leave two display refreshes
+# plus scheduling slack between opposite detents. Never pace a first step,
+# a continuing scroll, a drag, a target change or a high-resolution gesture.
+REVERSAL_GAP_S = .040
+
+
+@dataclass
+class WheelRun:
+    point: tuple[int, int]
+    direction: int
+    count: int
+    acknowledged: float
+
+
+def wheel_run(events, previous):
+    """Return the next run and minimum wait. Preserve mixed RPCs as sent."""
+    first = events[0]
+    if not isinstance(first, PointerEvent):
+        return None, 0
+    point = first.x, first.y
+    direction = count = 0
+    for event in events:
+        if not isinstance(event, PointerEvent) or (event.x, event.y) != point:
+            return None, 0
+        if not event.mask:
+            continue
+        if event.mask not in (8, 16, 32, 64) or (direction and event.mask != direction):
+            return None, 0
+        direction = event.mask
+        count += 1
+    if not count:
+        # A release may be in a separate WebSocket read.
+        return (previous if previous and previous.point == point else None), 0
+    now = time.monotonic()
+    delay = 0
+    if previous and previous.point == point:
+        elapsed = now - previous.acknowledged
+        if elapsed < .120 and previous.direction == direction:
+            count += previous.count
+        elif previous.count >= 2 and (previous.direction | direction) in (8 | 16, 32 | 64):
+            delay = max(0, REVERSAL_GAP_S - elapsed)
+    return WheelRun(point, direction, count, now), delay
+
+
 class SeatDelivery:
     """Allow graphics to drain while a scroll RPC waits for the same seat."""
 
@@ -554,17 +622,23 @@ class SeatDelivery:
         self.trace = trace
         self.worker = self.signal = self.pending = None
         self.queued = deque()
+        self.last_wheel = None
+        self.stopped = Event()
 
     @staticmethod
-    def _scroll_point(events):
+    def _scroll_batch(events):
         first = events[0]
         if not isinstance(first, (PointerEvent, ScrollEvent)):
             return None
         point = first.x, first.y
-        if all((isinstance(e, ScrollEvent) or
-                (isinstance(e, PointerEvent) and e.mask in (0, 8, 16, 32, 64)))
-               and (e.x, e.y) == point for e in events):
-            return point
+        # Do not rejoin reverse notches behind an outstanding seat RPC.
+        if isinstance(first, ScrollEvent):
+            if all(isinstance(e, ScrollEvent) and (e.x, e.y) == point for e in events):
+                return point, None
+        elif first.mask in (0, 8, 16, 32, 64) and all(
+                isinstance(e, PointerEvent) and e.mask in (0, first.mask) and (e.x, e.y) == point
+                for e in events):
+            return point, first.mask
         return None
 
     def can_read(self):
@@ -573,18 +647,28 @@ class SeatDelivery:
         return (not self.queued or (len(self.queued) == 1 and self.queued[0][2] is not None
                                     and len(self.queued[0][0]) < 32))
 
-    def _call(self, events):
+    def _call(self, events, received=None):
+        # Only wheel calls use the worker. It may wait briefly while the
+        # main transport keeps draining graphics, health and receipts.
+        group, delay = wheel_run(events, self.last_wheel)
+        if delay and self.stopped.wait(delay):
+            return
+        if received is not None and time.monotonic() - received >= LIMITS['input_age_s']:
+            raise Expired('input_timeout')
         if self.cancelled():
             raise Expired('client_disconnect')
         if self.trace is not None:
             started = time.monotonic_ns() // 1000
         self.deliver(events)
+        if group and group is not self.last_wheel:
+            group.acknowledged = time.monotonic()
+        self.last_wheel = group
         if self.trace is not None:
             self.trace.seat_reply(started, len(events))
 
-    def send(self, events):
+    def send(self, events, received=None):
         if self.pending is not None:
-            point = self._scroll_point(events)
+            point = self._scroll_batch(events)
             if (self.queued and point is not None and point == self.queued[0][2]
                     and len(self.queued[0][0]) + len(events) <= 32):
                 self.queued[0][0].extend(events)
@@ -601,7 +685,9 @@ class SeatDelivery:
             self.signal = os.eventfd(0, os.EFD_CLOEXEC | os.EFD_NONBLOCK)
             self.worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix='wheel')
         assert self.pending is None
-        self.pending = self.worker.submit(self._call, events)
+        if received is None:
+            received = time.monotonic()
+        self.pending = self.worker.submit(self._call, events, received)
         self.pending.add_done_callback(lambda _: os.eventfd_write(self.signal, 1))
 
     def finish(self):
@@ -616,10 +702,11 @@ class SeatDelivery:
             events, started, _ = self.queued.popleft()
             if time.monotonic() - started >= LIMITS['input_age_s']:
                 raise Expired('input_timeout')
-            self.send(events)
+            self.send(events, started)
 
     def close(self):
         # The owner RPC has its own deadline. Join before retiring its lease.
+        self.stopped.set()
         if self.worker is not None:
             self.worker.shutdown()
         # A disconnect may skip finish(). Release the completion callback
@@ -664,12 +751,13 @@ class DeliveryTrace:
 
 
 def proxy(websocket, target, cancelled=lambda: False, *, receipts=False, interactive=False, capture_input=None,
-          image_cache=0, delivery=None, microphone_active=lambda: False, activity=None):
+          image_cache=0, delivery=None, microphone_active=lambda: False, activity=None, idle_wake=None):
     """Run one connection. Caller owns socket closure and input release."""
     incoming, outgoing = deque(), deque()
     input_size = output_size = 0
     pending = None
     pending_ping = None
+    last_empty = False
     started = time.monotonic()
     next_ping = started + LIMITS['heartbeat_interval_s']
     websocket.receipt_window = receipts
@@ -818,8 +906,30 @@ def proxy(websocket, target, cancelled=lambda: False, *, receipts=False, interac
                 reads.append(target)
             writes = ([websocket] if pending else []) + ([target] if incoming and not waiting else [])
             buffered = read_browser and websocket.pending()
+            # After one empty poll, a fully drained session needs only the
+            # heartbeat. Owner/stop/media transitions signal the same wait.
+            # An idle logout can expire before that heartbeat. Keep its
+            # original poll cadence whenever activity is being observed.
+            drained = (last_empty and idle_wake is not None and activity is None
+                       and not buffered and not recording and not incoming and not outgoing
+                       and pending is None and not waiting
+                       and not forwarded_release_waiting and not (seat and seat.queued)
+                       and (capture is None or capture.partial_since is None)
+                       and websocket.message_started is None and websocket.expected_pong is None
+                       and websocket.last_pong is not None and websocket.sent_bytes == websocket.received_bytes)
+            if drained:
+                reads.append(idle_wake)
+                timeout = max(0, next_ping - time.monotonic())
             readable, writable, _ = select.select(reads, writes, [], 0 if buffered else timeout)
+            last_empty = not (readable or writable or buffered)
+            if last_empty:
+                # The top of the loop checks every deadline before doing work.
+                continue
             check_deadlines(time.monotonic())
+            if drained and idle_wake in readable:
+                os.eventfd_read(idle_wake)
+                # Recheck microphone pacing and any concurrent cancellation.
+                continue
 
             if waiting and seat.signal in readable:
                 if incoming:

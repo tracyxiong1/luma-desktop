@@ -21,6 +21,7 @@ use std::{
     rc::Rc,
     time::{Duration, Instant},
 };
+mod cadence;
 mod frame_export;
 mod input_redraw;
 mod redraw_order;
@@ -195,9 +196,14 @@ pub fn init_output(
     state.dock_thumbnail_cache = Some(DockThumbnailCache::new(backend.clone()));
     let frame_backend = backend.clone();
     let periodic_redraw = redraw.clone();
-    event_loop.handle().insert_source(
-        Timer::from_duration(Duration::from_millis(16)),
-        move |_, _, data| {
+    let allow_quiet = exporter.is_some()
+        && input_redraw_enabled
+        && state.remote_input.uses_control_events()
+        && !schedule_after_dispatch;
+    let quiet_redraw = redraw.clone();
+    let resume = cadence::install(
+        event_loop,
+        move |data| {
             periodic_redraw.expedited_input_this_tick.set(false);
             data.refresh_session_lock();
             data.refresh_screencast();
@@ -239,7 +245,26 @@ pub fn init_output(
                     frame_backend.borrow().request_redraw();
                 }
             }
-            TimeoutAction::ToDuration(Duration::from_millis(16))
+        },
+        move |data| {
+            const SETTLE: Duration = Duration::from_millis(750);
+            allow_quiet
+                && !data.needs_redraw
+                && quiet_redraw
+                    .next_frame
+                    .get()
+                    .is_some_and(|at| at.elapsed() >= SETTLE)
+                && data
+                    .last_user_activity
+                    .is_none_or(|at| at.elapsed() >= SETTLE)
+                && data.pending_output.is_none()
+                && data.output_preview.is_none()
+                && !data.session_locked()
+                && !data.screencast.needs_tick()
+                && data.dock_thumbnail.is_none()
+                && data.file_drag_start.is_none()
+                && data.file_drop_flush.is_none()
+                && data.xwayland_drop_target.is_none()
         },
     )?;
 
@@ -728,6 +753,7 @@ pub fn init_output(
     })?;
 
     Ok(move |state: &mut Luma| {
+        resume(state);
         if schedule_after_dispatch {
             redraw.schedule(state, FRAME_INTERVAL);
             return;

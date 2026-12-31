@@ -42,7 +42,8 @@ class MicrophoneCloseTests(unittest.TestCase):
                 finally:
                     played.append(output.read())
 
-        server = SimpleNamespace(input_owner=SimpleNamespace(transfer_generation=generation, pump_allowed=lambda _: True),
+        server = SimpleNamespace(input_owner=SimpleNamespace(transfer_generation=generation, pump_allowed=lambda _: True,
+                                                               wake_pump=lambda: None),
                                  microphone=SimpleNamespace(microphone=microphone), stopping=Event(),
                                  record_event=lambda name, **details: events.append((name, details)))
         connection = Connection('fixture', lease='fixture')
