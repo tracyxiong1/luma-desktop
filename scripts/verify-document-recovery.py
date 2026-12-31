@@ -156,7 +156,8 @@ def launch_from_files(desk, files, path):
         return (ui.get('selectedRows') == [item['index']] and ui.get('listingFocused')
                 and ui.get('nativeFocused'))
     wait(ready, 'real Files selection has native keyboard focus')
-    desk.send('key', 'Return')
+    # Return renames the selected row. Open it through the Files command.
+    desk.send('key', 'ctrl+o')
 
 
 def open_document(desk, files, path):
@@ -268,7 +269,7 @@ def main():
                 assert all(doc.desktop_id == DESKTOP for doc in prior)
                 assert 'input' not in path.read_text() and 'argv' not in path.read_text()
                 assert len({window['pid'] for window in original.values()}) == len(expected)
-                record('real Files Return launches four managed reader windows and records private local-file checkpoints')
+                record('the Files Open command launches four managed reader windows and records private local-file checkpoints')
                 fingerprints = {item.content.uris[0]: item.fingerprint for item in prior}
                 alpha_key, beta_key = (fingerprints[(home/name).as_uri()] for name in names)
                 alpha, beta = (original[name] for name in names)
@@ -279,9 +280,12 @@ def main():
                              and w['x'] == alpha['x']+43 and w['y'] == alpha['y']+19 else None,
                              'reader accepts native pointer move')
                 corner = dict(x=moved['width']-16, y=moved['height']-16, width=8, height=8)
-                placement.drag(desk, corner, 62, 37, window=moved)
+                # The other readers are staggered by 50 px. After moving 19 px,
+                # end halfway between their bottom edges to avoid snapping.
+                dx, dy = 62, 56
+                placement.drag(desk, corner, dx, dy, window=moved)
                 resized = wait(lambda: w if (w := live_window(control, alpha['id']))
-                               and w['width'] == moved['width']+62 and w['height'] == moved['height']+37 else None,
+                               and w['width'] == moved['width']+dx and w['height'] == moved['height']+dy else None,
                                'reader accepts native pointer resize')
                 alpha_rect = placement.rect(resized)
                 beta_rect = placement.rect(live_window(control, beta['id']))
