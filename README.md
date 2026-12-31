@@ -17,13 +17,15 @@ Luma is a Linux desktop you can run in an isolated session and access from a bro
 
 ## Install on a Devbox
 
+> **Beta.3 limitation**  Luma Terminal closes at launch. If you need the desktop terminal, keep Beta.2 installed. If Beta.2 appears as the previous version in `luma status`, you can [roll back](docs/devbox.md#更新与回滚).
+
 On an x86-64 Debian 12 compatible Devbox, run this once under your own account.
 With system Python 3.11 and the [desktop runtime libraries](.github/ci/devbox-runtime.txt)
 in place, installation needs neither sudo nor a compiler.
 If [packages are missing](docs/devbox.md#缺少系统依赖时), the installer lists them and asks before running APT with sudo.
 
 ```sh
-curl -fsSL https://github.com/tracyxiong1/luma-desktop/releases/download/v0.1.0-beta.2/install.sh | sh
+curl -fsSL https://github.com/tracyxiong1/luma-desktop/releases/download/v0.1.0-beta.3/install.sh | sh
 ```
 
 Start with `~/.local/bin/luma start`. Keep the terminal open and use the private
