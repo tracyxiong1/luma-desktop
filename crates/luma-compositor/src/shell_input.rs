@@ -297,6 +297,17 @@ pub struct ShellInput {
 }
 
 impl ShellInput {
+    pub(crate) fn gesture_started(
+        &self,
+        edge: GestureEdge<InputOrigin>,
+        origin: Option<InputOrigin>,
+    ) -> Option<Instant> {
+        self.gestures
+            .inspect(edge, origin, Instant::now())
+            .ok()
+            .map(|r| r.started())
+    }
+
     /// A system shortcut must use the original fresh host edge, including after
     /// SystemKeys was reset while GestureTracker retained physical held slots.
     pub(crate) fn fresh_key_press(
@@ -750,10 +761,8 @@ impl Luma {
             .filter(|_| expected.kind != InputKind::Key || expected.code != 1)
             .and_then(|edge| {
                 self.shell_input
-                    .gestures
-                    .inspect(edge, current, Instant::now())
-                    .ok()
-                    .map(|gesture| (edge, gesture.started()))
+                    .gesture_started(edge, current)
+                    .map(|started| (edge, started))
             })
         {
             // These iterators use the resource list locks, like the Wayland
@@ -767,12 +776,14 @@ impl Luma {
                     .is_some_and(|pointer| pointer.client_pointers(&client).next().is_some()),
             };
             if delivered {
+                let terminal_shortcut = self.direct_window_key(surface, edge, expected.serial);
                 self.note_client_activation_input(
                     surface,
                     client.id(),
                     edge,
                     started,
                     expected.serial,
+                    terminal_shortcut,
                 );
             }
         }

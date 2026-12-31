@@ -11,6 +11,7 @@
 
 ### 修复
 
+- 在 Luma 终端按 **⌘N** 或 **Ctrl+Shift+N** 新建窗口后，输入会进入新窗口。修复了启用输入法或快速松开组合键时，命令仍发到原窗口的问题。
 - 修复了 Beta.3 中 Luma 终端启动时退出的问题。未设置 `SHELL` 时会读取账号的默认 Shell。切换桌面语言后，终端标签页和确认框会同步更新，保留命令设置的窗口标题。
 
 ## [v0.1.0-beta.3](https://github.com/tracyxiong1/luma-desktop/releases/tag/v0.1.0-beta.3) - 2026-12-31

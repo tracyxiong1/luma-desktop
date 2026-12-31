@@ -94,19 +94,23 @@ test('a live final Command release finishes only an unambiguous press on its own
   const doc = canvas.ownerDocument = {activeElement: canvas, hasFocus: () => true};
   const release = {type: 'keyup', isTrusted: true, target: canvas, code: 'MetaRight', key: 'Meta'};
   function finishes(code, change = {}, keys = {}, missing = [code]) {
-    return guard.completesMacShortcut({...release, ...change}, canvas, {MetaRight: 0xffec, [code]: 1, ...keys}, missing);
+    return guard.completesMacShortcut({...release, ...change}, canvas, {MetaRight: 0xffec, [code]: code === 'KeyN' ? 0x6e : 1, ...keys}, missing);
   }
-  for (const code of ['Tab', 'Space', 'KeyO', 'ArrowDown', 'F9', 'F10', 'Backquote']) {
+  for (const code of ['Tab', 'Space', 'KeyN', 'KeyO', 'ArrowDown', 'F9', 'F10', 'Backquote']) {
     assert.equal(finishes(code), true);
   }
+  assert.equal(finishes('KeyL', {}, {KeyL: 0x6e}), true);
+  assert.equal(finishes('KeyN', {}, {KeyN: 0x62}), false);
+  assert.equal(finishes('Enter', {}, {Enter: 0x6e}), false);
   for (const code of ['KeyW', 'KeyC', 'KeyI', 'Enter', 'Backspace']) assert.equal(finishes(code), false);
   for (const change of [{isTrusted: false}, {target: {}}, {type: 'pointermove'}, {type: 'keydown'},
                          {defaultPrevented: true}, {isComposing: true}, {repeat: true}, {metaKey: true},
                          {code: 'MetaLeft'}, {key: 'Alt'}, {shiftKey: true}, {altKey: true}, {ctrlKey: true}]) {
     assert.equal(finishes('Space', change), false);
+    assert.equal(finishes('KeyN', change), false);
   }
   assert.equal(finishes('Tab', {shiftKey: true}, {ShiftLeft: 0xffe1}), true);
-  for (const code of ['Tab', 'Backquote', 'Space', 'KeyO']) {
+  for (const code of ['Tab', 'Backquote', 'Space', 'KeyN', 'KeyO']) {
     const again = {...release, type: 'keydown', key: code, code, metaKey: true};
     const held = {MetaLeft: 0xffeb, [code]: 1};
     const canCycle = (event, wasCompanion) => guard.completesMacShortcut(event, canvas, held, [code], wasCompanion);
@@ -124,6 +128,24 @@ test('a live final Command release finishes only an unambiguous press on its own
   doc.activeElement = canvas;
   doc.hasFocus = () => false;
   assert.equal(finishes('Tab'), false);
+});
+
+test('a Mac new-window chord consumes a late release but lets the next N through', () => {
+  const guard = new ViewerKeyGuard();
+  const canvas = {};
+  canvas.ownerDocument = {activeElement: canvas, hasFocus: () => true};
+  const down = {MetaRight: 0xffec};
+  const press = {target: canvas, type: 'keydown', metaKey: true, code: 'KeyN'};
+  assert.equal(guard.consumes(press, canvas), false);
+  assert.deepEqual(guard.missingCommandUps(press, canvas, down, false), []);
+  down.KeyN = 0x6e;
+  const up = {target: canvas, type: 'keyup', isTrusted: true, code: 'MetaRight', key: 'Meta'};
+  const missing = guard.missingCommandUps(up, canvas, down, true);
+  assert.deepEqual(missing, ['KeyN']);
+  assert.equal(guard.completesMacShortcut(up, canvas, down, missing), true);
+  assert.equal(guard.consumes({...press, metaKey: false, repeat: true}, canvas), true);
+  assert.equal(guard.consumes({...press, metaKey: false, type: 'keyup'}, canvas), true);
+  assert.equal(guard.consumes({...press, metaKey: false}, canvas), false);
 });
 
 test('a missing Mac keyup is cancelled once, without retiring held modifiers or a key pressed earlier', () => {
