@@ -90,6 +90,22 @@ def exercise(base, run, session, control, driver, send, commands, check, *, ime)
             expect(body).to_have_attribute('data-state', 'connected', timeout=18000)
             canvas.focus()
 
+        def open_find():
+            # The assistance bar can shrink the desktop after the initial connection.
+            # Wait for the new 2x frame before sending a single shortcut.
+            human.wait_for_function('''() => {
+                const desktop = document.querySelector('#desktop');
+                const frame = desktop.querySelector('canvas');
+                const bounds = desktop.getBoundingClientRect();
+                const pixels = length => Math.floor(length / 4) * 4 * devicePixelRatio;
+                return document.body.dataset.state === 'connected' && !desktop.inert && devicePixelRatio === 2 &&
+                    frame && frame.width === pixels(bounds.width) && frame.height === pixels(bounds.height);
+            }''', timeout=15000)
+            expect(canvas).to_be_focused()
+            human.keyboard.press('Control+f')
+            wait(lambda: (state := NOTES['diagnostic'](run, note)[1]).get('note', {}).get('target') == 'find'
+                 and state.get('chrome', {}).get('find', {}).get('focused'), 'Find receives focus before handoff')
+
         def confirm_lock():
             wait(lambda: (commands/'locked').exists() and control.request('metrics')['session_lock'] == 'locked',
                  'compositor and test locker confirm')
@@ -262,7 +278,7 @@ def exercise(base, run, session, control, driver, send, commands, check, *, ime)
             human.locator('#assist-request').click()
             human_returns()
             expect(human.locator('#finish-help')).to_be_visible(timeout=10000)
-            human.keyboard.press('Control+f')
+            open_find()
             expect(human.locator('.ink-layer')).to_have_count(0)
             assert send('annotate', target=before_help['target'], tool='undo')['error'] == 'human_in_control'
             assert send('capture')['error'] == 'human_in_control'
@@ -275,6 +291,7 @@ def exercise(base, run, session, control, driver, send, commands, check, *, ime)
             assert send('key', target=target, key='Enter')['error'] == 'inspect_again'
             found = send('wait', until={'app': 'notes', 'focus': 'find'})
             assert found['outcome'] == 'observed'
+            assert found['window']['id'] == note['id']
             assert send('key', target=found['target'], key='Escape', wait={'focus': 'editor'})['outcome'] == 'observed'
             available('return')
             expect(human.locator('#shared-frame')).to_be_visible(timeout=15000)
@@ -286,13 +303,14 @@ def exercise(base, run, session, control, driver, send, commands, check, *, ime)
         NOTES['note_state'](run, note, expected, dirty=True)
         check('Named controls, text input and voluntary return preserve the original window' if ime else
               'Unavailable text input is explicit and keyboard input survives voluntary return')
-        human.keyboard.press('Control+f')
+        open_find()
         ask('request')
         connect()
         available('return')
         assert send('key', target=target, key='x')['error'] == 'inspect_again'
         search = send('wait', until={'app': 'notes', 'focus': 'find'})
         assert search['outcome'] == 'observed'
+        assert search['window']['id'] == note['id']
         assert send('type', target=search['target'], text='wrong field')['error'] == 'focus_changed'
         edit = send('key', target=search['target'], key='Escape', wait={'focus': 'editor'})
         assert edit['outcome'] == 'observed' and edit['target'] != search['target']
