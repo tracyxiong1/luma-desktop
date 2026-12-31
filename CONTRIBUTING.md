@@ -3,7 +3,7 @@
 Start with a single reproducible behavior. Include the revision, host distribution,
 display mode, renderer, scale, input method and steps. For remote issues, add
 the browser version and whether HD was enabled. Describe what happened and
-what you expected. Chinese and English reports are welcome.
+what you expected. Write the report body in Chinese or English.
 
 Use a fresh test session with synthetic data. Never attach a session directory,
 `remote-url`, browser profile, clipboard contents, private files or an unedited
@@ -11,7 +11,31 @@ log. Omit credentials even for expired sessions. Keep security-sensitive
 reports out of public issues and pull requests. See [SECURITY.md](SECURITY.md) for the private reporting
 process.
 
+## Issue titles and labels
+
+Use `[Component] Short description` in English sentence case. Pick the
+affected component for the prefix. Describe the symptom and trigger for a
+bug, or start with an action verb for a proposed change. Use labels for the
+type of work. If you cannot set labels, a maintainer can add them during triage.
+
+| Issue title | Label |
+| --- | --- |
+| `[Terminal] Window closes on startup` | `bug` |
+| `[Desktop] Add multi-monitor support` | `enhancement` |
+| `[Remote] Reduce input latency` | `performance` |
+| `[Docs] Update installation guide` | `documentation` |
+| `[CI] Desktop test failures` | `ci` |
+| `[CI] Linux app compatibility failures` | `ci` |
+
+CI maintains one issue per workflow and applies the `ci` label automatically.
+Keep run numbers, dates and failing cases in the body. Record investigation
+notes in comments because the bot updates the body on subsequent runs.
+
 ## Pull requests
+
+Use English Conventional Commits for PR titles and commit subjects. For
+example, a fix for the Terminal issue above could be titled
+`fix(terminal): prevent the window from closing on startup`.
 
 Everyone, including the owner, changes `main` through a pull request. Use one
 branch per change. If you cannot push to this repository, fork it and clone
@@ -104,8 +128,7 @@ git diff -- dependencies/source-materials.sha256
   same behavior before and after the change.
 - Include a focused regression test. Record the command, result and anything
   you could not validate. Software rendering cannot establish GPU performance.
-- Keep commits focused. Use English Conventional Commits such as
-  `fix(shell): preserve focus when closing the launcher`.
+- Keep each commit focused on one change.
 
 ## Workspace files
 

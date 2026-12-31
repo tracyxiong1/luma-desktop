@@ -6,8 +6,11 @@ import subprocess
 
 REPO = 'tracyxiong1/luma-desktop'
 URL = f'https://github.com/{REPO}'
-TITLES = {'desktop': '[CI] Desktop checks · 待跟进的失败',
-          'applications': '[CI] Linux 应用兼容性 · 待跟进的失败'}
+TITLES = {'desktop': '[CI] Desktop test failures',
+          'applications': '[CI] Linux app compatibility failures'}
+# Keep updating and reopening existing trackers without renaming them.
+LEGACY_TITLES = {'desktop': '[CI] Desktop checks · 待跟进的失败',
+                 'applications': '[CI] Linux 应用兼容性 · 待跟进的失败'}
 WORKFLOWS = {'desktop': 'ci.yml', 'applications': 'linux-applications.yml'}
 LABELS = {'failed': '检查失败', 'timeout': '超时', 'intermittent': '首次失败，复测通过',
           'reproduced': '连续两次失败', 'incomplete': '准备或报告异常',
@@ -27,17 +30,38 @@ def api(path, method='GET', data=None):
     return json.loads(result.stdout)
 
 
-def tracked_issue(title):
+def tracked_issue(domain):
+    titles = {TITLES[domain], LEGACY_TITLES[domain]}
     page = 1
     while True:
         items = api('issues?state=all&creator=github-actions%5Bbot%5D&per_page=100&page=' + str(page))
         for issue in items:
-            if ('pull_request' not in issue and issue['title'] == title
+            if ('pull_request' not in issue and issue['title'] in titles
                     and issue['user']['login'] == 'github-actions[bot]' and (issue.get('body') or '').startswith(MARK)):
                 return issue
         if len(items) < 100:
             return None
         page += 1
+
+
+def has_ci_label(labels):
+    return any(label['name'].casefold() == 'ci' for label in labels)
+
+
+def label_tracker(issue):
+    # Save the report first so a label failure can be retried on the next update.
+    if issue['state'] != 'open' or has_ci_label(issue['labels']):
+        return
+    if not has_ci_label(api('labels?per_page=100')):
+        try:
+            api('labels', 'POST', dict(name='ci', color='1D76DB', description='Continuous integration'))
+        except RuntimeError:
+            # The other workflow may have created it, or it was on a later page.
+            api('labels/ci')
+    # Add only our label so concurrent triage cannot lose a maintainer's labels.
+    labels = api(f"issues/{int(issue['number'])}/labels", 'POST', dict(labels=['ci']))
+    if not has_ci_label(labels):
+        raise RuntimeError('Missing ci label on tracking issue')
 
 
 def previous_green(domain, number):
@@ -69,8 +93,7 @@ def update(domain, outcomes, number, run, sha):
     if (not outcomes or len(outcomes) > 240 or not re.fullmatch('[0-9a-f]{40}', sha)
             or any(not NAME.fullmatch(key) or value not in (*LABELS, 'passed') for key, value in outcomes.items())):
         raise ValueError('Invalid CI observations')
-    title = TITLES[domain]
-    issue = tracked_issue(title)
+    issue = tracked_issue(domain)
     observed, pending = read_state(issue)
     # A newer smoke run cannot supersede an extended check it did not run.
     outcomes = {key: result for key, result in outcomes.items() if number > observed.get(key, 0)}
@@ -93,7 +116,8 @@ def update(domain, outcomes, number, run, sha):
         # Advance only the hidden per-check counters so a delayed failure
         # cannot undo a newer successful observation.
         body = header + '\n' + issue['body'].split('\n', 1)[1]
-        api(f"issues/{int(issue['number'])}", 'PATCH', dict(body=body))
+        issue = api(f"issues/{int(issue['number'])}", 'PATCH', dict(body=body))
+        label_tracker(issue)
         return
     lines = [header, f'[本轮检查]({URL}/actions/runs/{run}) · [提交 `{sha[:9]}`]({URL}/commit/{sha})', '']
     if pending:
@@ -114,9 +138,10 @@ def update(domain, outcomes, number, run, sha):
     if len(body) > 65000:
         raise ValueError('Tracking report too large')
     if issue:
-        api(f"issues/{int(issue['number'])}", 'PATCH', dict(body=body, state='open' if pending else 'closed'))
+        issue = api(f"issues/{int(issue['number'])}", 'PATCH', dict(body=body, state='open' if pending else 'closed'))
     else:
-        api('issues', 'POST', dict(title=title, body=body))
+        issue = api('issues', 'POST', dict(title=TITLES[domain], body=body))
+    label_tracker(issue)
 
 
 def desktop(env):

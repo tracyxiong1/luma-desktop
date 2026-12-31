@@ -90,6 +90,7 @@ class RecheckTests(unittest.TestCase):
 class TrackerTests(unittest.TestCase):
     def setUp(self):
         self.issue = None
+        self.repo_labels = []
         self.calls = []
         self.env = dict(GITHUB_REPOSITORY='tracyxiong1/luma-desktop', GITHUB_REF='refs/heads/main',
                         GITHUB_EVENT_NAME='schedule', GITHUB_RUN_ATTEMPT='1', GITHUB_RUN_NUMBER='10',
@@ -98,6 +99,18 @@ class TrackerTests(unittest.TestCase):
 
     def api(self, route, method='GET', data=None):
         self.calls.append((route, method, data))
+        if route == 'labels?per_page=100':
+            return self.repo_labels
+        if route == 'labels':
+            self.assertEqual(method, 'POST')
+            self.assertEqual(data['name'], 'ci')
+            self.repo_labels.append(data)
+            return data
+        if route == 'issues/42/labels':
+            self.assertEqual((method, data), ('POST', {'labels': ['ci']}))
+            self.assertIn('ci', [label['name'] for label in self.repo_labels])
+            self.issue['labels'].append({'name': 'ci'})
+            return self.issue['labels']
         if route.startswith('actions/workflows/'):
             return {'workflow_runs': [
                 dict(head_sha='c' * 40, run_attempt=2, run_number=9),
@@ -109,10 +122,12 @@ class TrackerTests(unittest.TestCase):
         if method == 'POST':
             self.assertEqual(route, 'issues')
             self.assertIsNone(self.issue)
-            self.issue = dict(number=42, state='open', user=dict(login='github-actions[bot]'), **data)
+            self.issue = dict(number=42, state='open', user=dict(login='github-actions[bot]'), labels=[], **data)
         else:
             self.assertEqual((route, method), ('issues/42', 'PATCH'))
+            self.assertNotIn('labels', data)
             self.issue.update(data)
+        return self.issue
 
     def exercise(self, **changes):
         self.calls.clear()
@@ -195,6 +210,59 @@ class TrackerTests(unittest.TestCase):
         self.assertEqual(follow['read_state'](self.issue)[1]['devbox'][2], 'incomplete')
         self.exercise(**ok, GITHUB_RUN_NUMBER='13', BASELINE='success', DEVBOX_REQUESTED='true', DEVBOX='success')
         self.assertEqual(self.issue['state'], 'closed')
+
+    def test_new_trackers_use_english_titles_and_existing_trackers_keep_their_history(self):
+        cases = [
+            ('desktop', 'startup', '[CI] Desktop test failures', '[CI] Desktop checks · 待跟进的失败'),
+            ('applications', 'window-vim', '[CI] Linux app compatibility failures',
+             '[CI] Linux 应用兼容性 · 待跟进的失败'),
+        ]
+        update = follow['update']
+        for domain, case, title, old_title in cases:
+            with self.subTest(domain=domain), patch.dict(update.__globals__, api=self.api):
+                self.issue = None
+                update(domain, {case: 'failed'}, 10, 100, SHA)
+                self.assertEqual(self.issue['title'], title)
+                self.assertEqual(self.issue['labels'], [{'name': 'ci'}])
+                self.issue['title'] = old_title
+                update(domain, {case: 'reproduced'}, 11, 110, SHA)
+                self.assertEqual(follow['read_state'](self.issue)[1][case], [100, 110, 'reproduced'])
+                self.assertEqual(self.issue['labels'], [{'name': 'ci'}])
+                update(domain, {case: 'passed'}, 12, 120, SHA)
+                self.assertEqual(self.issue['state'], 'closed')
+                self.issue['labels'] = [{'name': 'bug'}]
+                update(domain, {case: 'failed'}, 13, 130, SHA)
+                self.assertEqual(self.issue['state'], 'open')
+                self.assertEqual(self.issue['title'], old_title)
+                self.assertEqual(self.issue['labels'], [{'name': 'bug'}, {'name': 'ci'}])
+        self.assertEqual(len(self.repo_labels), 1)
+
+    def test_label_failure_keeps_report_and_retries_on_next_update(self):
+        def fail_label(route, method='GET', data=None):
+            if route == 'issues/42/labels':
+                raise RuntimeError('label unavailable')
+            return self.api(route, method, data)
+
+        with patch.dict(follow['main'].__globals__, api=fail_label), self.assertRaises(RuntimeError):
+            follow['main'](self.env)
+        self.assertIn('chrome-find-2x', self.issue['body'])
+        self.exercise(GITHUB_RUN_NUMBER='11', PLAN='smoke', DESKTOP='success', BASELINE='success',
+                      OUTCOMES='{"startup":"passed"}')
+        self.assertEqual(self.issue['labels'], [{'name': 'ci'}])
+        self.assertIn('chrome-find-2x', self.issue['body'])
+
+    def test_workflows_can_create_the_ci_label_concurrently(self):
+        def race(route, method='GET', data=None):
+            if route == 'labels':
+                self.repo_labels.append({'name': 'ci'})
+                raise RuntimeError('label already exists')
+            if route == 'labels/ci':
+                return self.repo_labels[0]
+            return self.api(route, method, data)
+
+        with patch.dict(follow['main'].__globals__, api=race):
+            follow['main'](self.env)
+        self.assertEqual(self.issue['labels'], [{'name': 'ci'}])
 
     def test_all_application_failures_fit_one_issue_and_require_matching_recovery(self):
         def matrix(plan, status):

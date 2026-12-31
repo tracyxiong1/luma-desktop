@@ -86,8 +86,8 @@
 PR、标签和分支规则沿用原来的 `baseline`。只要有首次失败，门禁就失败。准备工作完成后，桌面各组独立执行。例如 Chrome 查找失败时，跨浏览器交接仍会执行。
 
 - 主干推送、每日定时和在 `main` 上手动触发的首次运行，会对已失败或超时的桌面场景单独复测一次。每次启动新会话。原组和 `recheck-组名` 分别输出 JSON、JUnit 和允许的截图。复测通过也保留首次失败。依赖、构建和报告异常直接记录，避免把无法运行当作用例失败。
-- 主仓库的独立任务 `desktop-follow-up` 在门禁结束后核对状态。出错时它维护一个 [Desktop checks 跟进 Issue](https://github.com/tracyxiong1/luma-desktop/issues?q=is%3Aissue+%22Desktop+checks%22)。每个场景保留首次和最近一次失败的链接。存在此前首轮通过的定时任务时，Issue 附上变更范围，供定位使用。用例复测通过时，先按偶发失败跟踪。
-- 应用兼容性使用独立的 [Linux 应用跟进 Issue](https://github.com/tracyxiong1/luma-desktop/issues?q=is%3Aissue+%22Linux+应用兼容性%22)。每项只采用覆盖该项的最新轮次，避免快测先结束后遗漏全量失败。两条工作流的 Issue 任务只在上游主干首次运行时有写权限，使用干净环境，不下载测试附件。
+- 主仓库的独立任务 `desktop-follow-up` 在门禁结束后核对状态。出错时它维护一个 [Desktop checks 跟进 Issue](https://github.com/tracyxiong1/luma-desktop/issues?q=is%3Aissue+author%3Aapp%2Fgithub-actions+in%3Atitle+Desktop)。每个场景保留首次和最近一次失败的链接。存在此前首轮通过的定时任务时，Issue 附上变更范围，供定位使用。用例复测通过时，先按偶发失败跟踪。
+- 应用兼容性使用独立的 [Linux 应用跟进 Issue](https://github.com/tracyxiong1/luma-desktop/issues?q=is%3Aissue+author%3Aapp%2Fgithub-actions+in%3Atitle+Linux)。每项只采用覆盖该项的最新轮次，避免快测先结束后遗漏全量失败。两条工作流的 Issue 任务只在上游主干首次运行时有写权限，使用干净环境，不下载测试附件。
 - 后续独立运行首次执行就通过该项，才会从待跟进表中移除。快测未覆盖的扩展用例继续保留。Devbox 安装检查单独跟踪，未执行该检查的轮次不能清除它的失败。取消、手动重跑同一次 Actions、缺失或不匹配的结果都不能证明恢复。全部恢复后关闭 Issue，复发时重新打开。排查结论请留在评论里，自动任务会更新正文。
 - 核对两次结果后，先排除环境问题，再用相同版本复现。确认产品回归时，修复和最小回归用例一起提 PR。影响桌面启动、数据完整性或核心输入的故障需要先处理再发布。
 
