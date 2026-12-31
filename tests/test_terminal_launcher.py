@@ -128,7 +128,7 @@ class TerminalChooserTests(unittest.TestCase):
         button = dict(x=500, y=257, width=84, height=32, enabled=True)
         row = dict(x=16, y=171, width=568, height=36, index=0, focused=True, in_view=True)
         ui = dict(request='current', visible=True, list_focused=True, open=button, handlers=[])
-        view = dict(request='current', busy=False, selected=0, ui=ui)
+        view = dict(request='current', busy=False, selected=0, handlers=[{}], ui=ui)
         self.assertFalse(ready(view, window))
         window['height'] += row['height']
         ui['handlers'] = [row]
@@ -141,6 +141,9 @@ class TerminalChooserTests(unittest.TestCase):
                              (button, dict(enabled=False)), (button, dict(y=300))):
             with self.subTest(changes=changes), patch.dict(obj, changes):
                 self.assertFalse(ready(view, window))
+        # A focused first row can be visible before the second delegate changes the layout.
+        view['handlers'].append({})
+        self.assertFalse(ready(view, window))
         window['height'] += row['height']
         button['y'] += row['height']
         ui['handlers'].append(dict(row, y=207, index=1, focused=False))
