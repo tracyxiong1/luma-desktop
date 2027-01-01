@@ -52,6 +52,7 @@ BROWSER_LIMITS = {
     'send_bytes': 64 * 1024,
     'image_cache': 2,
     'image_cache_zlib': True,
+    'image_cache_pixel': True,
     'send_age_s': 1.0,
 }
 CHUNK = 64 * 1024
@@ -440,7 +441,14 @@ def image_chunks(data, limit, cache):
 
 class ImageCache:
     """Connection-local FIFO. Markers choose boundaries, never establish equality."""
-    def __init__(self, version=1):
+    # One rectangle at (0,0), 1×1. Keep the encoding byte and all four
+    # following bytes literal. This is a byte substitution, even if a read
+    # happens to match inside a larger RFB update.
+    PIXEL_PREFIX = bytes.fromhex('00000001 00000000 00010001 000000')
+
+    def __init__(self, version=1, *, pixel=False):
+        self.pixel = version == 3 and pixel
+        self.pixel_saved = 0
         self.version = version
         self.compress = version == 3
         self.slots = [None] * 512
@@ -449,6 +457,11 @@ class ImageCache:
         self.saved = 0
 
     def encode(self, data):
+        if self.pixel and len(data) == 20 and data.startswith(self.PIXEL_PREFIX):
+            # Compared with a literal cache packet we also save its one-byte tag.
+            self.pixel_saved += len(self.PIXEL_PREFIX)
+            self.saved += len(self.PIXEL_PREFIX) - 1
+            return b'\x40' + data[len(self.PIXEL_PREFIX):]
         # Commands carry a literal prefix length and either a new block
         # length or a high-bit reference. The final literal tail is implicit.
         webp = data.find(b'RIFF') if b'WEBPVP8L' in data else -1
@@ -751,7 +764,8 @@ class DeliveryTrace:
 
 
 def proxy(websocket, target, cancelled=lambda: False, *, receipts=False, interactive=False, capture_input=None,
-          image_cache=0, delivery=None, microphone_active=lambda: False, activity=None, idle_wake=None):
+          image_cache=0, image_cache_pixel=False, delivery=None, microphone_active=lambda: False, activity=None,
+          idle_wake=None):
     """Run one connection. Caller owns socket closure and input release."""
     incoming, outgoing = deque(), deque()
     input_size = output_size = 0
@@ -766,7 +780,7 @@ def proxy(websocket, target, cancelled=lambda: False, *, receipts=False, interac
     # Grow only after a busy window drains promptly. Control frames never
     # wait for credit and the byte stream is never discarded or reordered.
     adaptive = interactive and receipts
-    images = ImageCache(image_cache) if adaptive and image_cache else None
+    images = ImageCache(image_cache, pixel=image_cache_pixel) if adaptive and image_cache else None
     window = DesktopWindow() if adaptive else None
     chunk = INTERACTIVE_CHUNK if adaptive else CHUNK
     block_size = 0
@@ -1094,6 +1108,7 @@ def proxy(websocket, target, cancelled=lambda: False, *, receipts=False, interac
                                        code=websocket.close_code)
         if images:
             stats['image_cache_saved'] = images.saved
+            stats['image_cache_pixel_saved'] = images.pixel_saved
         stats.update(lifetime_s=round(time.monotonic() - started, 4),
                      pong_count=websocket.pong_count,
                      browser_probe_count=websocket.health_reply_count,

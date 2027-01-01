@@ -55,7 +55,7 @@ def read_frame(connection):
 
 @contextmanager
 def connection(frontend_buffer=None, *, receipts=False, interactive=False, capture_input=None, read_cap=None,
-               image_cache=0, cancelled=lambda: False, microphone_active=lambda: False, delivery=None):
+               image_cache=0, image_cache_pixel=False, cancelled=lambda: False, microphone_active=lambda: False, delivery=None):
     client, frontend = socket.socketpair()
     target, backend = socket.socketpair()
     if read_cap:
@@ -73,7 +73,7 @@ def connection(frontend_buffer=None, *, receipts=False, interactive=False, captu
         try:
             stats.update(proxy(websocket, target, cancelled, receipts=receipts, interactive=interactive,
                                capture_input=capture_input, image_cache=image_cache, microphone_active=microphone_active,
-                               delivery=delivery))
+                               image_cache_pixel=image_cache_pixel, delivery=delivery))
         except Exception as error:
             stats['unexpected'] = repr(error)
         finally:
@@ -140,6 +140,48 @@ def initialize_capture(client, backend, *, hold_name=False):
     if not hold_name:
         send_capture_bytes(client, backend, name)
         return len(VERSION) + 2 + 4 + len(header) + len(name)
+
+
+def verify_pixel_packets():
+    # Pixel compression applies to a single cache packet. A fragmented
+    # framebuffer update still streams as literals, without buffering.
+    pixel = struct.pack('!BBH4Hi4s', 0, 0, 1, 0, 0, 1, 1, 0, b'\x12\x34\x56\x00')
+    for receipts, interactive, version, enabled in (
+            (True, True, 3, True), (True, True, 3, False),
+            (True, True, 2, True), (True, True, 1, True),
+            (True, False, 3, True), (False, True, 3, True)):
+        delivery = DeliveryTrace()
+        with connection(receipts=receipts, interactive=interactive, image_cache=version,
+                        image_cache_pixel=enabled, delivery=delivery) as (client, backend, _, stats, thread):
+            cached = receipts and interactive
+            compact = cached and version == 3 and enabled
+            probe = b'luma-health:' + b'e' * 32
+            total = 0
+            sent = []
+            for block in (pixel, pixel[:15], pixel[15:], pixel):
+                backend.sendall(block)
+                expected = b'\x00' + block if cached else block
+                if compact and block == pixel:
+                    expected = b'\x40' + block[15:]
+                assert read_frame(client) == (2, expected)
+                total += len(block)
+                sent.append((len(block), len(expected)))
+                # Wait for the echoed probe after each cumulative receipt.
+                # No backend bytes from the next fragment can arrive yet.
+                if receipts:
+                    client.sendall(frame(f'luma-received:{total:016x}'.encode(), opcode=1))
+                client.sendall(frame(probe, opcode=1))
+                assert read_frame(client) == (1, probe)
+            client.shutdown(socket.SHUT_RDWR)
+            finished(thread, stats, {'peer_closed', 'socket_error'})
+            assert [(size, wire) for kind, _, _, size, wire in delivery.events if kind == 'sent'] == sent
+            assert stats['browser_receipt_count'] == (len(sent) if receipts else 0)
+            assert stats['peak_unconfirmed_bytes'] == (len(pixel) if receipts else 0)
+            assert stats.get('image_cache_saved') == (sum(a-b for a, b in sent) if cached else None)
+            if cached:
+                assert stats['image_cache_pixel_saved'] == (30 if compact else 0)
+                assert stats['image_cache_saved'] - stats['image_cache_pixel_saved'] == -len(sent)
+            record(f'pixel packets v{version} opt-in={enabled} interactive={interactive} receipts={receipts}', stats)
 
 
 def verify_recording(*, interactive):
@@ -297,6 +339,8 @@ try:
             assert all(size <= pending for size, pending in zip(sent, delivery.unconfirmed))
             record(f'fragmented capture ({read_cap} byte reads) drains without losing bytes' if read_cap else
                    'blocked capture pulls drain in order without enlarging browser credit', stats)
+
+    verify_pixel_packets()
 
     for version in (2, 3):
         with connection(receipts=True, interactive=True, image_cache=version) as (client, backend, _, stats, thread):

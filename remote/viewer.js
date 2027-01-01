@@ -87,7 +87,7 @@ const isNarrowDownload = bitsPerSecond =>
 
 // Decode before both the receipt counter and the RFB client. A reconnect
 // always gets a fresh dictionary, and credit counts reconstructed bytes.
-function installImageCache(socket, version = 1) {
+function installImageCache(socket, version = 1, pixel = false) {
   const slots = [];
   const reuse = {until: 0, wireBytes: 0};
   // The dictionary and dispatched messages own their bytes via slice().
@@ -103,6 +103,16 @@ function installImageCache(socket, version = 1) {
     try {
       let bytes = new Uint8Array(event.data);
       reuse.wireBytes += bytes.length;
+      if (version === 3 && pixel && bytes[0] === 0x40) {
+        if (bytes.length !== 6) throw new Error();
+        // Restore a literal 1×1 update before the normal RFB decoder sees it.
+        const update = new Uint8Array(20);
+        update[3] = update[9] = update[11] = 1;
+        update.set(bytes.subarray(1), 15);
+        decoding = true;
+        socket.dispatchEvent(new MessageEvent('message', {data: update.buffer}));
+        return;
+      }
       if (version === 3 && bytes[0] === 0x80) {
         // One complete zlib stream containing a v2 packet. Allow one
         // extra byte to detect oversized output even at the exact cap.
@@ -3031,13 +3041,15 @@ async function connect(recovering = false) {
     if (interactive && parameters.has('receipt') && [1, 2].includes(session.transport.browser.image_cache)) {
       const browser = session.transport.browser;
       parameters.set('images', browser.image_cache_zlib ? '3' : String(browser.image_cache));
+      if (browser.image_cache_zlib && browser.image_cache_pixel === true) parameters.set('pixel', '1');
     }
     const socketUrl = new URL('/websocket', location.href);
     socketUrl.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
     socketUrl.search = parameters;
     sessionFailures = 0;
     const socket = new WebSocket(socketUrl);
-    const reuse = parameters.has('images') ? installImageCache(socket, Number(parameters.get('images'))) : null;
+    const reuse = parameters.has('images')
+      ? installImageCache(socket, Number(parameters.get('images')), parameters.has('pixel')) : null;
     let closeDetails;
     // noVNC reports server-side closes as clean after its RFB handshake.
     // Keep the WebSocket status before noVNC publishes its disconnect event.
