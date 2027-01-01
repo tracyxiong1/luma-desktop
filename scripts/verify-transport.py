@@ -270,14 +270,15 @@ try:
         record('idle heartbeats, browser probe excluded from RFB, exact binary bytes and interleaved control', stats)
 
     with connection() as (client, backend, _, stats, thread):
-        compact = b'luma-health:' + b'+/' * 10 + b'Ag'
-        client.sendall(frame(compact, opcode=1) + frame(b'rfb'))
-        assert read_exact(backend, 3) == b'rfb'
-        assert read_frame(client) == (1, compact)
+        for prefix in (b'luma-health:', b'h:'):
+            compact = prefix + b'+/' * 10 + b'Ag'
+            client.sendall(frame(compact, opcode=1) + frame(b'rfb'))
+            assert read_exact(backend, 3) == b'rfb'
+            assert read_frame(client) == (1, compact)
         client.shutdown(socket.SHUT_RDWR)
         finished(thread, stats, {'peer_closed', 'socket_error'})
-        assert stats['browser_probe_count'] == 1
-        record('compact browser probe echoed unchanged outside the RFB stream', stats)
+        assert stats['browser_probe_count'] == 2
+        record('both compact browser probes echoed unchanged outside the RFB stream', stats)
 
     credit = 64 * 1024
     for elapsed, expected in [(.24, 64), (.20, 80), (.20, 96), (.20, 96), (.14, 112),

@@ -138,13 +138,17 @@ class IdleRecoveryPhase:
 
     def __init__(self):
         self.probe = self.echo = self.pixel = self.frame = -float('inf')
+        self._pending = None
 
     def record(self, frame, sent, now):
         if isinstance(frame, str):
-            if frame.startswith('luma-health:'):
+            if frame.startswith(('luma-health:', 'h:')):
                 if sent:
+                    self._pending = frame
                     self.probe = now
-                else:
+                    self.echo = -float('inf')
+                elif frame == self._pending:
+                    self._pending = None
                     self.echo = now
         elif sent:
             if frame == self.pixel_request:
@@ -159,8 +163,8 @@ class IdleRecoveryPhase:
                 and now - min(self.probe, self.pixel) <= .250)
 
     def snapshot(self, now):
-        return {key + '_age_ms': round((now - stamp) * 1000, 1)
-                for key, stamp in vars(self).items() if stamp >= 0}
+        return {key + '_age_ms': round((now - getattr(self, key)) * 1000, 1)
+                for key in ('probe', 'echo', 'pixel', 'frame') if getattr(self, key) >= 0}
 
 
 class ViewerMeasurement:

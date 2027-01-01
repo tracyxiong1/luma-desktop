@@ -537,7 +537,7 @@ try:
             leases.append(parse_qs(url.query)['lease'][0])
             rfb_sockets.append(ws)
             def sent(frame):
-                if isinstance(frame, str) and frame.startswith('luma-health:'):
+                if isinstance(frame, str) and frame.startswith(('luma-health:', 'h:')):
                     health_frames['sent'] += 1
                 if isinstance(frame, bytes) and frame == b'\x03\x00\x00\x00\x00\x00\x00\x01\x00\x01':
                     health_frames['requests'] += 1
@@ -551,7 +551,7 @@ try:
                         encodings.append(list(struct.unpack('>' + 'i' * count, frame[4:])))
             ws.on('framesent', sent)
             ws.on('framereceived', lambda frame: health_frames.__setitem__('received', health_frames['received'] + 1)
-                  if isinstance(frame, str) and frame.startswith('luma-health:') else None)
+                  if isinstance(frame, str) and frame.startswith(('luma-health:', 'h:')) else None)
         page.on('websocket', socket_opened)
         result['stage'] = 'browser-first-connection'
         page.goto(link)
@@ -2790,7 +2790,7 @@ try:
                           reject(new Error('Browser did not send a health probe'));
                         }, 5000);
                         socket.send = function (packet) {
-                          if (typeof packet !== 'string' || !packet.startsWith('luma-health:')) {
+                          if (typeof packet !== 'string' || !(packet.startsWith('luma-health:') || packet.startsWith('h:'))) {
                             return send.call(this, packet);
                           }
                           socket.send = send;
