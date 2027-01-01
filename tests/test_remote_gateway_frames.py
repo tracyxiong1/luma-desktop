@@ -90,6 +90,59 @@ class GatewayFrames(unittest.TestCase):
                              terminal_count=0, owner_generation=1, lease_generation=1)
         return owner
 
+    def test_idle_pixel_and_health_echo_downlink_budget(self):
+        # Count WebSocket headers and payloads for one complete origin pixel and
+        # one health echo. The independent gateway Ping runs on its own clock.
+        limits = self.transport.BROWSER_LIMITS
+        self.assertGreater(limits['receipt_window_bytes'], 0)
+        self.assertIs(type(limits['image_cache']), int)
+        self.assertIn(limits['image_cache'], (1, 2))
+        self.assertTrue(limits['image_cache_zlib'])
+        self.assertIs(limits['base64_probes'], True)
+        pixel = struct.pack('!BBH4Hi4s', 0, 0, 1, 0, 0, 1, 1, 0, b'\x12\x34\x56\x00')
+        nonce = b'AAECAwQFBgcICQoLDA0ODw'
+        legacy = b'luma-health:' + nonce
+        data = self.idle_exchange(pixel, legacy)
+        self.assertEqual(len(data), 23 + 36)
+        self.assertEqual(data, b'\x82\x15\x00' + pixel + b'\x81\x22' + legacy)
+
+        probe = b'h:' + nonce if limits.get('short_probe_prefix') is True else legacy
+        options = {'image_cache_pixel': True} if limits.get('image_cache_pixel') is True else {}
+        data = self.idle_exchange(pixel, probe, **options)
+        self.assertEqual(len(data), 8 + 26)
+        self.assertEqual(data, b'\x82\x06\x40' + pixel[15:] + b'\x81\x18' + probe)
+
+    def idle_exchange(self, pixel, probe, **options):
+        browser, source = socket.socketpair()
+        target, exporter = socket.socketpair()
+        with browser, source, target, exporter, patch.object(self.transport, 'time', wraps=self.transport.time) as clock:
+            clock.monotonic.return_value = 10.
+            channel = self.transport.BoundedWebSocket()
+            channel.socket, channel.client = source, False
+            exporter.sendall(pixel)
+            replied = False
+            polls = 0
+
+            def exchange_complete():
+                nonlocal replied, polls
+                polls += 1
+                self.assertLess(polls, 32, 'idle exchange stalled')
+                if channel.sent_bytes and not replied:
+                    # Receipts count bytes in the reconstructed RFB stream.
+                    receipt = f'luma-received:{len(pixel):016x}'.encode()
+                    browser.sendall(wire(receipt, b'mask', 0x81) + wire(probe, b'echo', 0x81))
+                    replied = True
+                return channel.health_reply_count == 1
+
+            result = self.transport.proxy(channel, target, exchange_complete, receipts=True, interactive=True,
+                                          image_cache=3, **options)
+            self.assertEqual(result['reason'], 'client_disconnect')
+            self.assertEqual(result['browser_receipt_count'], 1)
+            self.assertEqual(channel.received_bytes, len(pixel))
+            source.shutdown(socket.SHUT_WR)
+            with browser.makefile('rb') as stream:
+                return stream.read()
+
     def test_drained_transport_sleeps_only_until_heartbeat(self):
         owner = self.owner()
         with owner.pump_events() as wake, socket.socket() as source, socket.socket() as target:
