@@ -359,7 +359,9 @@ def main():
                 assert len(sockets) == 1 and not sockets[0].is_closed()
                 browser.close()
         transport = json.loads((run/'remote-transport.json').read_text())
-        result['image_cache_saved'] = transport['image_cache_saved']
+        # Compare menu reuse against literal cache packets, excluding savings
+        # from graphics probes that can run even when the menu is stationary.
+        result['image_cache_saved'] = transport['image_cache_saved'] - transport['image_cache_pixel_saved']
         assert result['image_cache_saved'] > 0, 'repeated menu images did not reduce wire traffic'
         result['passed'] = True
     finally:

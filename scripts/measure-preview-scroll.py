@@ -591,7 +591,8 @@ def pointer_events(log, start_byte, *, check_wheel=False, suffix='', feed=False,
 
 class ImageTraceDecoder:
     """Rebuild the negotiated image-cache stream before looking for JPEG markers."""
-    def __init__(self, version=1):
+    def __init__(self, version=1, *, pixel=False):
+        self.pixel = version == 3 and pixel
         self.minimum = 128 if version >= 2 else 256
         self.packed = version == 3
         self.slots = {}
@@ -599,6 +600,9 @@ class ImageTraceDecoder:
         self.webp_references = self.webp_reused_bytes = 0
 
     def decode(self, payload):
+        if self.pixel and payload[0] == 0x40:
+            assert len(payload) == 6
+            return bytes.fromhex('00000001 00000000 00010001 000000') + payload[1:]
         if self.packed and payload[0] == 0x80:
             decoder = zlib.decompressobj()
             payload = decoder.decompress(payload[1:], 16514)
@@ -706,8 +710,11 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, 
 
         def attach(socket):
             # Populate the dictionary during warm-up too. Reconnects start empty.
-            cached = parse_qs(urlsplit(socket.url).query).get('images')
-            decoder = ImageTraceDecoder(int(cached[0])) if cached in (['1'], ['2'], ['3']) else None
+            query = urlsplit(socket.url).query
+            cached = parse_qs(query).get('images')
+            pixel = parse_qs(query, keep_blank_values=True).get('pixel') == ['1']
+            decoder = (ImageTraceDecoder(int(cached[0]), pixel=pixel)
+                       if cached in (['1'], ['2'], ['3']) else None)
 
             def capture(payload):
                 nonlocal wire_bytes, packed_packets, webp_references, webp_reused_bytes

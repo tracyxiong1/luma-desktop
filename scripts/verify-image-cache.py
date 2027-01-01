@@ -195,6 +195,49 @@ def check_replay():
     assert b''.join(streams[3]) == payload and streams[3][1:4] == [image] * 3
 
 
+def pixel_frames(version, decoder, jpeg, webp):
+    # Exercise the opt-in envelope without changing image dictionary slots.
+    import zlib
+    from unittest import TestCase
+    header = bytes.fromhex('000000010000000000010001000000')
+    raw = header + bytes.fromhex('0012345600')
+    copy = header + bytes.fromhex('0100120034')
+    marker = b'\x40' + raw[15:]
+    cache, legacy = ImageCache(version, pixel=True), ImageCache(version)
+    trace = decoder(version, pixel=True)
+    # Each fixed byte matters. Short, extended and offset packets stay literal.
+    near = [raw[:i] + bytes([raw[i] ^ 1]) + raw[i+1:] for i in range(15)]
+    frames = []
+    saved = 0
+    for data in [jpeg + webp, raw, jpeg, copy, webp, raw[:-1], raw + b'\0', b'\0' + raw, *near]:
+        packet = cache.encode(data)
+        expected = legacy.encode(data)
+        if data in (raw, copy):
+            assert expected == b'\0' + data
+            if version == 3:
+                expected = b'\x40' + data[15:]
+                assert cache.saved == saved + 14
+        assert packet == expected and trace.decode(packet) == data
+        assert cache.cursor == legacy.cursor == trace.cursor and cache.slots == legacy.slots
+        saved += len(data) - len(packet)
+        assert cache.saved == saved
+        frames.append((data, packet))
+
+    # A negotiated reader must also accept a legacy literal update.
+    assert trace.decode(b'\0' + raw) == raw
+    frames.append((raw, b'\0' + raw))
+    invalid = [(False, marker)]
+    if version == 3:
+        invalid.extend([(True, marker[:-1]), (True, marker + b'\0'), (True, b'\x80' + zlib.compress(marker))])
+    else:
+        invalid.append((True, marker))
+    for enabled, packet in invalid:
+        reader = decoder(version, pixel=True) if enabled else decoder(version)
+        with TestCase().assertRaises(AssertionError):
+            reader.decode(packet)
+    return frames, invalid
+
+
 def verify(version):
     cache = ImageCache(version)
     rng = random.Random(42)
@@ -316,7 +359,8 @@ def verify(version):
         assert frames[dimensions+5][0] == frames[dimensions+6][0] == 32
     else:
         assert len(frames[dimensions+1]) == 9 + len(prefix) + 4 + len(tables)
-    trace = runpy.run_path(str(ROOT/'scripts/measure-preview-scroll.py'))['ImageTraceDecoder'](version)
+    trace_type = runpy.run_path(str(ROOT/'scripts/measure-preview-scroll.py'))['ImageTraceDecoder']
+    trace = trace_type(version)
     assert [trace.decode(frame) for frame in wire_frames] == messages
     assert trace.webp_references == 7 and trace.webp_reused_bytes == 7 * len(webp)
     assert len(frames[2]) == 5 and len(frames[dimensions-3]) > 256 and len(frames[dimensions-2]) == 5
@@ -467,7 +511,7 @@ function requestAnimationFrame(fn) { animationFrame(fn); }
 const NARROW_PULL_BITS_PER_MS = 2500;
 const HD_SAMPLE = {bytes:32*1024};
 const hd = {checked:true}, SLOW_SCROLL_QUALITY = 3, MEDIUM_SCROLL_QUALITY = 6;
-const rows = JSON.parse(require('node:fs').readFileSync(0, 'utf8'));
+const [rows, pixelRows, invalidPixels] = JSON.parse(require('node:fs').readFileSync(0, 'utf8'));
 assert.equal(fastStandardLink(50_000_000, 80), true);
 assert.equal(fastStandardLink(49_999_999, 1), false);
 assert.equal(fastStandardLink(100_000_000, 81), false);
@@ -2090,10 +2134,10 @@ for (const [delay, size, elapsed, leave, expected] of [
   assert.equal(dock.dockSamples,0);
 }
 now = 1000;
-function connect() {
+function connect(pixel) {
   const socket = new EventTarget();
   socket.close = code => socket.closed = code;
-  socket.reuse = installImageCache(socket, Number(process.argv[2]));
+  socket.reuse = installImageCache(socket, Number(process.argv[2]), pixel);
   socket.received = [];
   socket.addEventListener('message', e => socket.received.push(
     typeof e.data === 'string' ? e.data : Buffer.from(e.data).toString('base64')));
@@ -2790,18 +2834,22 @@ assert.equal(pulls, 5);
   assert.equal(busy.nextReusePull, undefined);
 }
 
-const socket = connect();
-assert.equal(socket.reuse.until, 0);
-for (const [original, encoded] of rows) {
-  receive(socket, encoded);
-  assert.deepEqual(socket.received.splice(0), [original]);
+function roundTrip(rows, pixel) {
+  const socket = connect(pixel);
+  assert.equal(socket.reuse.until, 0);
+  for (const [original, encoded] of rows) {
+    receive(socket, encoded);
+    assert.deepEqual(socket.received.splice(0), [original]);
+  }
+  assert.equal(socket.closed, undefined);
+  const wireTotal = rows.reduce((sum, [, packet]) => sum + Buffer.from(packet, 'base64').length, 0);
+  assert.equal(socket.reuse.wireBytes, wireTotal);
+  socket.dispatchEvent(new MessageEvent('message', {data:'probe'}));
+  assert.deepEqual(socket.received, ['probe']);
+  assert.equal(socket.reuse.wireBytes, wireTotal);
 }
-assert.equal(socket.closed, undefined);
-const wireTotal = rows.reduce((sum, [, packet]) => sum + Buffer.from(packet, 'base64').length, 0);
-assert.equal(socket.reuse.wireBytes, wireTotal);
-socket.dispatchEvent(new MessageEvent('message', {data:'probe'}));
-assert.deepEqual(socket.received, ['probe']);
-assert.equal(socket.reuse.wireBytes, wireTotal);
+roundTrip(rows);
+roundTrip(pixelRows, true);
 const short = Number(process.argv[2]) >= 2 ? 127 : 255;
 const undersize = Buffer.concat([Buffer.from([1,0,0,0,short]), Buffer.alloc(short)]);
 const bad = [rows[2][1], '', 'AQ==', 'IQ==', undersize.toString('base64')];
@@ -2813,15 +2861,20 @@ if (Number(process.argv[2]) === 3) {
   for (const bytes of [packed.subarray(0,-1), corrupt, Buffer.concat([packed, Buffer.from([0])]),
                        Buffer.concat([Buffer.from([128]), oversized])]) bad.push(bytes.toString('base64'));
 }
-for (const invalid of bad) {
-  const fresh = connect();
+for (const [pixel, invalid] of [...bad.map(packet => [false, packet]), ...invalidPixels]) {
+  const fresh = connect(pixel);
   receive(fresh, invalid);
   assert.equal(fresh.closed, 4002);
   receive(fresh, rows[0][1]);
   assert.deepEqual(fresh.received, []);
 }
 """
-    rows = [[base64.b64encode(b).decode() for b in row] for row in zip(messages, wire_frames)]
+    def encode_rows(pairs):
+        return [[base64.b64encode(b).decode() for b in row] for row in pairs]
+
+    pixels, invalid = pixel_frames(version, trace_type, first, webp)
+    rows = encode_rows(zip(messages, wire_frames))
+    cases = [rows, encode_rows(pixels), [(flag, base64.b64encode(packet).decode()) for flag, packet in invalid]]
     if version == 3:
         pako = ROOT/'.local/remote/usr/share/novnc/vendor/pako/lib/zlib'
         decoder = (f"const ZStream = require({json.dumps(str(pako/'zstream.js'))}).default;\n"
@@ -2831,7 +2884,7 @@ for (const invalid of bad) {
     with tempfile.NamedTemporaryFile(mode='w', suffix='.cjs') as script:
         script.write(decoder + test)
         script.flush()
-        subprocess.run(['node', script.name, str(version)], input=json.dumps(rows).encode(), check=True)
+        subprocess.run(['node', script.name, str(version)], input=json.dumps(cases).encode(), check=True)
     print(f'{len(rows)} image cache v{version} frames passed')
 
 
