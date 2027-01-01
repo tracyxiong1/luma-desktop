@@ -129,7 +129,7 @@ def probe_command(name, *, luma_first=False, fixed_travel=False, xfce=False, pix
         args[args.index('--line-wheel')] = '--pixel-notch'
     if fixed_travel:
         args += ['--disable-smooth-scrolling', '--trace-reversals']
-    if xfce or peer_resources:
+    if xfce or (peer_resources and name != 'wayvnc'):
         args.append('--xfce')
     if peer_resources:
         args.append('--peer-resources')
@@ -445,7 +445,7 @@ def main(argv=None):
     bench.add_argument('--scroll-clock', choices=('raf', 'timer', 'paced'),
                        help='peers and wayvnc wheel dispatch via frames (default) or fixed 25 Hz, relative timer for wayvnc only')
     bench.add_argument('--peer-resources', action='store_true',
-                       help='include Xfce and compare CPU, PSS and downlink in a 15-second idle window')
+                       help='compare idle CPU, PSS and downlink for 15 seconds with Xfce or WayVNC on Sway')
     bench.add_argument('--guest-background', action='store_true',
                        help='retain normal Chrome background networking for a separate idle resource comparison')
     bench.add_argument('--xfce', action='store_true', help='run VNC peers with a private Xfce desktop')
@@ -496,7 +496,7 @@ def main(argv=None):
             bench.error('--xfce and --peer-resources need a VNC comparison')
         if args.guest_background and not args.peer_resources:
             bench.error('--guest-background requires --peer-resources')
-        if args.scenario == 'wayvnc' and (args.xfce or args.peer_resources):
+        if args.scenario == 'wayvnc' and args.xfce:
             bench.error('WayVNC requires its own Sway desktop')
         if args.scroll_clock and args.scenario not in ('peers', 'wayvnc'):
             bench.error('--scroll-clock is only available for peers and wayvnc')

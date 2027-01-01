@@ -853,9 +853,9 @@ class Criteria(unittest.TestCase):
                 self.assertIn(arg, command)
         for suite in ('ci', 'ci-full', 'peers', 'all'):
             self.assertNotIn('wayvnc', cli.SUITES[suite])
-        for flag in ('--xfce', '--peer-resources'):
+        for flags in (['--xfce'], ['--xfce', '--peer-resources']):
             with self.assertRaises(SystemExit), redirect_stderr(io.StringIO()):
-                cli.main(['bench', 'wayvnc', flag, '--dry-run'])
+                cli.main(['bench', 'wayvnc', *flags, '--dry-run'])
         doc = peers(('WayVNC',))
         doc['selection'] = 'wayvnc'
         board = leaderboard(doc)
@@ -868,6 +868,49 @@ class Criteria(unittest.TestCase):
         self.assertEqual(leaderboard(doc)['code'], 2)
         doc['reports'][0]['scroll_cycles'] = 4
         doc['reports'][0]['sway_scroll_factor'] = 'native'
+        self.assertEqual(leaderboard(doc)['code'], 2)
+
+    def test_sway_idle_keeps_calibration_and_scores_resources_separately(self):
+        for flags in ([], ['--guest-background']):
+            out = io.StringIO()
+            with redirect_stdout(out):
+                self.assertEqual(cli.main(['bench', 'wayvnc', '--peer-resources', '--scroll-clock', 'paced',
+                                           *flags, '--dry-run']), 0)
+            commands = out.getvalue().splitlines()
+            self.assertEqual(len(commands), 4)
+            self.assertEqual(sum('--luma-first' in c for c in commands), 2)
+            for command in commands:
+                self.assertNotIn('--xfce', command)
+                self.assertEqual('--local-guest' in command, not flags)
+                for arg in ('--peer wayvnc', '--peer-resources', '--wayvnc-scroll-factor 2/3',
+                            '--scroll-cycles 4', '--scroll-clock paced', '--disable-smooth-scrolling'):
+                    self.assertIn(arg, command)
+        doc = peers(('WayVNC',))
+        doc['selection'] = 'wayvnc'
+        for r in doc['reports']:
+            r.update(peer_resources=True, guest_background='disabled', guest_age_s={'Luma': 80, 'WayVNC': 89})
+            for name in ('Luma', 'WayVNC'):
+                scope = 'WayVNC · ' + name
+                observe(r, 'cpu', scope, [3 if name == 'Luma' else 1], '% core')
+                observe(r, 'pss', scope, [725], 'MiB')
+                observe(r, 'downlink', scope, [52], 'B/s')
+        board = leaderboard(doc)
+        self.assertEqual((board['code'], len(board['checks'])), (0, 7))
+        self.assertEqual({c['key']: c['gap'] for c in board['resources']}, {'cpu': 2, 'pss': 0, 'downlink': 0})
+        doc['leaderboard'] = board
+        self.assertIn('Sway、WayVNC 和 websockify', ''.join(decisions(doc)))
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'report.json'
+            path.write_text(json.dumps(doc))
+            read_baseline(path)
+            for change in (dict(guest_age_s=None), dict(guest_background=None),
+                           dict(guest_age_s={'Luma': 0, 'WayVNC': 89})):
+                changed = deepcopy(doc)
+                changed['reports'][0].update(change)
+                path.write_text(json.dumps(changed))
+                with self.assertRaises(ValueError):
+                    read_baseline(path)
+        doc['reports'][0]['guest_background'] = 'default'
         self.assertEqual(leaderboard(doc)['code'], 2)
 
     def test_sway_rejected_travel_is_not_a_different_viewport(self):

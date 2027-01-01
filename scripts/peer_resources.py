@@ -17,8 +17,11 @@ class PeerResources:
         self.guest_members = {}
         self.meter = runpy.run_path(str(Path(__file__).with_name('measure-idle-resources.py')))
 
-    def queue_guest(self, command, *, isolated):
-        name = 'luma' if '--ozone-platform=wayland' in command else self.peer
+    def queue_guest(self, name, command, *, isolated):
+        # Both Sway and Luma run native Wayland guests. Keep the endpoint
+        # chosen by the launcher across deferred startup and PID registration.
+        if name not in self.roots:
+            raise ValueError(f'unknown Chrome endpoint {name}')
         if name in self.pending:
             raise ValueError(f'duplicate Chrome guest for {name}')
         self.pending[name] = (command, isolated)
@@ -29,7 +32,7 @@ class PeerResources:
         # preceding endpoint's diagnostics cannot age it or share its PSS.
         command, environment = self.pending.pop(name)
         with ExitStack() as cleanup:
-            process = start(command, isolated=environment, cleanup=cleanup)
+            process = start(command, isolated=environment, cleanup=cleanup, guest=name)
             yield
             if process.poll() is not None:
                 raise RuntimeError(f'{name} Chrome exited before cleanup')
@@ -54,10 +57,11 @@ class PeerResources:
             finally:
                 os.close(fd)
 
-    def record(self, command, process):
-        platform = next((arg for arg in command if str(arg).startswith('--ozone-platform=')), None)
-        endpoint = 'luma' if platform == '--ozone-platform=wayland' else self.peer
-        role = 'guest' if platform else Path(command[0]).name
+    def record(self, command, process, *, guest=None):
+        endpoint = self.peer if guest is None else guest
+        role = Path(command[0]).name if guest is None else 'guest'
+        if guest is None and any(str(arg).startswith('--ozone-platform=') for arg in command):
+            raise ValueError('missing Chrome endpoint')
         roots = self.roots[endpoint]
         if role in roots or process.pid in roots.values():
             raise ValueError(f'duplicate measured process for {endpoint} / {role}')

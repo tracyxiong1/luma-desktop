@@ -17,6 +17,7 @@
 | 对比两种 VNC 桌面 | `./luma bench peers` | 每个对手 4 轮，按指标检查目标 |
 | 增加 KasmVNC 自带的网页查看器 | `./luma bench peers --kasm` | 三个对手各 4 轮，统一用 50 px 滚轮事件 |
 | 独立对比 WayVNC 和 Sway | `./luma bench wayvnc` | 每端连续滚动 480 次，实收行程一致才计分 |
+| 对比原生 Wayland 空闲资源 | `./luma bench wayvnc --peer-resources` | 单列 Luma 和 WayVNC 加 Sway 的单核 CPU、PSS 和每秒下行 |
 | 比较低带宽画质 | `./luma bench peers --kasm --novnc-quality 0` | 只修改使用 noVNC 的对照端 |
 | 在两种 VNC 上运行 Xfce | `./luma bench peers --xfce` | 独立计分，保留窗口管理器、面板和桌面 |
 | 比较空闲资源 | `./luma bench peers --kasm --peer-resources` | 对照端启用 Xfce，额外采集单核 CPU、PSS 和每秒下行 |
@@ -189,6 +190,8 @@ python3 -B scripts/peer_wayvnc.py
 ./luma bench wayvnc --scroll-clock timer --novnc-quality 0 --repeat 8
 ./luma bench wayvnc --scroll-clock paced --repeat 8
 ./luma bench wayvnc --scroll-clock paced --novnc-quality 0 --repeat 8
+./luma bench wayvnc --scroll-clock paced --peer-resources
+./luma bench wayvnc --scroll-clock paced --peer-resources --guest-background
 ```
 
 Sway 1.7 使用无头输出、Pixman、2240 × 1408、2× 缩放和 60 Hz。WayVNC 0.5 使用[默认的每秒 30 帧上限](https://manpages.debian.org/bookworm/wayvnc/wayvnc.1.en.html)，通过私有 Unix 套接字连接到只监听本机、需要认证的网桥。对照端使用独立的 Sway 会话总线。该场景单独运行，`peers`、`all` 和两个 CI 套件均不要求安装它。
@@ -209,11 +212,13 @@ Sway 1.7 使用无头输出、Pixman、2240 × 1408、2× 缩放和 60 Hz。WayV
 
 对标默认给两端的客体 Chrome 同时设置 `--disable-background-networking` 和 `--disable-component-update`，减少短时间内后台任务的干扰。测试页面只访问本机。要检查这种设置对资源的影响，可单独执行 `./luma bench peers --kasm --peer-resources --guest-background`，保留浏览器默认后台行为。浏览器的 CPU 和内存都可能随设置改变。两种配置分开计分，不能混作版本基线。
 
-`--peer-resources` 会同时启用 `--xfce`。两端完成同样的滚动和键鼠操作后，保持连接并静置 4 秒。接下来的 15 秒每隔 5 秒采样一次，记录整段时间占用的单核 CPU、窗口末尾的 PSS 和每秒下行字节数。Linux 需要允许当前用户读取自己启动的进程的 `/proc/<pid>/smaps_rollup`。缺少样本、服务退出或重连都会使这次对照无效。
+在 X11 上，`--peer-resources` 会同时启用 `--xfce`。在 `wayvnc` 场景中，对照端继续使用 Sway，双方各滚动 480 次，结果与 X11 分开统计。两端完成同样的滚动和键鼠操作后，保持连接并静置 4 秒。接下来的 15 秒每隔 5 秒采样一次，记录整段时间占用的单核 CPU、窗口末尾的 PSS 和每秒下行字节数。Linux 需要允许当前用户读取自己启动的进程的 `/proc/<pid>/smaps_rollup`。缺少样本、服务退出或重连都会使这次对照无效。
 
 资源对照在轮到某端时才启动它的 Chrome。采集结束后先停止浏览器并确认子进程退出，再测另一端。两套桌面服务全程保留。报告记录每端从启动 Chrome 到第一次空闲采样的时长，便于确认先后顺序对采样的影响。
 
-总量包括桌面服务和客体 Chrome 两部分，明细分开列出。Luma 侧包括会话管理器及其子进程。对照端包括独立的 Xfce、显示服务、VNC 服务及所需的 websockify。两侧都排除本机查看器、测试网页服务器和模拟网络的中继。报告中差值为 Luma 各配对组最高均值减去对手最低均值，正值表示仍有差距。终端和 HTML 报告单列达到同组最低水平的资源项数。每项以未舍入的差值小于或等于零为目标，离线可读取 `targets.csv` 中 `kind=resource` 各行的 `gap`。常驻服务不同，资源目标和七项交互目标分别统计。对标命令的退出码只反映交互目标和测量完整性。与自身前后版本做对比时，两次都要带上相同选项。
+总量包括桌面服务和客体 Chrome 两部分，明细分开列出。Luma 侧包括会话管理器及其子进程。X11 对照端包括独立的 Xfce、显示服务、VNC 服务及所需的 websockify。Wayland 对照端包括独立的 D-Bus 会话总线、Sway、WayVNC 和 websockify。两侧都排除本机查看器、测试网页服务器和模拟网络的中继。
+
+报告中差值为 Luma 各配对组最高均值减去对手最低均值，正值表示仍有差距。终端和 HTML 报告单列达到同组最低水平的资源项数。每项以未舍入的差值小于或等于零为目标，离线可读取 `targets.csv` 中 `kind=resource` 各行的 `gap`。常驻服务不同，资源目标和七项交互目标分别统计。对标命令的退出码只反映交互目标和测量完整性。与自身前后版本做对比时，两次都要带上相同选项。
 
 ### 输入与画面校验
 

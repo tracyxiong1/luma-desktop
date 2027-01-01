@@ -26,6 +26,7 @@ scripts/build.sh --release
 | Compare with TigerVNC and x11vnc | `./luma bench peers` |
 | Add KasmVNC and its own viewer | `./luma bench peers --kasm` |
 | Compare WayVNC on Sway separately | `./luma bench wayvnc` |
+| Compare idle CPU, PSS and downlink on two native Wayland desktops | `./luma bench wayvnc --peer-resources` |
 | Request lower JPEG quality from noVNC peers | `./luma bench peers --kasm --novnc-quality 0` |
 | Include Xfce on both VNC peers | `./luma bench peers --xfce` |
 | Compare connected idle CPU, PSS and downlink | `./luma bench peers --kasm --peer-resources` |
@@ -193,6 +194,8 @@ python3 -B scripts/peer_wayvnc.py
 ./luma bench wayvnc --scroll-clock timer --novnc-quality 0 --repeat 8
 ./luma bench wayvnc --scroll-clock paced --repeat 8
 ./luma bench wayvnc --scroll-clock paced --novnc-quality 0 --repeat 8
+./luma bench wayvnc --scroll-clock paced --peer-resources
+./luma bench wayvnc --scroll-clock paced --peer-resources --guest-background
 ```
 
 Sway 1.7 runs on a 2240 × 1408 headless Pixman output at 2× scale and 60 Hz with a private session bus. WayVNC 0.5 uses its [default 30 FPS limit](https://manpages.debian.org/bookworm/wayvnc/wayvnc.1.en.html). It serves a private Unix socket through an authenticated loopback bridge. This scenario is optional and separate from `peers`, `all` and the CI suites.
@@ -213,11 +216,13 @@ Keep scores and baselines separate for all three clocks. Both timer modes requir
 
 To limit unrelated work during a short measurement, the harness passes `--disable-background-networking` and `--disable-component-update` to both guest Chrome instances. The page uses only loopback resources. Run `./luma bench peers --kasm --peer-resources --guest-background` separately to check sensitivity to Chrome's default background behavior. This setting can affect both CPU and memory. Keep it consistent across builds and score each configuration separately.
 
-`--peer-resources` implies `--xfce`. After the same scroll, key and pointer sequence, each endpoint stays connected and settles for four seconds. Samples at 0, 5, 10 and 15 seconds measure CPU as a percentage of one core over the interval, final PSS and downstream bytes per second. Linux must allow reading `/proc/<pid>/smaps_rollup` for the launched processes. Missing samples, service exits or a reconnect invalidate the comparison.
+For X11, `--peer-resources` enables `--xfce`. For `wayvnc`, it keeps Sway and the same 480 inputs per endpoint. Keep these groups separate. After the same scroll, key and pointer sequence, each endpoint stays connected and settles for four seconds. Samples at 0, 5, 10 and 15 seconds measure CPU as a percentage of one core over the interval, final PSS and downstream bytes per second. Linux must allow reading `/proc/<pid>/smaps_rollup` for the launched processes. Missing samples, service exits or a reconnect invalidate the comparison.
 
 For resource trials, start each guest Chrome immediately before its own turn. Close it and verify worker exit before measuring the other endpoint. Both desktops stay up. The report records Chrome age at the first idle sample on each side so that launch-order effects are visible.
 
-The report counts desktop services and guest Chrome together and shows each separately. It follows the Luma session manager and its children, or the private Xfce desktop, display server, VNC server and websockify where needed. Both sides exclude the viewer, page fixture and network relay. A positive gap means the largest Luma group mean exceeds the lowest peer mean. The terminal and HTML report count idle resource goals met. The goal for each metric is an unrounded gap of zero or less. To check it offline, read `gap` where `kind=resource` in `targets.csv`. Desktops run different background services, so the peer command reports these goals separately. Its exit code covers interaction targets and measurement integrity. Keep the options identical when comparing two builds.
+The report counts desktop services and guest Chrome together and shows each separately. Luma includes its session manager and children. X11 peers include the private Xfce desktop, display server, VNC server and websockify where needed. The Wayland peer includes its private D-Bus session, Sway, WayVNC and websockify. Both sides exclude the viewer, page fixture and test network relay.
+
+A positive gap means the largest Luma group mean exceeds the lowest peer mean. The terminal and HTML report count idle resource goals met. The goal for each metric is an unrounded gap of zero or less. To check it offline, read `gap` where `kind=resource` in `targets.csv`. Desktops run different background services, so the peer command reports these goals separately. Its exit code covers interaction targets and measurement integrity. Keep the options identical when comparing two builds.
 
 ### Inputs and recovery
 
