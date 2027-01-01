@@ -23,7 +23,7 @@ def main():
                 const socket = Object.assign(new EventTarget(), {
                     readyState:WebSocket.OPEN, bufferedAmount:0,
                     send(data) {
-                        if (typeof data === 'string' && data.startsWith('luma-health:'))
+                        if (typeof data === 'string' && (data.startsWith('luma-health:') || data.startsWith('h:')))
                             setTimeout(() => socket.dispatchEvent(new MessageEvent('message', {data})), 5);
                     }
                 });

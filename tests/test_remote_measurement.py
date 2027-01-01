@@ -76,6 +76,25 @@ class ViewerTests(unittest.TestCase):
         phase.record('luma-health:next', True, 1.26)
         self.assertFalse(phase.ready(1.27))
 
+    def test_recovery_waits_for_the_matching_echo_in_either_format(self):
+        for prefix in ('luma-health:', 'h:'):
+            with self.subTest(prefix=prefix):
+                phase = IdleRecoveryPhase()
+                first, second = prefix + 'A' * 22, prefix + 'B' * 21 + 'A'
+                phase.record(first, True, 1)
+                phase.record(phase.pixel_request, True, 1.01)
+                phase.record(b'update', False, 1.10)
+                phase.record(second, False, 1.11)
+                self.assertFalse(phase.ready(1.11))
+                self.assertEqual(phase.snapshot(1.11), dict(probe_age_ms=110, pixel_age_ms=100, frame_age_ms=10))
+                phase.record(first, False, 1.12)
+                self.assertTrue(phase.ready(1.12))
+                phase.record(second, True, 1.12)
+                phase.record(first, False, 1.14)
+                self.assertFalse(phase.ready(1.14))
+                phase.record(second, False, 1.15)
+                self.assertTrue(phase.ready(1.15))
+
     def test_launch_modes(self):
         self.assertEqual(launch_flags('headless', 'hd'), ['--direct-desktop'])
         self.assertEqual(launch_flags('headless', 'low-bandwidth'), ['--direct-desktop', '--low-bandwidth'])

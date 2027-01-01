@@ -341,7 +341,7 @@ def exercise(run, runtime, page, proxy, results, product):
             if urlsplit(socket.url).path == '/websocket':
                 for event, samples in [('framesent', probes), ('framereceived', replies)]:
                     socket.on(event, lambda frame, log=samples: log.append(time.monotonic())
-                              if isinstance(frame, str) and frame.startswith('luma-health:') else None)
+                              if isinstance(frame, str) and frame.startswith(('luma-health:', 'h:')) else None)
 
         page.on('websocket', track_echo)
     if results['interrupt_input'] or results['chrome_tabs']:

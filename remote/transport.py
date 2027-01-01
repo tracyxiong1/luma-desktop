@@ -44,6 +44,7 @@ BROWSER_LIMITS = {
     'connect_timeout_s': 8.0,
     'probe_interval_s': 1.0,
     'base64_probes': True,
+    'short_probe_prefix': True,
     'probe_timeout_s': 3.0,
     'graphics_timeout_s': 3.0,
     'graphics_progress_limit_s': 12.0,
@@ -159,7 +160,7 @@ class BoundedWebSocket(CompatibleWebSocket):
                 raise Expired('frame_protocol')
         if opcode == 1:
             # Fixed-length text controls only. Keep accepting legacy hex probes.
-            if not final or self.fragmenting or (size not in (34, 44) and not (self.receipt_window and size == 30)):
+            if not final or self.fragmenting or (size not in (24, 34, 44) and not (self.receipt_window and size == 30)):
                 raise Expired('health_protocol')
         elif opcode >= 8:
             if not final or size > 125:
@@ -260,7 +261,7 @@ class BoundedWebSocket(CompatibleWebSocket):
                 continue
             # A 16-byte nonce uses 22 unpadded Base64 characters. The final
             # character carries two bits and its four unused bits must be zero.
-            if not re.fullmatch(b'luma-health:(?:[0-9a-f]{32}|[A-Za-z0-9+/]{21}[AQgw])', payload):
+            if not re.fullmatch(b'luma-health:[0-9a-f]{32}|(?:luma-health|h):[A-Za-z0-9+/]{21}[AQgw]', payload):
                 raise Expired('health_protocol')
             if len(self.health_replies) >= LIMITS['control_frames']:
                 raise Expired('health_limit')
