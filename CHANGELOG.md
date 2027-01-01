@@ -14,6 +14,7 @@
 - 可在本地运行 `./luma bench ci` 检查桌面性能预算，用 `./luma compare` 对比两次测量，或[运行同类产品对照](https://github.com/tracyxiong1/luma-desktop/blob/main/harness/README.zh-CN.md)。
 - 固定行程对照报告会逐段比较客体网页收到的滚轮增量和页面采样位移。已有配对可用 `./luma report` 离线复核。
 - 同类产品对照会在滚动前等待卡片区连续稳定 250 ms，固定行程报告会列出两端的画面变化和额外等待时间。
+- 可运行 `./luma bench wayvnc --peer-resources`，在两个原生 Wayland 桌面上对比空闲 CPU、PSS 和下行流量。
 
 ### 优化
 

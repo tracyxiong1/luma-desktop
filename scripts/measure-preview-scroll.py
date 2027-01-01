@@ -1650,7 +1650,7 @@ def idle_scroll(canvas, point, log, start_y, connection, control, step=60):
 
 
 def chrome_lists(stack, start, private, base, session, display, auth, tab, chrome, sidebar, large_window, row_height, cards, scale, trace_pointer, feed, check_cursor, changing_title, two_axis, disable_smooth, floating_bar=False, peer='tiger', web_input=False, matched_pane=False, *, local_guest=False, desktop_env=None,
-                 luma_only=False, guest_probe=None):
+                 luma_only=False, guest_probe=None, queue_guest=None):
     # The page records its own scroll positions without a debugging port.
     html = b"""<!doctype html><meta charset=utf-8><title>Scroll comparison</title>
     <style>body{margin:0;font:16px sans-serif}header{background:#1030ff;height:28px;position:sticky;top:0}
@@ -1843,14 +1843,18 @@ def chrome_lists(stack, start, private, base, session, display, auth, tab, chrom
     for name, platform, env in (*references, ('luma', 'wayland', luma)):
         # X11 needs an explicit device scale. Wayland follows the output
         # when the viewer switches to HD, so forcing it would double it.
-        start([chrome, '--no-first-run', '--no-default-browser-check', '--disable-gpu', *policy,
-               *(['--disable-smooth-scrolling'] if disable_smooth else []),
-               *(['--force-device-scale-factor=2'] if scale == 2 and platform == 'x11' else []),
-               f'--ozone-platform={platform}', f'--user-data-dir={private/name}',
-               '--window-size=1080,640' if large_window else '--window-size=720,500',
-               '--window-position=20,32' if large_window else '--window-position=180,90',
-               ("" if tab else "--app=") + f'http://127.0.0.1:{server.server_port}/{name}' +
-               ('?history' if tab else '')], isolated=env)
+        command = [chrome, '--no-first-run', '--no-default-browser-check', '--disable-gpu', *policy,
+                   *(['--disable-smooth-scrolling'] if disable_smooth else []),
+                   *(['--force-device-scale-factor=2'] if scale == 2 and platform == 'x11' else []),
+                   f'--ozone-platform={platform}', f'--user-data-dir={private/name}',
+                   '--window-size=1080,640' if large_window else '--window-size=720,500',
+                   '--window-position=20,32' if large_window else '--window-position=180,90',
+                   ("" if tab else "--app=") + f'http://127.0.0.1:{server.server_port}/{name}' +
+                   ('?history' if tab else '')]
+        if queue_guest is not None:
+            queue_guest(name, command, isolated=env)
+        else:
+            start(command, isolated=env)
 
 
 def check_history(page, canvas, point, base):
@@ -2085,9 +2089,12 @@ def main():
     if args.wayvnc_scroll_factor != 'native' and args.peer != 'wayvnc':
         parser.error('--wayvnc-scroll-factor is only for --peer wayvnc')
     if args.peer == 'wayvnc':
-        if args.xfce or args.peer_resources or not (args.hd and args.chrome and args.tab and args.pixel_notch
+        if args.xfce or not (args.hd and args.chrome and args.tab and args.pixel_notch
                 and args.matched_pane and args.web_input and args.idle and args.from_dock and args.mbps == 4):
-            parser.error('WayVNC needs the calibrated 4 Mbps HD Chrome pair without --xfce or --peer-resources')
+            parser.error('WayVNC needs the calibrated 4 Mbps HD Chrome pair without --xfce')
+        if args.peer_resources and (args.scroll_cycles != 4 or args.wayvnc_scroll_factor != '2/3'
+                                    or not args.disable_smooth_scrolling or not args.trace_reversals):
+            parser.error('WayVNC idle resources require four calibrated fixed-travel scroll cycles')
     elif args.peer_resources and not (args.xfce and args.matched_pane and args.web_input):
         parser.error('--peer-resources needs Xfce, matched cards and trusted input')
     if args.matched_pane and not (use_browser and args.cards and args.sidebar and args.large_window):
@@ -2124,12 +2131,12 @@ def main():
             from peer_resources import PeerResources
             meter = PeerResources(supervisor, args.peer)
 
-        def start(command, *, isolated=None, cleanup=stack, pass_fds=(), **env):
+        def start(command, *, isolated=None, cleanup=stack, pass_fds=(), guest=None, **env):
             process = subprocess.Popen(command, env=isolated or dict(os.environ, **env), pass_fds=pass_fds,
                                        stdout=process_log, stderr=process_log)
             cleanup.callback(stop, process)
             if meter:
-                meter.record(command, process)
+                meter.record(command, process, guest=guest)
             return process
 
         peer, web = args.peer, port()
@@ -2163,11 +2170,11 @@ def main():
             desktop_running, desktop_env = start_desktop(start, private/'xfce', display, auth, scale)
             packages += PACKAGES
         if use_browser:
-            launch_guest = meter.queue_guest if meter else start
-            chrome_lists(stack, launch_guest, private, base, session, display, auth, args.tab, executable,
+            chrome_lists(stack, start, private, base, session, display, auth, args.tab, executable,
                          args.sidebar, args.large_window, args.row_height or 36, args.cards, scale, args.trace_pointer, args.feed, args.check_cursor, args.changing_title, args.two_axis,
                          args.disable_smooth_scrolling, args.floating_bar, peer, args.web_input, args.matched_pane,
-                         local_guest=args.local_guest, desktop_env=desktop_env)
+                         local_guest=args.local_guest, desktop_env=desktop_env,
+                         queue_guest=meter.queue_guest if meter else None)
         else:
             app = [sys.executable, __file__, '--show-grid' if args.grid else '--list']
             start(app + [base/f'{peer}-scroll.txt'], LD_LIBRARY_PATH=str(ROOT/'.local/compat/usr/lib/x86_64-linux-gnu'),

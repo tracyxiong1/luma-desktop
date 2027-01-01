@@ -134,12 +134,18 @@ def read_baseline(path):
                 validate_pane(report['scroll_pane'])
             if type(report.get('interrupted_attempts', 0)) is not int or report.get('interrupted_attempts', 0) < 0:
                 raise ValueError('invalid interruption count')
-            if 'guest_age_s' in report:
-                ages = report['guest_age_s']
+            native_idle = (report.get('peer') == PEERS['wayvnc'] and report.get('peer_resources')
+                           and report['execution'] == 'passed' and not report['missing'])
+            if native_idle and report.get('guest_background') not in ('disabled', 'default'):
+                raise ValueError('missing Wayland guest background policy')
+            if 'guest_age_s' in report or native_idle:
+                ages = report.get('guest_age_s')
                 if not isinstance(ages, dict) or set(ages) != {'Luma', report.get('peer')}:
                     raise ValueError('unmatched guest ages')
                 for endpoint in ages:
-                    number(ages, endpoint)
+                    age = number(ages, endpoint)
+                    if native_idle and age == 0:
+                        raise ValueError('missing Wayland guest age')
             seen = set()
             for item in report['metrics']:
                 metric = (item['key'], item['scope'])
@@ -356,6 +362,8 @@ def decisions(document):
             yield '</details>'
         if resources := board.get('resources'):
             yield f'<h3>空闲资源对照 · {resource_progress(resources)} 项达到同组最低水平</h3>'
+            if document.get('selection') == 'wayvnc':
+                yield '<p>计入 Luma 会话管理器及子进程，对端计入独立的会话总线、Sway、WayVNC 和 websockify。两端都在轮到自己时启动原生 Wayland 客体。</p>'
             yield ('<p>完成相同操作后静置 4 秒，再测 15 秒。统计桌面服务与客体 Chrome 的进程树，排除查看器和中继。'
                    '差值为 Luma 各组均值的最大值减去对照端最低均值。按未舍入的差值判断，小于或等于零即达标。'
                    '不同桌面的常驻服务存在差异，空闲资源目标单独统计，不计入交互准出。</p>')

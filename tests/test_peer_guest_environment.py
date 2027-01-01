@@ -94,6 +94,30 @@ class GuestEnvironmentTests(unittest.TestCase):
         self.assertEqual((x11['DISPLAY'], x11['XAUTHORITY']), (':440', '/private/auth'))
         return x11
 
+    def test_native_resource_pair_defers_two_distinct_wayland_guests(self):
+        start, queue = Mock(), Mock()
+        sway = dict(XDG_RUNTIME_DIR='/private/sway', DBUS_SESSION_BUS_ADDRESS='unix:path=/private/sway/bus',
+                    WAYLAND_DISPLAY='wayland-0')
+        with ExitStack() as stack, redirect_stdout(StringIO()), \
+                patch.dict(CHROME_LISTS.__globals__, HTTPServer=Mock(return_value=nullcontext(Mock(server_port=9001))),
+                           Thread=Mock()), patch.object(subprocess, 'check_output', return_value='Chrome fixture'):
+            CHROME_LISTS(stack, start, self.private, self.private, self.session, None, None, tab=True,
+                         chrome='/usr/bin/chromium', sidebar=0, large_window=True, row_height=36,
+                         cards=True, scale=2, trace_pointer=True, feed=False, check_cursor=True,
+                         changing_title=False, two_axis=False, disable_smooth=True, local_guest=True,
+                         desktop_env=sway, peer='wayvnc', queue_guest=queue)
+        start.assert_not_called()
+        self.assertEqual([c.args[0] for c in queue.call_args_list], ['wayvnc', 'luma'])
+        for call, desktop, display in zip(queue.call_args_list, ('sway', 'Luma'), ('wayland-0', 'luma-1')):
+            endpoint, command = call.args
+            env = call.kwargs['isolated']
+            self.assertEqual((env['XDG_CURRENT_DESKTOP'], env['WAYLAND_DISPLAY']), (desktop, display))
+            self.assertIn('--ozone-platform=wayland', command)
+            self.assertIn(f'--user-data-dir={self.private/endpoint}', command)
+            self.assertIn('--disable-background-networking', command)
+            self.assertNotIn('DISPLAY', env)
+            self.assertNotIn('XAUTHORITY', env)
+
     def test_xfce_and_luma_only_use_their_own_display_and_session_bus(self):
         x11 = self.launch(desktop=self.xfce)
         self.assertEqual(x11['DBUS_SESSION_BUS_ADDRESS'], self.xfce['DBUS_SESSION_BUS_ADDRESS'])

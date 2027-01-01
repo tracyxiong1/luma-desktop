@@ -322,6 +322,39 @@ class ScrollHarness(unittest.TestCase):
             changed = dict(data, wayvnc=dict(data['wayvnc'], **change))
             self.assertEqual(status(self.read(changed, 0)), 2)
 
+    def test_native_idle_requires_both_guests_and_each_service(self):
+        data = pair_result()
+        data['wayvnc'] = data.pop('tiger')
+        for order, (name, row) in enumerate(data.items(), 1):
+            roles = ('session', 'guest') if name == 'luma' else ('dbus-daemon', 'sway', 'wayvnc', 'websockify', 'guest')
+            parts = {role: dict(cpu_percent_of_one_core=1, pss_final_kib=1024) for role in roles}
+            idle = dict(seconds=15, guest_age_s=80 + order, sent_down=480, components=parts,
+                        desktop_totals=dict(cpu_percent_of_one_core=len(parts), pss_final_kib=len(parts) * 1024))
+            row.update(inputs=480, scroll_cycles=4, wheel_unit='pixel', wheel_delta=50, order=order,
+                       peer_desktop='Sway', wheel_segments=[2400, -2400] * 12, sway_scroll_factor='2/3',
+                       guest_background='disabled', disable_smooth_scrolling=True, idle_resources=idle)
+        data['wayvnc'].update(sway_windows=[dict(width=1048, height=598)], novnc_quality=6)
+        trial = self.read(data, 0)
+        self.assertEqual(status(trial), 0)
+        self.assertTrue(trial['peer_resources'])
+        self.assertEqual(trial['guest_age_s'], {'Luma': 81, 'WayVNC': 82})
+        for name, row in data.items():
+            idle = row['idle_resources']
+            for role in idle['components']:
+                components = {k: v for k, v in idle['components'].items() if k != role}
+                n = len(components)
+                replacement = dict(idle, components=components, desktop_totals=dict(
+                    cpu_percent_of_one_core=n, pss_final_kib=n * 1024))
+                broken = dict(data, **{name: dict(row, idle_resources=replacement)})
+                self.assertEqual(status(self.read(broken, 0)), 2)
+            for change in (dict(order=3 - row['order']), dict(guest_background='default'),
+                           dict(disable_smooth_scrolling=False),
+                           dict(idle_resources=dict(idle, guest_age_s=0)),
+                           dict(idle_resources={k: v for k, v in idle.items() if k != 'guest_age_s'})):
+                self.assertEqual(status(self.read(dict(data, **{name: dict(row, **change)}), 0)), 2)
+            missing = {k: v for k, v in row.items() if k != 'idle_resources'}
+            self.assertEqual(status(self.read(dict(data, **{name: missing}), 0)), 2)
+
     def test_long_sway_trial_requires_all_four_continuous_paths_on_both_ends(self):
         data = pair_result()
         data['wayvnc'] = data.pop('tiger')

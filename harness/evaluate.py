@@ -282,6 +282,23 @@ def validate_scroll_clock(report):
                 validate_short_dispatch(row, name)
 
 
+def validate_sway_idle(luma, other):
+    # The two native Chrome roots are siblings of their desktop services.
+    # Count the peer's authenticated bridge as well as the display server.
+    orders = (luma.get('order'), other.get('order'))
+    if any(type(n) is not int for n in orders) or orders not in ((1, 2), (2, 1)):
+        raise ValueError('invalid Wayland idle measurement order')
+    if luma.get('guest_background') not in ('disabled', 'default'):
+        raise ValueError('missing Wayland guest background policy')
+    if luma.get('scroll_cycles') != 4 or luma.get('disable_smooth_scrolling') is not True:
+        raise ValueError('expected four fixed-travel cycles before Wayland idle sampling')
+    for row, roots in ((luma, {'session', 'guest'}),
+                       (other, {'dbus-daemon', 'sway', 'wayvnc', 'websockify', 'guest'})):
+        idle = row['idle_resources']
+        if set(idle['components']) != roots or not number(idle, 'guest_age_s'):
+            raise ValueError('incomplete Wayland idle resources')
+
+
 def pair(data, report):
     endpoint, = PEERS.keys() & data.keys()
     luma, other = data['luma'], data[endpoint]
@@ -314,9 +331,12 @@ def pair(data, report):
     report['wheel_delta'] = luma.get('wheel_delta')
     report['motion_detection'] = luma.get('motion_detection')
     report['peer_resources'] = 'idle_resources' in luma
+    desktop = 'Sway' if endpoint == 'wayvnc' else 'Xfce'
     if report['peer_resources'] != ('idle_resources' in other) or (
-            report['peer_resources'] and report['peer_desktop'] != 'Xfce'):
+            report['peer_resources'] and report['peer_desktop'] != desktop):
         raise ValueError('unmatched idle resource workload')
+    if report['peer_resources'] and endpoint == 'wayvnc':
+        validate_sway_idle(luma, other)
     if report['peer_resources'] and any('guest_age_s' in row['idle_resources'] for row in (luma, other)):
         report['guest_age_s'] = {name: number(row['idle_resources'], 'guest_age_s')
                                  for name, row in (('Luma', luma), (peer, other))}

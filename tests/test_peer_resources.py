@@ -53,9 +53,10 @@ class PeerIdle(unittest.TestCase):
 
         with patch('scripts.peer_resources.runpy.run_path', return_value={}):
             meter = PeerResources(record, 'x11vnc')
-        for n, command in enumerate((['Xvfb'], ['x11vnc'], ['google-chrome', '--ozone-platform=x11'],
-                                     ['google-chrome', '--ozone-platform=wayland']), 2):
-            meter.record(command, SimpleNamespace(pid=n))
+        meter.record(['Xvfb'], SimpleNamespace(pid=2))
+        meter.record(['x11vnc'], SimpleNamespace(pid=3))
+        meter.record(['google-chrome', '--ozone-platform=x11'], SimpleNamespace(pid=4), guest='x11vnc')
+        meter.record(['google-chrome', '--ozone-platform=wayland'], SimpleNamespace(pid=5), guest='luma')
         self.assertEqual(meter.roots, {'x11vnc': {'Xvfb': 2, 'x11vnc': 3, 'guest': 4},
                                        'luma': {'session': 1, 'guest': 5}})
         stream = dict(closed=False, sent_down=128)
@@ -86,20 +87,45 @@ class GuestLifetime(unittest.TestCase):
             self.meter = PeerResources(SimpleNamespace(pid=1), 'tiger')
         self.meter.record(['Xtigervnc'], SimpleNamespace(pid=2))
         for name, platform in (('tiger', 'x11'), ('luma', 'wayland')):
-            self.meter.queue_guest(['chrome', '--ozone-platform=' + platform], isolated={'HOME': name})
+            self.meter.queue_guest(name, ['chrome', '--ozone-platform=' + platform], isolated={'HOME': name})
 
     def snapshot(self, roots):
         groups = {role: {pid: dict(start_ticks=pid)} for role, pid in roots.items()}
         groups['guest'][42] = dict(start_ticks=12)
         return groups, dict.fromkeys(groups, True)
 
-    def start(self, command, *, isolated, cleanup):
+    def start(self, command, *, isolated, cleanup, guest):
         name = isolated['HOME']
+        self.assertEqual(name, guest)
         self.events.append(('start', name))
         cleanup.callback(self.events.append, ('stop', name))
-        process = SimpleNamespace(pid=40, poll=lambda: None)
-        self.meter.record(command, process)
+        process = SimpleNamespace(pid=43 if name == 'wayvnc' else 40, poll=lambda: None)
+        self.meter.record(command, process, guest=guest)
         return process
+
+    def test_two_wayland_guests_use_their_own_desktops_in_either_order(self):
+        chrome = ['chrome', '--ozone-platform=wayland']
+        for order in (('luma', 'wayvnc'), ('wayvnc', 'luma')):
+            with patch('scripts.peer_resources.runpy.run_path', return_value=self.meter.meter):
+                self.meter = PeerResources(SimpleNamespace(pid=1), 'wayvnc')
+            for pid, role in enumerate(('dbus-daemon', 'sway', 'wayvnc', 'websockify'), 2):
+                self.meter.record([Path('/bin')/role], SimpleNamespace(pid=pid))
+            with self.assertRaisesRegex(ValueError, 'unknown Chrome endpoint'):
+                self.meter.queue_guest('tiger', chrome, isolated={})
+            with self.assertRaisesRegex(ValueError, 'missing Chrome endpoint'):
+                self.meter.record(chrome, SimpleNamespace(pid=6))
+            for name in ('wayvnc', 'luma'):
+                self.meter.queue_guest(name, chrome, isolated={'HOME': name})
+            with self.assertRaisesRegex(ValueError, 'duplicate Chrome'):
+                self.meter.queue_guest('wayvnc', chrome, isolated={})
+            for name in order:
+                with self.meter.guest(name, self.start):
+                    self.assertEqual(self.meter.roots[name]['guest'], 43 if name == 'wayvnc' else 40)
+                    if name == order[0]:
+                        self.assertNotIn('guest', self.meter.roots[order[1]])
+            self.assertEqual(self.meter.roots['luma'], {'session': 1, 'guest': 40})
+            self.assertEqual(self.meter.roots['wayvnc'], {'dbus-daemon': 2, 'sway': 3, 'wayvnc': 4,
+                                                         'websockify': 5, 'guest': 43})
 
     def test_each_guest_starts_on_its_turn_and_stops_before_the_next(self):
         stream = dict(closed=False, sent_down=0)
