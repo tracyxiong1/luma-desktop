@@ -39,6 +39,65 @@ class DeliveryTest(unittest.TestCase):
         """
         subprocess.run(['node', '-e', code], check=True)
 
+    @unittest.skipUnless(shutil.which('node'), 'viewer tests require Node')
+    def test_card_setup_requires_a_full_quiet_interval_before_dock_entry(self):
+        script = runpy.run_path(str(Path(__file__).resolve().parents[1] / 'scripts/peer_input.py'))
+        code = 'const setup = ' + script['CARD_PANE_SETUP'] + ';' + """
+        import assert from 'node:assert/strict';
+        let now, frames, timer, value;
+        const performance = {now: () => now};
+        const setTimeout = (fire, ms) => timer = {fire, due: now + ms};
+        const clearTimeout = t => { assert.equal(t, timer); timer = null; };
+        const cancelAnimationFrame = () => {};
+        const requestAnimationFrame = callback => queueMicrotask(() => {
+            if (!frames.length) {
+                now = timer.due;
+                timer.fire();
+                return;
+            }
+            const [time, next = value] = frames.shift();
+            now = time;
+            value = next;
+            callback();
+        });
+        const window = {lineProbe: {modes: [], slow: []}, wireQualities: [],
+                        sampleFrame: () => ({previewQuality: 0})};
+        const canvas = {width: 2240, getContext: () => ({getImageData(...rect) {
+            assert.deepEqual(rect, [20, 40, 480, 136]);
+            if (now === 700) {
+                window.lineProbe.modes.push(6, -1);
+                window.wireQualities.push(6);
+            }
+            return {data: [0, 0, 0, 0, value, 0, 0, 0]};
+        }})};
+        function run(samples, trace = false) {
+            now = value = 0;
+            frames = samples;
+            return setup(canvas, [120, 130, trace]);
+        }
+        assert.deepEqual(await run([[125], [250]]),
+                         {pane_stability: {initial_changes: 0, changes: 0, extra_ms: 0}});
+        // A late paint followed by a visually quiet 249 ms is insufficient.
+        assert.deepEqual(await run([[120], [180, 1], [250], [429], [430]]),
+                         {pane_stability: {initial_changes: 1, changes: 1, extra_ms: 180}});
+        assert.equal(now, 430);
+        const failed = /Card pane not stable before input/;
+        await assert.rejects(run([[100]], true), failed);
+        assert.equal(now, 350);
+        await assert.rejects(run([[250]], true), failed);
+        await assert.rejects(run([[150, 1], [300, 0], [450, 1], [600, 0], [750, 1], [900], [1000]], true),
+                             /"changes":5/);
+        assert.equal(now, 1000);
+        assert.deepEqual(window.lineProbe.modes, []);
+        const result = await run([[100, 1], [249, 0], [250], [450, 1], [500], [699], [700]], true);
+        assert.equal(now, 700);
+        assert.deepEqual(result.pane_stability, {initial_changes: 2, changes: 3, extra_ms: 450});
+        assert.deepEqual(result.line_setup, {modes: [6, -1], slow: [], count: 1, preview: 0});
+        assert.equal(window.lineProbe, null);
+        assert.equal(timer, null);
+        """
+        subprocess.run(['node', '--input-type=module', '-e', code], check=True)
+
     def test_active_p95_uses_nearest_rank_for_twenty_intervals(self):
         active = metrics['active_scroll_metrics'](dict(inputs=[0, 200], changes=[*range(20), 200],
                                                      last_dispatch_ms=201, last_visible_ms=202))

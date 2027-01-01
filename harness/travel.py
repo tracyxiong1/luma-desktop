@@ -67,6 +67,18 @@ def positions(directory, key, row):
     return dict(positions=legs, sha256=digest, wheel_sha256=wheel_digest)
 
 
+def pane_stability(setup):
+    if not isinstance(setup, dict):
+        return None
+    initial, changes, extra = (setup.get(k) for k in ('initial_changes', 'changes', 'extra_ms'))
+    # The first observed interval consumes at least 250 ms of the one-second limit.
+    if (type(initial) is int and type(changes) is int and 0 <= initial <= changes
+            and finite_numbers([extra]) and 0 <= extra < 750
+            and (initial > 0 or changes == extra == 0)):
+        return dict(initial_changes=initial, changes=changes, extra_ms=extra)
+    return None
+
+
 def record_travel(report):
     """Only read local probe files on collection or explicit offline replay."""
     if report.get('scenario') != 'pair' or report.get('fixed_travel') is not True:
@@ -94,5 +106,7 @@ def record_travel(report):
         except (OSError, ValueError, TypeError, KeyError, OverflowError, RecursionError):
             trace = None
         observed[name] = dict(wheel=wheel, **(trace or dict(positions=None)))
+        if setup := pane_stability(row.get('pane_stability')):
+            observed[name]['pane_stability'] = setup
     if observed:
         report['page_travel'] = observed

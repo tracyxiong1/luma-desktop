@@ -14,7 +14,7 @@ from .evaluate import PEERS, check_pair_motion, grid_tail, status, validate_pane
 from .exports import csv_exports
 from .metrics import STALL_MS, UNITS, number, percentile, summarize
 from .sensitivity import paired_sensitivity
-from .travel import finite_numbers
+from .travel import finite_numbers, pane_stability
 
 
 LABELS = ('未见异常', '发现问题', '证据不足')
@@ -112,6 +112,8 @@ def read_baseline(path):
                             or not trace['wheel'] or not finite_numbers(trace['wheel'])
                             or trace['positions'] is not None and not finite_numbers(trace['positions'])):
                         raise ValueError('invalid page travel')
+                    if 'pane_stability' in trace and not pane_stability(trace['pane_stability']):
+                        raise ValueError('invalid pane stability')
             if 'novnc_quality' in report and (type(report['novnc_quality']) is not int
                                               or not 0 <= report['novnc_quality'] <= 9
                                               or report.get('peer') == PEERS['kasm']):
@@ -414,10 +416,13 @@ def scroll_rows(report):
 
 
 def page_travel(reports):
-    rows = []
+    rows, setup_rows = [], []
     differing = missing = 0
     for index, report in enumerate(reports, 1):
         for endpoint, trace in report.get('page_travel', {}).items():
+            if setup := trace.get('pane_stability'):
+                setup_rows.append([index, report['peer'], endpoint, setup['initial_changes'],
+                                   setup['changes'], setup['extra_ms']])
             wheel, samples = trace['wheel'], trace['positions']
             observed = sum(map(abs, samples)) if samples is not None else None
             if samples is None:
@@ -429,6 +434,14 @@ def page_travel(reports):
             else:
                 match = '分段一致'
             rows.append([index, report['peer'], endpoint, sum(map(abs, wheel)), observed, match])
+    if setup_rows:
+        changed = sum(row[4] > 0 for row in setup_rows)
+        yield (f'<details><summary>输入前画面稳定检查 · {len(setup_rows)} 个端点记录，'
+               f'{changed} 个检测到变化</summary>')
+        yield ('<p>首次观察 250 ms，画面变化后从最新一帧重新计满 250 ms。'
+               '额外等待从首次观察结束算起，发生在正式滚动之前。旧记录无此数据。</p>')
+        yield from table(['序号', '配对', '受测端', '首个 250 ms 变化帧数', '累计变化帧数', '额外等待 ms'], setup_rows)
+        yield '</details>'
     if rows:
         yield (f'<details><summary>客体页面滚动行程 · {len(rows)} 个端点记录，'
                f'{differing} 个分段不同，{missing} 个缺少采样</summary>')
