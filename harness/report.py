@@ -438,9 +438,9 @@ def page_travel(reports):
         changed = sum(row[4] > 0 for row in setup_rows)
         yield (f'<details><summary>输入前画面稳定检查 · {len(setup_rows)} 个端点记录，'
                f'{changed} 个检测到变化</summary>')
-        yield ('<p>首次观察 250 ms，画面变化后从最新一帧重新计满 250 ms。'
+        yield ('<p>首次观察截至计时达到 250 ms 后采到的第一帧。画面变化后从最新一帧重新计满 250 ms。'
                '额外等待从首次观察结束算起，发生在正式滚动之前。旧记录无此数据。</p>')
-        yield from table(['序号', '配对', '受测端', '首个 250 ms 变化帧数', '累计变化帧数', '额外等待 ms'], setup_rows)
+        yield from table(['序号', '配对', '受测端', '首次观察变化帧数', '累计变化帧数', '额外等待 ms'], setup_rows)
         yield '</details>'
     if rows:
         yield (f'<details><summary>客体页面滚动行程 · {len(rows)} 个端点记录，'

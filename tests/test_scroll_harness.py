@@ -108,6 +108,7 @@ class ScrollHarness(unittest.TestCase):
                 self.assertEqual(report['page_travel']['TigerVNC']['pane_stability'], valid)
                 html = ''.join(page_travel([report]))
                 self.assertIn('输入前画面稳定检查 · 1 个端点记录，1 个检测到变化', html)
+                self.assertIn('首次观察变化帧数', html)
                 self.assertIn('310.5', html)
 
     def test_position_archive_must_match_the_measured_run(self):

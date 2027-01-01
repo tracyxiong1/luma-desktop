@@ -81,6 +81,9 @@ class DeliveryTest(unittest.TestCase):
         assert.deepEqual(await run([[120], [180, 1], [250], [429], [430]]),
                          {pane_stability: {initial_changes: 1, changes: 1, extra_ms: 180}});
         assert.equal(now, 430);
+        // The first window ends on the sample that crosses 250 ms.
+        assert.deepEqual(await run([[240], [300, 1], [500], [550]]),
+                         {pane_stability: {initial_changes: 1, changes: 1, extra_ms: 250}});
         const failed = /Card pane not stable before input/;
         await assert.rejects(run([[100]], true), failed);
         assert.equal(now, 350);
