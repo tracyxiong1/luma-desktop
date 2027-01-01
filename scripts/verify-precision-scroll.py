@@ -390,7 +390,7 @@ def main():
         assert warmup['first_wheel_delivered'] and warmup['after_drain']['rgbDiff'] == 0
         (base/'warmup.json').write_text(json.dumps({
             'inputs': warmup['inputs'], 'first_wheel_delivered': warmup['first_wheel_delivered'],
-            'after_drain': warmup['after_drain'],
+            'after_drain': warmup['after_drain'], 'pane_stability': warmup['pane_stability'],
         }, indent=2)+'\n')
         rows = run_trials(base, guest, canvas, point, wire, proxy, args.rounds)
         page.close()

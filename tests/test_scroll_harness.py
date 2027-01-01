@@ -91,6 +91,26 @@ class ScrollHarness(unittest.TestCase):
         self.assertIn('14,400', html)
         self.assertIn('分段不同', html)
 
+    def test_setup_paints_are_diagnostic_only_and_follow_the_recorded_endpoint(self):
+        before = self.fixed_pair()
+        data = json.loads(self.path.read_text())
+        valid = dict(initial_changes=1, changes=2, extra_ms=310.5)
+        data['tiger']['pane_stability'] = valid
+        for bad in (None, 'invalid', {}, dict(valid, extra_ms=-1), dict(valid, extra_ms=750),
+                    dict(valid, changes=True), dict(valid, initial_changes=3), dict(valid, extra_ms=float('inf'))):
+            with self.subTest(setup=bad):
+                data['luma']['pane_stability'] = bad
+                report = self.read(data, 0)
+                cli.record_travel(report)
+                self.assertEqual(report['metrics'], before['metrics'])
+                self.assertEqual(report['issues'], before['issues'])
+                self.assertNotIn('pane_stability', report['page_travel']['Luma'])
+                self.assertEqual(report['page_travel']['TigerVNC']['pane_stability'], valid)
+                html = ''.join(page_travel([report]))
+                self.assertIn('输入前画面稳定检查 · 1 个端点记录，1 个检测到变化', html)
+                self.assertIn('首次观察变化帧数', html)
+                self.assertIn('310.5', html)
+
     def test_position_archive_must_match_the_measured_run(self):
         report = self.fixed_pair()
         trace = self.root / 'tiger-positions.json'

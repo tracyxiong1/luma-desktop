@@ -966,29 +966,11 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, 
     page.mouse.move(box['x'] + point[0], box['y'] + point[1])
     page.wait_for_timeout(300)
     if matched_pane:
-        from peer_input import CARD_MOTION
+        from peer_input import CARD_MOTION, CARD_PANE_SETUP
         canvas.evaluate(CARD_MOTION)
         # Settle the previous paint before moving through the Dock. Keep
         # the real transition from the Dock to the first wheel uninterrupted.
-        line_setup = canvas.evaluate("""async (c, [x, y, recordSetup]) => {
-            const g = c.getContext('2d'), scale = c.width / 1120;
-            const read = () => g.getImageData((x-110)*scale, (y-110)*scale, 240*scale, 68*scale).data;
-            const first = read(), until = performance.now() + 250;
-            do {
-                await new Promise(requestAnimationFrame);
-                const now = read();
-                for (let i = 0; i < now.length; i += 4)
-                    if (first[i] !== now[i]) throw Error('Card pane not stable before input');
-            } while (performance.now() < until);
-            // Mark the phase in the existing stability check. No extra
-            // browser round trip between the Dock and the first wheel.
-            if (recordSetup) {
-                const setup = window.lineProbe;
-                window.lineProbe = null;
-                return {...setup, count: window.wireQualities?.length ?? 0,
-                        preview: window.sampleFrame().previewQuality};
-            }
-        }""", [*point, record_line_setup])
+        pane_setup = canvas.evaluate(CARD_PANE_SETUP, [*point, record_line_setup])
     if minute_rollover and control:
         # Start the real wheel gesture about two seconds before the panel
         # clock changes. Never alter the host clock or the desktop timer.
@@ -1277,8 +1259,10 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, 
     if pixel_notch:
         result['first_wheel_delivered'] = cold
         result['pre_gesture_levels'] = cold_levels
-    if matched_pane and record_line_setup:
-        result['line_setup'] = line_setup
+    if matched_pane:
+        result['pane_stability'] = pane_setup['pane_stability']
+        if record_line_setup:
+            result['line_setup'] = pane_setup['line_setup']
     recording = False
     if trace_images:
         result['reuse'] = repeated_images(messages)

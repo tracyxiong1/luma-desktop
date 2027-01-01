@@ -117,6 +117,58 @@ def first_wheel(canvas, point, path):
     return path.exists() and path.read_bytes() == b'0,120\n'
 
 
+# Wait for a quiet card pane on both endpoints. A late pre-gesture paint
+# restarts the observation window, never the time limit or any inputs.
+CARD_PANE_SETUP = """async (c, [x, y, recordSetup]) => {
+    const g = c.getContext('2d'), scale = c.width / 1120;
+    const read = () => g.getImageData((x-110)*scale, (y-110)*scale, 240*scale, 68*scale).data;
+    const quiet = 250, deadline = performance.now() + 1000;
+    let baseline = read(), since = performance.now(), last = since;
+    const initialUntil = since + quiet;
+    let initialEnd, initialChanges = 0, changes = 0;
+    const stats = now => ({initial_changes: initialChanges, changes,
+                           extra_ms: Math.max(0, now - (initialEnd ?? initialUntil))});
+    const fail = () => {
+        const now = performance.now(), reason = now >= deadline ? 'timeout' : 'frame stalled';
+        return Error('Card pane not stable before input (' + reason + ') ' + JSON.stringify(stats(now)));
+    };
+    do {
+        // A suspended viewer cannot establish stability with one late frame.
+        await new Promise((resolve, reject) => {
+            const handle = requestAnimationFrame(() => { clearTimeout(timer); resolve(); });
+            const timer = setTimeout(() => {
+                cancelAnimationFrame(handle);
+                reject(fail());
+            }, Math.ceil(Math.min(last + quiet, deadline) - performance.now()));
+        });
+        const pixels = read();
+        const now = performance.now();
+        if (now >= deadline || now - last >= quiet) throw fail();
+        for (let i = 0; i < pixels.length; i += 4) {
+            if (baseline[i] === pixels[i]) continue;
+            // A late refinement restarts the full quiet interval, never the deadline.
+            baseline = pixels;
+            since = now;
+            ++changes;
+            if (initialEnd === undefined) ++initialChanges;
+            break;
+        }
+        if (now >= initialUntil) initialEnd ??= now;
+        last = now;
+    } while (last - since < quiet);
+    if (performance.now() >= deadline) throw fail();
+    const result = {pane_stability: stats(last)};
+    // Close setup here, before Dock entry, without another viewer round trip.
+    if (recordSetup) {
+        const setup = window.lineProbe;
+        window.lineProbe = null;
+        result.line_setup = {...setup, count: window.wireQualities?.length ?? 0,
+                             preview: window.sampleFrame().previewQuality};
+    }
+    return result;
+}"""
+
+
 # The 80 px inner band avoids the thumbnails' rounded corners. A JPEG
 # refinement or a cursor update can flip a hash without moving the page.
 # Require a row of the thumbnail to change visibly across the band.

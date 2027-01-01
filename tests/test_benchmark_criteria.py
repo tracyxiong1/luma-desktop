@@ -163,6 +163,14 @@ class Criteria(unittest.TestCase):
             restored = read_baseline(path)
             self.assertEqual(restored['reports'][0]['page_travel']['Luma'], travel)
             self.assertEqual(leaderboard(restored), before)
+            travel['pane_stability'] = dict(initial_changes=0, changes=0, extra_ms=0)
+            path.write_text(json.dumps(data))
+            self.assertEqual(leaderboard(read_baseline(path)), before)
+            travel['pane_stability']['extra_ms'] = 1500
+            path.write_text(json.dumps(data))
+            with self.assertRaises(ValueError):
+                read_baseline(path)
+            del travel['pane_stability']
             travel['positions'] = [2400, False]
             path.write_text(json.dumps(data))
             with self.assertRaises(ValueError):
