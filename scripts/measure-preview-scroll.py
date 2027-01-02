@@ -591,8 +591,9 @@ def pointer_events(log, start_byte, *, check_wheel=False, suffix='', feed=False,
 
 class ImageTraceDecoder:
     """Rebuild the negotiated image-cache stream before looking for JPEG markers."""
-    def __init__(self, version=1, *, pixel=False):
-        self.pixel = version == 3 and pixel
+    def __init__(self, version=1, *, pixel=0):
+        self.pixel = pixel if version == 3 and pixel in (1, 2) else 0
+        self.last_pixel = None
         self.minimum = 128 if version >= 2 else 256
         self.packed = version == 3
         self.slots = {}
@@ -602,7 +603,13 @@ class ImageTraceDecoder:
     def decode(self, payload):
         if self.pixel and payload[0] == 0x40:
             assert len(payload) == 6
-            return bytes.fromhex('00000001 00000000 00010001 000000') + payload[1:]
+            update = bytes.fromhex('00000001 00000000 00010001 000000') + payload[1:]
+            if self.pixel == 2:
+                self.last_pixel = update
+            return update
+        if self.pixel == 2 and payload[0] == 0x41:
+            assert len(payload) == 1 and self.last_pixel is not None
+            return self.last_pixel
         if self.packed and payload[0] == 0x80:
             decoder = zlib.decompressobj()
             payload = decoder.decompress(payload[1:], 16514)
@@ -712,8 +719,10 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, 
             # Populate the dictionary during warm-up too. Reconnects start empty.
             query = urlsplit(socket.url).query
             cached = parse_qs(query).get('images')
-            pixel = parse_qs(query, keep_blank_values=True).get('pixel') == ['1']
-            decoder = (ImageTraceDecoder(int(cached[0]), pixel=pixel)
+            options = parse_qs(query, keep_blank_values=True)
+            pixel = options.get('pixel')
+            pixel_mode = int(pixel[0]) if options.get('images') == ['3'] and pixel in (['1'], ['2']) else 0
+            decoder = (ImageTraceDecoder(int(cached[0]), pixel=pixel_mode)
                        if cached in (['1'], ['2'], ['3']) else None)
 
             def capture(payload):

@@ -189,6 +189,14 @@ class GatewayServer(LibProxyServer):
             self.audio_condition.notify_all()
 
 
+def pixel_cache_mode(query):
+    # The original v3 pixel envelope has no repeat references. Missing,
+    # duplicate and unknown options must never enable a new wire format.
+    options = parse_qs(query, keep_blank_values=True)
+    mode = options.get('pixel')
+    return int(mode[0]) if options.get('images') == ['3'] and mode in (['1'], ['2']) else 0
+
+
 @dataclass
 class Connection:
     browser_lease: str
@@ -206,7 +214,7 @@ class Connection:
     microphone_active: threading.Event = field(default_factory=threading.Event)
     uploads: dict = field(default_factory=dict)
     idle: IdlePolicy | None = None
-    image_cache_pixel: bool = False
+    image_cache_pixel: int = 0
 
     def expired(self):
         return self.idle is not None and self.idle.expired()
@@ -1546,7 +1554,7 @@ class Handler(ProxyRequestHandler):
                 return self.json_response(409 if readiness['input_state'] in ('active', 'draining', 'fenced') else 503,
                                           {'error': 'input_unavailable', **readiness})
             images = params.get('images')
-            pixel = images == ['3'] and parse_qs(url.query, keep_blank_values=True).get('pixel') == ['1']
+            pixel_mode = pixel_cache_mode(url.query)
             viewer = params.get('viewer', [''])[0]
             if viewer and not re.fullmatch(r'[0-9a-f]{32}', viewer):
                 return self.send_error(400)
@@ -1554,7 +1562,7 @@ class Handler(ProxyRequestHandler):
             connection = Connection(lease, viewer=viewer, login=login, idle=self.server.idle,
                                     receipts=params.get('receipt') == ['1'],
                                     image_cache=int(images[0]) if images in (['1'], ['2'], ['3']) else 0,
-                                    image_cache_pixel=pixel,
+                                    image_cache_pixel=pixel_mode,
                                     capture_frame_required=readiness['remote_input'].get('capture_frame_required') is True,
                                     interactive=params.get('interactive') == ['1'])
             self.connection_context = connection
