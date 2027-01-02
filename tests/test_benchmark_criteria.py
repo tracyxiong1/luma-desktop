@@ -1421,6 +1421,67 @@ class RankCommand(unittest.TestCase):
             self.rank(*groups)
         self.assertEqual(error.exception.code, 2)
 
+    @patch('harness.peer_matrix.GROUPS', (('one', 'peers'), ('two', 'peers')))
+    def test_matrix_matches_standalone_rank_and_keeps_slow_groups(self):
+        for ms, expected in [(121, 0), (171, 1)]:
+            with self.subTest(ms=ms), tempfile.TemporaryDirectory() as directory, redirect_stdout(io.StringIO()), \
+                    redirect_stderr(io.StringIO()):
+                a, b = self.group('first'), self.group('second', ms)
+                root = Path(directory)
+                with patch.object(cli, 'ROOT', root), patch.object(cli, 'run_identity', return_value={}), \
+                        patch.object(cli, 'launch', side_effect=a['reports'] + b['reports']):
+                    self.assertEqual(cli.main(['peer-matrix']), expected)
+                folder, = (root / '.local/harness').glob('bench-*')
+                result = json.loads((folder / 'matrix.json').read_text())
+                self.assertEqual([r['code'] for r in result['groups']], [0, expected])
+                self.assertEqual(result['code'], expected)
+                self.assertEqual(result['rank'], self.rank(a, b)[1])
+                self.assertEqual(result['rank']['ranked'], [1, 2])
+                self.assertNotIn('private', json.dumps(result))
+                for name in ('01-one', '02-two'):
+                    for file in ('index.html', 'metrics.csv', 'targets.csv', 'report.json'):
+                        self.assertTrue((folder / name / file).is_file())
+
+    @patch('harness.peer_matrix.GROUPS', (('one', 'peers'), ('two', 'peers')))
+    def test_matrix_preserves_failed_clock_evidence_that_cannot_be_a_baseline(self):
+        a, b = self.group('drift'), self.group('ok')
+        clock = dict(target_ms=40, intervals=119, min_ms=40, p95_ms=42, max_ms=90,
+                     sample_after_release_ms=800, active_ms=5023.5)
+        a['reports'][0].update(scroll_clock='paced', fixed_travel=True, scroll_cycles=1,
+                               wheel_timing={'Luma': clock, 'TigerVNC': {}}, execution='failed',
+                               exit_code=1, metrics=[], missing=['invalid timer duration'])
+        with tempfile.TemporaryDirectory() as directory, redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()), \
+                patch.object(cli, 'ROOT', Path(directory)), patch.object(cli, 'run_identity', return_value={}), \
+                patch.object(cli, 'launch', side_effect=a['reports'] + b['reports']):
+            self.assertEqual(cli.main(['peer-matrix']), 1)
+            folder, = (Path(directory) / '.local/harness').glob('bench-*')
+            result = json.loads((folder / 'matrix.json').read_text())
+            self.assertEqual(result['code'], 1)
+            self.assertEqual(result['rank']['excluded'], [1])
+            self.assertEqual(result['rank']['ranked'], [2])
+            with self.assertRaisesRegex(ValueError, 'drift'):
+                read_baseline(folder / '01-one')
+
+    @patch('harness.peer_matrix.GROUPS', (('one', 'peers'), ('two', 'peers')))
+    def test_matrix_rejects_replacing_an_already_measured_group(self):
+        def measurements():
+            yield from self.group('original')['reports']
+            folder, = (root / '.local/harness').glob('bench-*')
+            path = folder / '01-one/report.json'
+            path.write_text(json.dumps(self.group('swapped', 172)))
+            yield from self.group('last')['reports']
+
+        with tempfile.TemporaryDirectory() as directory, redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            root = Path(directory)
+            with patch.object(cli, 'ROOT', root), patch.object(cli, 'run_identity', return_value={}), \
+                    patch.object(cli, 'launch', side_effect=measurements()):
+                self.assertEqual(cli.main(['peer-matrix']), 2)
+            folder, = (root / '.local/harness').glob('bench-*')
+            result = json.loads((folder / 'matrix.json').read_text())
+            self.assertEqual(result['code'], 2)
+            self.assertIsNone(result['rank'])
+            self.assertIn('changed before ranking', result['error'])
+
     def test_rank_recomputes_ties_from_raw_samples(self):
         tied = self.group('tie', 145)
         tied['leaderboard'] = leaderboard(peers())

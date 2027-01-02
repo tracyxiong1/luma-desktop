@@ -31,6 +31,7 @@ scripts/build.sh --release
 | Include Xfce on both VNC peers | `./luma bench peers --xfce` |
 | Compare connected idle CPU, PSS and downlink | `./luma bench peers --kasm --peer-resources` |
 | Include native Chrome scroll animations | `./luma bench peers --native-scroll` |
+| Run all 11 comparison groups (128 pairs) | `./luma peer-matrix` |
 | Count leads across peer runs of one build | `./luma rank X11_RUN WAYLAND_RUN` |
 | Check precise scrolling while the page repaints | `./luma bench precision` |
 | Exercise every probe once | `./luma bench all` |
@@ -273,6 +274,19 @@ The score compares Luma's worst group against the best measured peer for each me
 A win applies only to the tested software, machine, page and link. The benchmark cannot establish market-wide leadership, physical display latency or production reliability.
 
 Use `./luma bench peers --kasm --repeat 8` to assess how sensitive the result is to the measured trials. With at least eight complete, balanced trials per peer, the report resamples whole pairs with replacement 2,000 times within each peer and measurement order. Each draw recomputes the seven goals. The margin is the upper limit minus the measured value. A central 95% interval that crosses zero flags a ranking sensitive to the sample. These estimates describe this dataset only. All gate decisions use the original observations.
+
+### Repeat all 11 comparison groups
+
+Use a clean release build on a dedicated machine with all four peers, Xfce and Sway installed. Preview the commands first. The full run takes several hours.
+
+```sh
+./luma peer-matrix --dry-run
+./luma peer-matrix
+```
+
+The command runs 128 pairs in order across input clocks, wheel units, WayVNC quality settings and guest background policies. The first line gives the output directory. Each numbered group has its own HTML, CSV and JSON reports. All groups record the start time of the matrix. The final `matrix.json` contains group exit codes, counts and rankings. Keep these local benchmark files private.
+
+Use `./luma peer-matrix --resume DIR` after an interruption. It checks the build, environment and completed probes against the original plan. Failed measurements stay in the run. A failed group returns 1 for the matrix. Missing evidence without a failure returns 2. All groups passing returns 0. If the groups cannot be ranked together, `matrix.json` retains the individual exit codes and the reason. Idle resource comparisons remain separate. Use `./luma bench ci` for the regular CI gate.
 
 ### Count leads across scenarios
 

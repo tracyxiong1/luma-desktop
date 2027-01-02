@@ -66,6 +66,102 @@ class BenchmarkResume(unittest.TestCase):
             raise KeyboardInterrupt
         return SimpleNamespace(returncode=7 if n in self.failed else 0)
 
+    def test_matrix_preview_matches_every_planned_probe(self):
+        import shlex
+
+        out = StringIO()
+        with redirect_stdout(out):
+            self.assertEqual(cli.main(['peer-matrix', '--dry-run']), 0)
+        self.assertFalse(self.store.exists())
+        commands, sizes = [], []
+        for line in out.getvalue().splitlines():
+            program, *args = shlex.split(line, comments=True)
+            self.assertEqual(program, './luma')
+            group = StringIO()
+            with redirect_stdout(group):
+                self.assertEqual(cli.main([*args, '--dry-run']), 0)
+            rows = group.getvalue().splitlines()
+            sizes.append(len(rows))
+            commands.extend(shlex.split(row.split(' && ', 1)[1]) for row in rows)
+        self.assertEqual(sizes, [24, 8, 4, 8, 8, 12, 12, 24, 12, 12, 4])
+        self.assertEqual(len(commands), 128)
+        self.assertEqual(sum('--peer-resources' in cmd for cmd in commands), 56)
+        self.assertEqual(sum('--luma-first' in cmd for cmd in commands), 64)
+        self.assertEqual(sum('--local-guest' not in cmd for cmd in commands), 28)
+        self.assertEqual(sum('--scroll-clock' in cmd and cmd[cmd.index('--scroll-clock') + 1] == 'paced'
+                             for cmd in commands), 72)
+        self.assertEqual(sum('--novnc-quality' in cmd and cmd[cmd.index('--novnc-quality') + 1] == '0'
+                             for cmd in commands), 8)
+        self.assertEqual(sum('--line-wheel' in cmd for cmd in commands), 8)
+        self.assertEqual(sum('--xfce' in cmd for cmd in commands), 48)
+        self.assertEqual([sum('--peer' in cmd and cmd[cmd.index('--peer') + 1] == peer for cmd in commands)
+                          for peer in ('x11vnc', 'kasm', 'wayvnc')], [36, 32, 24])
+        self.assertFalse(self.calls)
+        self.interrupt.add(1)
+        with self.assertRaises(KeyboardInterrupt):
+            cli.main(['peer-matrix'])
+        plan, = self.store.glob('bench-*/plan.json')
+        identity = json.loads(plan.read_text())['identity']
+        self.assertEqual(identity['selection'], 'peer-matrix')
+        self.assertEqual([cmd for _, cmd in identity['commands']], commands)
+
+    @patch('harness.peer_matrix.GROUPS', (('lines', 'peers --repeat 1'), ('sway', 'wayvnc --repeat 2')))
+    def test_matrix_resumes_without_dropping_an_earlier_failure(self):
+        self.failed.add(1)
+        self.interrupt.add(4)
+        with self.assertRaises(KeyboardInterrupt):
+            cli.main(['peer-matrix'])
+        output, = self.store.glob('bench-*')
+        self.assertFalse((output / 'matrix.json').exists())
+        self.assertTrue(cli.read_baseline(output / '01-lines')['complete'])
+        self.assertFalse(json.loads((output / '02-sway/report.json').read_text())['complete'])
+        self.rejected(output, 'peers')
+        resume = ['peer-matrix', '--resume', str(output)]
+        with self.assertRaises(SystemExit):
+            cli.main([*resume, '--dry-run'])
+        error = StringIO()
+        with patch.object(cli, 'checkout', return_value=dict(self.git, head='other')), redirect_stderr(error), \
+                self.assertRaises(SystemExit):
+            cli.main(resume)
+        self.assertIn('peer-matrix: error:', error.getvalue())
+        self.assertEqual(len(self.calls), 4)
+        self.assertEqual(cli.main(resume), 1)
+        self.assertEqual(len(self.calls), 5)
+        self.assertEqual(self.calls[3], self.calls[4])
+        first = cli.read_baseline(output / '01-lines')
+        second = cli.read_baseline(output / '02-sway')
+        self.assertEqual(first['reports'][0]['exit_code'], 7)
+        self.assertEqual(second['reports'][1]['interrupted_attempts'], 1)
+        summary = json.loads((output / 'matrix.json').read_text())
+        self.assertEqual([g['pairs'] for g in summary['groups']], [2, 2])
+        self.assertEqual(summary['rank']['excluded'], [1, 2])
+        self.assertEqual(summary['code'], 1)
+        with self.assertRaises(SystemExit):
+            cli.main(resume)
+        self.assertEqual(len(self.calls), 5)
+
+    @patch('harness.peer_matrix.GROUPS', (('lines', 'peers --repeat 1'),))
+    def test_matrix_final_export_can_resume_without_another_launch(self):
+        with patch('harness.peer_matrix.rank_documents', side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            cli.main(['peer-matrix'])
+        output, = self.store.glob('bench-*')
+        self.assertFalse((output / 'matrix.json').exists())
+        self.assertEqual(cli.main(['peer-matrix', '--resume', str(output)]), 2)
+        self.assertEqual(len(self.calls), 2)
+        self.assertEqual(json.loads((output / 'matrix.json').read_text())['code'], 2)
+
+    @patch('harness.peer_matrix.GROUPS', (('lines', 'peers --repeat 1'), ('sway', 'wayvnc --repeat 2')))
+    def test_matrix_rejects_changed_evidence_in_a_finished_group(self):
+        self.interrupt.add(3)
+        with self.assertRaises(KeyboardInterrupt):
+            cli.main(['peer-matrix'])
+        output, = self.store.glob('bench-*')
+        (self.runs / 'scroll-pair-1/result.json').write_text('{}')
+        with self.assertRaises(SystemExit):
+            cli.main(['peer-matrix', '--resume', str(output)])
+        self.assertEqual(len(self.calls), 3)
+        self.assertFalse((output / 'matrix.json').exists())
+
     def stop(self, number, *flags):
         self.interrupt.add(number)
         with self.assertRaises(KeyboardInterrupt):
