@@ -197,6 +197,12 @@ def pixel_cache_mode(query):
     return int(mode[0]) if options.get('images') == ['3'] and mode in (['1'], ['2']) else 0
 
 
+def wants_binary_probe_reply(query):
+    options = parse_qs(query, keep_blank_values=True)
+    return (BROWSER_LIMITS.get('binary_probe_reply') is True and options.get('images') == ['3']
+            and all(options.get(key) == ['1'] for key in ('receipt', 'interactive', 'echo')))
+
+
 @dataclass
 class Connection:
     browser_lease: str
@@ -215,6 +221,7 @@ class Connection:
     uploads: dict = field(default_factory=dict)
     idle: IdlePolicy | None = None
     image_cache_pixel: int = 0
+    binary_probe_reply: bool = False
 
     def expired(self):
         return self.idle is not None and self.idle.expired()
@@ -1351,6 +1358,7 @@ class Handler(ProxyRequestHandler):
                                               microphone_active=connection.microphone_active.is_set,
                                               image_cache=connection.image_cache, delivery=delivery, idle_wake=idle_wake,
                                               image_cache_pixel=connection.image_cache_pixel,
+                                              binary_probe_reply=connection.binary_probe_reply,
                                               capture_input=(lambda events: owner.seat_input(lease, events))
                                               if control_input else None)
                     else:
@@ -1563,6 +1571,7 @@ class Handler(ProxyRequestHandler):
                                     receipts=params.get('receipt') == ['1'],
                                     image_cache=int(images[0]) if images in (['1'], ['2'], ['3']) else 0,
                                     image_cache_pixel=pixel_mode,
+                                    binary_probe_reply=wants_binary_probe_reply(url.query),
                                     capture_frame_required=readiness['remote_input'].get('capture_frame_required') is True,
                                     interactive=params.get('interactive') == ['1'])
             self.connection_context = connection

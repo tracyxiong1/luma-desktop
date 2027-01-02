@@ -100,6 +100,41 @@ class GatewayFrames(unittest.TestCase):
             with self.subTest(query=query):
                 self.assertEqual(pixel_cache_mode(query), 0)
 
+    def test_binary_probe_requires_explicit_v3_negotiation(self):
+        with patch.object(sys, 'path', [str(ROOT/'remote'), str(RUNTIME), *sys.path]):
+            from gateway import wants_binary_probe_reply
+        options = ['images=3', 'interactive=1', 'receipt=1', 'echo=1']
+        self.assertTrue(wants_binary_probe_reply('&'.join(options)))
+        for i, item in enumerate(options):
+            key = item.split('=')[0]
+            for replacement in ('', key + '=', key + '=2', item + '&' + item, item + '&' + key + '='):
+                query = '&'.join(options[:i] + [replacement] + options[i+1:])
+                with self.subTest(query=query):
+                    self.assertFalse(wants_binary_probe_reply(query))
+        with patch.dict(self.transport.BROWSER_LIMITS, binary_probe_reply=False):
+            self.assertFalse(wants_binary_probe_reply('&'.join(options)))
+
+    def test_partial_binary_reply_retains_the_text_retry_key(self):
+        channel = self.transport.BoundedWebSocket()
+        channel.client = False
+        channel.binary_probe_reply = True
+        output = bytearray()
+
+        def short_write(data):
+            output.extend(data[:7])
+            return len(data[:7])
+
+        probe = b'h:AAECAwQFBgcICQoLDA0ODw'
+        with patch.object(channel, 'socket') as endpoint:
+            endpoint.send.side_effect = short_write
+            for _ in range(2):
+                with self.assertRaises(self.transport.WebSocketWantWriteError):
+                    channel.send_health(probe)
+                self.assertEqual(channel._previous_sendmsg, probe)
+            channel.send_health(probe)
+        self.assertIsNone(channel._previous_sendmsg)
+        self.assertEqual(output, b'\x82\x11\x42' + bytes(range(16)))
+
     def test_idle_pixel_and_health_echo_downlink_budget(self):
         # Count WebSocket headers and payloads for one complete origin pixel and
         # one health echo. The independent gateway Ping runs on its own clock.
@@ -126,6 +161,12 @@ class GatewayFrames(unittest.TestCase):
         both = self.idle_exchange(pixel, probe, image_cache_pixel=2, copies=2)
         self.assertEqual(both, data + b'\x82\x01\x41' + b'\x81\x18' + probe)
         self.assertEqual(len(both) - len(data), 3 + 26)
+
+        self.assertIs(limits['binary_probe_reply'], True)
+        binary = self.idle_exchange(pixel, probe, image_cache_pixel=2, binary_probe_reply=True, copies=2)
+        reply = b'\x82\x11\x42' + bytes(range(16))
+        self.assertEqual(binary, b'\x82\x06\x40' + pixel[15:] + reply + b'\x82\x01\x41' + reply)
+        self.assertEqual(len(binary), 8 + 19 + 3 + 19)
 
     def idle_exchange(self, pixel, probe, copies=1, **options):
         browser, source = socket.socketpair()
@@ -159,6 +200,8 @@ class GatewayFrames(unittest.TestCase):
                                           image_cache=3, **options)
             self.assertEqual(result['reason'], 'client_disconnect')
             self.assertEqual(result['browser_receipt_count'], copies)
+            self.assertEqual(result['browser_probe_count'], copies)
+            self.assertEqual(channel.sent_bytes, len(pixel) * copies)
             self.assertEqual(channel.received_bytes, len(pixel) * copies)
             source.shutdown(socket.SHUT_WR)
             with browser.makefile('rb') as stream:

@@ -93,12 +93,15 @@ function imageCacheParameters(parameters, browser, interactive) {
     pixel = browser.image_cache_pixel_repeat === true ? 2 : 1;
   parameters.set('images', String(version));
   if (pixel) parameters.set('pixel', String(pixel));
-  return {version, pixel};
+  const echo = version === 3 && browser.binary_probe_reply === true &&
+    ['receipt', 'interactive'].every(key => parameters.getAll(key).length === 1 && parameters.get(key) === '1');
+  if (echo) parameters.set('echo', '1');
+  return {version, pixel, echo};
 }
 
 // Decode before both the receipt counter and the RFB client. A reconnect
 // always gets a fresh dictionary, and credit counts reconstructed bytes.
-function installImageCache(socket, version = 1, pixel = 0) {
+function installImageCache(socket, version = 1, pixel = 0, echo = false) {
   const slots = [];
   const reuse = {until: 0, wireBytes: 0};
   // The dictionary and dispatched messages own their bytes via slice().
@@ -113,6 +116,15 @@ function installImageCache(socket, version = 1, pixel = 0) {
     if (failed) return;
     try {
       let bytes = new Uint8Array(event.data);
+      if (bytes[0] === 0x42) {
+        // Restore the text before ConnectionHealth. Controls must never
+        // contribute to RFB credit, image reuse or bandwidth estimates.
+        if (version !== 3 || echo !== true || bytes.length !== 17) throw new Error();
+        const data = 'h:' + btoa(String.fromCharCode(...bytes.subarray(1))).slice(0, 22);
+        decoding = true;
+        socket.dispatchEvent(new MessageEvent('message', {data}));
+        return;
+      }
       reuse.wireBytes += bytes.length;
       if (version === 3 && pixel && (bytes[0] === 0x40 || bytes[0] === 0x41)) {
         // Dispatch a fresh 1×1 update. Never share storage with an RFB consumer.
@@ -3061,7 +3073,7 @@ async function connect(recovering = false) {
     socketUrl.search = parameters;
     sessionFailures = 0;
     const socket = new WebSocket(socketUrl);
-    const reuse = cache ? installImageCache(socket, cache.version, cache.pixel) : null;
+    const reuse = cache ? installImageCache(socket, cache.version, cache.pixel, cache.echo) : null;
     let closeDetails;
     // noVNC reports server-side closes as clean after its RFB handshake.
     // Keep the WebSocket status before noVNC publishes its disconnect event.

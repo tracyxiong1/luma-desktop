@@ -7,6 +7,7 @@ gateway release its input lease. Desktop processes have a separate lifetime.
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+import base64
 import fcntl
 import os
 import re
@@ -45,6 +46,7 @@ BROWSER_LIMITS = {
     'probe_interval_s': 1.0,
     'base64_probes': True,
     'short_probe_prefix': True,
+    'binary_probe_reply': True,
     'probe_timeout_s': 3.0,
     'graphics_timeout_s': 3.0,
     'graphics_progress_limit_s': 12.0,
@@ -86,6 +88,7 @@ class BoundedWebSocket(CompatibleWebSocket):
         self.fragmenting = False
         self.health_replies = deque()
         self.health_reply_count = 0
+        self.binary_probe_reply = False
         self.receipt_window = False
         self.sent_bytes = 0
         self.received_bytes = 0
@@ -280,7 +283,12 @@ class BoundedWebSocket(CompatibleWebSocket):
             self._previous_sendmsg = None
             return
         try:
-            self._sendmsg(1, data)
+            # _recv_frames already checked canonical unpadded Base64. Keep
+            # the original text for the queue and for partial write retries.
+            if self.binary_probe_reply and len(data) == 24 and data.startswith(b'h:'):
+                self._sendmsg(2, b'\x42' + base64.b64decode(data[2:] + b'==', validate=True))
+            else:
+                self._sendmsg(1, data)
         except WebSocketWantWriteError:
             self._previous_sendmsg = data
             raise
@@ -777,7 +785,7 @@ class DeliveryTrace:
 
 def proxy(websocket, target, cancelled=lambda: False, *, receipts=False, interactive=False, capture_input=None,
           image_cache=0, image_cache_pixel=0, delivery=None, microphone_active=lambda: False, activity=None,
-          idle_wake=None):
+          idle_wake=None, binary_probe_reply=False):
     """Run one connection. Caller owns socket closure and input release."""
     incoming, outgoing = deque(), deque()
     input_size = output_size = 0
@@ -792,6 +800,7 @@ def proxy(websocket, target, cancelled=lambda: False, *, receipts=False, interac
     # Grow only after a busy window drains promptly. Control frames never
     # wait for credit and the byte stream is never discarded or reordered.
     adaptive = interactive and receipts
+    websocket.binary_probe_reply = binary_probe_reply is True and adaptive and image_cache == 3
     images = ImageCache(image_cache, pixel=image_cache_pixel) if adaptive and image_cache else None
     window = DesktopWindow() if adaptive else None
     chunk = INTERACTIVE_CHUNK if adaptive else CHUNK

@@ -55,7 +55,8 @@ def read_frame(connection):
 
 @contextmanager
 def connection(frontend_buffer=None, *, receipts=False, interactive=False, capture_input=None, read_cap=None,
-               image_cache=0, image_cache_pixel=False, cancelled=lambda: False, microphone_active=lambda: False, delivery=None):
+               image_cache=0, image_cache_pixel=False, binary_probe_reply=False, cancelled=lambda: False,
+               microphone_active=lambda: False, delivery=None):
     client, frontend = socket.socketpair()
     target, backend = socket.socketpair()
     if read_cap:
@@ -73,7 +74,8 @@ def connection(frontend_buffer=None, *, receipts=False, interactive=False, captu
         try:
             stats.update(proxy(websocket, target, cancelled, receipts=receipts, interactive=interactive,
                                capture_input=capture_input, image_cache=image_cache, microphone_active=microphone_active,
-                               image_cache_pixel=image_cache_pixel, delivery=delivery))
+                               image_cache_pixel=image_cache_pixel, binary_probe_reply=binary_probe_reply,
+                               delivery=delivery))
         except Exception as error:
             stats['unexpected'] = repr(error)
         finally:
@@ -184,6 +186,29 @@ def verify_pixel_packets():
                 assert stats['image_cache_pixel_saved'] == (35 if reuse else 30 if compact else 0)
                 assert stats['image_cache_saved'] - stats['image_cache_pixel_saved'] == -len(sent)
             record(f'pixel packets v{version} opt-in={enabled} interactive={interactive} receipts={receipts}', stats)
+
+
+def verify_probe_replies():
+    token = b'AAECAwQFBgcICQoLDA0ODw'
+    probes = (b'luma-health:' + b'e' * 32, b'luma-health:' + token, b'h:' + token)
+    for receipts, interactive, version, echo in (
+            (True, True, 3, True), (True, True, 3, False), (True, True, 2, True),
+            (True, True, 1, True), (False, True, 3, True), (True, False, 3, True)):
+        delivery = DeliveryTrace()
+        with connection(receipts=receipts, interactive=interactive, image_cache=version, delivery=delivery,
+                        binary_probe_reply=echo) as (client, backend, _, stats, thread):
+            client.sendall(b''.join(frame(probe, opcode=1) for probe in probes) + frame(b'rfb'))
+            assert read_exact(backend, 3) == b'rfb'
+            for probe in probes:
+                compact = receipts and interactive and version == 3 and echo and probe.startswith(b'h:')
+                assert read_frame(client) == ((2, b'\x42' + bytes(range(16))) if compact else (1, probe))
+            client.shutdown(socket.SHUT_RDWR)
+            finished(thread, stats, {'peer_closed', 'socket_error'})
+            assert stats['browser_probe_count'] == len(probes)
+            assert stats['browser_receipt_count'] == stats['peak_unconfirmed_bytes'] == 0
+            assert not any(event[0] == 'sent' for event in delivery.events)
+            assert stats.get('image_cache_saved', 0) == stats.get('image_cache_pixel_saved', 0) == 0
+            record(f'echo v{version} opt-in={echo} interactive={interactive} receipts={receipts}', stats)
 
 
 def verify_recording(*, interactive):
@@ -344,6 +369,7 @@ try:
                    'blocked capture pulls drain in order without enlarging browser credit', stats)
 
     verify_pixel_packets()
+    verify_probe_replies()
 
     for version in (2, 3):
         with connection(receipts=True, interactive=True, image_cache=version) as (client, backend, _, stats, thread):

@@ -1,4 +1,5 @@
 """Identity and negotiation checks shared by remote desktop measurements."""
+import base64
 import hashlib
 from pathlib import Path
 import re
@@ -108,6 +109,29 @@ def negotiation(url):
                 images=int(images[0]) if images in (['0'], ['1'], ['2'], ['3']) else -1)
 
 
+ECHO_FLAGS = {'images': '3', 'receipt': '1', 'interactive': '1', 'echo': '1'}
+
+
+def compact_echo(url):
+    """A binary control tag is meaningful only on the negotiated desktop socket."""
+    parts = urlsplit(url)
+    if parts.scheme not in ('ws', 'wss') or parts.path != '/websocket':
+        return False
+    params = parse_qs(parts.query, keep_blank_values=True)
+    return all(params.get(key) == [value] for key, value in ECHO_FLAGS.items())
+
+
+def health_reply(frame, compact=False):
+    """Return the original text for watchdog matching, never a pixel response."""
+    if isinstance(frame, str):
+        return frame if frame.startswith(('luma-health:', 'h:')) else None
+    if compact and isinstance(frame, bytes) and frame.startswith(b'\x42'):
+        if len(frame) != 17:
+            raise ValueError('Invalid compact health reply')
+        return 'h:' + base64.b64encode(frame[1:]).decode('ascii').rstrip('=')
+    return None
+
+
 def check_viewer(mode, state, handshakes):
     if mode not in MODES or len(handshakes) != 1 or state['connected'] is not True:
         raise ValueError('Expected one connected desktop socket during measurement')
@@ -136,24 +160,25 @@ class IdleRecoveryPhase:
     # RFB FramebufferUpdateRequest, non-incremental, 1 x 1 at the origin.
     pixel_request = bytes((3, 0, 0, 0, 0, 0, 0, 1, 0, 1))
 
-    def __init__(self):
+    def __init__(self, *, compact=False):
+        self.compact = compact
         self.probe = self.echo = self.pixel = self.frame = -float('inf')
         self._pending = None
 
     def record(self, frame, sent, now):
-        if isinstance(frame, str):
-            if frame.startswith(('luma-health:', 'h:')):
-                if sent:
-                    self._pending = frame
-                    self.probe = now
-                    self.echo = -float('inf')
-                elif frame == self._pending:
-                    self._pending = None
-                    self.echo = now
+        text = health_reply(frame, self.compact and not sent)
+        if text is not None:
+            if sent:
+                self._pending = text
+                self.probe = now
+                self.echo = -float('inf')
+            elif text == self._pending:
+                self._pending = None
+                self.echo = now
         elif sent:
             if frame == self.pixel_request:
                 self.pixel = now
-        else:
+        elif isinstance(frame, bytes):
             self.frame = now
 
     def ready(self, now):
