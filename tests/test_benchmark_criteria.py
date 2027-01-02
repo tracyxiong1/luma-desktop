@@ -1390,3 +1390,144 @@ class Criteria(unittest.TestCase):
             self.assertNotIn('private', public.read_text())
             self.assertTrue(all(set(r) == {'probe', 'key', 'scope', 'stat', 'value', 'n', 'limit', 'unit', 'passed'}
                                 for r in output['checks']))
+
+
+class RankCommand(unittest.TestCase):
+    def group(self, tag, key_ms=120):
+        data = peers()
+        for row in data['reports']:
+            row['sha256'] = f"{tag}-{row['sha256']}"
+            row['guest_background'] = 'disabled'
+            for metric in row['metrics']:
+                if metric['scope'] == 'TigerVNC · Luma' and metric['key'] == 'web_key':
+                    metric['values'] = [key_ms] * 24
+        return data
+
+    def rank(self, *groups):
+        out = io.StringIO()
+        with tempfile.TemporaryDirectory() as directory, redirect_stdout(out):
+            paths = []
+            for index, data in enumerate(groups):
+                folder = Path(directory) / str(index)
+                folder.mkdir()
+                path = folder / 'report.json'
+                path.write_text(json.dumps(data))
+                paths.append(str(path if index % 2 else folder))
+            code = cli.main(['rank', *paths, '--json'])
+        return code, json.loads(out.getvalue())
+
+    def reject(self, *groups):
+        with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as error:
+            self.rank(*groups)
+        self.assertEqual(error.exception.code, 2)
+
+    def test_rank_recomputes_ties_from_raw_samples(self):
+        tied = self.group('tie', 145)
+        tied['leaderboard'] = leaderboard(peers())
+        code, output = self.rank(self.group('lead'), tied)
+        self.assertEqual((code, output['ranked'], output['excluded']), (0, [1, 2], []))
+        key, = [m for m in output['metrics'] if m['key'] == 'web_key']
+        self.assertEqual((key['stat'], key['unit']), ('p95', 'ms'))
+        self.assertEqual((key['leading'], key['tied'], key['behind']), (1, 1, 0))
+        self.assertEqual((key['groups'], key['met']), (2, 2))
+        worst = key['worst']
+        self.assertEqual((worst['run'], worst['value'], worst['best'], worst['margin']),
+                         (2, 145, 145, 0))
+        self.assertCountEqual(worst['peers'], ['TigerVNC', 'x11vnc'])
+        self.assertNotIn('cpu', {m['key'] for m in output['metrics']})
+
+    def test_rank_keeps_slow_runs_and_minimizes_signed_margin(self):
+        slow = self.group('slow', 170)
+        metrics = {m['key']: m for m in slow['reports'][0]['metrics'] if m['scope'] == 'TigerVNC · Luma'}
+        # Preserve the measured duration while introducing one over-budget gap.
+        metrics['motion']['values'][:4] = [160, 40]
+        metrics['stalls']['count'] = 1
+        code, output = self.rank(self.group('near', 146), slow)
+        self.assertEqual((code, output['ranked']), (0, [1, 2]))
+        rows = {(r['key'], r['stat']): r for r in output['metrics']}
+        key = rows['web_key', 'p95']
+        self.assertEqual((key['behind'], key['met']), (2, 0))
+        self.assertEqual((key['worst']['run'], key['worst']['margin']), (2, -25))
+        motion = rows['motion', 'maximum']
+        self.assertEqual((motion['leading'], motion['met'], motion['worst']['margin']), (2, 1, 240))
+
+    def test_rank_excludes_whole_groups_but_retains_original_run_numbers(self):
+        short, dirty, wrong, mixed = [self.group(tag) for tag in ('short', 'dirty', 'wrong', 'mixed')]
+        next(m for m in short['reports'][0]['metrics'] if m['key'] == 'web_key')['values'].pop()
+        for row in dirty['reports']:
+            row['checkout_before']['dirty'] = row['checkout_after']['dirty'] = True
+            row['missing'].append(DIRTY)
+        next(m for m in wrong['reports'][0]['metrics']
+             if m['key'] == 'exact' and m['scope'].endswith('Luma'))['count'] = 0
+        timing_issue(mixed['reports'][0], 'slow scrolling')
+        mixed['reports'][0]['issues'].append('incorrect final image')
+        code, output = self.rank(short, self.group('valid'), dirty, wrong, mixed)
+        self.assertEqual((code, output['ranked'], output['excluded']), (2, [2], [1, 3, 4, 5]))
+        self.assertTrue(output['metrics'])
+        for metric in output['metrics']:
+            self.assertEqual((metric['groups'], metric['worst']['run']), (1, 2))
+
+    def test_rank_counts_resources_only_where_measured(self):
+        sway = peers(('WayVNC',))
+        sway['selection'] = 'wayvnc'
+        for row in sway['reports']:
+            row.update(peer_resources=True, guest_background='disabled', guest_age_s={'Luma': 80, 'WayVNC': 89})
+            for name in ('Luma', 'WayVNC'):
+                scope = 'WayVNC · ' + name
+                observe(row, 'cpu', scope, [3 if name == 'Luma' else 1], '% core')
+                observe(row, 'pss', scope, [725], 'MiB')
+                observe(row, 'downlink', scope, [50 if name == 'Luma' else 52], 'B/s')
+        code, output = self.rank(self.group('interactive'), sway)
+        self.assertEqual((code, output['ranked']), (0, [1, 2]))
+        rows = {m['key']: m for m in output['metrics']}
+        self.assertEqual(rows['web_key']['groups'], 2)
+        for key, result in [('cpu', 'behind'), ('pss', 'tied'), ('downlink', 'leading')]:
+            metric = rows[key]
+            self.assertEqual((metric['groups'], metric[result], metric['worst']['run']), (1, 1, 2))
+        self.assertEqual(rows['pss']['met'], 1)
+
+    def test_rank_rejects_reused_measurements_and_unrelated_suites(self):
+        first, second = self.group('first'), self.group('second')
+        second['reports'][0]['sha256'] = first['reports'][0]['sha256']
+        self.reject(first, second)
+        self.reject(ci())
+
+    def test_rank_rejects_mixed_revision_or_environment(self):
+        first, other = self.group('first'), self.group('other')
+        for row in other['reports']:
+            row['checkout_before']['head'] = row['checkout_after']['head'] = 'another'
+        self.reject(first, other)
+        other = self.group('other')
+        other['environment']['cpu'] = 'different'
+        self.reject(first, other)
+
+    def test_rank_rejects_changed_observer_across_peer_suites(self):
+        sway = peers(('WayVNC',))
+        sway['selection'] = 'wayvnc'
+        for row in sway['reports']:
+            row['verifier_sha256'] = 'different'
+        self.reject(self.group('x11'), sway)
+
+    def test_rank_checks_common_packages_with_or_without_a_desktop(self):
+        bare, xfce = self.group('bare'), self.group('xfce')
+        for row in xfce['reports']:
+            row['peer_desktop'] = 'Xfce'
+            row['packages']['xfwm4'] = '4'
+        self.assertEqual(self.rank(bare, xfce)[0], 0)
+        for row in xfce['reports']:
+            if row['peer'] == 'TigerVNC':
+                row['packages']['TigerVNC'] = '2'
+        self.reject(bare, xfce)
+
+    def test_rank_excludes_a_run_without_valid_pairs(self):
+        dirty = self.group('dirty')
+        dirty['reports'][0]['missing'].append('partial wheel travel')
+        code, output = self.rank(dirty)
+        self.assertEqual((code, output['ranked'], output['excluded'], output['metrics']), (2, [], [1], []))
+
+    def test_rank_rejects_invalid_peer_metadata(self):
+        for field in ('sha256', 'packages', 'peer_desktop'):
+            with self.subTest(field=field):
+                invalid = self.group('bad')
+                invalid['reports'][0][field] = ['invalid']
+                self.reject(invalid)

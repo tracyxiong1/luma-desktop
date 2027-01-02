@@ -425,6 +425,9 @@ def main(argv=None):
                                   'allow, decline, connect, inspect, wait, capture, annotate, click, scroll, key, type, '
                                   'capabilities, window.*, browser.*, needs_human, resume, return, '
                                   'reclaim, stop, stop-sharing, disconnect, exit)')
+    ranking = sub.add_parser('rank', help='summarize leads and targets across local peer runs')
+    ranking.add_argument('paths', nargs='+', type=Path, help='peers or wayvnc run directories or report.json files')
+    ranking.add_argument('--json', action='store_true', help='write the summary as JSON to stdout')
     replay = sub.add_parser('report', help='read existing result.json files offline')
     replay.add_argument('paths', nargs='+', type=Path)
     for action, help_text in [('compare', 'compare two local benchmark runs, including working copies'),
@@ -452,6 +455,17 @@ def main(argv=None):
     bench.add_argument('--native-scroll', action='store_true',
                        help='retain guest Chrome scroll animation in peers/all (always enabled for individual X11 peers)')
     args = parser.parse_args(argv)
+    if args.action == 'rank':
+        from .ranking import print_ranks, rank
+        try:
+            result = rank(args.paths)
+        except (OSError, ValueError) as error:
+            ranking.error(str(error))
+        if args.json:
+            print(json.dumps(result, allow_nan=False))
+        else:
+            print_ranks(result)
+        return 2 if result['excluded'] else 0
     if args.action == 'password':
         try:
             set_password(args.file)

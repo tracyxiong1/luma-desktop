@@ -31,6 +31,7 @@ scripts/build.sh --release
 | Include Xfce on both VNC peers | `./luma bench peers --xfce` |
 | Compare connected idle CPU, PSS and downlink | `./luma bench peers --kasm --peer-resources` |
 | Include native Chrome scroll animations | `./luma bench peers --native-scroll` |
+| Count leads across peer runs of one build | `./luma rank X11_RUN WAYLAND_RUN` |
 | Check precise scrolling while the page repaints | `./luma bench precision` |
 | Exercise every probe once | `./luma bench all` |
 
@@ -272,6 +273,19 @@ The score compares Luma's worst group against the best measured peer for each me
 A win applies only to the tested software, machine, page and link. The benchmark cannot establish market-wide leadership, physical display latency or production reliability.
 
 Use `./luma bench peers --kasm --repeat 8` to assess how sensitive the result is to the measured trials. With at least eight complete, balanced trials per peer, the report resamples whole pairs with replacement 2,000 times within each peer and measurement order. Each draw recomputes the seven goals. The margin is the upper limit minus the measured value. A central 95% interval that crosses zero flags a ranking sensitive to the sample. These estimates describe this dataset only. All gate decisions use the original observations.
+
+### Count leads across scenarios
+
+Use one machine and one build for your `./luma bench peers` or `./luma bench wayvnc` runs. Substitute their directories or complete `report.json` files below. This works offline and in CI. The public CI budget summary `metrics.json` has no paired measurements.
+
+```sh
+./luma rank runs/x11 runs/sway/report.json
+./luma rank runs/x11 runs/sway --json > ranks.json
+```
+
+Each report counts once. The command recomputes the seven metrics above from observations and counts idle resources only where measured. A lead means Luma's worst value was strictly below the best peer value in that run. Equal values count as ties. Meeting a target also requires the factors and ceilings above. Idle targets allow a tie with the lowest peer value. The `worst` entry shows the smallest margin (best peer minus Luma). A negative margin means Luma trailed. Run numbers start at 1 in argument order. Even 0.1 ms counts as a difference. These counts do not establish statistical significance.
+
+Slow measurements still count. Runs with missing samples, functional failures or a dirty checkout appear in `excluded`. The command prints the remaining results and exits 2. Reused measurements, or differences in build, environment fingerprint, verifier or shared package versions across valid runs, cause an error and exit 2. When all reports count, the command exits 0 even if Luma trails. Keep using `bench` or `gate` for release checks.
 
 ### Checking precise scroll under load
 
