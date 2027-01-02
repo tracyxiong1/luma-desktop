@@ -17,6 +17,11 @@ def rankable(document, board):
 
 def rank(paths):
     """Report numbers are one-based positions in the supplied list."""
+    return rank_documents(read_baseline(path) for path in paths)
+
+
+def rank_documents(documents):
+    """Combine prepared reports, keeping rejected groups in their original positions."""
     ranked, excluded, metrics = [], [], {}
     identities, seen = {}, set()
 
@@ -24,8 +29,7 @@ def rank(paths):
         if identities.setdefault(key, value) != value:
             raise ValueError('use one build, benchmark environment and set of peer versions')
 
-    for index, path in enumerate(paths, 1):
-        doc = read_baseline(path)
+    for index, doc in enumerate(documents, 1):
         if doc.get('selection') not in ('peers', 'wayvnc'):
             raise ValueError('rank expects peers or wayvnc benchmark reports')
         reports = doc['reports']

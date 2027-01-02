@@ -367,6 +367,44 @@ def desktop_command(args):
     return [str(ROOT/'scripts/run-session.sh'), '--profile', 'release', *flags]
 
 
+def benchmark_plan(bench, args):
+    if args.resume and args.dry_run:
+        bench.error('--resume cannot be combined with --dry-run')
+    if args.summary and args.scenario not in CI_SUITES:
+        bench.error('--summary is only available for ci and ci-full')
+    if args.native_scroll and args.scenario not in ('peers', 'all'):
+        bench.error('--native-scroll is only available for peers and all')
+    if args.kasm and args.scenario not in ('peers', 'all'):
+        bench.error('--kasm is only available for peers and all')
+    if (args.xfce or args.peer_resources) and not set(SUITES.get(args.scenario, (args.scenario,))).intersection(PEER_PROBES):
+        bench.error('--xfce and --peer-resources need a VNC comparison')
+    if args.guest_background and not args.peer_resources:
+        bench.error('--guest-background requires --peer-resources')
+    if args.scenario == 'wayvnc' and args.xfce:
+        bench.error('WayVNC requires its own Sway desktop')
+    if args.scroll_clock and args.scenario not in ('peers', 'wayvnc'):
+        bench.error('--scroll-clock is only available for peers and wayvnc')
+    if args.scroll_clock == 'timer' and args.scenario != 'wayvnc':
+        bench.error('--scroll-clock timer is only available for wayvnc')
+    if args.scroll_clock == 'paced' and args.native_scroll:
+        bench.error('--scroll-clock paced requires fixed travel and excludes --native-scroll')
+    if args.novnc_quality is not None and args.scenario not in ('peers', 'all', 'scroll', 'x11vnc', 'pair', 'wayvnc'):
+        bench.error('--novnc-quality requires a noVNC comparison')
+    if args.scenario == 'wayvnc' and args.novnc_quality is None:
+        args.novnc_quality = 6
+    if args.repeat is None:
+        args.repeat = 4 if args.scenario in ('peers', 'wayvnc') else 1
+    if not 1 <= args.repeat <= 100:
+        bench.error('--repeat must be in 1..100')
+    fixed = args.scenario in ('peers', 'all', 'wayvnc') and not args.native_scroll
+    return [(name, dict(luma_first=first, fixed_travel=fixed, xfce=args.xfce,
+                        pixel_notch=args.kasm, peer_resources=args.peer_resources,
+                        guest_background=args.guest_background, novnc_quality=args.novnc_quality,
+                        scroll_clock=args.scroll_clock or 'raf')
+             if name in PEER_PROBES else {})
+            for name, first in schedule(args.scenario, args.repeat, kasm=args.kasm)]
+
+
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
     if argv and argv[0] in ('dev', 'release', 'agent', 'skill'):
@@ -425,6 +463,10 @@ def main(argv=None):
                                   'allow, decline, connect, inspect, wait, capture, annotate, click, scroll, key, type, '
                                   'capabilities, window.*, browser.*, needs_human, resume, return, '
                                   'reclaim, stop, stop-sharing, disconnect, exit)')
+    matrix = sub.add_parser('peer-matrix', help='run 11 comparison groups (128 pairs) and rank them')
+    matrix.set_defaults(scenario='peer-matrix', summary=None)
+    matrix.add_argument('--dry-run', action='store_true', help='print the 11 standalone benchmark commands')
+    matrix.add_argument('--resume', type=Path, help='continue one interrupted comparison matrix')
     ranking = sub.add_parser('rank', help='summarize leads and targets across local peer runs')
     ranking.add_argument('paths', nargs='+', type=Path, help='peers or wayvnc run directories or report.json files')
     ranking.add_argument('--json', action='store_true', help='write the summary as JSON to stdout')
@@ -497,42 +539,18 @@ def main(argv=None):
             return 0
         return os.execv(command[0], command)
     baseline = None
-    if args.action == 'bench':
+    series = None
+    if args.action == 'peer-matrix':
+        from .peer_matrix import PeerMatrix
         if args.resume and args.dry_run:
-            bench.error('--resume cannot be combined with --dry-run')
-        if args.summary and args.scenario not in CI_SUITES:
-            bench.error('--summary is only available for ci and ci-full')
-        if args.native_scroll and args.scenario not in ('peers', 'all'):
-            bench.error('--native-scroll is only available for peers and all')
-        if args.kasm and args.scenario not in ('peers', 'all'):
-            bench.error('--kasm is only available for peers and all')
-        if (args.xfce or args.peer_resources) and not set(SUITES.get(args.scenario, (args.scenario,))).intersection(PEER_PROBES):
-            bench.error('--xfce and --peer-resources need a VNC comparison')
-        if args.guest_background and not args.peer_resources:
-            bench.error('--guest-background requires --peer-resources')
-        if args.scenario == 'wayvnc' and args.xfce:
-            bench.error('WayVNC requires its own Sway desktop')
-        if args.scroll_clock and args.scenario not in ('peers', 'wayvnc'):
-            bench.error('--scroll-clock is only available for peers and wayvnc')
-        if args.scroll_clock == 'timer' and args.scenario != 'wayvnc':
-            bench.error('--scroll-clock timer is only available for wayvnc')
-        if args.scroll_clock == 'paced' and args.native_scroll:
-            bench.error('--scroll-clock paced requires fixed travel and excludes --native-scroll')
-        if args.novnc_quality is not None and args.scenario not in ('peers', 'all', 'scroll', 'x11vnc', 'pair', 'wayvnc'):
-            bench.error('--novnc-quality requires a noVNC comparison')
-        if args.scenario == 'wayvnc' and args.novnc_quality is None:
-            args.novnc_quality = 6
-        if args.repeat is None:
-            args.repeat = 4 if args.scenario in ('peers', 'wayvnc') else 1
-        if not 1 <= args.repeat <= 100:
-            bench.error('--repeat must be in 1..100')
-        fixed = args.scenario in ('peers', 'all', 'wayvnc') and not args.native_scroll
-        plan = [(name, dict(luma_first=first, fixed_travel=fixed, xfce=args.xfce,
-                            pixel_notch=args.kasm, peer_resources=args.peer_resources,
-                            guest_background=args.guest_background, novnc_quality=args.novnc_quality,
-                            scroll_clock=args.scroll_clock or 'raf')
-                 if name in PEER_PROBES else {})
-                for name, first in schedule(args.scenario, args.repeat, kasm=args.kasm)]
+            matrix.error('--resume cannot be combined with --dry-run')
+        series = PeerMatrix(bench, benchmark_plan)
+        if args.dry_run:
+            series.preview()
+            return 0
+        plan = series.plan
+    elif args.action == 'bench':
+        plan = benchmark_plan(bench, args)
         if args.dry_run:
             for name, options in plan:
                 print('source scripts/env.sh && ' + shlex.join(probe_command(name, **options)))
@@ -548,7 +566,8 @@ def main(argv=None):
     store.mkdir(parents=True, exist_ok=True)
     started = datetime.now(timezone.utc).isoformat()
     reports = []
-    if args.action == 'bench':
+    if args.action in ('bench', 'peer-matrix'):
+        command_parser = matrix if series else bench
         with (store / 'bench.lock').open('a') as lock:
             try:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -558,19 +577,30 @@ def main(argv=None):
             try:
                 identity = run_identity(args.scenario, plan, host, baseline)
                 output, started, reports = checkpoint.open_run(store, args.resume, identity, started, RUNS)
+                if series and (output / 'matrix.json').exists():
+                    matrix.error('comparison matrix already complete')
                 if args.summary:
                     # An accepted run owns this path. On interruption it must
                     # not advertise a previous run's result to CI readers.
                     args.summary.parent.mkdir(parents=True, exist_ok=True)
                     checkpoint.write(args.summary, dict(schema=1, code=2, checks=[]))
             except (OSError, ValueError) as error:
-                bench.error(str(error))
+                command_parser.error(str(error))
             print(output, flush=True)
+
+            def export():
+                if series:
+                    try:
+                        return series.update(output, started, reports, host)
+                    except (OSError, ValueError) as error:
+                        matrix.error(str(error))
+                return publish(output, started, reports, host, baseline, planned=len(plan),
+                               selection=args.scenario, strict=args.scenario in CI_SUITES, summary_path=args.summary)
+
             if args.resume:
                 print(f'Restored {len(reports)}/{len(plan)} completed probes', file=sys.stderr, flush=True)
-                if len(reports) == len(plan):
-                    document = publish(output, started, reports, host, baseline, planned=len(plan),
-                                       selection=args.scenario, strict=args.scenario in CI_SUITES, summary_path=args.summary)
+                if series or len(reports) == len(plan):
+                    document = export()
             # The next probe after a restore can be anywhere in the plan.
             preview = args.scenario == 'ci-full'
             checked = len(CI) if preview else 0
@@ -588,19 +618,23 @@ def main(argv=None):
                     folder, prior = checkpoint.next_attempt(slot)
                     folder.mkdir(mode=0o700, exist_ok=True)
                 except (OSError, ValueError) as error:
-                    bench.error(str(error))
+                    command_parser.error(str(error))
                 print(f'[{i}/{len(plan)}] {name} · {folder / "probe.log"}', file=sys.stderr, flush=True)
                 try:
                     report = launch(name, folder, lock=lock, **options)
                 except (OSError, ValueError) as error:
-                    bench.error(str(error))
+                    command_parser.error(str(error))
                 if prior:
                     report['interrupted_attempts'] = prior
                 checkpoint.record(output, i, report)
                 reports.append(report)
-                document = publish(output, started, reports, host, baseline, planned=len(plan),
-                                   selection=args.scenario, strict=args.scenario in CI_SUITES, summary_path=args.summary)
+                document = export()
                 describe(report)
+            if series:
+                try:
+                    return series.finish(output)
+                except (OSError, ValueError) as error:
+                    matrix.error(str(error))
     elif args.action in ('compare', 'gate'):
         output = Path(tempfile.mkdtemp(dir=store, prefix=args.action + '-'))
         reports = candidate['reports']
