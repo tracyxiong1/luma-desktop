@@ -85,14 +85,25 @@ const CONNECTION_END_MESSAGES = {
 const isNarrowDownload = bitsPerSecond =>
   bitsPerSecond !== null && bitsPerSecond < NARROW_DOWNLOAD_BITS_PER_SECOND;
 
+function imageCacheParameters(parameters, browser, interactive) {
+  if (!interactive || !parameters.has('receipt') || ![1, 2].includes(browser.image_cache)) return null;
+  const version = browser.image_cache_zlib ? 3 : browser.image_cache;
+  let pixel = 0;
+  if (version === 3 && browser.image_cache_pixel === true)
+    pixel = browser.image_cache_pixel_repeat === true ? 2 : 1;
+  parameters.set('images', String(version));
+  if (pixel) parameters.set('pixel', String(pixel));
+  return {version, pixel};
+}
+
 // Decode before both the receipt counter and the RFB client. A reconnect
 // always gets a fresh dictionary, and credit counts reconstructed bytes.
-function installImageCache(socket, version = 1, pixel = false) {
+function installImageCache(socket, version = 1, pixel = 0) {
   const slots = [];
   const reuse = {until: 0, wireBytes: 0};
   // The dictionary and dispatched messages own their bytes via slice().
   // Keep only the two temporary decode buffers for the life of this socket.
-  let output, inflated;
+  let output, inflated, lastPixel;
   let saved = 0, since = 0;
   let cursor = 0, decoding = false, failed = false;
   socket.binaryType = 'arraybuffer';
@@ -103,12 +114,18 @@ function installImageCache(socket, version = 1, pixel = false) {
     try {
       let bytes = new Uint8Array(event.data);
       reuse.wireBytes += bytes.length;
-      if (version === 3 && pixel && bytes[0] === 0x40) {
-        if (bytes.length !== 6) throw new Error();
-        // Restore a literal 1×1 update before the normal RFB decoder sees it.
+      if (version === 3 && pixel && (bytes[0] === 0x40 || bytes[0] === 0x41)) {
+        // Dispatch a fresh 1×1 update. Never share storage with an RFB consumer.
         const update = new Uint8Array(20);
         update[3] = update[9] = update[11] = 1;
-        update.set(bytes.subarray(1), 15);
+        if (bytes[0] === 0x40) {
+          if (bytes.length !== 6) throw new Error();
+          update.set(bytes.subarray(1), 15);
+          if (pixel === 2) lastPixel = bytes.slice(1);
+        } else {
+          if (pixel !== 2 || bytes.length !== 1 || !lastPixel) throw new Error();
+          update.set(lastPixel, 15);
+        }
         decoding = true;
         socket.dispatchEvent(new MessageEvent('message', {data: update.buffer}));
         return;
@@ -3038,18 +3055,13 @@ async function connect(recovering = false) {
     if (collaboration.supported) parameters.set('viewer', collaboration.viewer);
     if (session.transport.browser.receipt_window_bytes) parameters.set('receipt', '1');
     if (interactive) parameters.set('interactive', '1');
-    if (interactive && parameters.has('receipt') && [1, 2].includes(session.transport.browser.image_cache)) {
-      const browser = session.transport.browser;
-      parameters.set('images', browser.image_cache_zlib ? '3' : String(browser.image_cache));
-      if (browser.image_cache_zlib && browser.image_cache_pixel === true) parameters.set('pixel', '1');
-    }
+    const cache = imageCacheParameters(parameters, session.transport.browser, interactive);
     const socketUrl = new URL('/websocket', location.href);
     socketUrl.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
     socketUrl.search = parameters;
     sessionFailures = 0;
     const socket = new WebSocket(socketUrl);
-    const reuse = parameters.has('images')
-      ? installImageCache(socket, Number(parameters.get('images')), parameters.has('pixel')) : null;
+    const reuse = cache ? installImageCache(socket, cache.version, cache.pixel) : null;
     let closeDetails;
     // noVNC reports server-side closes as clean after its RFB handshake.
     // Keep the WebSocket status before noVNC publishes its disconnect event.

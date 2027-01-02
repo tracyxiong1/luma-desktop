@@ -147,7 +147,8 @@ def verify_pixel_packets():
     # framebuffer update still streams as literals, without buffering.
     pixel = struct.pack('!BBH4Hi4s', 0, 0, 1, 0, 0, 1, 1, 0, b'\x12\x34\x56\x00')
     for receipts, interactive, version, enabled in (
-            (True, True, 3, True), (True, True, 3, False),
+            (True, True, 3, 2), (True, True, 3, True), (True, True, 3, False),
+            (True, True, 2, 2), (True, True, 1, 2), (True, False, 3, 2), (False, True, 3, 2),
             (True, True, 2, True), (True, True, 1, True),
             (True, False, 3, True), (False, True, 3, True)):
         delivery = DeliveryTrace()
@@ -155,6 +156,7 @@ def verify_pixel_packets():
                         image_cache_pixel=enabled, delivery=delivery) as (client, backend, _, stats, thread):
             cached = receipts and interactive
             compact = cached and version == 3 and enabled
+            reuse = compact and enabled == 2
             probe = b'luma-health:' + b'e' * 32
             total = 0
             sent = []
@@ -162,7 +164,7 @@ def verify_pixel_packets():
                 backend.sendall(block)
                 expected = b'\x00' + block if cached else block
                 if compact and block == pixel:
-                    expected = b'\x40' + block[15:]
+                    expected = b'\x41' if reuse and sent else b'\x40' + block[15:]
                 assert read_frame(client) == (2, expected)
                 total += len(block)
                 sent.append((len(block), len(expected)))
@@ -179,7 +181,7 @@ def verify_pixel_packets():
             assert stats['peak_unconfirmed_bytes'] == (len(pixel) if receipts else 0)
             assert stats.get('image_cache_saved') == (sum(a-b for a, b in sent) if cached else None)
             if cached:
-                assert stats['image_cache_pixel_saved'] == (30 if compact else 0)
+                assert stats['image_cache_pixel_saved'] == (35 if reuse else 30 if compact else 0)
                 assert stats['image_cache_saved'] - stats['image_cache_pixel_saved'] == -len(sent)
             record(f'pixel packets v{version} opt-in={enabled} interactive={interactive} receipts={receipts}', stats)
 

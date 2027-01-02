@@ -54,6 +54,7 @@ BROWSER_LIMITS = {
     'image_cache': 2,
     'image_cache_zlib': True,
     'image_cache_pixel': True,
+    'image_cache_pixel_repeat': True,
     'send_age_s': 1.0,
 }
 CHUNK = 64 * 1024
@@ -447,8 +448,9 @@ class ImageCache:
     # happens to match inside a larger RFB update.
     PIXEL_PREFIX = bytes.fromhex('00000001 00000000 00010001 000000')
 
-    def __init__(self, version=1, *, pixel=False):
-        self.pixel = version == 3 and pixel
+    def __init__(self, version=1, *, pixel=0):
+        self.pixel = pixel if version == 3 and pixel in (1, 2) else 0
+        self.last_pixel = None
         self.pixel_saved = 0
         self.version = version
         self.compress = version == 3
@@ -460,9 +462,18 @@ class ImageCache:
     def encode(self, data):
         if self.pixel and len(data) == 20 and data.startswith(self.PIXEL_PREFIX):
             # Compared with a literal cache packet we also save its one-byte tag.
-            self.pixel_saved += len(self.PIXEL_PREFIX)
-            self.saved += len(self.PIXEL_PREFIX) - 1
-            return b'\x40' + data[len(self.PIXEL_PREFIX):]
+            tail = data[len(self.PIXEL_PREFIX):]
+            # Mode 2 remembers only the last explicit pixel on this connection.
+            # Compare every literal byte, including the encoding and padding.
+            if self.pixel == 2 and tail == self.last_pixel:
+                packet = b'\x41'
+            else:
+                packet = b'\x40' + tail
+                if self.pixel == 2:
+                    self.last_pixel = tail
+            self.pixel_saved += len(data) + 1 - len(packet)
+            self.saved += len(data) - len(packet)
+            return packet
         # Commands carry a literal prefix length and either a new block
         # length or a high-bit reference. The final literal tail is implicit.
         webp = data.find(b'RIFF') if b'WEBPVP8L' in data else -1
@@ -765,7 +776,7 @@ class DeliveryTrace:
 
 
 def proxy(websocket, target, cancelled=lambda: False, *, receipts=False, interactive=False, capture_input=None,
-          image_cache=0, image_cache_pixel=False, delivery=None, microphone_active=lambda: False, activity=None,
+          image_cache=0, image_cache_pixel=0, delivery=None, microphone_active=lambda: False, activity=None,
           idle_wake=None):
     """Run one connection. Caller owns socket closure and input release."""
     incoming, outgoing = deque(), deque()
