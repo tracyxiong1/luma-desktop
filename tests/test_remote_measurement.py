@@ -7,7 +7,8 @@ import unittest
 
 SCRIPTS = Path(__file__).resolve().parents[1]/'scripts'
 sys.path.insert(0, str(SCRIPTS))
-from remote_measurement import IdleRecoveryPhase, check_viewer, grid_motion, launch_flags, link_mode, negotiation
+from remote_measurement import (IdleRecoveryPhase, check_viewer, compact_echo, grid_motion,
+                                health_reply, launch_flags, link_mode, negotiation)
 
 M4 = runpy.run_path(str(SCRIPTS/'verify-m4-software.py'))
 
@@ -94,6 +95,44 @@ class ViewerTests(unittest.TestCase):
                 self.assertFalse(phase.ready(1.14))
                 phase.record(second, False, 1.15)
                 self.assertTrue(phase.ready(1.15))
+
+    def test_binary_echo_needs_one_explicit_opt_in_on_the_desktop_socket(self):
+        base = 'ws://fixture/websocket?'
+        flags = ['images=3', 'interactive=1', 'receipt=1', 'echo=1']
+        url = base + '&'.join(flags)
+        self.assertTrue(compact_echo(url))
+        self.assertTrue(compact_echo(url.replace('ws:', 'wss:') + '&pixel=2'))
+        self.assertFalse(compact_echo(url.replace('/websocket', '/microphone')))
+        self.assertFalse(compact_echo(url.replace('images=3', 'images=2')))
+        for index, flag in enumerate(flags):
+            with self.subTest(flag=flag):
+                self.assertFalse(compact_echo(base + '&'.join(flags[:index] + flags[index+1:])))
+                self.assertFalse(compact_echo(url + '&' + flag))
+                self.assertFalse(compact_echo(url + '&' + flag[:-1]))
+                self.assertFalse(compact_echo(url.replace(flag, flag[:-1] + '0')))
+
+    def test_compact_echo_is_not_an_idle_pixel_even_with_the_wrong_challenge(self):
+        raw = b'\x42' + b'\xff'*16
+        expected = 'h:' + '/'*21 + 'w'
+        self.assertIsNone(health_reply(raw))
+        self.assertEqual(health_reply(raw, True), expected)
+        self.assertEqual(health_reply(expected, True), expected)
+        for invalid in (raw[:-1], raw + b'\0'):
+            with self.assertRaises(ValueError):
+                health_reply(invalid, True)
+        phase = IdleRecoveryPhase(compact=True)
+        phase.record(expected, True, 1)
+        phase.record(phase.pixel_request, True, 1.01)
+        phase.record(raw, True, 1.02)
+        phase.record(b'\x42' + bytes(16), False, 1.03)
+        self.assertEqual(phase.snapshot(1.03), dict(probe_age_ms=30, pixel_age_ms=20))
+        phase.record(raw, False, 1.04)
+        self.assertFalse(phase.ready(1.04))
+        self.assertNotIn('frame_age_ms', phase.snapshot(1.04))
+        for frame in (b'\x40' + bytes(5), b'\x41'):
+            self.assertIsNone(health_reply(frame, True))
+            phase.record(frame, False, 1.05)
+            self.assertTrue(phase.ready(1.05))
 
     def test_launch_modes(self):
         self.assertEqual(launch_flags('headless', 'hd'), ['--direct-desktop'])

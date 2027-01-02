@@ -27,6 +27,7 @@ function withSocket(run) {
     readyState: WebSocket.OPEN,
     bufferedAmount: 0,
     addEventListener(name, handler) { handlers.set(name, handler); },
+    listenTo(target) { target.addEventListener('message', handlers.get('message')); },
     receive(data) { handlers.get('message')({ data, stopImmediatePropagation() {} }); },
     send(data) {
       this.bufferedAmount += typeof data === 'string' ? new TextEncoder().encode(data).length : data.byteLength;
@@ -106,6 +107,37 @@ const probeFormats = [
   [{base64_probes:true}, /^luma-health:[A-Za-z0-9+/]{21}[AQgw]$/, 34],
   [{base64_probes:true, short_probe_prefix:true}, /^h:[A-Za-z0-9+/]{21}[AQgw]$/, 24],
 ];
+
+test('a binary echo reaches only the original probe comparison, never the RFB stream', async () => {
+  const viewer = readFileSync(new URL('../remote/viewer.js', import.meta.url), 'utf8');
+  const start = viewer.indexOf('function installImageCache(');
+  const decoder = 'export ' + viewer.slice(start, viewer.indexOf('\n}', start) + 2);
+  const {installImageCache} = await import('data:text/javascript;base64,' + Buffer.from(decoder).toString('base64'));
+  withSocket(({socket, health, lost, roundTrips, at}) => {
+    const wire = new EventTarget(), frames = [];
+    const cache = installImageCache(wire, 3, 2, true);
+    socket.listenTo(wire);
+    wire.addEventListener('message', event => frames.push(event.data));
+    health.limits = {...limits, base64_probes:true, short_probe_prefix:true, receipt_window_bytes:65536};
+    health.start(() => {});
+    const pending = health.pending;
+    const bytes = Uint8Array.of(0x42, ...Buffer.from(pending.nonce.slice(2), 'base64'));
+    bytes[16] ^= 1;
+    at(10);
+    wire.dispatchEvent(new MessageEvent('message', {data:bytes.buffer}));
+    assert.equal(health.pending, pending);
+    bytes[16] ^= 1;
+    at(30);
+    wire.dispatchEvent(new MessageEvent('message', {data:bytes.buffer}));
+    assert.equal(health.pending, null);
+    assert.deepEqual(roundTrips, [30]);
+    assert.equal(cache.wireBytes, 0);
+    assert.equal(health.receivedBytes, 0);
+    assert.equal(health.acknowledgedBytes, 0);
+    assert.deepEqual(frames, []);
+    assert.deepEqual(lost, []);
+  });
+});
 
 test('compact and legacy probes require an exact echo on the same schedule', () => {
   for (const [options, pattern, length] of probeFormats) {

@@ -2159,10 +2159,10 @@ for (const [delay, size, elapsed, leave, expected] of [
   assert.equal(dock.dockSamples,0);
 }
 now = 1000;
-function connect(pixel) {
+function connect(pixel, echo = false) {
   const socket = new EventTarget();
   socket.close = code => socket.closed = code;
-  socket.reuse = installImageCache(socket, Number(process.argv[2]), pixel);
+  socket.reuse = installImageCache(socket, Number(process.argv[2]), pixel, echo);
   socket.received = [];
   socket.addEventListener('message', e => socket.received.push(
     typeof e.data === 'string' ? e.data : Buffer.from(e.data).toString('base64')));
@@ -2184,12 +2184,53 @@ function receive(socket, encoded) {
     const params = new URLSearchParams('receipt=1');
     const cache = imageCacheParameters(params, {...legacy, ...change}, true);
     assert.equal(params.toString(), 'receipt=1&' + expected);
-    assert.deepEqual(cache, {version:Number(params.get('images')), pixel:Number(params.get('pixel'))});
+    assert.deepEqual(cache, {version:Number(params.get('images')), pixel:Number(params.get('pixel')), echo:false});
+  }
+  for (const [query, option, zlib, expected] of [
+    ['receipt=1&interactive=1', true, true, true],
+    ['receipt=1&interactive=1', 1, true, false],
+    ['receipt=1&interactive=1', true, false, false],
+    ['receipt=1', true, true, false],
+    ['receipt=1&interactive=1&receipt=', true, true, false],
+    ['receipt=1&interactive=0', true, true, false]
+  ]) {
+    const params = new URLSearchParams(query);
+    const cache = imageCacheParameters(params, {...legacy, image_cache_zlib:zlib, binary_probe_reply:option}, true);
+    assert.equal(cache.echo, expected);
+    assert.equal(params.get('echo'), expected ? '1' : null);
   }
   for (const [receipt, interactive, version] of [[false,true,2], [true,false,2], [true,true,0]]) {
     const params = new URLSearchParams(receipt ? 'receipt=1' : '');
     assert.equal(imageCacheParameters(params, {...legacy, image_cache:version}, interactive), null);
     assert.ok(!params.has('images') && !params.has('pixel'));
+  }
+}
+{
+  const raw = Buffer.from('+/+/+/+/+/+/+/+/+/+/Ag==', 'base64');
+  const reply = Buffer.concat([Buffer.from([0x42]), raw]);
+  const packed = Buffer.concat([Buffer.from([0x80]), require('node:zlib').deflateSync(reply)]);
+  const v3 = Number(process.argv[2]) === 3;
+  for (const [enabled, packet] of [[false, reply], [true, reply.subarray(0,-1)],
+        [true, Buffer.concat([reply, Buffer.from([0])])], [true, packed], [true, reply]]) {
+    const socket = connect(2, enabled);
+    receive(socket, packet.toString('base64'));
+    if (enabled && v3 && packet === reply) {
+      assert.equal(socket.closed, undefined);
+      assert.deepEqual(socket.received, ['h:+/+/+/+/+/+/+/+/+/+/Ag']);
+      assert.equal(socket.reuse.wireBytes, 0);
+      assert.equal(socket.reuse.until, 0);
+      receive(socket, Buffer.from([0x40, 0, 1, 2, 3, 4]).toString('base64'));
+      receive(socket, packet.toString('base64'));
+      receive(socket, Buffer.from([0x41]).toString('base64'));
+      assert.equal(socket.received.length, 4);
+      assert.equal(socket.received[2], socket.received[0]);
+      assert.equal(socket.received[3], socket.received[1]);
+      assert.equal(socket.reuse.wireBytes, 7);
+      assert.equal(socket.closed, undefined);
+    } else {
+      assert.equal(socket.closed, 4002);
+      assert.deepEqual(socket.received, []);
+    }
   }
 }
 const probe = connect();

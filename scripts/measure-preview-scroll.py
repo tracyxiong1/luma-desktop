@@ -713,11 +713,16 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, 
         cdp.on('Network.webSocketFrameSent', sent)
         cdp.send('Network.enable')
     if trace_images:
-        wire_bytes = packed_packets = webp_references = webp_reused_bytes = 0
+        from remote_measurement import compact_echo, health_reply
+        wire_bytes = text_bytes = health_bytes = packed_packets = webp_references = webp_reused_bytes = 0
 
         def attach(socket):
             # Populate the dictionary during warm-up too. Reconnects start empty.
-            query = urlsplit(socket.url).query
+            parts = urlsplit(socket.url)
+            if parts.path != '/websocket':
+                return
+            compact = compact_echo(socket.url)
+            query = parts.query
             cached = parse_qs(query).get('images')
             options = parse_qs(query, keep_blank_values=True)
             pixel = options.get('pixel')
@@ -726,7 +731,17 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, 
                        if cached in (['1'], ['2'], ['3']) else None)
 
             def capture(payload):
-                nonlocal wire_bytes, packed_packets, webp_references, webp_reused_bytes
+                nonlocal wire_bytes, text_bytes, health_bytes, packed_packets, webp_references, webp_reused_bytes
+                # Count the original downlink once even when it is a control message.
+                if recording:
+                    if isinstance(payload, bytes):
+                        wire_bytes += len(payload)
+                    else:
+                        text_bytes += len(payload.encode('utf-8'))
+                if health_reply(payload, compact) is not None:
+                    if recording:
+                        health_bytes += len(payload)  # Both health formats are ASCII.
+                    return
                 if isinstance(payload, bytes):
                     if decoder:
                         refs, reused = decoder.webp_references, decoder.webp_reused_bytes
@@ -737,7 +752,6 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, 
                         if decoder:
                             webp_references += decoder.webp_references - refs
                             webp_reused_bytes += decoder.webp_reused_bytes - reused
-                        wire_bytes += len(payload)
                         messages.append(decoded)
 
             socket.on('framereceived', capture)
@@ -1282,7 +1296,9 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, 
     recording = False
     if trace_images:
         result['reuse'] = repeated_images(messages)
-        result['reuse']['wire_payload'] = wire_bytes
+        result['reuse']['wire_payload'] = wire_bytes  # Binary frames, as before.
+        result['reuse']['wire_total_payload'] = wire_bytes + text_bytes
+        result['reuse']['health_payload'] = health_bytes
         result['reuse']['packed_packets'] = packed_packets
         result['reuse']['webp_references'] = webp_references
         result['reuse']['webp_reused_bytes'] = webp_reused_bytes

@@ -17,7 +17,8 @@ from playwright.sync_api import sync_playwright
 
 from control_client import ControlClient
 from network_fault import FaultProxy, viewer_url
-from remote_measurement import IdleRecoveryPhase, check_capture, grid_motion, wait_connected
+from remote_measurement import (IdleRecoveryPhase, check_capture, compact_echo, grid_motion,
+                                health_reply, wait_connected)
 from validation import record_bundle_seal
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -328,9 +329,12 @@ def exercise(run, runtime, page, proxy, results, product):
         phase = IdleRecoveryPhase()
 
         def track_idle(socket):
+            nonlocal phase
             if urlsplit(socket.url).path == '/websocket':
-                socket.on('framesent', lambda frame: phase.record(frame, True, time.monotonic()))
-                socket.on('framereceived', lambda frame: phase.record(frame, False, time.monotonic()))
+                # A late response on the previous socket cannot complete this cycle.
+                phase = current = IdleRecoveryPhase(compact=compact_echo(socket.url))
+                socket.on('framesent', lambda frame: current.record(frame, True, time.monotonic()))
+                socket.on('framereceived', lambda frame: current.record(frame, False, time.monotonic()))
 
         page.on('websocket', track_idle)
     if results['fullscreen']:
@@ -339,9 +343,11 @@ def exercise(run, runtime, page, proxy, results, product):
 
         def track_echo(socket):
             if urlsplit(socket.url).path == '/websocket':
-                for event, samples in [('framesent', probes), ('framereceived', replies)]:
-                    socket.on(event, lambda frame, log=samples: log.append(time.monotonic())
-                              if isinstance(frame, str) and frame.startswith(('luma-health:', 'h:')) else None)
+                compact = compact_echo(socket.url)
+                socket.on('framesent', lambda frame: probes.append(time.monotonic())
+                          if health_reply(frame) is not None else None)
+                socket.on('framereceived', lambda frame: replies.append(time.monotonic())
+                          if health_reply(frame, compact) is not None else None)
 
         page.on('websocket', track_echo)
     if results['interrupt_input'] or results['chrome_tabs']:

@@ -30,7 +30,7 @@ from microphone_recovery import check_trace, restore_shared_link, trace_frames
 from network_fault import FaultProxy
 from releasectl import Releases
 from remote_audio import MICROPHONE_FORMAT, MICROPHONE_SINK, MICROPHONE_SOURCE, SINK, AudioRuntime
-from remote_measurement import SOLID_CANVAS
+from remote_measurement import ECHO_FLAGS, SOLID_CANVAS
 from validation import check_installation_on_exit, path_identity, verification_root, wait
 from validation_duplex import DuplexCheck, FREQUENCY, PlaybackWire, RATE, microphone_level
 from validation_remote import supports_remote_fixed_size, wait_for_frame_encoding
@@ -590,7 +590,9 @@ def impaired_link(desk, destination, proxy, log, firefox, result, record, *, exp
     if recording_overview:
         overview = desk.control.state()['state'].get('overview')
         desktop_bytes = measured['desktopBytes'] - previous['desktopBytes']
-        result['recording_overview'] = dict(active=overview is not None, bytes=desktop_bytes)
+        result['recording_overview'] = dict(active=overview is not None, bytes=desktop_bytes,
+                                            wire_total_payload=measured['wirePayload'] - previous['wirePayload'],
+                                            health_payload=measured['healthPayload'] - previous['healthPayload'])
         print(result['recording_overview'], flush=True)
         assert overview is not None and desktop_bytes > 0, 'expected a real overview and overlapping desktop traffic'
         assert desk.owner()['browser_lease'] == original_lease and desk.leases[-1] == original_lease
@@ -925,10 +927,12 @@ def main():
                         const mark = kind => {
                             if (timing && timing.length < 2048) timing.push([kind, performance.now()]);
                         };
-                        const desktopWire = window.desktopWire = {bytes: 0, frames: 0, lastAt: null, encodings: []};
+                        const desktopWire = window.desktopWire = {bytes: 0, frames: 0, lastAt: null, encodings: [],
+                                                                   wirePayload: 0, healthPayload: 0};
                         let captured = 0, written = 0, peak = 0, context;
                         window.micMeasure = () => ({captured, sent: written, peak, time: context?.currentTime ?? 0,
-                                                    desktopBytes: desktopWire.bytes});
+                                                    desktopBytes: desktopWire.bytes, wirePayload: desktopWire.wirePayload,
+                                                    healthPayload: desktopWire.healthPayload});
                         window.AudioWorkletNode = new Proxy(window.AudioWorkletNode, {
                             construct(target, args) {
                                 const node = new target(...args);
@@ -958,9 +962,31 @@ def main():
                                         }
                                         send(data);
                                     };
-                                    socket.addEventListener('message', ({data}) => {
-                                        if (typeof data === 'string') return;
-                                        desktopWire.bytes += data.byteLength ?? data.size;
+                                    const params = new URL(url).searchParams;
+                                    const compact = Object.entries(ECHO_FLAGS).every(([key, value]) =>
+                                        params.getAll(key).length === 1 && params.get(key) === value);
+                                    socket.addEventListener('message', event => {
+                                        if (!event.isTrusted) return;  // Exclude image-cache redispatch.
+                                        const data = event.data;
+                                        if (typeof data === 'string') {
+                                            const size = new TextEncoder().encode(data).byteLength;
+                                            desktopWire.wirePayload += size;
+                                            if (data.startsWith('h:') || data.startsWith('luma-health:'))
+                                                desktopWire.healthPayload += size;
+                                            return;
+                                        }
+                                        const size = data.byteLength ?? data.size;
+                                        desktopWire.wirePayload += size;
+                                        if (compact) {
+                                            // The image-cache listener selects arraybuffer before any messages.
+                                            if (!(data instanceof ArrayBuffer)) throw Error('Expected image-cache bytes');
+                                            if (new Uint8Array(data)[0] === 0x42) {
+                                                if (size !== 17) throw Error('Invalid compact health reply');
+                                                desktopWire.healthPayload += size;
+                                                return;
+                                            }
+                                        }
+                                        desktopWire.bytes += size;
                                         desktopWire.frames++;
                                         desktopWire.lastAt = performance.now();
                                     });
@@ -985,7 +1011,8 @@ def main():
                                 return socket;
                             }
                         });
-                    })()'''.replace('RESTORE_TIMING', 'true' if args.restore_shared_link else 'false'))
+                    })()'''.replace('RESTORE_TIMING', 'true' if args.restore_shared_link else 'false')
+                           .replace('ECHO_FLAGS', json.dumps(ECHO_FLAGS)))
                 if args.bandwidth_saving:
                     viewer = urlsplit(link or (run/'remote-url').read_text().strip())
                     assert viewer.scheme in ('http', 'https') and viewer.username is None
